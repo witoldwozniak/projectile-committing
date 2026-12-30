@@ -239,6 +239,12 @@ fn the_old_main_channel_gets_a_name_that_is_free_and_an_archived_one_keeps_its_t
         stage.hear(Update::Session(Box::new(types::Session { title, ..beside(id, 1) })));
     }
     assert_eq!(general::until(&stage, &old), format!("{name} (3)"));
+    // Another project has names of its own, and the first one has none of its own here.
+    let harbor = stage.store.session("ses_harbor").unwrap().clone();
+    let harbor = types::Session { title: old.title.clone(), ..harbor };
+    assert_eq!(general::until(&stage, &harbor), name);
+    let nameless = types::Session { title: String::new(), ..harbor };
+    assert!(general::until(&stage, &nameless).starts_with("general, until "));
     // It was put away in an earlier version, which had no effect while it was the main one.
     channels::put(&mut stage, LIGHTHOUSE_COORDINATOR, true, &mut Tx::default());
     let found = channels::channels(&stage, &folder("Lighthouse"));
@@ -1140,6 +1146,30 @@ fn the_folded_channels_do_not_come_back_by_themselves() {
         drawn.set_viewport((width, 700.0), 1.0);
         (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
         assert_eq!((drawn.find("channels").is_some(), covers(&drawn.state)), (beside, false), "{width}");
+    }
+}
+
+#[test]
+fn nothing_runs_out_of_a_narrow_window() {
+    // The first start says it at another place.
+    let mut first: Window = host::Stage::new(State::default(), Look::dark(), &[], Place::Home);
+    first.store.waits = types::Waits::Known;
+    for mut home in [start(Look::dark()), first] {
+        home.store.records.offline = Some("The work tracker isn't running, and starting it took too long.".into());
+        let mut home = drawn_in(home, (600.0, 900.0));
+        settle(&mut home);
+        let all = home.elements();
+        let words =
+            |one: &&rune::ElementInfo| one.text.as_deref().is_some_and(|text| text.starts_with("A task may need"));
+        let [_, _, _, high] = all.iter().find(words).expect("Home says it").rect;
+        assert!(high >= 2.0 * look::text::SMALL.line_px(), "it has more than one line: {high}");
+    }
+
+    let mut usage = drawn_in(crate::scenes::usage(Look::dark()), (600.0, 900.0));
+    settle(&mut usage);
+    for at in 0..4 {
+        let ([x, _, w, _], _) = usage.presented(&format!("period-{at}")).unwrap();
+        assert!(x + w <= 600.0, "the period {at} ends at {}", x + w);
     }
 }
 

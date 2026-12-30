@@ -97,6 +97,12 @@ pub trait Host: Sized + 'static {
         None
     }
 
+    /// Whether the first message of `session` can go out now, which is asked right before. When it can't, the window says why,
+    /// and whoever asked keeps the words.
+    fn may_begin(&mut self, _session: &str, _tx: &mut Tx) -> bool {
+        true
+    }
+
     // Made of the above
 
     /// What the person wrote for `session` and hasn't sent.

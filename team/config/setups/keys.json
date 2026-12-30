@@ -1,0 +1,140 @@
+[
+	{
+		"service": "anthropic",
+		"url": "https://api.anthropic.com/v1/models",
+		"header": "x-api-key",
+		"more": {
+			"anthropic-version": "2023-06-01"
+		},
+		"wrong": [
+			{
+				"status": 401
+			}
+		],
+		"get": "https://platform.claude.com/settings/keys"
+	},
+	{
+		"service": "cerebras",
+		"url": "https://api.cerebras.ai/v1/models",
+		"header": "authorization",
+		"before": "Bearer ",
+		"wrong": [
+			{
+				"status": 401
+			}
+		],
+		"get": "https://cloud.cerebras.ai"
+	},
+	{
+		"service": "deepseek",
+		"url": "https://api.deepseek.com/models",
+		"header": "authorization",
+		"before": "Bearer ",
+		"wrong": [
+			{
+				"status": 401
+			}
+		],
+		"get": "https://platform.deepseek.com/api_keys"
+	},
+	{
+		"service": "google",
+		"url": "https://generativelanguage.googleapis.com/v1beta/models",
+		"header": "x-goog-api-key",
+		"wrong": [
+			{
+				"status": 400,
+				"says": "API key not valid"
+			}
+		],
+		"get": "https://aistudio.google.com/apikey"
+	},
+	{
+		"service": "groq",
+		"url": "https://api.groq.com/openai/v1/models",
+		"header": "authorization",
+		"before": "Bearer ",
+		"wrong": [
+			{
+				"status": 401
+			}
+		],
+		"get": "https://console.groq.com/keys"
+	},
+	{
+		"service": "mistral",
+		"url": "https://api.mistral.ai/v1/models",
+		"header": "authorization",
+		"before": "Bearer ",
+		"wrong": [
+			{
+				"status": 401
+			}
+		],
+		"get": "https://console.mistral.ai/api-keys"
+	},
+	{
+		"service": "openai",
+		"url": "https://api.openai.com/v1/models",
+		"header": "authorization",
+		"before": "Bearer ",
+		"wrong": [
+			{
+				"status": 401
+			}
+		],
+		"get": "https://platform.openai.com/api-keys"
+	},
+	{
+		"service": "opencode",
+		"url": "https://opencode.ai/zen/v1/models",
+		"header": "authorization",
+		"before": "Bearer ",
+		"wrong": [
+			{
+				"status": 401
+			}
+		],
+		"get": "https://opencode.ai/auth"
+	},
+	{
+		"service": "openrouter",
+		"url": "https://openrouter.ai/api/v1/key",
+		"header": "authorization",
+		"before": "Bearer ",
+		"wrong": [
+			{
+				"status": 401
+			}
+		],
+		"get": "https://openrouter.ai/settings/keys"
+	},
+	{
+		"service": "togetherai",
+		"url": "https://api.together.xyz/v1/models",
+		"header": "authorization",
+		"before": "Bearer ",
+		"wrong": [
+			{
+				"status": 401
+			}
+		],
+		"get": "https://api.together.ai/settings/api-keys"
+	},
+	{
+		"service": "xai",
+		"url": "https://api.x.ai/v1/models",
+		"header": "authorization",
+		"before": "Bearer ",
+		"wrong": [
+			{
+				"status": 401
+			},
+			{
+				"status": 400,
+				"says": "Incorrect API key"
+			}
+		],
+		"get": "https://console.x.ai"
+	}
+]

@@ -64,7 +64,7 @@ fn inside(finding: bool) -> (f32, f32) {
 }
 
 /// How tall the bar of the search is.
-const FIND: f32 = 32.0;
+const FIND: f32 = 36.0;
 /// What a picture is drawn with, so its letters are sharp.
 const SCALE: f32 = 2.0;
 
@@ -123,8 +123,8 @@ fn link_narrow() -> Pdf {
 }
 
 /// How tall the question about a link is.
-const QUESTION: f32 = 94.0;
-const LONG_QUESTION: f32 = 190.0;
+const QUESTION: f32 = 102.0;
+const LONG_QUESTION: f32 = 246.0;
 /// As narrow as a display gets.
 const NARROW: (f32, f32) = (300.0, 560.0);
 

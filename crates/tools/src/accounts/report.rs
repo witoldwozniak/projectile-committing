@@ -9,7 +9,7 @@ const LEFT_OUT: &str = "[left out]";
 /// `tried` is what was done, and `said` the words that came back.
 pub(super) fn report(tried: &str, said: &str) -> String {
     let (app, system) = (env!("CARGO_PKG_VERSION"), std::env::consts::OS);
-    format!("Projectile Committing {app}, {system}, page \"Accounts\"\nTried: {tried}\nAnswer: {}", harmless(said))
+    format!("Projectile Committing {app}, {system}, page \"AI providers\"\nTried: {tried}\nAnswer: {}", harmless(said))
 }
 
 /// These words without what looks like somebody's. It rather takes too much.

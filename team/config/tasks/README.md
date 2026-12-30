@@ -60,6 +60,12 @@ done already isn't done again. A Worker whose run ended with the server is told 
 most `restarts_a_day` times within a day. When the user's setting "Threads go on after a restart" is off, or nothing happened in
 it for a day, its task waits for the user instead and says why. A worktree whose commands didn't finish is removed and made again, because nobody has worked in it.
 
+Once a Worker has ended its task with `task_end`, nobody looks at it any more. So from then on it changes and runs nothing: it
+can read, write to another agent and say a last sentence, and after `last_words_seconds` its run is ended. That holds until
+the user writes to it or starts the task again, or the Coordinator has it go on with `task_go_on`. What the user wrote while the
+task was being ended counts too, as soon as the Worker has read it. A message of another agent
+wakes it only to answer.
+
 A change of a task is made on top of what it says at that moment. When the user has ended it meanwhile, the change is dropped,
 with the event and the message that belong to it.
 

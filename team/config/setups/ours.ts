@@ -46,6 +46,21 @@ export const temporary = (folder: string): Env => ({ TMPDIR: folder, [TEMPORARY]
 /** The names of those that open something. */
 const opening = () => [...new Set([GITHUB, ...PASSWORDS, TOKEN, ...(process.env[OPENS] ?? "").split(" ").filter(Boolean)])]
 
+/** What the system calls to keep other programs out of this one: https://man7.org/linux/man-pages/man2/PR_SET_DUMPABLE.2const.html */
+const [PR_GET_DUMPABLE, PR_SET_DUMPABLE] = [3, 4]
+
+/** Closes this process to the other programs of the same user: they can't read what it was started with, nor its memory, and can't
+ * attach to it. Programs that it starts are as open as ever. Returns whether it is closed. Only Linux has this. */
+export function close(): boolean {
+	if (process.platform !== "linux") return false
+	const { symbols, close } = dlopen("libc.so.6", { prctl: { args: ["i32", "u64", "u64", "u64", "u64"], returns: "i32" } })
+	try {
+		return symbols.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) === 0 && symbols.prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) === 0
+	} finally {
+		close()
+	}
+}
+
 /** Takes them out of what the programs that are started from here inherit. Whoever asks for one by its name still gets it:
  * our own code, and OpenCode where the settings of an MCP server say `{env:GH_TOKEN}`, since the user wrote that. OpenCode
  * starts the first of those programs after it loaded the plugins, so this has to run while the plugin is loaded. */

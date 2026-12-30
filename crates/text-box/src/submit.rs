@@ -112,10 +112,18 @@ pub fn submit<H: TextBoxHost>(s: &mut H, session: &str, other: bool, tx: &mut Tx
             if when == When::Now && waits_for_the_end(s, session, &pick) {
                 return menu::ask(s, session, Kind::Steer);
             }
+            if !may_begin(s, session, tx) {
+                return;
+            }
             empty(s, session);
             send_with(s, session, message, pick, Origin::Field, when, tx);
         }
     }
+}
+
+/// Whether nothing speaks against a message in `session`, which can be its first.
+fn may_begin<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
+    has_begun(s, session) || s.may_begin(session, tx)
 }
 
 /// Empties the text box of `session`, whose message somebody else holds now.
@@ -231,6 +239,9 @@ pub(crate) fn go_on<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) {
 
 /// Sends what is in the text box of `session`. Returns the message's id, or `None` when there was nothing to send.
 pub fn send<H: TextBoxHost>(s: &mut H, session: &str, when: When, tx: &mut Tx) -> Option<String> {
+    if s.text_box().draft(session)?.box_is_empty() || !may_begin(s, session, tx) {
+        return None;
+    }
     let id = s.message_id();
     let pick = choice::to_send(s, session);
     let runs = s.store().session(session).cloned();
@@ -255,6 +266,9 @@ pub(crate) fn send_again<H: TextBoxHost>(s: &mut H, session: &str, id: u64, tx: 
         // A command is carried out from the text box, where the user sees what comes of it.
         return bring_unsent(s, session, id, tx);
     };
+    if !may_begin(s, session, tx) {
+        return;
+    }
     let draft = s.text_box_mut().draft_mut(session).expect("it is drawn");
     draft.take_unsent(id).expect("found above");
     // It may have been listed when the agent was allowed more.

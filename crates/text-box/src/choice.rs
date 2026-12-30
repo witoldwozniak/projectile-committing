@@ -131,11 +131,16 @@ pub(crate) fn role<H: TextBoxHost>(s: &H, session: &str) -> Option<String> {
     if leads.is_none() && store.coordinator(store.projects.around(&draft.directory)).is_none() {
         return None;
     }
-    // The settings can switch it off. Then somebody else answers, and never another Coordinator.
+    Some(beside(s, session))
+}
+
+/// Who answers in a channel beside the main one. The settings can switch "build" off. Then somebody else answers, and never
+/// another Coordinator.
+pub(crate) fn beside<H: TextBoxHost>(s: &H, session: &str) -> String {
     let agents = commands::catalog(s, session).map_or(&[][..], |catalog| &catalog.agents);
     let mut others = agents.iter().filter(|agent| agent.for_people && agent.id != COORDINATOR).map(|agent| &*agent.id);
     let first = others.clone().next();
-    Some(others.find(|id| *id == BESIDE).or(first).unwrap_or(BESIDE).to_owned())
+    others.find(|id| *id == BESIDE).or(first).unwrap_or(BESIDE).to_owned()
 }
 
 fn default<H: TextBoxHost>(s: &H, session: &str) -> Option<ModelChoice> {

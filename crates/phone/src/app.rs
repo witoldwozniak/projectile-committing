@@ -1011,6 +1011,9 @@ impl Host for App {
     fn look(&self) -> &Look {
         &self.look
     }
+    fn may_begin(&mut self, session: &str, tx: &mut Tx) -> bool {
+        ::projects::may_begin(self, session, tx)
+    }
     fn starts_as(&self, session: &str) -> Option<String> {
         ::projects::starts_as(self, session, ::text_box::begins_another(self, session))
     }

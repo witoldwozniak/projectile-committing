@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use look::{Look, corner, space, text};
+use look::{Look, corner, size, space, text};
 use rune::{El, Tx, col, row};
 use types::agents::{PermissionMode, Place};
 use types::tracker::{
@@ -22,7 +22,7 @@ const QUESTION: f32 = 160.0;
 const GIVES_WAY: f32 = 1000.0;
 
 /// The room for the line that says that there is more below.
-const MORE: f32 = 24.0;
+const MORE: f32 = 26.0;
 
 /// How long it may take from the user's word that they start a task until the task says so. The window saves both at once.
 const AT_ONCE: Time = bits::MINUTE / 12;
@@ -413,7 +413,7 @@ pub fn ask_for_a_report<H: ProjectsHost>(s: &H, home: &str) -> El {
 }
 
 fn small(look: &Look, key: &str, words: &str) -> El {
-    look::button(look, key, words).h(bits::low(look, 24.0)).fill(look.selected).shrink_by(0.0)
+    look::button(look, key, words).h(bits::low(look, size::LOW)).fill(look.selected).shrink_by(0.0)
 }
 
 /// Whether the user started the task `record` and the tracker hasn't answered yet.
@@ -968,7 +968,7 @@ pub fn go_on<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
         .into_iter()
         .find(|(_, task, waits)| *waits == Waits::GoOn && task.session.as_deref() == Some(session));
     let card = card(s, held.as_ref()?.0, held.as_ref()?.1, true).shrink().min_h(0.0);
-    let least = space::S + 2.0 * space::M + bits::low(s.look(), 24.0) + MORE;
+    let least = space::S + 2.0 * space::M + bits::low(s.look(), size::LOW) + MORE;
     let place = col().key(format!("go-on-{session}")).w_full().min_h(least).shrink_by(GIVES_WAY);
     Some(place.px(space::S).pt(space::S).child(card))
 }
@@ -1026,7 +1026,7 @@ fn asked<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String>
 pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: bool) -> El {
     let look = s.look();
     let line = |name: &str, words: String, color| {
-        let name = bits::note(look, name.to_owned()).w(84.0).shrink_by(0.0);
+        let name = bits::note(look, name.to_owned()).w(98.0).shrink_by(0.0);
         let words = rune::text(words).font(text::SMALL).color(color).wrap_anywhere().grow(1.0).min_w(0.0);
         row().w_full().gap(space::S).items_baseline().child(name).child(words)
     };
@@ -1159,7 +1159,7 @@ fn reject_all<H: ProjectsHost>(s: &H, of: String, tasks: &[(&Record, &Task)]) ->
 fn said<H: ProjectsHost>(s: &H, id: &str, words: String) -> El {
     let look = s.look();
     let open = s.projects().asks.unfolded.contains(id);
-    let name = bits::note(look, "An agent says").w(84.0).shrink_by(0.0);
+    let name = bits::note(look, "An agent says").w(98.0).shrink_by(0.0);
     let text = rune::text(if open { words.clone() } else { bits::flat(&words) });
     let text = text.font(text::SMALL).color(look.muted).grow(1.0).min_w(0.0);
     let text = if open { text.wrap_anywhere() } else { text.truncate() };

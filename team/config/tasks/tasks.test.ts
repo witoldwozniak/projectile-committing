@@ -792,8 +792,9 @@ test("a Worker does nothing with rights that were taken away, whoever wakes it",
 	const post = { to: { session: other }, text: "Words for the short one." }
 	if (world.tracker) world.tracker.save({ agent: coordinator }, "post_woken", 0, post)
 	else expect(await world.use(coordinator, "tracker_save", { kind: "post", id: "post_woken", revision: 0, fields: post })).not.toStartWith("Error")
-	await until("a question after the post", async () => existsSync(join(folder, "posted")) || (await asked(other)).length > 0, 40_000)
-	expect(existsSync(join(folder, "posted"))).toBe(false)
+	// It has ended its task, so nobody is even asked.
+	await until("the refusal", async () => existsSync(join(folder, "posted")) || JSON.stringify(await world.steps(other)).includes("You ended your task with"), 40_000)
+	expect([existsSync(join(folder, "posted")), await asked(other)]).toEqual([false, []])
 }, LIMIT)
 
 test("a letter that lay unread when OpenCode ended is read after the restart", async () => {
