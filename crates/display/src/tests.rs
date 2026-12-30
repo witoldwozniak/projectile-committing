@@ -47,6 +47,35 @@ fn what_is_not_there_is_said() {
     assert!(words(&mut drawn).contains("There is no file gone.md."));
 }
 
+/// The keyboard is in a file when it is deleted.
+#[test]
+fn an_open_file_stays_when_it_is_deleted() {
+    let mut drawn = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+    let why = Refusal::NoFile { why: "There is no file src/lamp.rs.".into(), path: "src/lamp.rs".into() };
+    drawn.update(|s, _| s.part.files.unread(&id("src/lamp.rs"), &why));
+    drawn.frame(1.0 / 60.0);
+    let says = words(&mut drawn);
+    assert!(says.contains("This file was deleted. This is what was in it.") && says.contains("const TURN"), "{says}");
+    click(&mut drawn, "file-discard");
+    assert!(words(&mut drawn).contains("There is no file src/lamp.rs."));
+}
+
+/// "+" lists only the files of the project that is open.
+#[test]
+fn files_of_another_project_are_named_with_it() {
+    let stage = one(Look::dark(), a("src/lamp.rs"));
+    let id = |directory: &str, path: &str| (directory.to_owned(), path.to_owned());
+    let here = id("/work/lighthouse", "docs/a.md");
+    assert_eq!(
+        undecided(&stage, std::slice::from_ref(&here)),
+        "What you typed last time isn't saved yet. Decide under \"+\": docs/a.md"
+    );
+    assert_eq!(
+        undecided(&stage, &[here, id("/work/harbor", "b.md")]),
+        "What you typed last time isn't saved yet. Decide under \"+\" of their project: docs/a.md, b.md in the project harbor"
+    );
+}
+
 #[test]
 fn another_part_draws_and_saves_its_files_and_agents_wait() {
     let mut stage = one(Look::dark(), a("a.tide"));
@@ -182,7 +211,7 @@ fn a_page_of_the_project_says_that_it_is_alone() {
 
 #[test]
 fn pasting_reaches_the_terminal_and_several_lines_ask_first() {
-    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
     poll(&mut stage, &mut Tx::default());
     let mut drawn = drawn(stage, LONE);
     // The stand-in's program can't tell a paste from keys.
@@ -206,7 +235,7 @@ fn pasting_reaches_the_terminal_and_several_lines_ask_first() {
 
 #[test]
 fn the_terminals_are_asked_for_again_after_the_connection_was_lost() {
-    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
     poll(&mut stage, &mut Tx::default());
     let asks = Done::Sent(Command::Terminals { session: ROOT.into() });
     stage.done.clear();
@@ -272,7 +301,7 @@ fn what_can_be_opened_stands_in_the_middle_of_an_empty_display() {
             ends.reduce(if end { f32::max } else { f32::min }).unwrap()
         };
         let (left, right) = (edge(0, false), size.0 - edge(0, true));
-        let (top, bottom) = (edge(1, false) - 41.0, size.1 - edge(1, true));
+        let (top, bottom) = (edge(1, false) - look::size::HEADING - look::size::LINE, size.1 - edge(1, true));
         assert!((left - right).abs() < 2.0 && (top - bottom).abs() < 2.0, "{left} {right}, {top} {bottom}");
     }
 }
@@ -328,12 +357,12 @@ fn what_runs_in_a_terminal_is_looked_at_again_while_its_name_is_on_screen() {
     let count = |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Terminals { .. }))).count();
     let answers = |s: &mut Window, program: Option<&str>| {
         let (folder, program) = ("/work/lighthouse".into(), program.map(str::to_owned));
-        let one = Terminal { id: "pty_1".into(), name: "Terminal 1".into(), folder, program, runs: true };
+        let one = Terminal { id: "pty_1".into(), name: "Terminal 1".into(), named: true, folder, program, runs: true };
         let update = Update::Terminals { session: ROOT.into(), terminals: vec![one] };
         s.hear(update.clone());
         hear(s, &update, &mut Tx::default());
     };
-    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
     answers(&mut stage, Some("bun"));
     let mut drawn = drawn(stage, LONE);
     assert!(words(&mut drawn).contains("bun in lighthouse"), "on its tab");
@@ -364,8 +393,13 @@ fn what_runs_in_a_terminal_is_looked_at_again_while_its_name_is_on_screen() {
 #[test]
 fn whoever_opens_a_terminal_and_types_at_once_types_into_it() {
     let mut drawn = drawn(shows(Look::dark(), &[]), LONE);
-    let terminal =
-        |id: &str, name: &str| Terminal { id: id.into(), name: name.into(), runs: true, ..Default::default() };
+    let terminal = |id: &str, name: &str| Terminal {
+        id: id.into(),
+        name: name.into(),
+        named: true,
+        runs: true,
+        ..Default::default()
+    };
     click(&mut drawn, "open-terminal");
     let letters = "abcdefghijklmnopqrst";
     for (at, letter) in letters.chars().enumerate() {
@@ -397,12 +431,62 @@ fn whoever_opens_a_terminal_and_types_at_once_types_into_it() {
     assert!(drawn.elements().iter().any(|one| one.focused && one.path.ends_with("terminal-pty_2")));
 }
 
+/// A program can give its terminal the name of another one, at any time and before or after that in the list.
+#[test]
+fn a_tab_keeps_its_terminal_whatever_a_program_calls_itself() {
+    let terminal = |id: &str, name: &str, named| Terminal {
+        id: id.into(),
+        name: name.into(),
+        named,
+        runs: true,
+        ..Terminal::default()
+    };
+    let bank = |named| terminal("pty_1", "Bank", named);
+    let other = |named| terminal("pty_2", "Bank", named);
+    let tab = |id: Option<&str>| Item::Terminal { name: "Bank".into(), id: id.map(str::to_owned) };
+    let hears = |s: &mut Window, terminals: Vec<Terminal>| {
+        s.hear(Update::Terminals { session: ROOT.into(), terminals });
+        poll(s, &mut Tx::default());
+    };
+    let means = |s: &Window, id: Option<&str>| terminals::find(s, ROOT, "Bank", id).map(|one| one.id.clone());
+    // One from before, by its name only. The server hears once which one it is.
+    let mut old = one(Look::dark(), tab(None));
+    hears(&mut old, vec![bank(false)]);
+    for terminals in [vec![other(false), bank(false)], vec![other(true), bank(false)]] {
+        hears(&mut old, terminals);
+        assert_eq!(means(&old, None), Ok("pty_1".into()));
+    }
+    let told: Vec<_> = asked(&old).into_iter().filter(|(method, _)| method == "terminal").collect();
+    assert_eq!(told, [("terminal".to_owned(), json!({"session": ROOT, "tab": "0", "id": "pty_1"}))]);
+    hears(&mut old, vec![other(true)]);
+    assert_eq!(means(&old, None), Err(0), "it is gone, and the other one isn't it");
+    // Two at the first look: nobody knows, unless only one was named so.
+    let mut two = one(Look::dark(), tab(None));
+    hears(&mut two, vec![other(false), bank(false)]);
+    assert_eq!(means(&two, None), Err(2));
+    assert!(words(&mut drawn(two, LONE)).contains("2 terminals are called Bank"));
+    let mut named = one(Look::dark(), tab(None));
+    hears(&mut named, vec![other(false), bank(true)]);
+    assert_eq!(means(&named, None), Ok("pty_1".into()));
+    // One that was just started isn't the program that says so meanwhile.
+    let mut new = one(Look::dark(), tab(None));
+    show(&mut new, ROOT, tab(None), Beside::Tab, &mut Tx::default());
+    hears(&mut new, vec![other(false)]);
+    assert_eq!(means(&new, None), Err(0));
+    hears(&mut new, vec![other(false), bank(true)]);
+    assert_eq!(means(&new, None), Ok("pty_1".into()));
+    // With its id, the name says nothing.
+    let mut known = one(Look::dark(), tab(Some("pty_1")));
+    hears(&mut known, vec![other(true), terminal("pty_1", "Terminal 1", true)]);
+    assert_eq!(means(&known, Some("pty_1")), Ok("pty_1".into()));
+}
+
 /// What was opened may never come, and then the letters go nowhere else either.
 #[test]
 fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
     let key = |key| KeyEvent { key, mods: rune::Mods::NONE };
     let mut stage = shows(Look::dark(), &[]);
-    let terminal = Item::Terminal { name: "Terminal 9".into() };
+    let terminal = Item::Terminal { name: "Terminal 9".into(), id: None };
     show(&mut stage, ROOT, terminal.clone(), Beside::Tab, &mut Tx::default());
     assert!(press(&mut stage, &key(rune::Key::Text("l".into())), &mut Tx::default()));
     stage.clock += 9.0;
@@ -414,7 +498,8 @@ fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
     assert!(matches!(stage.done.last(), Some(Done::Said(words)) if words.contains("what you typed for it is lost")));
     // Escape and a click elsewhere do it at once.
     show(&mut stage, ROOT, terminal.clone(), Beside::Tab, &mut Tx::default());
-    assert!(!press(&mut stage, &key(rune::Key::Escape), &mut Tx::default()) && !is_opening(&stage));
+    // The Escape is for that, too, and stops no agent.
+    assert!(press(&mut stage, &key(rune::Key::Escape), &mut Tx::default()) && !is_opening(&stage));
     // A file that no editor opens takes no keyboard.
     show(&mut stage, ROOT, a("src/lamp.rs"), Beside::Tab, &mut Tx::default());
     assert!(!is_opening(&stage));
@@ -486,7 +571,7 @@ fn what_the_rows_say_is_asked_once_and_quietly() {
 
 #[test]
 fn a_broken_connection_to_a_terminal_can_be_made_again_by_hand() {
-    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
     poll(&mut stage, &mut Tx::default());
     term::break_off(&mut stage, "pty_1");
     let mut drawn = drawn(stage, LONE);
@@ -1333,7 +1418,7 @@ fn each_kind_of_long_thing_scrolls_to_its_end() {
 /// OpenCode's terminals hold back all input until they were told a size.
 #[test]
 fn a_terminal_is_told_its_size_when_it_opens() {
-    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
     stage.part.terminals = Default::default();
     stage.part.rooms.insert("terminal-pty_1".into(), [1100.0, 700.0]);
     poll(&mut stage, &mut Tx::default());
@@ -1708,8 +1793,8 @@ fn changes_with_hidden_characters_say_so_and_the_words_wrap() {
     assert!(says.contains("Characters that you can't see are on line 1 of src/lamp.rs."), "{says}");
     let (x, y) = drawn.find("warning").unwrap();
     // Its middle is lower than that of a single line would be.
-    let top = look::size::HEADING * 2.0;
-    assert!(x < 480.0 && y > top + 14.0, "{y}");
+    let top = look::size::HEADING + look::size::ROW + look::space::XS;
+    assert!(x < 480.0 && y > top + look::text::SMALL.line_px(), "{y}");
 }
 
 #[test]
@@ -1841,7 +1926,7 @@ fn a_page_with_the_users_sign_ins_waits_unless_the_user_opened_it() {
 
 #[test]
 fn a_terminal_shows_what_its_program_printed() {
-    let mut drawn = drawn(one(Look::dark(), Item::Terminal { name: "Terminal 1".into() }), LONE);
+    let mut drawn = drawn(one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None }), LONE);
     let words = words(&mut drawn);
     assert!(words.contains("test result") || words.contains("running 3 tests"), "{words}");
     assert!(words.contains("żółta łódź"));
@@ -1853,7 +1938,7 @@ fn a_terminal_shows_what_its_program_printed() {
 fn a_click_anywhere_in_a_terminal_gives_it_the_keyboard() {
     let insert = KeyEvent { key: rune::Key::Insert, mods: rune::Mods { shift: true, ..rune::Mods::NONE } };
     for part in 0..10 {
-        let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+        let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
         poll(&mut stage, &mut Tx::default());
         let mut drawn = drawn(stage, LONE);
         let all = drawn.elements();
@@ -1872,7 +1957,7 @@ fn a_click_anywhere_in_a_terminal_gives_it_the_keyboard() {
 /// The harness has a conversation only after its first message.
 #[test]
 fn a_terminal_of_a_new_conversation_opens_at_once_and_stays() {
-    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
     let talk = stage.store.session(ROOT).unwrap().clone();
     let terminals = stage.store.talk(ROOT).unwrap().terminals.clone();
     let (session, directory) = (ROOT.to_owned(), talk.directory.clone());
@@ -2453,10 +2538,10 @@ fn the_lines_of_code_are_written_down_where_they_are_drawn() {
     assert!(matches!(&shown.views[0].what, pointing::What::File { path } if path == "docs/guide.md"));
     let (path, rows) = lines(&shown);
     assert_eq!((path, rows[0].line, rows.len()), ("src/lamp.rs", 1, 27));
-    // Measured in the picture of the scene `display/split`: the sixth line has its middle at 188.
+    // Measured in the picture of the scene `display/split`: the sixth line has its middle at 205.
     let middle = (rows[5].top + rows[5].bottom) / 2.0;
-    assert!((middle - 188.0).abs() < 2.0, "{middle}");
-    assert!((rows[5].bottom - rows[5].top - 19.0).abs() < 0.5);
+    assert!((middle - 205.0).abs() < 2.0, "{middle}");
+    assert!((rows[5].bottom - rows[5].top - 20.0).abs() < 0.5);
     let pointing::What::Lines { words, .. } = &shown.views[1].what else { panic!() };
     assert_eq!(words.lines().nth(5), Some("const TURN: Duration = Duration::from_secs(12);"));
 }
@@ -2941,10 +3026,50 @@ fn read_what_is_kept(before: &mut Window, next: &mut Window) {
     hear(next, &Update::Connected, &mut Tx::default());
 }
 
-/// The plugin hears it with the first letter and then each minute. Agents may cover the tab again 30 seconds after the last
-/// letter, at once when the message is sent, and not while unsent words stand under the user's hands.
+/// The plugin knows only a name for a page of the user's. It is no address, and the browser never looks for it on the web.
 #[test]
-fn agents_leave_the_tab_alone_that_the_user_types_in() {
+fn a_page_of_the_users_keeps_its_name_on_the_other_side() {
+    let web = |address: &str| Item::Web { address: address.into(), profile: Profile::User };
+    let mut stage = shows(Look::dark(), &[]);
+    let shown = |stage: &Window| asked(stage).last().unwrap().1["item"]["address"].as_str().unwrap().to_owned();
+    show(&mut stage, ROOT, web("https://example.org/lamps"), Beside::Tab, &mut Tx::default());
+    let name = shown(&stage);
+    show(&mut stage, ROOT, web(&name), Beside::Side, &mut Tx::default());
+    assert_eq!(shown(&stage), name);
+    assert_eq!(stage.part.mine.address(&name), Some("https://example.org/lamps"));
+    // Whatever goes wrong, a name leads to no other name.
+    let page = Mine { session: ROOT.into(), address: name, passing: false };
+    let odd = stage.part.mine.name(page, "page-odd".into());
+    assert_eq!(stage.part.mine.address(&odd), None);
+}
+
+/// They were in it, so it stays, and they hear why.
+#[test]
+fn a_tab_that_its_agent_closed_says_so() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    let mut shows = |closed: bool| {
+        let mut tab = json!({"id": "1", "item": a("src/lamp.rs"), "by": "agent", "shown": 1});
+        if closed {
+            tab["closed"] = true.into();
+        }
+        let sides = json!([{"open": "1", "tabs": [tab]}]);
+        let canvas = json!({"revision": 9, "next": 2, "front": 0, "ratio": 0.5, "sides": sides});
+        hear(
+            &mut stage,
+            &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) },
+            &mut Tx::default(),
+        );
+        words(&mut drawn(std::mem::replace(&mut stage, one(Look::dark(), a("src/lamp.rs"))), LONE))
+    };
+    assert!(!shows(false).contains("The agent closed this."));
+    let says = shows(true);
+    assert!(says.contains("The agent closed this.") && says.contains("const TURN"), "{says}");
+}
+
+/// The plugin hears it as soon as the keyboard is there, and then each minute. Agents may cover the tab again when it is
+/// elsewhere: 30 seconds after the last letter, or at once when nothing was typed or the message is sent.
+#[test]
+fn agents_leave_the_tab_alone_that_the_user_is_in() {
     let mut stage = chat(Look::dark());
     let Item::Chat { session: chat } = thread(&stage) else { unreachable!("it shows a chat") };
     let path = format!("window/display-{ROOT}/side-0/anything/input");
@@ -2959,49 +3084,56 @@ fn agents_leave_the_tab_alone_that_the_user_types_in() {
         });
         calls.map(|until| if until == 0 { 0 } else { until - now }).collect()
     };
-    let hold = |s: &mut Window, path: Option<&str>, types, unsent: bool, after| {
+    let hold = |s: &mut Window, path: Option<&str>, types, after| {
         s.now += after;
-        held::poll(s, path, types, |_, _| unsent, &mut Tx::default());
+        held::poll(s, path, types, &mut Tx::default());
         told(s)
     };
     let (there, gone) = (Some(&*path), Some("window/chat/input"));
     told(&mut stage);
     let nothing = Vec::<i64>::new();
-    assert_eq!(hold(&mut stage, there, false, false, 0), nothing, "they only look at it");
-    assert_eq!(hold(&mut stage, gone, true, false, 0), nothing, "they type elsewhere");
-    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
-    assert_eq!(hold(&mut stage, there, true, true, 1_000), nothing);
-    // They think for an hour over what they wrote.
-    let hour: Vec<i64> = (0..3600).flat_map(|_| hold(&mut stage, there, false, true, 1_000)).collect();
+    assert_eq!(hold(&mut stage, None, false, 0), nothing, "they only look at it");
+    assert_eq!(hold(&mut stage, gone, true, 0), nothing, "they type elsewhere");
+    // They click into it, and out again.
+    assert_eq!(hold(&mut stage, there, false, 0), [90_000]);
+    assert_eq!(hold(&mut stage, None, false, 0), [0]);
+    // They wait for an hour, such as at a prompt.
+    assert_eq!(hold(&mut stage, there, true, 0), [90_000]);
+    assert_eq!(hold(&mut stage, there, true, 1_000), nothing);
+    let hour: Vec<i64> = (0..3600).flat_map(|_| hold(&mut stage, there, false, 1_000)).collect();
     assert_eq!(hour.len(), 60);
     assert!(hour.iter().all(|until| *until == 90_000));
     // They go elsewhere.
-    assert_eq!(hold(&mut stage, gone, true, true, 0), [0]);
-    assert_eq!(hold(&mut stage, gone, true, true, 100_000), nothing);
+    assert_eq!(hold(&mut stage, gone, true, 0), [0]);
+    assert_eq!(hold(&mut stage, gone, true, 100_000), nothing);
     // Back, and gone within 30 seconds.
-    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
-    assert_eq!(hold(&mut stage, gone, false, true, 29_000), nothing);
-    assert_eq!(hold(&mut stage, gone, false, true, 1_000), [0]);
-    // It is sent.
-    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
+    assert_eq!(hold(&mut stage, there, true, 0), [90_000]);
+    assert_eq!(hold(&mut stage, gone, false, 29_000), nothing);
+    assert_eq!(hold(&mut stage, gone, false, 1_000), [0]);
+    // It is sent. They are still there, and leave.
+    assert_eq!(hold(&mut stage, there, true, 0), [90_000]);
     held::sent(&mut stage, "ses_other");
-    assert_eq!(hold(&mut stage, there, false, false, 0), nothing);
+    assert_eq!(hold(&mut stage, gone, false, 0), nothing);
     held::sent(&mut stage, &chat);
-    assert_eq!(hold(&mut stage, there, false, false, 0), [0]);
-    // They take back all that they wrote, and think of a new beginning.
-    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
-    assert_eq!(hold(&mut stage, there, true, false, 0), nothing);
-    assert_eq!(hold(&mut stage, there, false, false, 29_000), nothing);
-    assert_eq!(hold(&mut stage, there, false, false, 1_000), [0]);
+    assert_eq!(hold(&mut stage, there, false, 0), nothing);
+    assert_eq!(hold(&mut stage, gone, false, 0), [0]);
     // A server that started again has forgotten it.
-    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
+    assert_eq!(hold(&mut stage, there, true, 0), [90_000]);
     hear(&mut stage, &Update::Connected, &mut Tx::default());
-    assert_eq!(hold(&mut stage, there, false, true, 1_000), [90_000]);
-    assert_eq!(hold(&mut stage, gone, false, true, 30_000), [0]);
-    // A file is held by its path, so its tab isn't.
+    assert_eq!(hold(&mut stage, there, false, 1_000), [90_000]);
+    assert_eq!(hold(&mut stage, gone, false, 30_000), [0]);
+    // An editor is a tab like the others. What they type there also keeps agents from changing the file, by its path.
     let mut file = one(Look::dark(), a("src/lamp.rs"));
     told(&mut file);
-    assert_eq!(hold(&mut file, there, true, false, 0), nothing);
+    assert_eq!(hold(&mut file, there, false, 0), [90_000]);
+    // A terminal that they opened is theirs before it is ready.
+    let item = Item::Terminal { name: "Terminal 1".into(), id: None };
+    let mut opening = one(Look::dark(), item.clone());
+    opened::by_user(&mut opening, ROOT, &item);
+    told(&mut opening);
+    assert_eq!(hold(&mut opening, None, false, 0), [90_000]);
+    opened::let_go(&mut opening);
+    assert_eq!(hold(&mut opening, None, false, 0), [0]);
 }
 
 #[test]
@@ -3069,4 +3201,37 @@ fn new_tabs_that_are_out_of_sight_are_counted_and_lead_there() {
     drawn.set_viewport((3000.0, 860.0), 1.0);
     settle(&mut drawn);
     assert_eq!(says(&mut drawn), None);
+}
+
+/// Enter on an address that leads to no page says so and leaves the field as it is: what is typed next is for it, too.
+#[test]
+fn an_address_that_opens_nothing_stays_in_its_field_with_the_keyboard() {
+    let press = |page: &mut Runtime<Window>, key: rune::Key| {
+        page.key(KeyEvent { key, mods: rune::Mods::NONE });
+        (0..4).for_each(|_| _ = page.frame(1.0 / 60.0));
+    };
+    let mut open = one(Look::dark(), Item::Web { address: "https://example.org/".into(), profile: Profile::Agents });
+    open.part.web.stand_in(PAGE.as_bytes());
+    let mut empty = guide(Look::dark());
+    empties(&mut empty);
+    for (stage, field) in [(open, "address-0"), (empty, "display-address")] {
+        let mut page = drawn(stage, LONE);
+        click(&mut page, field);
+        press(&mut page, rune::Key::Command('a'));
+        for letter in "about:config".chars() {
+            press(&mut page, rune::Key::Text(letter.to_string()));
+        }
+        press(&mut page, rune::Key::Enter);
+        let on = |page: &Runtime<Window>| {
+            page.elements().into_iter().any(|one| one.focused && !one.exiting && one.path.contains(field))
+        };
+        assert!(on(&page) && words(&mut page).contains("can't be opened here"), "{field}: {}", words(&mut page));
+        click(&mut page, field);
+        press(&mut page, rune::Key::End);
+        press(&mut page, rune::Key::Text("x".into()));
+        let tree = page.accessibility_tree();
+        let values: Vec<&str> = tree.nodes.iter().filter_map(|(_, node)| node.value()).collect();
+        assert!(on(&page) && values.iter().any(|value| value.ends_with("about:configx")), "{field}: {values:?}");
+        assert!(!words(&mut page).contains("can't be opened here"), "{field}: it is another one now");
+    }
 }

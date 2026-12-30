@@ -13,8 +13,8 @@ use crate::{DuelHost, bits, task};
 /// With fewer duels than this, the table says little.
 const FEW: usize = 10;
 /// How wide a number and at least a name is.
-const CELL: f32 = 52.0;
-const NAME: f32 = 160.0;
+const CELL: f32 = 60.0;
+const NAME: f32 = 184.0;
 
 /// How a model did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

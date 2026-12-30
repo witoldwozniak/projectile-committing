@@ -63,7 +63,7 @@ function pretend(name: string, slow: () => number) {
 	}
 	const sessions = new Map<string, any>([[COORDINATOR, { id: COORDINATOR, agent: "coordinator", projectID: "p", location: { directory: folder }, metadata: { [MODE]: MOST }, time: { created: Date.now(), updated: Date.now() } }]])
 	const begins = (id: string) => Object.assign(sessions.get(id), { time: { created: Date.now(), updated: Date.now(), busy: Date.now() } })
-	const options = { base: "main", duel: { most: 6, keep_days: 7, quiet_minutes: 30 }, nudges: 2, answer_minutes: 30, restarts_a_day: 10, starts_an_hour: 1000, report_after_idle_minutes: 30, report_every_minutes: 45, look_every_seconds: 1_000_000, check_every_seconds: 0, ready: { builder: { where: "folder", check: "x" }, reviewer: { where: "folder", check: "x" } } }
+	const options = { base: "main", duel: { most: 6, keep_days: 7, quiet_minutes: 30 }, nudges: 2, answer_minutes: 30, restarts_a_day: 10, last_words_seconds: 60, starts_an_hour: 1000, report_after_idle_minutes: 30, report_every_minutes: 45, look_every_seconds: 1_000_000, check_every_seconds: 0, ready: { builder: { where: "folder", check: "x" }, reviewer: { where: "folder", check: "x" } } }
 
 	let leave: () => void = () => {}
 	let server = 0
@@ -468,7 +468,7 @@ test("a Worker whose old turn ends just as the user answers it isn't reminded, a
 		}
 		await fake.manager.end(session, "needs_user", "Red or blue?", undefined, [])
 		await Bun.sleep(2)
-		fake.manager.heardFrom(session, true)
+		fake.manager.heardFrom(session, true, "msg_random")
 		await fake.manager.spoke(session, "msg_answer")
 		expect(state()).toBe("working")
 		// Only now the turn is over in which it asked.
@@ -678,7 +678,10 @@ test("the user's stop leaves nothing to ask, at whatever moment of a question it
 				change({ agent: COORDINATOR }, { position: 2 })
 				change({ agent: COORDINATOR }, { position: 3 })
 				expect((await step("per_1"))?.effect).toBe("ask")
-				expect([...records.records.values()].at(-1)!.fields).toMatchObject({ what: "asked", asks: "go_on" })
+				// It is written down a moment later, and on a busy computer that takes a while.
+				const last = () => [...records.records.values()].filter(({ id }) => id.startsWith("event")).at(-1)!.fields as any
+				for (const end = Date.now() + 5000; last().what !== "asked" && Date.now() < end; ) await Bun.sleep(5)
+				expect(last()).toMatchObject({ what: "asked", asks: "go_on" })
 			}
 			const { tracker } = fake.manager
 			const all = tracker.all.bind(tracker)

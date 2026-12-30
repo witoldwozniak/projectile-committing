@@ -135,7 +135,7 @@ test("after an update the running server has the new models with their versions,
 		url: `http://127.0.0.1:${port}`,
 		child: Bun.spawn([join(import.meta.dir, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--port", String(port)], {
 			cwd: join(home, "project"),
-			env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, OPENCODE_CONFIG_DIR: join(home, "config"), OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_SERVER_PASSWORD: "test" },
+			env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, OPENCODE_CONFIG_DIR: join(home, "config"), OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_FREE_MODELS: "1", OPENCODE_SERVER_PASSWORD: "test" },
 			stdout: "ignore",
 			stderr: Bun.file(join(home, "log")),
 		}),
@@ -161,6 +161,8 @@ test("after an update the running server has the new models with their versions,
 		const names = async () => ((await call("GET", "model")) as { providerID: string; name: string }[]).filter(({ providerID }) => providerID === "claude-agent").map(({ name }) => name).sort()
 		const has = (...wanted: string[]) => until(wanted.join(), async () => JSON.stringify(await names()) === JSON.stringify(wanted.sort()))
 		await has("Lamp 5.1", "Horn 4")
+		// None that somebody else runs.
+		expect(new Set((await call("GET", "model")).map(({ providerID }: { providerID: string }) => providerID))).toEqual(new Set(["claude-agent"]))
 		at.server = { url, password: "test" }
 		const downloads = at.fetch
 		at.fetch = (address, init) => (address.startsWith(url) ? fetch(address, init) : downloads(address, init))

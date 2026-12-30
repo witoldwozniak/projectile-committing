@@ -11,6 +11,8 @@ use crate::kept::{Dragged, Item, Target};
 use crate::sample::{self, folder};
 use crate::scenes::{Window, draw, project, start, usage};
 
+mod listing;
+
 const SIZE: (f32, f32) = (1600.0, 900.0);
 
 fn drawn(stage: Window) -> Runtime<Window> {
@@ -138,7 +140,7 @@ fn a_letter_that_comes_too_late_goes_nowhere() {
     let mut stage = project(Look::dark());
     stage.place = Place::Session("ses_garden".into());
     let mut names = drawn(stage);
-    for key in ["project-menu", "menu-folder", "folder-name"] {
+    for key in ["project-menu", "menu-folder", "menu-name"] {
         click(&mut names, key);
         settle(&mut names);
     }
@@ -153,7 +155,7 @@ fn a_letter_that_comes_too_late_goes_nowhere() {
     let mut stage = project(Look::dark());
     stage.place = Place::Session("ses_garden".into());
     let mut names = drawn(stage);
-    for key in ["project-menu", "menu-folder", "folder-name"] {
+    for key in ["project-menu", "menu-folder", "menu-name"] {
         click(&mut names, key);
         settle(&mut names);
     }
@@ -172,7 +174,7 @@ fn a_folder_is_named_and_taken_apart_without_the_other_mouse_button() {
         settle(drawn);
     };
     to_folder(&mut drawn);
-    click(&mut drawn, "folder-name");
+    click(&mut drawn, "menu-name");
     write(&mut drawn, " and water");
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert!(words(&mut drawn).contains("and water"), "{}", words(&mut drawn));
@@ -400,8 +402,7 @@ fn with_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
 }
 
 fn without_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
-    let connects = rune::el().key("connects").w_full().h(120.0);
-    view_page(s, Places { provider: Some(connects), ..Places::default() }).w_full().h_full()
+    view_page(s, Places { provider: Provider::Missing, ..Places::default() }).w_full().h_full()
 }
 
 #[test]
@@ -435,9 +436,9 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
         stage.store.arrange(&["/work/lamp".into()]);
         stage.store.records.offline = offline.then(|| "It isn't running.".into());
         let mut drawn = host::draw(stage, (1300.0, 900.0), if provider { without_provider } else { with_provider });
-        assert_eq!(drawn.presented("connects").is_some(), provider);
+        assert_eq!(drawn.presented("first-provider").is_some(), provider);
         let place = drawn.presented("first-conversation").unwrap().0;
-        let card = drawn.presented("open-/work/lamp").is_some();
+        let card = drawn.presented("open-/work/lamp").unwrap().0;
         let [x, y, w, h] = place;
         drawn.pointer_down(x + w / 2.0, y + h / 2.0);
         drawn.frame(1.0 / 60.0);
@@ -927,6 +928,30 @@ fn the_folded_channels_do_not_come_back_by_themselves() {
         drawn.set_viewport((width, 700.0), 1.0);
         (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
         assert_eq!((drawn.find("channels").is_some(), covers(&drawn.state)), (beside, false), "{width}");
+    }
+}
+
+#[test]
+fn nothing_runs_out_of_a_narrow_window() {
+    // The first start says it at another place.
+    let mut first: Window = host::Stage::new(State::default(), Look::dark(), &[], Place::Home);
+    first.store.waits = types::Waits::Known;
+    for mut home in [start(Look::dark()), first] {
+        home.store.records.offline = Some("The work tracker isn't running, and starting it took too long.".into());
+        let mut home = drawn_in(home, (600.0, 900.0));
+        settle(&mut home);
+        let all = home.elements();
+        let words =
+            |one: &&rune::ElementInfo| one.text.as_deref().is_some_and(|text| text.starts_with("A task may wait"));
+        let [_, _, _, high] = all.iter().find(words).expect("Home says it").rect;
+        assert!(high >= 2.0 * look::text::SMALL.line_px(), "it has more than one line: {high}");
+    }
+
+    let mut usage = drawn_in(crate::scenes::usage(Look::dark()), (600.0, 900.0));
+    settle(&mut usage);
+    for at in 0..4 {
+        let ([x, _, w, _], _) = usage.presented(&format!("period-{at}")).unwrap();
+        assert!(x + w <= 600.0, "the period {at} ends at {}", x + w);
     }
 }
 

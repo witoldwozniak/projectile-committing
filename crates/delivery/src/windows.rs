@@ -84,6 +84,9 @@ pub enum About {
     Agents,
     /// The tracker doesn't run or can't be reached, so nothing that is done with a message is heard of.
     Tracker,
+    /// The tracker ends right after each start, or can't be started. The words say why, and follow a sentence about what doesn't
+    /// work then.
+    NoTracker,
     /// Single letters that were lost, wait, or have no clear answer. The words say which.
     Letters,
     /// Agents that started each other too often wait for the user. The note with the same words has the buttons.
