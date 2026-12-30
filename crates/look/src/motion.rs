@@ -56,6 +56,8 @@ pub const GROW: Spring = Spring::new(0.4, 0.0);
 pub const FOLD: Spring = Spring::new(0.3, 0.0);
 /// The others move aside for an icon or a tab that is dragged, or close the gap.
 pub const ASIDE: Spring = Spring::new(0.25, 0.0);
+/// After so many seconds most of the way of [`ASIDE`] is done.
+const MAKES_ROOM: f32 = 0.12;
 /// Between one row and the next when several come at once: see [`delay`].
 const NEXT: f32 = 0.03;
 /// No row waits longer than this, however many there are.
@@ -144,6 +146,13 @@ pub fn celebrate() -> Sequence {
 /// How something new comes and goes: up from a little below, and it fades.
 pub fn arrive() -> Transition {
     Transition::offset(0.0, ARRIVE_FROM).combined(Transition::opacity()).springs(ARRIVE)
+}
+
+/// The same for a row of a list that folds. What stands below glides, and would do that through the rows: so they are gone
+/// at once, and come a moment later.
+pub fn unfolds(row: El) -> El {
+    let unfold = Transition::asymmetric(arrive(), Transition::none());
+    row.transition(unfold.springs(SpringPair::new(ARRIVE.enter, Spring::NONE))).enter_delay(MAKES_ROOM)
 }
 
 /// How a reaction comes and goes.
