@@ -620,7 +620,7 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> 
             ChangeKind::Added if approval.replaces.contains(path) => "Replaces",
             ChangeKind::Added if may_be_there(approval, path) => "Writes",
             ChangeKind::Added => "New file",
-            ChangeKind::Modified => "Changes",
+            ChangeKind::Modified | ChangeKind::Repository { .. } => "Changes",
             ChangeKind::Deleted => "Deletes",
         };
         let patch = patch.as_ref().map_or_else(String::new, |patch| {

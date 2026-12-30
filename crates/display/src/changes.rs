@@ -1,7 +1,7 @@
 //! What changed in the code: the files with their lines, since the last commit or since the branch left the main one. And
 //! what a request that waits for the user would change in a file.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -13,7 +13,7 @@ use rune_kit::diff::{
 use types::agents::{Since, Waker};
 use types::{Approval, Change, ChangeKind, Command, Item, Refusal};
 
-use crate::{Asked, DisplayHost, comment, frame, kind, request};
+use crate::{Asked, DisplayHost, comment, discard, frame, kind, request};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Id {
@@ -50,6 +50,10 @@ struct Changes {
     last: Arc<[Change]>,
     /// What came after it and is still being read.
     reading: Option<Reading>,
+    /// The same without what changed in the repositories inside.
+    outside: Vec<Change>,
+    /// The repositories inside that the user opened, by their paths.
+    inside: BTreeMap<String, Inside>,
     /// A part of it isn't written like a change, so it may do more than it shows.
     unread: bool,
     /// What it does besides its lines, such as moving the file.
@@ -81,6 +85,16 @@ struct Read {
 
 /// Patches with more bytes than this are read on another thread. This is about 500 lines, which take less than a frame.
 const AT_ONCE: usize = 20_000;
+
+/// A repository inside of the project, which the user opened here.
+#[derive(Default)]
+struct Inside {
+    /// What changed in it. `None` until that comes for the first time.
+    here: Option<Vec<Change>>,
+    problem: Option<String>,
+    /// It was asked for, and no answer came yet.
+    asked: bool,
+}
 
 struct Long {
     kind: LineKind,
@@ -307,11 +321,18 @@ impl All {
         self.0.entry(id.clone()).or_default().old = true;
     }
 
+    /// Something changed in `directory`.
+    pub fn stale(&mut self, directory: &str) {
+        let there = |id: &Id| matches!(id, Id::Since(folder, _) if folder == directory);
+        self.0.iter_mut().filter(|(id, _)| there(id)).for_each(|(_, changes)| changes.old = true);
+    }
+
     /// Something may have changed. What a request would do stays the same, and once it's answered nobody can say it again.
     pub fn gap(&mut self) {
         for (id, changes) in &mut self.0 {
             changes.old = matches!(id, Id::Since(..)) || changes.here.is_none();
             (changes.asked, changes.starts) = (None, false);
+            changes.inside.values_mut().for_each(|inside| inside.asked = false);
         }
     }
 
@@ -556,8 +577,11 @@ fn patch(change: &Change) -> String {
     let (kind, old, new) = match change.change {
         ChangeKind::Added => ("new file mode 100644\n", "/dev/null".to_owned(), format!("b/{path}")),
         ChangeKind::Deleted => ("deleted file mode 100644\n", format!("a/{path}"), "/dev/null".to_owned()),
-        ChangeKind::Modified => ("", format!("a/{path}"), format!("b/{path}")),
+        ChangeKind::Modified | ChangeKind::Repository { .. } => ("", format!("a/{path}"), format!("b/{path}")),
     };
+    if hunks.is_empty() && is_repository(change) {
+        return format!("diff --git a/{path} b/{path}\nnew file mode 160000\n");
+    }
     if hunks.is_empty() {
         // Something that has no lines, such as a picture.
         return format!("diff --git a/{path} b/{path}\n{kind}Binary files {old} and {new} differ\n");
@@ -566,6 +590,23 @@ fn patch(change: &Change) -> String {
 }
 
 impl Changes {
+    /// What changed, with the files of the opened repositories right behind each. They don't count for the project: its numbers
+    /// would grow with a click.
+    fn together(&self) -> Vec<Change> {
+        fn add(all: &mut Vec<Change>, changes: &[Change], inside: &BTreeMap<String, Inside>) {
+            for change in changes {
+                all.push(change.clone());
+                let opened = inside.get(&change.path).filter(|_| is_repository(change));
+                let begins = all.len();
+                add(all, opened.and_then(|opened| opened.here.as_deref()).unwrap_or_default(), inside);
+                all[begins..].iter_mut().for_each(|change| (change.added, change.removed) = (0, 0));
+            }
+        }
+        let mut all = Vec::new();
+        add(&mut all, &self.outside, &self.inside);
+        all
+    }
+
     /// What stands above the change because its lines don't show it.
     fn told(&self) -> Vec<String> {
         let long = self.long.values().filter(|long| long.text.chars().count() > LINE).count();
@@ -578,8 +619,11 @@ impl Changes {
     }
 }
 
-/// A line of its own for one that Rune would cut at the edge of the display.
+/// A line of its own for one that Rune would cut at the edge of the display, and for what it says of a repository.
 fn whole<H: DisplayHost>(s: &H, id: &Id, row_of: DiffRowMeta, room: &str) -> Option<El> {
+    if row_of.kind == DiffRowKind::FileNote {
+        return below_heading(s, id, row_of.file);
+    }
     if row_of.kind != DiffRowKind::Line {
         return None;
     }
@@ -638,6 +682,137 @@ pub fn need<H: DisplayHost>(s: &mut H, id: &Id, tx: &mut Tx) {
         Id::Asked(request, path) => Command::AskedChange { request, path },
     };
     request(s, command, Asked::Changes(id.clone()));
+}
+
+fn is_repository(change: &Change) -> bool {
+    matches!(change.change, ChangeKind::Repository { .. })
+}
+
+/// The changes of the project came. What the user opened in it is asked for again.
+pub fn came<H: DisplayHost>(s: &mut H, id: &Id, changes: &[Change]) {
+    let entry = s.display_mut().changes.0.entry(id.clone()).or_default();
+    entry.outside = changes.to_vec();
+    let all = show(s, id);
+    let entry = s.display_mut().changes.0.get_mut(id).expect("it came");
+    // One that went away is closed. The lines of these may still be on their way.
+    let there: Vec<String> = all.into_iter().filter(is_repository).map(|one| one.path).collect();
+    entry.inside.retain(|path, _| there.contains(path));
+    let paths: Vec<String> = entry.inside.keys().cloned().collect();
+    paths.iter().for_each(|path| look_inside(s, id, path));
+}
+
+/// What changed in the repository `path` came, or it didn't and why.
+pub fn came_inside<H: DisplayHost>(s: &mut H, id: &Id, path: &str, answer: Result<&[Change], &Refusal>) {
+    let entry = s.display_mut().changes.0.get_mut(id).and_then(|entry| entry.inside.get_mut(path));
+    // The user closed it.
+    let Some(entry) = entry else { return };
+    entry.asked = false;
+    match answer {
+        Ok(changes) => (entry.here, entry.problem) = (Some(changes.to_vec()), None),
+        Err(why) => (entry.here, entry.problem) = (None, Some(why.words().to_owned())),
+    }
+    show(s, id);
+}
+
+/// Shows the changes with those of the opened repositories, and gives them back.
+fn show<H: DisplayHost>(s: &mut H, id: &Id) -> Vec<Change> {
+    let waker = s.waker();
+    let changes = &mut s.display_mut().changes;
+    let all = changes.0[id].together();
+    changes.arrived(id, &all, &waker);
+    place_comments(s);
+    all
+}
+
+fn look_inside<H: DisplayHost>(s: &mut H, id: &Id, path: &str) {
+    let Id::Since(directory, _) = id else { unreachable!("only a look at a folder finds repositories") };
+    let Some(entry) = s.display_mut().changes.0.get_mut(id).and_then(|entry| entry.inside.get_mut(path)) else {
+        return;
+    };
+    if std::mem::replace(&mut entry.asked, true) {
+        return;
+    }
+    let command = Command::Within { directory: directory.clone(), path: path.to_owned() };
+    request(s, command, Asked::Within(id.clone(), path.to_owned()));
+}
+
+/// Shows what changed in the repository `path`, or hides it again.
+pub fn toggle<H: DisplayHost>(s: &mut H, id: &Id, path: &str) {
+    let state = s.display_mut();
+    let Some(entry) = state.changes.0.get_mut(id) else { return };
+    if entry.inside.remove(path).is_some() {
+        // Opened again, it waits for its own answer.
+        state.asked.retain(|_, asked| *asked != Asked::Within(id.clone(), path.to_owned()));
+    } else {
+        entry.inside.insert(path.to_owned(), Inside::default());
+        look_inside(s, id, path);
+    }
+    show(s, id);
+}
+
+/// The repository inside that `file` of the view is about, whether the user opened it, and how many files changed in it.
+fn repository<'a, H: DisplayHost>(
+    s: &'a H,
+    id: &Id,
+    file: usize,
+) -> Option<(&'a Change, Option<&'a Inside>, Option<u32>)> {
+    let entry = s.display().changes.0.get(id)?;
+    let name = s.display().changes.state(id).files().get(file)?.path();
+    let is_it = |change: &&Change| change.path.trim_end_matches('/') == name.trim_end_matches('/');
+    let change = entry.last.iter().find(is_it)?;
+    let ChangeKind::Repository { changed } = change.change else { return None };
+    Some((change, entry.inside.get(&change.path), changed))
+}
+
+/// What stands at the end of a file's heading.
+fn at_heading<H: DisplayHost>(s: &H, session: &str, id: &Id, file: usize) -> El {
+    let look: &Look = s.look();
+    let Some((change, opened, changed)) = repository(s, id, file) else {
+        let changes = s.display().changes.0.get(id);
+        let name = s.display().changes.state(id).files().get(file).map(|file| file.path());
+        let is_it = |change: &&Change| Some(&*change.path) == name;
+        let Some((changes, change)) = changes.and_then(|all| all.last.iter().find(is_it).map(|one| (all, one))) else {
+            return rune::el();
+        };
+        return discard::buttons(s, session, id, change, changes.outside.iter().any(|one| one.path == change.path));
+    };
+    // Git tells of one that it knows only when it is at another commit, or something changed in it.
+    let is_known = change.patch.as_deref().is_some_and(|patch| patch.contains("\n-Subproject commit "));
+    let words = match changed {
+        Some(0) if is_known => "A repository of its own, at another commit".to_owned(),
+        Some(0) => "A repository of its own, where nothing changed".to_owned(),
+        Some(1) => "A repository of its own, with 1 changed file".to_owned(),
+        Some(many) => format!("A repository of its own, with {many} changed files"),
+        None => "A repository of its own".to_owned(),
+    };
+    let button = (changed != Some(0) || opened.is_some()).then(|| {
+        let words = match opened {
+            Some(Inside { asked: true, here: None, problem: None }) => "Reading…",
+            Some(_) => "Hide",
+            None => "Show",
+        };
+        let (id, path) = (id.clone(), change.path.clone());
+        look::button(look, &format!("inside-{path}"), words)
+            .label(format!("{words} what changed in {path}"))
+            .h(look.icon)
+            .on_press(move |s: &mut H, _: &mut Tx| toggle(s, &id, &path))
+    });
+    let words = rune::text(words).font(text::SMALL).color(look.muted).truncate().min_w(0.0);
+    row().min_w(0.0).shrink().items_center().gap(space::S).child(words).children(button)
+}
+
+/// What stands below the heading of a repository, where Rune would say that the file is empty.
+fn below_heading<H: DisplayHost>(s: &H, id: &Id, file: usize) -> Option<El> {
+    let look: &Look = s.look();
+    let (_, opened, changed) = repository(s, id, file)?;
+    let (words, color) = match opened {
+        Some(Inside { problem: Some(why), .. }) => (why.as_str(), look.failed),
+        Some(Inside { here: Some(files), .. }) if !files.is_empty() => ("Its changed files are below.", look.muted),
+        _ if changed.is_none() => ("Nobody could count what changed in it.", look.muted),
+        _ => ("Git keeps its changes apart from the project's.", look.muted),
+    };
+    let words = rune::text(words.to_owned()).font(text::SMALL).color(color).wrap().grow(1.0).min_w(0.0);
+    Some(row().w_full().px(space::XL).py(space::S).child(words))
 }
 
 /// Starts Git in `directory`. Only the user's click does.
@@ -734,7 +909,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         Some(Changes { here: Some(state), .. }) if state.files().is_empty() => frame::note(look, "Nothing changed", ""),
         Some(Changes { here: Some(_), .. }) => {
             let (get, get_mut, commented) = (id.clone(), id.clone(), id.clone());
-            let session = session.to_owned();
+            let (session, of_heading) = (session.to_owned(), session.to_owned());
             DiffView::new(
                 move |s: &H| s.display().changes.state(&get),
                 move |s: &mut H| s.display_mut().changes.state_mut(&get_mut),
@@ -754,6 +929,10 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
                 let old = lines.end.side == Side::Old;
                 comment::begin_on(s, &session, &path, (lines.start.line, lines.end.line), old, tx);
             })
+            .header_actions({
+                let (id, session) = (id.clone(), of_heading);
+                move |s: &H, file| at_heading(s, &session, &id, file)
+            })
             .annotation(|s: &H, at: &Annotation| comment::bar(s, &at.id, None).unwrap_or_else(rune::el))
             .build(s, &look.kit())
             .w_full()
@@ -765,6 +944,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         .w_full()
         .h_full()
         .child(bar)
+        .children(discard::told(s, session, id))
         .children(changes.filter(|changes| !changes.hidden.is_empty()).map(|changes| {
             frame::warning(look, &format!("Characters that you can't see are on {}.", several(&changes.hidden)))
         }))
