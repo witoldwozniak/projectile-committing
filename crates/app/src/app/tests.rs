@@ -2519,6 +2519,8 @@ fn what_is_typed_while_the_window_gets_narrow_goes_where_the_cursor_was() {
         let mut drawn = in_window(app, (1300.0, 800.0));
         let frames = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
         frames(&mut drawn);
+        host::click(&mut drawn, "show-display");
+        frames(&mut drawn);
         host::click(&mut drawn, key);
         write(&mut drawn, "one");
         frames(&mut drawn);
@@ -2546,6 +2548,8 @@ fn whatever_has_the_keyboard_keeps_it_when_the_window_changes_its_width() {
         event(&mut app, CHANGED, json!({"session": ROOT, "canvas": canvas}));
         let mut drawn = in_window(app, (1300.0, 800.0));
         let frames = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        frames(&mut drawn);
+        host::click(&mut drawn, "show-display");
         frames(&mut drawn);
         drawn.update(|_, tx| tx.focus(key, false));
         frames(&mut drawn);
@@ -4298,6 +4302,9 @@ fn a_capture_of_a_deleted_conversation_waits_in_the_one_that_is_open_then() {
 fn what_lies_over_the_window_keeps_marks_from_a_place() {
     let app = app();
     let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+    assert!(drawn.state.display.hidden.get(), "an empty one is closed");
+    host::click(&mut drawn, "show-display");
+    drawn.frame(1.0 / 60.0);
     assert_eq!((drawn.state.display.window.get(), drawn.state.display.hidden.get()), (Some([1200.0, 800.0]), false));
     drawn.update(|app, tx| ::projects::open_finder(app, ::projects::Mode::Commands, tx));
     drawn.frame(1.0 / 60.0);

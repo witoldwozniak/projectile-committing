@@ -75,7 +75,16 @@ fn frame(drawn: &mut Runtime<App>) {
     }
 }
 
+/// An empty display is closed, so whoever goes to its field opens it first.
+fn opened_for(drawn: &mut Runtime<App>, key: &str) {
+    if key == "display-address" && drawn.find(key).is_none() {
+        host::click(drawn, "show-display");
+        frames(drawn);
+    }
+}
+
 fn click(drawn: &mut Runtime<App>, key: &str) {
+    opened_for(drawn, key);
     host::click(drawn, key);
     frame(drawn);
 }
@@ -838,6 +847,38 @@ fn a_comment_in_a_thread_goes_where_it_can_be_sent() {
     assert!(sent.contains(&format!("send {HERE}")), "{sent:?}");
 }
 
+/// It leaves its room to the chat until something is on it. Somebody who works there keeps it.
+#[test]
+fn an_empty_display_is_closed_until_something_opens() {
+    let (mut drawn, _) = window_of(THERE, "/work", (1400.0, 900.0));
+    let width = |drawn: &Runtime<App>, key: &str| drawn.presented(key).map(|one| one.0[2]);
+    let shows = |drawn: &mut Runtime<App>, revision: u64, sides: Value| {
+        canvas(drawn, revision, sides);
+        frames(drawn);
+    };
+    let file = json!({"id": "1", "item": {"kind": "file", "path": "notes.md"}, "by": "agent", "shown": 1});
+    shows(&mut drawn, 2, json!([]));
+    assert_eq!(width(&drawn, "display-column"), None);
+    let whole = width(&drawn, "chat-column").unwrap();
+    // An agent opens something, and it is closed again.
+    shows(&mut drawn, 3, json!([{"open": "1", "tabs": [file.clone()]}]));
+    let (chat, display) = (width(&drawn, "chat-column").unwrap(), width(&drawn, "display-column").unwrap());
+    assert!(display > 300.0 && (chat + display - whole).abs() < 2.0, "{chat}, {display}, {whole}");
+    assert!(drawn.find("show-display").is_none(), "it is there");
+    shows(&mut drawn, 4, json!([]));
+    assert_eq!((width(&drawn, "display-column"), width(&drawn, "chat-column")), (None, Some(whole)));
+    // The user opens it to look what there is, and closes it.
+    for (is_open, button) in [(true, "show-display"), (false, "display-hide"), (true, "show-display")] {
+        clicks(&mut drawn, button);
+        assert_eq!(width(&drawn, "display-column").is_some(), is_open);
+    }
+    // What they opened it for is on it now. Without that it closes.
+    shows(&mut drawn, 5, json!([{"open": "1", "tabs": [file]}]));
+    assert!(width(&drawn, "display-column").is_some());
+    shows(&mut drawn, 6, json!([]));
+    assert_eq!(width(&drawn, "display-column"), None);
+}
+
 /// In a window with room for one, the user goes to the display and types there. More room brings the chat back.
 #[test]
 fn a_window_that_gets_wider_leaves_the_keyboard_where_the_user_is() {
@@ -848,7 +889,7 @@ fn a_window_that_gets_wider_leaves_the_keyboard_where_the_user_is() {
     write(&mut drawn, "for the chat");
     let canvas = json!({"revision": 9, "next": 2, "sides": [], "front": 0, "ratio": 0.5});
     event(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
-    drawn.update(|s, _| s.projects.canvas_first = true);
+    click(&mut drawn, "show-display");
     frame(&mut drawn);
     click(&mut drawn, "display-address");
     write(&mut drawn, "lamps");
@@ -1181,6 +1222,7 @@ fn types(drawn: &mut Runtime<App>, words: &str) {
 }
 
 fn clicks(drawn: &mut Runtime<App>, key: &str) {
+    opened_for(drawn, key);
     host::click(drawn, key);
     frames(drawn);
 }
@@ -1498,8 +1540,9 @@ fn a_wider_window_leaves_the_keyboard_on_the_display() {
     hears(&mut drawn, HERE, "session.deleted", json!({}));
     let new = drawn.state.here().to_owned();
     hears(&mut drawn, &new, "rpc.command-center.canvas.changed", json!({"session": new, "canvas": canvas}));
-    drawn.update(|s, _| s.projects.canvas_first = true);
+    drawn.update(|s, _| s.projects.canvas_first = false);
     frames(&mut drawn);
+    clicks(&mut drawn, "show-display");
     clicks(&mut drawn, "display-address");
     types(&mut drawn, "har");
     drawn.set_viewport((1400.0, 900.0), 1.0);
@@ -2523,7 +2566,8 @@ fn tab_after_a_click_never_leads_to_an_answer_first() {
         if types {
             assert_eq!((&*keyboard, &*text(&drawn, HERE)), ("", "a"));
         } else {
-            assert!(keyboard.contains("/display-column/"), "{keyboard}");
+            // The display is empty and closed now, so it is the first button of the chat.
+            assert!(keyboard.ends_with("/show-display"), "{keyboard}");
         }
     }
 }
