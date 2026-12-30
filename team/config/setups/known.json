@@ -229,7 +229,7 @@
 		"sign_in": "pass-cli login",
 		"token": {
 			"variables": ["PROTON_PASS_SESSION_DIR"],
-			"renew": "Agents have a sign-in of their own at Proton Pass, so signing in yourself changes nothing. The steps are below, under \"Secrets\".",
+			"renew": "Agents have a sign-in of their own at Proton Pass, so signing in yourself changes nothing. The steps are under \"Secrets\".",
 			"source": "https://protonpass.github.io/pass-cli/commands/agent/"
 		},
 		"by_name": "Agents use `pass-cli` with a sign-in of their own, and never with the user's. Call it as `pass-cli`, not by a path or a link, in a command of its own that leaves `PATH` and its variables as they are.",

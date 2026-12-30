@@ -34,6 +34,10 @@ const ASK_THEMSELVES = new Set(["shell", "write", "edit", "patch", "read", "glob
 /** Tools that only tell or show the user something, or end the task. */
 const HARMLESS = /^(question|task_end|task_list|note_decision|message_react|canvas_(show|close|look))$/
 
+/** What the role is told that answers beside the Coordinator. */
+const BESIDE =
+	"You are in one of the project's other channels. Only the Coordinator starts tasks for Workers, in the project's main channel: the one on top of the list, mostly called #general. When the user wants a task for a Worker, tell them to write it there."
+
 /** What a Worker that has ended its task may still do, such as answer another one that asks what it found. */
 const AFTER_THE_END = /^(read|glob|grep|message_send)$/
 
@@ -342,6 +346,12 @@ const plugin: Plugin.Plugin = {
 				// One is often a link to the other.
 				.filter((text, at, all) => text !== "" && all.indexOf(text) === at)
 				.join("\n\n")
+		// OpenCode's own role answers in the channels beside the Coordinator's. Its instructions are OpenCode's, so what it has to know
+		// of this app is added to each request.
+		await ctx.session.hook("context", (request) => {
+			if (request.agent === "build") request.system.push({ type: "text", text: BESIDE })
+		})
+
 		const told = new Map<string, string>()
 		await ctx.session.hook("prompt", async ({ sessionID, messageID, metadata }) => {
 			// Not what this plugin or another agent says.

@@ -35,6 +35,7 @@ pub const FILES: Shortcut = ctrl_shift('e');
 pub const ADDRESS: Shortcut = ctrl_shift('b');
 pub const TERMINAL: Shortcut = Shortcut { on: On::Corner, shift: false };
 pub const NEW_TERMINAL: Shortcut = Shortcut { on: On::Corner, shift: true };
+pub const REOPEN: Shortcut = ctrl_shift('t');
 pub const COMMANDS: Shortcut = ctrl_shift('p');
 
 pub const PALETTE: Shortcut = ctrl('k');
@@ -64,12 +65,13 @@ pub enum Works {
 }
 
 /// Each with what it does, in the words of the palette.
-pub const ALL: [(Shortcut, &str, Works); 19] = [
+pub const ALL: [(Shortcut, &str, Works); 20] = [
     (CHANGES, "Open the changes", Works::Everywhere),
     (FILES, "Open the files", Works::Everywhere),
     (ADDRESS, "Open a web page", Works::Everywhere),
     (TERMINAL, "Show the terminal, or go back from it", Works::Everywhere),
     (NEW_TERMINAL, "New terminal", Works::Everywhere),
+    (REOPEN, "Reopen the closed tab", Works::Everywhere),
     (COMMANDS, "Commands", Works::Everywhere),
     (PALETTE, "Commands", Works::Otherwise),
     (HELP, "Commands", Works::Otherwise),
@@ -142,8 +144,6 @@ mod tests {
         for (key, ..) in ALL.into_iter().filter(|(.., works)| *works == Works::Everywhere) {
             assert!(key.shift || key == TERMINAL, "{}", key.shown());
         }
-        // The user's own, for a tab that was closed.
-        assert!(ALL.iter().all(|(key, ..)| *key != ctrl_shift('t')));
     }
 
     #[test]
