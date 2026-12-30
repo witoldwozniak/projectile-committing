@@ -6,7 +6,7 @@ use types::agents::{Since, Terminal};
 use types::{Command, Item};
 
 use crate::canvas::Ask;
-use crate::{DisplayHost, files, offers, opened, terminals, web};
+use crate::{DisplayHost, files, folder, offers, opened, terminals, web};
 
 /// What the app does after a key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,7 +34,12 @@ pub fn press<H: DisplayHost>(s: &mut H, key: Shortcut, path: Option<&str>, tx: &
     let Some(session) = s.here() else { return Pressed::No };
     match key {
         keys::CHANGES => bring(s, &session, Item::Changes { since: Since::LastCommit }, tx),
-        keys::FILES => bring(s, &session, Item::Folder { path: String::new() }, tx),
+        keys::FILES => {
+            bring(s, &session, Item::Folder { path: String::new() }, tx);
+            // The arrow keys go through the files at once.
+            s.display_mut().browse.looks(&session, "");
+            tx.focus_when_shown(folder::tree_key(""), false);
+        }
         keys::ADDRESS => {
             s.bring_forward();
             let state = s.display_mut();

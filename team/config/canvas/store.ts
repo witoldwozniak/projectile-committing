@@ -1,6 +1,6 @@
 // Keeps the display of each conversation and thread, and changes one at a time.
 
-import { type Canvas, current, EMPTY, renamed, tabs } from "./layout.ts"
+import { type Canvas, current, EMPTY, isAt, renamed, tabs } from "./layout.ts"
 import { MADE } from "./trash.ts"
 
 /** The storage of a plugin, as far as it's needed here. */
@@ -72,7 +72,14 @@ export class Store {
 		return found
 	}
 
-	/** The file `from` is `to` now. */
+	/** The conversations that have `path` of their folder on their display, or something in it. */
+	async showingIn(path: string): Promise<string[]> {
+		const found: string[] = []
+		for (const session of await this.#sessions()) if (tabs(await this.read(session)).some(({ item }) => isAt(item, path))) found.push(session)
+		return found
+	}
+
+	/** The file or folder `from` is `to` now. */
 	rename(session: string, from: string, to: string) {
 		return this.change(session, (canvas) => renamed(canvas, from, to))
 	}
