@@ -1553,6 +1553,7 @@ function version(name: string, where: "app" | "next", does = "") {
 	mkdirSync(join(folder, "bin"))
 	writeFileSync(join(folder, "bin/projectile-committing"), `#!/bin/sh
 	if [ "$1" = --problem ]; then printf '%s\n' "$2" >> "$HOME/problems"; exit; fi
+	if [ "$1" = --starting ]; then cat >> "$HOME/starting"; exit 14; fi
 	if [ "$1" = --setup ]; then echo x >> "$HOME/setups"; . "$HOME/set-up"; fi
 	echo "${name} $(printf %s "$PROJECTILE_COMMITTING_SAYS" | tr '\\n' ' ')" >> "$HOME/versions"
 	echo $PPID > "$HOME/team-of-${name}"
