@@ -865,7 +865,15 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, tx: &mut Tx) {
 pub fn shows_itself(state: &State, update: &Update) -> bool {
     let Update::Refused { ticket, why } = update else { return false };
     match state.asked.get(ticket) {
-        Some(Asked::Changes(_) | Asked::Find(_) | Asked::Within(..) | Asked::Discard(..) | Asked::Filing(..) | Asked::StartGit(_) | Asked::Terminals(_)) => true,
+        Some(
+            Asked::Changes(_)
+            | Asked::Find(_)
+            | Asked::Within(..)
+            | Asked::Discard(..)
+            | Asked::Filing(..)
+            | Asked::StartGit(_)
+            | Asked::Terminals(_),
+        ) => true,
         // It is tried again by itself, and the person has heard why it doesn't work.
         Some(Asked::Write(id)) => state.files.stuck(id) == Some(why.words()),
         _ => false,

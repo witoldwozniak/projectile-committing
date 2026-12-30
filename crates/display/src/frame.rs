@@ -12,7 +12,8 @@ use types::tracker::{Content, Record};
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
 use crate::{
-use crate::{DisplayHost, State, attached, browse, changes, files, filing, folder, offers, shortcuts, shown, term, terminals, web};
+    DisplayHost, State, attached, browse, changes, files, filing, folder, offers, shortcuts, shown, term, terminals,
+    web,
 };
 
 /// The least width in which two things stand beside each other.
