@@ -4823,6 +4823,7 @@ fn a_draft_with_large_pictures_can_be_saved_for_later() {
     let kept = Kept::read(folder).unwrap().part("text-box").unwrap().to_string();
     let name = &kept[kept.find("draft-").unwrap()..][..74];
     assert!(drawn.state.kept.kept_file(name).is_ok());
+}
 
 #[test]
 fn a_window_that_somebody_comes_to_has_what_they_changed_in_another_one() {
