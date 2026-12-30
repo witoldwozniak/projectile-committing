@@ -41,6 +41,7 @@ become in the [plan](plan.md).
   new one if the conversation is deleted. Finished work folds into one line, and older messages load while you scroll up.
 - **A picture, PDF or text** in a message, attached by you or made by a tool, opens with a click, where links to files
   open. The arrow keys go to the message's other pictures. A file that nothing here can show says so under the pointer.
+  A picture that waits in the text box opens over the window with a click too, before you send it.
 - **With a message** you can react, reply in a thread, pass it on, bookmark it, correct or delete your own, and get
   reminded of it: in the bar under the pointer, or with a right click. "Rewind to here" goes back to it, with or without
   the files, and asks first when that would overwrite files that may hold changes of yours.

@@ -14,7 +14,7 @@ it, asks for the content through `host::Host`, and says when the user types.
 | `kind.rs`, `files.rs` | Which view shows a file, and those views |
 | `shared.rs`, `merge.rs` | The user and an agent change the same file |
 | `folder.rs`, `changes.rs`, `comment.rs` | The tree of files, changes in the code, and comments on lines |
-| `attached.rs` | Pictures, PDFs and text that came with a message |
+| `attached.rs` | Pictures, PDFs and text that came with a message, and pictures that wait in the text box |
 | `links.rs` | Where a link leads |
 | `web.rs`, `term.rs` | The browser and the terminal. Not in a browser build, where `elsewhere/` says so |
 | `tabs.rs` | The tabs of a side: their menu, and the list of all when the row is full |

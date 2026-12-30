@@ -3965,6 +3965,55 @@ fn a_picture_is_shown_small_and_can_be_taken_off() {
     assert!(place(&drawn, "lamp.png").is_none() && draft(&drawn).files.len() == 1);
 }
 
+/// A click does it, or Space like for every button. The one that takes it off never does.
+#[test]
+fn a_small_picture_opens_large_and_the_draft_stays() {
+    let mut stage = crate::scenes::pictures(Look::dark());
+    let file = |name: &str, mime: &str, data: Option<&str>| types::Attachment {
+        name: name.into(),
+        mime: mime.into(),
+        data: data.map(Into::into),
+    };
+    let files = &mut stage.part.draft_mut(SESSION).unwrap().files;
+    files.extend([file("notes.txt", "text/plain", Some("QQ==")).into(), file("gone.png", "image/png", None).into()]);
+    let mut drawn = on(stage);
+    rest(&mut drawn);
+    let before = draft(&drawn).written();
+    let large = |at: usize| format!("large-{SESSION}-{at}");
+    let shows = |at| {
+        let item = Item::Attached { session: SESSION.into(), message: String::new(), step: None, at };
+        Done::Showed(item, Beside::Over)
+    };
+    let shown = |drawn: &Drawn| drawn.state.done.iter().filter(|done| matches!(done, Done::Showed(..))).count();
+
+    // The second one can't be shown small, and the dialog says why.
+    for at in [0, 1] {
+        click(&mut drawn, &large(at));
+        assert_eq!(last(&drawn), &shows(at));
+    }
+    assert!(drawn.find(&large(2)).is_none() && drawn.find(&large(3)).is_none(), "no picture, and one that isn't here");
+    assert!(words(&mut drawn).contains("Show lamp.png"));
+    assert_eq!(draft(&drawn).written(), before);
+    type_in(&mut drawn, "!");
+    assert_eq!(text(&drawn), format!("{}!", before.text), "who clicks goes on writing");
+
+    let focused = |drawn: &Drawn| drawn.elements().into_iter().find(|element| element.focused)?.key;
+    let mut way = Vec::new();
+    while way.last() != Some(&large(0)) && way.len() < 10 {
+        press_with(&mut drawn, Key::Tab, Mods { shift: true, ..Mods::NONE });
+        way.extend(focused(&drawn));
+    }
+    let remove = |at: usize| format!("remove-{SESSION}-{at}");
+    assert_eq!(way, [remove(3), remove(2), remove(1), large(1), remove(0), large(0)]);
+    press(&mut drawn, Key::Text(" ".into()));
+    drawn.key_up(KeyEvent { key: Key::Text(" ".into()), mods: Mods::NONE });
+    drawn.frame(FRAME);
+    assert_eq!((last(&drawn), shown(&drawn)), (&shows(0), 3));
+
+    click(&mut drawn, &format!("remove-{SESSION}-0"));
+    assert_eq!((shown(&drawn), draft(&drawn).files.len()), (3, 3));
+}
+
 /// Without the reason, the words would only seem not to have gone out.
 #[test]
 fn why_a_task_was_not_added_is_in_sight() {

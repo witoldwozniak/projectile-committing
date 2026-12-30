@@ -918,6 +918,59 @@ fn a_pdf_of_a_message_opens_in_the_view_for_pdfs() {
     assert_ne!(keys[0], keys[1], "two files with one name");
 }
 
+/// The display shows what the text box keeps. Closing it leaves all of that as it was, and the keyboard in the text box.
+#[test]
+fn a_picture_in_a_text_box_opens_large_and_the_draft_stays() {
+    use base64::Engine as _;
+    let icon = include_bytes!("../../../../phone/page/icon-192.png");
+    let data = base64::engine::general_purpose::STANDARD.encode(icon);
+    let picture =
+        |name: &str| types::Attachment { name: name.into(), mime: "image/png".into(), data: Some(data.clone()) };
+    for chat in [HERE, THERE] {
+        let (mut drawn, asked) = window(THERE, "/work");
+        click(&mut drawn, &in_text_box(chat));
+        write(&mut drawn, "Is this the lamp?");
+        drawn.update(|s, tx| {
+            for name in ["lamp.png", "pier.png"] {
+                s.insert(chat, host::Insert::Attachment(picture(name)), tx);
+            }
+        });
+        // They are read beside the window.
+        let large = format!("large-{chat}-1");
+        for _ in 0..2000 {
+            frame(&mut drawn);
+            if drawn.presented(&large).is_some_and(|([_, _, _, high], _)| high == look::small::SIDE) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let draft = |drawn: &Runtime<App>| drawn.state.text_box.state.draft(chat).unwrap().written();
+        let before = draft(&drawn);
+        asked.take(&drawn.state.agents);
+
+        click(&mut drawn, &large);
+        assert!(drawn.find("over").is_some(), "{chat}");
+        let words = host::words(&mut drawn);
+        assert!(words.contains("pier.png") && words.contains("2 of 2"), "{words}");
+        press(&mut drawn, Key::Left);
+        let words = host::words(&mut drawn);
+        assert!(words.contains("lamp.png") && words.contains("1 of 2"), "{words}");
+        // Nothing gets to the text box behind it.
+        write(&mut drawn, "x");
+        press(&mut drawn, Key::Escape);
+        assert!(drawn.find("over").is_none(), "{chat}");
+        assert_eq!(draft(&drawn), before);
+        assert_eq!(asked.take(&drawn.state.agents), [""; 0], "nobody is told, and no agent is stopped");
+        write(&mut drawn, " Or this?");
+        assert_eq!(text(&drawn, chat), "Is this the lamp? Or this?");
+
+        click(&mut drawn, &format!("remove-{chat}-0"));
+        assert!(drawn.find("over").is_none());
+        let left: Vec<String> = draft(&drawn).files.iter().map(|file| file.name.clone()).collect();
+        assert_eq!(left, ["pier.png"]);
+    }
+}
+
 /// The Worker in the thread `session` has a task, which is in this state now. The first `revision` is 1.
 fn has_task(drawn: &mut Runtime<App>, session: &str, state: TaskState, revision: u64) {
     use types::tracker::{Author, Content, Project, ProjectState, Record, Task, Update, sample};
