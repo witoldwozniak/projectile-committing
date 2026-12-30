@@ -766,7 +766,7 @@ fn the_button_of_the_overview_stands_beside_its_heading_and_nowhere_else() {
     let (left, middle) = drawn.find("overview").unwrap();
     assert!(x > left && y < middle, "at the right, above the content");
     drawn.state.kept.insert("no overview".into(), serde_json::Value::Null);
-    let mut drawn = host::draw(drawn.state, (1300.0, 2400.0), draw);
+    let drawn = host::draw(drawn.state, (1300.0, 2400.0), draw);
     assert!(drawn.find("sum-up").is_none(), "without an overview there is no heading");
 }
 

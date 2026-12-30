@@ -336,53 +336,55 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     ];
     told.extend(sounds);
     let told = section("Notifications and sounds", told);
-    let sums_up = s.sums_up().map(|on| {
+    let works = section(
+        "While agents work",
+        vec![
+            line(
+                s,
+                "Accounts",
+                "The services whose models answer: signed in with a key, a subscription or Claude Code.",
+                look::button(look, "open-accounts", "Open")
+                    .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Accounts(None), tx)),
+            ),
+            line(
+                s,
+                "What agents have to work with",
+                "Tools, secrets, commands and rules, for all projects. Each project's own is in its menu.",
+                look::button(look, "open-setup", "Open")
+                    .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Setup(None), tx)),
+            ),
+            turns(
+                s,
+                "stay-awake",
+                "Keep the computer awake",
+                "While an agent works, and a minute longer. The screen may still turn off.",
+                |s| &mut s.stay_awake,
+            ),
+            turns(
+                s,
+                "go-on",
+                "Go on after a restart",
+                "Of the app, the server or the computer. A command that was running can run twice. When off, a result that \
+                 arrived just then waits until you or another message starts the Coordinator.",
+                |s| &mut s.go_on,
+            ),
+            turns(s, "updates", "Look for updates", "Nothing is installed by itself.", |s| &mut s.look_for_updates),
+            turns(
+                s,
+                "rest",
+                "Rest while the screen is locked",
+                "Or while the computer saves power. Agents go on, and what can wait waits.",
+                |s| &mut s.rest_when_locked,
+            ),
+        ],
+    );
+    let works = works.children(s.sums_up().map(|on| {
         let words = "Sum up projects by itself";
         let switch = bits::switch(look, "sums-up", words, on).on_press(move |s: &mut H, _: &mut Tx| s.sum_up(!on));
         let note =
             "A model reads the agents' new reports while Home is open. When off, it does so only when you click.";
         line(s, words, note, switch)
-    });
-    let mut works = vec![
-        line(
-            s,
-            "Accounts",
-            "The services whose models answer: signed in with a key, a subscription or Claude Code.",
-            look::button(look, "open-accounts", "Open")
-                .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Accounts(None), tx)),
-        ),
-        line(
-            s,
-            "What agents have to work with",
-            "Tools, secrets, commands and rules, for all projects. Each project's own is in its menu.",
-            look::button(look, "open-setup", "Open").on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Setup(None), tx)),
-        ),
-        turns(
-            s,
-            "stay-awake",
-            "Keep the computer awake",
-            "While an agent works, and a minute longer. The screen may still turn off.",
-            |s| &mut s.stay_awake,
-        ),
-        turns(
-            s,
-            "go-on",
-            "Go on after a restart",
-            "Of the app, the server or the computer. A command that was running can run twice. When off, a result that \
-                 arrived just then waits until you or another message starts the Coordinator.",
-            |s| &mut s.go_on,
-        ),
-        turns(s, "updates", "Look for updates", "Nothing is installed by itself.", |s| &mut s.look_for_updates),
-        turns(
-            s,
-            "rest",
-            "Rest while the screen is locked",
-            "Or while the computer saves power. Agents go on, and what can wait waits.",
-            |s| &mut s.rest_when_locked,
-        ),
-    ];
-    works.extend(sums_up);
-    let works = section("While agents work", works);
+    }));
     let projects = s.store().projects.order().iter().map(|home| {
         let name = s.store().projects.name(home);
         let muted = is.muted.contains(home);
