@@ -430,9 +430,32 @@ fn select(open: &Open, drag: &Drag) {
     open.session.select(what);
 }
 
+/// Whether the terminal `id` has text marked to copy, so a menu can offer "Copy" only when there is something to copy.
+pub(crate) fn has_selection<H: DisplayHost>(s: &H, id: &str) -> bool {
+    s.display().terminals.open.get(id).and_then(|open| open.session.selected_text()).is_some()
+}
+
+/// Copies what is marked in the terminal `id`, if anything.
+pub(crate) fn copy_selection<H: DisplayHost>(s: &mut H, id: &str, tx: &mut Tx) {
+    if let Some(words) = with(s, id, |open| open.session.selected_text()).flatten() {
+        tx.copy(words);
+    }
+}
+
+/// Pastes the clipboard into the terminal `id`, asking first when a paste may run.
+pub(crate) fn paste_clipboard<H: DisplayHost>(id: &str, tx: &mut Tx) {
+    let id = id.to_owned();
+    tx.read_clipboard(move |s: &mut H, held, _: &mut Tx| paste(s, &id, held.text()));
+}
+
+/// Ends the terminal `id`.
+pub(crate) fn end_terminal<H: DisplayHost>(s: &mut H, id: &str) {
+    s.send(Command::EndTerminal { terminal: id.to_owned() });
+}
+
 /// The menu of the other mouse button on a terminal: copy what is marked, paste, or end it. A program that is using the
 /// mouse gets the right button itself instead — there is no way to read Shift on a press to ask for the menu over it, so
-/// the menu is for when the program isn't using the mouse.
+/// in the pane the menu is for when the program isn't using the mouse; the tab's menu always has these (frame.rs).
 fn menu<H: DisplayHost>(s: &mut H, id: &str, at: (f32, f32), tx: &mut Tx) {
     if with(s, id, |open| open.session.snapshot().mouse_tracking) == Some(true) {
         with(s, id, |open| {
@@ -441,21 +464,16 @@ fn menu<H: DisplayHost>(s: &mut H, id: &str, at: (f32, f32), tx: &mut Tx) {
         });
         return;
     }
-    let marked = with(s, id, |open| open.session.selected_text()).flatten();
     let mut menu = PopupMenu::new();
-    if marked.is_some() {
+    if has_selection(s, id) {
         menu = menu.item(PopupItem::new("copy", "Copy"));
     }
     menu = menu.item(PopupItem::new("paste", "Paste")).separator().item(PopupItem::new("end", "End it"));
     let id = id.to_owned();
     tx.popup_menu(menu, at, move |s: &mut H, picked, tx: &mut Tx| match picked {
-        Some("copy") => marked.into_iter().for_each(|words| tx.copy(words)),
-        Some("paste") => {
-            tx.read_clipboard(move |s: &mut H, held, _: &mut Tx| paste(s, &id, held.text()));
-        }
-        Some("end") => {
-            s.send(Command::EndTerminal { terminal: id });
-        }
+        Some("copy") => copy_selection(s, &id, tx),
+        Some("paste") => paste_clipboard::<H>(&id, tx),
+        Some("end") => end_terminal(s, &id),
         _ => {}
     });
 }
