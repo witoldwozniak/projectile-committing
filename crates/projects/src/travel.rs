@@ -47,7 +47,7 @@ fn lies<H: ProjectsHost>(s: &H, place: &Place) -> Option<Lies> {
         Place::Settings => page(1.0, 0),
         Place::SetUp | Place::Accounts(_) | Place::Setup(None) => page(1.0, 1),
         Place::Setup(Some(home)) => project(home, 1),
-        Place::Project(home) | Place::New(home) => project(home, 0),
+        Place::Project(home) | Place::New(home) | Place::Afresh(home) => project(home, 0),
         Place::Session(session) => project(doing::home_of(s, session)?, 0),
         Place::Message(message) => project(doing::home_of(s, &message.session)?, 0),
         Place::Request(_) => None,
