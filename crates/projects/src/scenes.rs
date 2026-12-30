@@ -17,6 +17,9 @@ impl ProjectsHost for Window {
     fn sum_up(&mut self, on: bool) {
         self.kept.insert("overview".into(), serde_json::json!({ "only_on_click": !on }));
     }
+    fn stands_on(&self, place: &Place) -> String {
+        if matches!(place, Place::Accounts(_)) { "Harbor Garden Orchard".into() } else { String::new() }
+    }
     fn arrange(&mut self) {
         // What a scene opened without a conversation stays, unless it was taken off the list.
         let open = self.store.projects.order().to_vec();

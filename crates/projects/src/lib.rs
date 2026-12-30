@@ -600,7 +600,7 @@ pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('k') {
         finder::open(s, Mode::Commands, tx);
     } else if ev.is_command('f') && s.place() == Place::Settings && !open {
-        settings::search(tx);
+        settings::search(s, tx);
     } else if ev.is_command('f') {
         finder::open(s, Mode::Search, tx);
     } else if ev.is_command(',') {

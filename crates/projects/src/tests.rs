@@ -758,7 +758,7 @@ fn the_settings_are_found_by_many_words() {
         ("api key", vec!["accounts"]),
         ("mcp", vec!["setup"]),
         ("awake computer", vec!["stay-awake"]),
-        ("gárden", vec!["project-/work/garden"]),
+        ("gárden /work", vec!["project-/work/garden"]),
     ] {
         write(&mut drawn, looks_for);
         settle(&mut drawn);
@@ -777,12 +777,32 @@ fn the_settings_are_found_by_many_words() {
     write(&mut drawn, "zoom");
     settle(&mut drawn);
     assert_eq!(shown(&drawn), all, "the second Escape leaves the field");
+    // The page behind a line has it, and what is typed next takes the place of what was.
+    for (looks_for, finds) in [("orchard", vec!["project-/work/orchard", "accounts"]), ("zoom", vec!["size"])] {
+        ctrl(&mut drawn, 'f');
+        write(&mut drawn, looks_for);
+        settle(&mut drawn);
+        let mut shown = shown(&drawn);
+        shown.sort_by_key(|key| key == "accounts");
+        assert_eq!(shown, finds, "{looks_for}");
+    }
     // Another page opens.
     ctrl(&mut drawn, 'f');
     write(&mut drawn, "zoom");
     drawn.update(|s, _| {
         turn_to(s, Place::Usage);
         turn_to(s, Place::Settings);
+    });
+    settle(&mut drawn);
+    assert_eq!(shown(&drawn), all);
+    // Also one that opens without a word to this one.
+    ctrl(&mut drawn, 'f');
+    write(&mut drawn, "orchard");
+    click(&mut drawn, "open-accounts");
+    drawn.update(|s, tx| {
+        s.place = Place::Accounts(None);
+        poll(s, tx);
+        s.place = Place::Settings;
     });
     settle(&mut drawn);
     assert_eq!(shown(&drawn), all);
@@ -801,6 +821,11 @@ fn the_palette_finds_each_setting_and_leads_to_it() {
     );
     let mut found = finder::found(&drawn.state, finder::Mode::Commands, "locked");
     assert_eq!((found.len(), &*found[0].title), (1, "Rest while the screen is locked"));
+    // With and without the letters of other languages, as on the page.
+    for looks_for in ["żoom", "Zoom", "sound off"] {
+        let found = finder::found(&drawn.state, finder::Mode::Commands, looks_for);
+        assert!(found.iter().any(|found| ["Size", "Sounds"].contains(&&*found.title)), "{looks_for}");
+    }
     let act = found.remove(0).act;
     let in_sight = |drawn: &Runtime<Window>| drawn.find("setting-rest").is_some_and(|(_, y)| (0.0..420.0).contains(&y));
     assert!(!in_sight(&drawn));

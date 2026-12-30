@@ -17,10 +17,6 @@ const WIDEST: f32 = 640.0;
 const ALONE: f32 = 760.0;
 /// The room between two columns.
 const BETWEEN: f32 = 40.0;
-/// Parts change their columns only when the tallest gets this much lower by it: what one reads shouldn't jump away because
-/// a line came or went.
-const WORTH: f32 = 1.25;
-
 /// A part of a page. It stays whole.
 pub struct Part {
     /// Nothing else on the page has it.
@@ -48,8 +44,11 @@ struct Page {
     /// How many parts stand in each column, and which parts there were.
     columns: Vec<usize>,
     keys: Vec<String>,
-    /// The column that the pointer is in. Nothing moves away from under it: no part changes its column then, and when
-    /// something above grows, it is this column that keeps its place.
+    /// Its parts have their columns until it closes. That is so once each was drawn, and its height is known.
+    is_settled: bool,
+    /// What the user looks for on it.
+    query: String,
+    /// The column that the pointer is in. When something above grows, it is this one that keeps its place.
     pointed: Option<usize>,
     /// The part that was read when the number of columns changed, and how far below the upper edge it stood.
     reads: Option<(String, f32)>,
@@ -61,6 +60,15 @@ impl Pages {
     /// The window says with each frame how wide a page is.
     pub fn room(&self, width: f32) {
         self.room.set(Some(width));
+    }
+
+    /// The page shows only what fits `query` now. That is another page to whoever wrote it, which begins at the left.
+    pub fn looks_for(&self, page: &'static str, query: &str) {
+        let mut pages = self.pages.borrow_mut();
+        let page = pages.entry(page).or_default();
+        if page.query != query {
+            (page.query, page.is_settled) = (query.to_owned(), false);
+        }
     }
 
     /// How wide the page `page` is. Before it was drawn once nobody knows, unless the window said it.
@@ -75,16 +83,19 @@ impl Pages {
         let page = pages.entry(page).or_default();
         let high: Vec<f32> =
             parts.iter().map(|(key, about)| page.parts.get(*key).map_or(*about, |[.., high]| *high)).collect();
-        let best = split(&high, count);
-        let same = page.columns.len() == best.len() && page.keys.iter().eq(parts.iter().map(|(key, _)| key));
-        if !same || page.pointed.is_none() && tallest(&high, &page.columns) > tallest(&high, &best) * WORTH {
-            if !page.columns.is_empty() && page.columns.len() != best.len() {
+        if page.columns.len() != count {
+            if !page.columns.is_empty() {
                 page.reads = page.top();
-                page.kept = page.reads.as_ref().map(|(key, _)| key.clone());
+                page.kept = page.reads.as_ref().map(|(key, _)| key.clone()).or(page.kept.take());
             }
-            page.keys = parts.iter().map(|(key, _)| (*key).to_owned()).collect();
-            page.columns = best;
+            page.is_settled = false;
         }
+        let stands = page.stands(parts).filter(|_| page.is_settled);
+        // In another order there is no way around it.
+        let columns = stands.and_then(|stands| split(&high, &stands, count));
+        page.columns = columns.or_else(|| split(&high, &vec![None; high.len()], count)).expect("nothing is in the way");
+        page.keys = parts.iter().map(|(key, _)| (*key).to_owned()).collect();
+        page.is_settled |= parts.iter().all(|(key, _)| page.parts.contains_key(*key));
         page.columns.clone()
     }
 
@@ -101,14 +112,21 @@ impl Pages {
 }
 
 impl Page {
+    /// The column of each of `parts` that was there before.
+    fn stands(&self, parts: &[(&str, f32)]) -> Option<Vec<Option<usize>>> {
+        let columns = self.columns.iter().enumerate().flat_map(|(at, count)| std::iter::repeat_n(at, *count));
+        let before: HashMap<&str, usize> = self.keys.iter().map(String::as_str).zip(columns).collect();
+        let stands: Vec<Option<usize>> = parts.iter().map(|(key, _)| before.get(key).copied()).collect();
+        stands.iter().any(Option::is_some).then_some(stands)
+    }
+
     /// The part that is read on a page that is scrolled, and how far below its upper edge it begins: the first in sight in
     /// the column that the pointer is in, or the one that was read before, or the first in sight.
     fn top(&self) -> Option<(String, f32)> {
         let [_, above, _, high] = self.at?;
         let first = self.parts.get(self.keys.first()?)?;
-        if first[1] >= above {
-            return None;
-        }
+        // In a wide window all of them may be in sight, and then only the one that was read before counts.
+        let is_at_top = first[1] >= above;
         let shows = |key: &&String| {
             self.parts.get(*key).is_some_and(|[_, y, _, h]| y + h > above + space::XL && *y < above + high)
         };
@@ -116,7 +134,8 @@ impl Page {
             let before = self.columns.iter().take(at).sum();
             self.keys.iter().skip(before).take(*self.columns.get(at)?).find(shows)
         });
-        let key = pointed.or_else(|| self.kept.as_ref().filter(shows)).or_else(|| self.keys.iter().find(shows))?;
+        let kept = self.kept.as_ref().filter(shows);
+        let key = if is_at_top { kept } else { pointed.or(kept).or_else(|| self.keys.iter().find(shows)) }?;
         Some((key.clone(), self.parts[key][1] - above))
     }
 }
@@ -126,33 +145,34 @@ pub fn columns(width: f32) -> usize {
     1 + COLUMNS.iter().filter(|least| width >= **least).count()
 }
 
-fn tallest(high: &[f32], columns: &[usize]) -> f32 {
-    let mut parts = high.iter();
-    columns.iter().map(|count| parts.by_ref().take(*count).sum()).fold(0.0, f32::max)
-}
-
 /// Puts parts that are this `high` into `count` columns, in their order, so that the tallest column is as low as it can be.
-/// With fewer parts than columns, each has its own.
-fn split(high: &[f32], count: usize) -> Vec<usize> {
-    let count = count.min(high.len()).max(1);
-    // `best[k][n]`: the first `n` parts in `k + 1` columns: how high the tallest is, and how many are in the last.
+/// Those that stand in a column already stay there, and then a column may stay empty. `None` when that goes against the
+/// order. With fewer parts than columns, the last ones are empty.
+fn split(high: &[f32], stands: &[Option<usize>], count: usize) -> Option<Vec<usize>> {
+    let is_new = stands.iter().all(Option::is_none);
+    let fits = |column: usize, from: usize, to: usize| {
+        stands[from..to].iter().all(|stands| stands.is_none_or(|stands| stands == column))
+    };
     let sum = |from: usize, to: usize| high[from..to].iter().sum::<f32>();
-    let mut best: Vec<Vec<(f32, usize)>> = vec![(0..=high.len()).map(|n| (sum(0, n), n)).collect()];
+    // `best[k][n]`: the first `n` parts in `k + 1` columns: how high the tallest is, and how many are in the last.
+    let mut best: Vec<Vec<Option<(f32, usize)>>> =
+        vec![(0..=high.len()).map(|n| fits(0, 0, n).then(|| (sum(0, n), n))).collect()];
     for k in 1..count {
         let row = (0..=high.len()).map(|n| {
             // Of two that are as good, the one with more in the columns before.
-            let ways = (k.min(n)..=n).rev().map(|from| (best[k - 1][from].0.max(sum(from, n)), n - from));
-            ways.filter(|(_, last)| *last > 0 || n <= k).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((f32::MAX, 0))
+            let ways = (0..=n).rev().filter(|from| fits(k, *from, n));
+            let ways = ways.filter_map(|from| Some((best[k - 1][from]?.0.max(sum(from, n)), n - from)));
+            ways.filter(|(_, last)| !is_new || *last > 0 || n <= k).min_by(|a, b| a.0.total_cmp(&b.0))
         });
         let row = row.collect();
         best.push(row);
     }
     let (mut columns, mut left) = (vec![0; count], high.len());
     for k in (0..count).rev() {
-        columns[k] = if k == 0 { left } else { best[k][left].1 };
+        columns[k] = best[k][left]?.1;
         left -= columns[k];
     }
-    columns
+    Some(columns)
 }
 
 /// The page `page`, which scrolls. `above` stands over all columns, and `beside` at their left and doesn't scroll; it says
@@ -205,7 +225,11 @@ pub fn page<S: 'static>(
         .h_full()
         .fill(look.chat)
         .scroll(ScrollSpec::default())
+        .scroll_anchor()
         .scroll_margin(space::XL)
+        .on_unmount(move |s: &mut S, _| {
+            of(s).pages.borrow_mut().entry(key).or_default().is_settled = false;
+        })
         .on_layout_tx(move |s: &mut S, at: [f32; 4], tx: &mut Tx| {
             let mut pages = of(s).pages.borrow_mut();
             let page = pages.entry(key).or_default();
@@ -240,6 +264,11 @@ mod tests {
             .collect()
     }
 
+    fn tallest(high: &[f32], columns: &[usize]) -> f32 {
+        let mut parts = high.iter();
+        columns.iter().map(|count| parts.by_ref().take(*count).sum()).fold(0.0, f32::max)
+    }
+
     #[test]
     fn no_other_way_makes_the_tallest_column_lower() {
         let mut seed = 7_u64;
@@ -250,30 +279,130 @@ mod tests {
         for _ in 0..500 {
             let high: Vec<f32> = (0..1 + next() % 9).map(|_| (20 + next() % 600) as f32).collect();
             for count in 1..=3 {
-                let columns = split(&high, count);
-                assert_eq!(columns.iter().sum::<usize>(), high.len(), "each part has a place: {high:?}");
-                assert_eq!(columns.len(), count.min(high.len()));
-                assert!(columns.iter().all(|parts| *parts > 0), "{high:?} in {columns:?}");
-                let best =
-                    ways(high.len(), columns.len()).iter().map(|way| tallest(&high, way)).fold(f32::MAX, f32::min);
+                let columns = split(&high, &vec![None; high.len()], count).unwrap();
+                assert_eq!((columns.len(), columns.iter().sum::<usize>()), (count, high.len()), "each has a place");
+                let used = count.min(high.len());
+                assert!(columns[..used].iter().all(|parts| *parts > 0), "{high:?} in {columns:?}");
+                let best = ways(high.len(), used).iter().map(|way| tallest(&high, way)).fold(f32::MAX, f32::min);
                 assert!((tallest(&high, &columns) - best).abs() < 0.5, "{high:?} in {columns:?}, {best}");
             }
         }
-        assert_eq!(split(&[], 3), [0]);
+        assert_eq!(split(&[], &[], 3), Some(vec![0; 3]));
+    }
+
+    /// Draws a page with `parts` in two columns, twice, so that all heights are known, and says what stands where.
+    fn divided(pages: &Pages, parts: &[(&str, f32)]) -> Vec<usize> {
+        let before = pages.columns("page", 2, parts);
+        for (key, high) in parts {
+            pages.drawn("page", key, [0.0, 0.0, 9.0, *high], &mut Tx::default());
+        }
+        let columns = pages.columns("page", 2, parts);
+        assert_eq!(columns.len(), before.len());
+        columns
     }
 
     #[test]
-    fn a_part_that_grows_a_little_moves_nothing() {
+    fn what_stands_stays_in_its_column_while_the_page_is_open() {
         let pages = Pages::default();
-        let of = |high: [f32; 4]| {
-            let parts: Vec<(&str, f32)> = ["a", "b", "c", "d"].into_iter().zip(high).collect();
-            pages.columns("page", 2, &parts)
+        let (a, b, c, d) = (("a", 100.0), ("b", 100.0), ("c", 100.0), ("d", 100.0));
+        assert_eq!(divided(&pages, &[a, b, c, d]), [2, 2]);
+        assert_eq!(divided(&pages, &[("a", 900.0), b, c, d]), [2, 2], "whatever grows");
+        assert_eq!(divided(&pages, &[("new", 900.0), a, b, c, d]), [3, 2], "it can only stand above the others");
+        assert_eq!(divided(&pages, &[a, b, ("new", 50.0), c, d]), [3, 2]);
+        assert_eq!(divided(&pages, &[a, b, c, d]), [2, 2]);
+        assert_eq!(divided(&pages, &[("a", 900.0), b, c, d]), [2, 2]);
+        assert_eq!(divided(&pages, &[("a", 900.0), b, ("other", 50.0), c, d]), [2, 3], "where there is room");
+        assert_eq!(divided(&pages, &[c, d]), [0, 2], "nothing moves over");
+        assert_eq!(divided(&pages, &[d, c]), [0, 2]);
+        // It opens again.
+        pages.pages.borrow_mut().get_mut("page").unwrap().is_settled = false;
+        assert_eq!(divided(&pages, &[c, d]), [1, 1]);
+        assert_eq!(divided(&pages, &[d, c]), [1, 1], "the other order can't be helped");
+        // Who looks for something sees what fits from the left on.
+        assert_eq!(divided(&pages, &[c]), [0, 1]);
+        pages.looks_for("page", "c");
+        assert_eq!(divided(&pages, &[c]), [1, 0]);
+    }
+
+    /// Guesses are off, so before each part was drawn nothing is certain.
+    #[test]
+    fn a_page_is_divided_by_what_it_turns_out_to_be() {
+        let pages = Pages::default();
+        let guessed = [("a", 100.0), ("b", 100.0), ("c", 100.0), ("d", 100.0)];
+        assert_eq!(pages.columns("page", 2, &guessed), [2, 2]);
+        for (key, high) in [("a", 900.0), ("b", 100.0), ("c", 100.0), ("d", 100.0)] {
+            assert!(pages.drawn("page", key, [0.0, 0.0, 9.0, high], &mut Tx::default()));
+        }
+        assert_eq!(pages.columns("page", 2, &guessed), [1, 3]);
+    }
+
+    /// A page of four parts, whose heights are the state.
+    struct Window {
+        pages: Pages,
+        high: [f32; 4],
+    }
+
+    fn drawn() -> rune::Runtime<Window> {
+        let view = |s: &Window, cx: &mut rune::Cx<Window>| {
+            s.pages.room(cx.window_size().0);
+            let parts = s.high.iter().enumerate().map(|(at, high)| {
+                let content = col().h(*high).child(rune::el().key(format!("in-{at}")).size(20.0, 20.0));
+                Part { key: format!("part-{at}"), about: *high, content }
+            });
+            let parts = parts.collect();
+            col().w_full().h_full().child(page(
+                &Look::dark(),
+                &s.pages,
+                |s: &Window| &s.pages,
+                "page",
+                None,
+                None,
+                parts,
+            ))
         };
-        assert_eq!(of([100.0, 100.0, 100.0, 100.0]), [2, 2]);
-        assert_eq!(of([140.0, 100.0, 50.0, 100.0]), [2, 2], "one and three would be a little better");
-        assert_eq!(of([300.0, 300.0, 50.0, 50.0]), [1, 3]);
-        // Somebody is about to press something.
-        pages.pages.borrow_mut().get_mut("page").unwrap().pointed = Some(1);
-        assert_eq!(of([100.0, 100.0, 100.0, 300.0]), [1, 3]);
+        let spec = rune::AppSpec::new("test", (1200.0, 400.0), || unreachable!("the state is made below"), view);
+        let state = Window { pages: Pages::default(), high: [600.0; 4] };
+        let mut drawn = spec.with_state(state).headless_runtime((1200.0, 400.0), rune::Env::new(true, 1.0));
+        settle(&mut drawn);
+        drawn
+    }
+
+    fn settle(drawn: &mut rune::Runtime<Window>) {
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    }
+
+    #[test]
+    fn what_the_pointer_is_on_stays_there_when_something_above_grows() {
+        for (pointed, grows) in [(1, 0), (3, 0), (3, 2), (1, 2)] {
+            let mut drawn = drawn();
+            drawn.update(|_, tx| tx.scroll_key_to("part-1", 0.0));
+            settle(&mut drawn);
+            let x = drawn.find(&format!("in-{pointed}")).expect("it is drawn").0;
+            drawn.pointer_move(x, 100.0);
+            settle(&mut drawn);
+            let place = |drawn: &rune::Runtime<Window>| drawn.find(&format!("in-{pointed}")).expect("it is drawn");
+            let before = place(&drawn);
+            drawn.update(|s, _| s.high[grows] += 90.0);
+            settle(&mut drawn);
+            let now = place(&drawn);
+            assert!((now.1 - before.1).abs() < 1.0 && now.0 == before.0, "{pointed}, {grows}: {before:?}, {now:?}");
+        }
+    }
+
+    #[test]
+    fn the_part_that_is_read_stays_in_sight_with_other_columns() {
+        for reads in [1, 2] {
+            let mut drawn = drawn();
+            drawn.set_viewport((800.0, 400.0), 1.0);
+            settle(&mut drawn);
+            drawn.update(move |_, tx| tx.scroll_key_to(format!("part-{reads}"), 30.0));
+            settle(&mut drawn);
+            for wide in [1200.0, 800.0, 1700.0, 800.0] {
+                drawn.set_viewport((wide, 400.0), 1.0);
+                settle(&mut drawn);
+                let ([_, y, _, high], _) = drawn.presented(&format!("part-{reads}")).expect("it is drawn");
+                assert!(y < 300.0 && y + high > 100.0, "{reads}, {wide}: {y}");
+            }
+        }
     }
 }

@@ -120,7 +120,7 @@ fn plain(letter: char) -> char {
     }
 }
 
-fn plainly(words: &str) -> String {
+pub(crate) fn plainly(words: &str) -> String {
     words.chars().map(plain).collect()
 }
 
@@ -238,7 +238,7 @@ fn turns<H: ProjectsHost>(
             s.send(Command::GoOnAfterRestart(!on));
         }
     });
-    Line::new(key, words, note, switch)
+    Line::new(key, words, note, switch).offers(["On", "Off"])
 }
 
 /// A line with a few choices beside each other.
@@ -358,7 +358,7 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
         });
         // Without any sounds, each of them has nothing to turn.
         let switch = if is.sounds { switch } else { switch.disabled(true).opacity(0.4) };
-        Line { inset: true, ..Line::new(key, *words, "", switch).also("sound sounds") }
+        Line { inset: true, ..Line::new(key, *words, "", switch).offers(["On", "Off"]).also("sound sounds") }
     }));
     let mut works = vec![
         leads(
@@ -444,7 +444,9 @@ fn project<H: ProjectsHost>(s: &H, models: &Models, home: &String) -> Line {
     let tells = tells.on_press(move |s: &mut H, _: &mut Tx| menu::mute(s, &folder, !muted));
     let named = |words: &str, control: El| {
         let words = bits::note(look, words).nowrap().shrink_by(0.0);
-        row().max_w_full().min_w(0.0).items_center().gap(space::S).child(words).child(control.shrink().min_w(0.0))
+        // The model goes below its name before it is cut.
+        let line = row().max_w_full().min_w(0.0).flex_wrap().items_center().gaps(space::XS, space::S);
+        line.child(words).child(control.shrink().min_w(0.0))
     };
     let model = named("Model for new channels", model(s, models, Some(home)));
     let controls = row().w_full().flex_wrap().items_center().gaps(space::XS, space::L).child(model);
@@ -529,8 +531,11 @@ pub(crate) fn look_for<H: ProjectsHost>(s: &mut H, words: &str) {
     s.projects_mut().settings.query = TextEdit::new(words);
 }
 
-/// Puts the keyboard into the search.
-pub fn search(tx: &mut Tx) {
+/// Puts the keyboard into the search. What is typed next takes the place of what stands there.
+pub fn search<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
+    let query = &mut s.projects_mut().settings.query;
+    let all = query.text.len();
+    query.set_selection(0, all);
     tx.focus(FIELD, true);
 }
 
@@ -541,6 +546,10 @@ pub fn leave<H: ProjectsHost>(s: &mut H) {
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
+    // Some pages open without a word to this one.
+    if !s.projects().settings.query.text.is_empty() && s.place() != Place::Settings {
+        leave(s);
+    }
     let now = s.clock();
     let page = &mut s.projects_mut().settings;
     let Some((key, until)) = &page.marked else { return false };
@@ -586,7 +595,7 @@ fn field<H: ProjectsHost>(s: &H) -> El {
         bits::small(look, "settings-search-clear", "Empty the search", &bits::CLOSE).on_press(
             |s: &mut H, tx: &mut Tx| {
                 empty(s);
-                search(tx);
+                search(s, tx);
             },
         )
     });
@@ -645,6 +654,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         let all = look::button(look, "settings-all", "Show all settings").on_press(|s: &mut H, _: &mut Tx| empty(s));
         row().key("settings-nothing").items_center().gap(space::M).child(words).child(all)
     });
+    s.pages().looks_for(PAGE, &s.projects().settings.query.text);
     let has_list = s.pages().width(PAGE) >= WITH_LIST;
     let list = Some(if has_list { (list(s, &names), LIST) } else { (el(), 0.0) });
     let above = if has_list { nothing } else { Some(col().w_full().gap(space::L).child(field(s)).children(nothing)) };
