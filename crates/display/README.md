@@ -17,6 +17,7 @@ it, asks for the content through `host::Host`, and says when the user types.
 | `attached.rs` | Pictures, PDFs and text that came with a message |
 | `links.rs` | Where a link leads |
 | `web.rs`, `term.rs` | The browser and the terminal. Not in a browser build, where `elsewhere/` says so |
+| `tabs.rs` | The tabs of a side: their menu, and the list of all when the row is full |
 | `shortcuts.rs` | What the keys of the window do here. The list of all is `crates/host/src/keys.rs` |
 | `terminals.rs` | What runs in the terminals, and what they are called |
 | `opened.rs` | What the user opened gets the keyboard, and what they press until then |
@@ -91,8 +92,9 @@ server:
 2. One second after the last key the file is written, if it still is the version that the change was made from.
 3. If it isn't, because a shell command or another program changed it, the file is read again and both changes are brought
    together, line by line.
-4. If both changed the same lines, the user sees the agent's, and is asked whether to keep both, their own or the agent's.
-   Nothing is written until then.
+4. If both changed the same lines, the user sees what is in the file, and is asked whether to keep both, their own or the
+   file's. Nothing is written until then. It doesn't say who changed them, because nobody knows: an agent, another
+   program, or the user with "Discard".
 
 A deleted file is never made again by itself. The text stays, also when nothing in it was
 unsaved, and the user chooses "Make it again" or "Discard" ("Don't show it").
@@ -116,7 +118,7 @@ minute after the last letter, or at once when nothing was typed or the message i
 An empty display has no tab to hold. While the user is in its field for an address, that stays above what an agent shows, as
 if they had opened it with "+".
 
-What an agent shows behind another tab has a dot until it was on screen once (`Canvases::is_unseen`). When the row is too
+What an agent shows doesn't push away what is in front (`layout.ts`): it waits behind it, unless the user asked to see it. It has a dot until it was on screen once (`Canvases::is_unseen`). When the row is too
 short for it, a button beside the row counts those that are out of sight, and leads to the first.
 
 ## A change that waits for an answer

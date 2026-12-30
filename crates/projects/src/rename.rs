@@ -30,6 +30,8 @@ struct Renaming {
     name: TextEdit,
     /// The key of the row that gets the keyboard back. `None`: the chat, which a click opened.
     from: Option<String>,
+    /// Whether the user is at it. A name that the server refused only waits in its field.
+    writing: bool,
 }
 
 struct Sent {
@@ -53,13 +55,26 @@ pub fn begin<H: ProjectsHost>(s: &mut H, session: &str, at: At, from: Option<Str
     let mut name = TextEdit::new(name(s, session));
     name.set_selection(0, name.text.len());
     name.focused = true;
-    s.projects_mut().rename.now = Some(Renaming { session: session.to_owned(), at, name, from });
+    s.projects_mut().rename.now = Some(Renaming { session: session.to_owned(), at, name, from, writing: true });
     tx.focus(key(at, session), false);
 }
 
 /// Whether the name of `session` is being changed there.
 pub fn is_at<H: ProjectsHost>(s: &H, session: &str, at: At) -> bool {
     state(s).now.as_ref().is_some_and(|now| now.at == at && now.session == session)
+}
+
+/// Whether somebody writes a name in the list of channels. The list has to stay where it is as long: the field would go with
+/// it, and the next letters into a message.
+pub fn holds_the_list<H: ProjectsHost>(s: &H) -> bool {
+    state(s).now.as_ref().is_some_and(|now| now.at == At::Channels && now.writing)
+}
+
+/// Before the user hides the list: what was written so far is the name.
+pub fn ends_in_the_list<H: ProjectsHost>(s: &mut H) {
+    if holds_the_list(s) {
+        keep(s);
+    }
 }
 
 /// What `session` is called, also while the server doesn't know it yet.
@@ -150,6 +165,8 @@ pub fn field<H: ProjectsHost>(s: &H, session: &str, at: At) -> Option<El> {
     Some(around.on_focus_within_change(|s: &mut H, has, _: &mut Tx| {
         if !has {
             keep(s);
+        } else if let Some(now) = &mut s.projects_mut().rename.now {
+            now.writing = true;
         }
     }))
 }
@@ -168,7 +185,7 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update) {
                 state.sent.iter().find(|(_, sent)| sent.ticket == *ticket).map(|(session, _)| session.clone());
             let Some(session) = refused else { return };
             let Sent { at, name, .. } = state.sent.remove(&session).expect("found above");
-            state.now.get_or_insert(Renaming { session, at, name: TextEdit::new(&name), from: None });
+            state.now.get_or_insert(Renaming { session, at, name: TextEdit::new(&name), from: None, writing: false });
         }
         // Whatever it is called now, that is newer.
         Update::Session(info) => state.sent.retain(|id, sent| *id != info.id || info.title == sent.before),

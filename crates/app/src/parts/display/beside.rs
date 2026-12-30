@@ -814,7 +814,8 @@ fn two_chats_hold_whatever_comes_when() {
     let number = |name: &str, or: u64| std::env::var(name).map_or(or, |it| it.parse().expect("a number"));
     let first = number("FROM", 1);
     // In the tenth, letters for a thread without a text box went into the message of its conversation.
-    for seed in (first..first + number("RUNS", 2)).chain([10]) {
+    // In the 90th, whoever clicked on a request goes back to the chat where they wrote.
+    for seed in (first..first + number("RUNS", 2)).chain([10, 90]) {
         Trial::new(seed).run();
     }
 }
@@ -994,6 +995,10 @@ impl Trial {
         self.waits.retain(|one| *one != who);
         let data = json!({"requestID": format!("per_{who}"), "sessionID": who});
         self.drawn.state.agents.hear_event("permission.replied", &data);
+        // Whoever clicked on it goes back to where they wrote before, which can be the other chat.
+        if self.user.is_some_and(|user| !self.drawn.state.writes_in(user)) {
+            self.user = None;
+        }
     }
 
     fn allow(&mut self, step: usize) {
@@ -1831,8 +1836,8 @@ fn an_enter_after_a_button_that_goes_sends_no_message() {
             frames(&mut drawn);
         }
         assert_eq!(text(&drawn, HERE), "Half a", "step {step}");
-        if step > 2 {
-            // The button was on the display, so what they type then isn't for a message by itself.
+        if step == 3 {
+            // Whoever went to the button with a key had left the message.
             types(&mut drawn, "x");
             clicks(&mut drawn, &in_text_box(HERE));
         }
@@ -2721,6 +2726,99 @@ fn goes_nowhere(drawn: &mut Runtime<App>, asked: &Asked, how: &str) {
     }
 }
 
+/// A message is half written, and they look at another tab or close one.
+#[test]
+fn whoever_was_in_a_message_goes_on_in_it_after_a_click_on_a_tab() {
+    let tab =
+        |id: &str, path: &str| json!({"id": id, "item": {"kind": "file", "path": path}, "by": "user", "shown": 8});
+    let (first, second) = (tab("7", "notes.rs"), tab("9", "lamp.rs"));
+    for (clicks_on, left) in
+        [("tab-9", json!([first, second])), ("close-7", json!([second])), ("close-9", json!([first]))]
+    {
+        let (mut drawn, _asked) = window(THERE, "/work");
+        drawn.on_key = Some(crate::on_key);
+        drawn.poll = Some(App::poll);
+        canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [first, second]}]));
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "Half a");
+        clicks(&mut drawn, clicks_on);
+        // This one is for the button once more.
+        press(&mut drawn, Key::Enter);
+        assert_eq!(text(&drawn, HERE), "Half a", "{clicks_on}");
+        types(&mut drawn, "nd");
+        let open = left[0]["id"].as_str().unwrap();
+        canvas(&mut drawn, 9, json!([{"open": open, "tabs": left}]));
+        types(&mut drawn, " more");
+        assert_eq!(text(&drawn, HERE), "Half and more", "{clicks_on}");
+        clicks(&mut drawn, &format!("tab-{open}"));
+        clicks(&mut drawn, &format!("tab-{open}"));
+        types(&mut drawn, "!");
+        assert_eq!(text(&drawn, HERE), "Half and more!", "{clicks_on}, through several tabs");
+    }
+}
+
+/// What comes to the front can show a cursor, such as a page that asks for a password. They may mean that, and Enter would send
+/// it to the agent.
+#[test]
+fn whoever_was_in_a_message_is_nowhere_when_something_to_write_in_comes_to_the_front() {
+    let tab = |id: &str, item: Value| json!({"id": id, "item": item, "by": "user", "shown": 8});
+    let file = tab("7", json!({"kind": "file", "path": "notes.rs"}));
+    let other = tab("8", json!({"kind": "file", "path": "lamp.rs"}));
+    for item in [
+        json!({"kind": "web", "address": "https://example.org/login", "profile": "agents"}),
+        json!({"kind": "terminal", "name": "Terminal 1"}),
+        json!({"kind": "file", "path": "guide.md"}),
+    ] {
+        // Behind what they close with a click or a key, and shown by an agent a moment later.
+        for (is_later, with_key) in [(false, false), (false, true), (true, false)] {
+            let behind = tab("9", item.clone());
+            let (mut drawn, asked) = window(THERE, "/work");
+            drawn.on_key = Some(crate::on_key);
+            drawn.poll = Some(App::poll);
+            let next = if is_later { &other } else { &behind };
+            canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [next, file]}]));
+            clicks(&mut drawn, &in_text_box(HERE));
+            types(&mut drawn, "Half a");
+            if with_key {
+                drawn.key(KeyEvent { key: Key::Command('w'), mods: Mods::CTRL });
+                frames(&mut drawn);
+            } else {
+                clicks(&mut drawn, "close-7");
+            }
+            canvas(&mut drawn, 9, json!([{"open": next["id"], "tabs": [next]}]));
+            if is_later {
+                canvas(&mut drawn, 10, json!([{"open": "9", "tabs": [other, behind]}]));
+            }
+            asked.take(&drawn.state.agents);
+            "hunter1".chars().for_each(|letter| types(&mut drawn, &letter.to_string()));
+            press(&mut drawn, Key::Enter);
+            assert_eq!(text(&drawn, HERE), "Half a", "{item}, later: {is_later}");
+            let went = asked.take(&drawn.state.agents);
+            assert!(!went.iter().any(|one| one.starts_with("send")), "{item}, later: {is_later}: {went:?}");
+            assert!(host::words(&mut drawn).contains(crate::keyboard::NOWHERE), "{item}, later: {is_later}");
+        }
+    }
+}
+
+/// They left the text box with the keys.
+#[test]
+fn whoever_types_on_a_tab_is_told_that_it_goes_nowhere() {
+    let says = "What you type goes nowhere. Click where you want to type.";
+    let (mut drawn, _asked) = window(THERE, "/work");
+    drawn.on_key = Some(crate::on_key);
+    drawn.poll = Some(App::poll);
+    let tab =
+        |id: &str, path: &str| json!({"id": id, "item": {"kind": "file", "path": path}, "by": "user", "shown": 8});
+    canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [tab("7", "notes.rs"), tab("9", "lamp.rs")]}]));
+    goes_to(&mut drawn, "tab-9");
+    assert!(!host::words(&mut drawn).contains(says), "nothing is lost yet");
+    types(&mut drawn, "x");
+    assert_eq!(text(&drawn, HERE), "");
+    assert!(host::words(&mut drawn).contains(says), "{:?}", has_keyboard(&drawn));
+    clicks(&mut drawn, &in_text_box(HERE));
+    assert!(!host::words(&mut drawn).contains(says));
+}
+
 #[test]
 fn what_is_typed_for_a_terminal_never_goes_to_the_agent() {
     type Goes = fn(&mut Runtime<App>);
@@ -2920,6 +3018,11 @@ fn the_keys_of_the_window_write_nothing() {
         "{:?}",
         has_keyboard(&drawn)
     );
+    // Nobody closes a tab that they don't see.
+    clicks(&mut drawn, "display-hide");
+    assert_eq!(says(&asked, &mut drawn, keys::CLOSE), Vec::<String>::new());
+    clicks(&mut drawn, "show-display");
+    assert!(says(&asked, &mut drawn, keys::CLOSE).iter().any(|one| one.contains(" close ")));
     // On Home there is no display, and nothing is taken from anybody.
     drawn.update(|s, tx| s.open_start(tx));
     frames(&mut drawn);
@@ -2937,4 +3040,32 @@ fn the_keys_are_written_down() {
         let shown = key.shown();
         assert!(docs.contains(&format!("`{shown}`")) || docs.contains(&format!("``{shown} ``")), "{shown} ({says})");
     }
+}
+
+/// The display gets the whole window or goes, and comes back beside the chat. Nothing on it is lost, and no letter.
+#[test]
+fn the_display_takes_all_the_room_and_goes() {
+    let mut drawn = as_it_runs(THERE);
+    let shows = |drawn: &Runtime<App>| (drawn.find("chat").is_some(), drawn.find("tab-1").is_some());
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "one");
+    assert_eq!(shows(&drawn), (true, true));
+    clicks(&mut drawn, "display-whole");
+    assert_eq!(shows(&drawn), (false, true));
+    clicks(&mut drawn, "show-chat");
+    assert_eq!(shows(&drawn), (true, true));
+    clicks(&mut drawn, "display-hide");
+    assert_eq!(shows(&drawn), (true, false));
+    types(&mut drawn, "two");
+    assert_eq!(text(&drawn, HERE), "onetwo", "{:?}", has_keyboard(&drawn));
+    clicks(&mut drawn, "show-display");
+    assert_eq!(shows(&drawn), (true, true));
+    // What the user opens brings it back.
+    clicks(&mut drawn, "display-hide");
+    shortcut(&mut drawn, host::keys::FILES);
+    assert_eq!(shows(&drawn), (true, true));
+    // A narrow window has its own button.
+    drawn.set_viewport((700.0, 900.0), 1.0);
+    frames(&mut drawn);
+    assert!(drawn.find("display-whole").is_none());
 }

@@ -519,7 +519,7 @@ fn lost(look: Look) -> Window {
     let mut stage = guide(look);
     let away = types::Session { id: "ses_away".into(), directory: "/work/lighthouse".into(), ..Default::default() };
     stage.store.apply(Update::Session(Box::new(away)));
-    stage.store.apply(Update::MessagesFailed { session: "ses_away".into(), why: "The server didn't answer.".into() });
+    stage.store.apply(Update::MessagesFailed { session: "ses_away".into(), why: "There was no answer.".into() });
     let item = Item::Attached { session: "ses_away".into(), message: "msg_plan".into(), step: None, at: 0 };
     crate::show(&mut stage, ROOT, item, host::Beside::Over, &mut Tx::default());
     poll(&mut stage, &mut Tx::default());
@@ -640,7 +640,8 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/narrow", "The same in a window without room for both", (900.0, 760.0), split, draw),
         Scene::new("display/code", "Code at the lines an agent named, and a comment on it", ONE, code, draw),
         Scene::new("display/long", "Code that is longer than its room, to scroll in", ONE, long, draw),
-        Scene::new("display/clash", "The user and an agent changed the same line", ONE, clash, draw),
+        Scene::new("display/clash", "The user and somebody else changed the same line", ONE, clash, draw),
+        Scene::new("display/clash-narrow", "The same with little room", NARROW, clash, draw),
         Scene::new("display/left", "What isn't saved and has no tab, under \"+\"", ONE, deleted, draw),
         Scene::new("display/closed", "A tab that stays for the user, with a file that was deleted", ONE, closed, draw),
         Scene::new("display/deleted", "A file that was deleted while the user typed in it", TWO, deleted_over, draw),

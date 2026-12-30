@@ -12,7 +12,8 @@ use types::{Message, Time};
 
 use crate::bits;
 use crate::doing::{is_away, rests, whole_words, words};
-use crate::{ProjectsHost, channels, columns, general, home_open, list, menu, timeline, work};
+use crate::settings::{plain, plainly};
+use crate::{ProjectsHost, channels, columns, general, home_open, list, menu, settings, task, timeline, work};
 
 /// The most that is listed of one kind.
 const MOST: usize = 40;
@@ -58,6 +59,7 @@ pub struct Finder {
 struct Index {
     commands: Vec<Entry>,
     places: Vec<Entry>,
+    settings: Vec<Entry>,
     /// Both the newest first.
     messages: Vec<Entry>,
     happened: Vec<Entry>,
@@ -83,12 +85,16 @@ const HOLDS: f64 = 2.0;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     Go(Place),
+    /// Opens the settings at the line with this key.
+    Setting(String),
     /// A command of the text box in this session, by [`Offered::id`].
     Run(String, String),
     /// What this key does.
     Press(Shortcut),
     Put(String, bool),
     Mute(String, bool),
+    /// Opens the dialog for a new task.
+    AddTask,
 }
 
 #[derive(Clone)]
@@ -224,21 +230,26 @@ impl Index {
         if mode == Mode::Folder {
             return Index::default();
         }
-        let entry =
-            |found: Found| Entry { lower: format!("{} {}", found.title, found.note).to_lowercase(), found, at: 0 };
+        let entry = |found: Found| Entry { lower: plainly(&format!("{} {}", found.title, found.note)), found, at: 0 };
         let commands = commands(s).into_iter().map(entry).collect();
         let places = places(s).into_iter().map(entry).collect();
-        Index { commands, places, messages: messages(s), happened: happened(s), ..Index::default() }
+        let settings = settings::hits(s).into_iter().map(|hit| {
+            let act = Act::Setting(hit.key);
+            let found = Found { group: "Settings", title: hit.words, note: hit.section.into(), act, off: false };
+            Entry { lower: hit.all, found, at: 0 }
+        });
+        let settings = settings.collect();
+        Index { commands, places, settings, messages: messages(s), happened: happened(s), ..Index::default() }
     }
 
     fn find(&self, mode: Mode, query: &str) -> Vec<Found> {
-        let query = query.trim().to_lowercase();
+        let query = plainly(query.trim());
         let words: Vec<&str> = query.split_whitespace().collect();
         let fits = |entry: &&Entry| words.iter().all(|word| entry.lower.contains(word));
         let named = |all: &[Entry]| {
             let mut found: Vec<Found> = all.iter().filter(fits).map(|entry| entry.found.clone()).collect();
             // What begins with the words comes first.
-            found.sort_by_key(|found| !found.title.trim_start_matches('/').to_lowercase().starts_with(&query));
+            found.sort_by_key(|found| !plainly(found.title.trim_start_matches('/')).starts_with(&query));
             found.truncate(MOST);
             found
         };
@@ -255,10 +266,12 @@ impl Index {
         };
         let (commands, places) = (named(&self.commands), named(&self.places));
         let (messages, happened) = (said(&self.messages), said(&self.happened));
+        // There are many, so they are only looked for too.
+        let settings = if words.is_empty() { Vec::new() } else { named(&self.settings) };
         match mode {
             Mode::Folder => Vec::new(),
-            Mode::Commands => [commands, places, messages, happened].into_iter().flatten().collect(),
-            Mode::Search => [messages, happened, places, commands].into_iter().flatten().collect(),
+            Mode::Commands => [commands, places, settings, messages, happened].into_iter().flatten().collect(),
+            Mode::Search => [messages, happened, places, commands, settings].into_iter().flatten().collect(),
         }
     }
 }
@@ -270,13 +283,14 @@ pub fn found<H: ProjectsHost>(s: &H, mode: Mode, query: &str) -> Vec<Found> {
 }
 
 /// The keys whose work stands in the palette while a conversation is open.
-const KEYS: [Shortcut; 8] = [
+const KEYS: [Shortcut; 9] = [
     keys::CHANGES,
     keys::FILES,
     keys::ADDRESS,
     keys::TERMINAL,
     keys::NEW_TERMINAL,
     keys::CLOSE,
+    keys::REOPEN,
     keys::CHANNELS,
     keys::SWAP,
 ];
@@ -306,9 +320,12 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
         }
         add(if muted { "Unmute this project" } else { "Mute this project" }, "", Act::Mute(home, !muted));
     }
+    if task::can_add(s) {
+        add("New task", "Something for an agent to do", Act::AddTask);
+    }
     add("Home", "What needs you", Act::Go(Place::Home));
     add("Usage", "/usage", Act::Go(Place::Usage));
-    add("Accounts", "Sign in at services with models", Act::Go(Place::Accounts(None)));
+    add("AI providers", "Connect services with models", Act::Go(Place::Accounts(None)));
     add("Settings", &keys::SETTINGS.shown(), Act::Go(Place::Settings));
     add("Set up", "What the app needs from this computer", Act::Go(Place::SetUp));
     if let Place::Session(here) = s.place() {
@@ -400,24 +417,25 @@ fn messages<H: ProjectsHost>(s: &H) -> Vec<Entry> {
             let on = MessageRef { session: info.id.clone(), message: message.id().to_owned() };
             let note = format!("#{name} {}", bits::when(now, at));
             let found = Found { group: "Messages", title: text, note, act: Act::Go(Place::Message(on)), off: false };
-            all.push(Entry { lower: found.title.to_lowercase(), found, at });
+            all.push(Entry { lower: plainly(&found.title), found, at });
         }
     }
     all.sort_by_key(|entry| std::cmp::Reverse(entry.at));
     all
 }
 
-/// The part of `text` where the first of the words stands, in one line. `lower` begins with the text in lowercase. Each row
+/// The part of `text` where the first of the words stands, in one line. `lower` begins with the text as
+/// [`plainly`] has it. Each row
 /// that is found asks for it with every letter that is typed, and a text can be a log of 100,000 lines. So it is walked
 /// through once, only as far as the word, and only what is shown is copied.
 fn around(text: &str, lower: &str, query: &str) -> String {
-    let word = query.split_whitespace().next().unwrap_or_default().to_lowercase();
-    let hit = lower.find(&word).unwrap_or(0);
-    // Counted in letters, because lowercase can be longer in bytes.
+    let word = query.split_whitespace().next().unwrap_or_default();
+    let hit = lower.find(word).unwrap_or(0);
+    // Counted in letters, because the plain ones can be longer in bytes, or shorter.
     let mut passed = 0;
     let mut letters = text.char_indices().filter(|(_, letter)| {
         work::did("letter");
-        passed += letter.to_lowercase().map(char::len_utf8).sum::<usize>();
+        passed += plain(*letter).len_utf8();
         passed > hit
     });
     // The word can also stand in what isn't part of the text.
@@ -469,7 +487,7 @@ fn happened<H: ProjectsHost>(s: &H) -> Vec<Entry> {
         if let Some(place) = place {
             let note = format!("{}, {}", record.content.kind(), bits::when(now, at));
             let found = Found { group: HAPPENED, title, note, act: Act::Go(place), off: false };
-            all.push(Entry { lower: found.title.to_lowercase(), found, at });
+            all.push(Entry { lower: plainly(&found.title), found, at });
         }
     }
     all.sort_by_key(|entry| std::cmp::Reverse(entry.at));
@@ -480,6 +498,10 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
     s.projects_mut().finder = None;
     match act {
         Act::Go(place) => s.go(place, tx),
+        Act::Setting(key) => {
+            s.go(Place::Settings, tx);
+            settings::show(s, key);
+        }
         Act::Run(session, id) => s.run_command(&session, &id, tx),
         Act::Put(session, true) if !rests(s, &session) => {
             s.say("This thread is working or needs you, so it can't be archived.".into());
@@ -487,6 +509,7 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
         Act::Put(session, true) => channels::archive(s, &session, tx),
         Act::Put(session, false) => channels::put(s, &session, false, tx),
         Act::Mute(home, muted) => menu::mute(s, &home, muted),
+        Act::AddTask => task::add(s, tx),
         Act::Press(keys::SWAP) => columns::swap(s, tx),
         Act::Press(keys::CHANNELS) => crate::toggle_channels(s),
         Act::Press(key) => s.press(key, tx),
@@ -731,13 +754,15 @@ mod tests {
     use super::*;
 
     /// The same without a care for time.
-    fn plainly(text: &str, query: &str) -> String {
+    fn slowly(text: &str, query: &str) -> String {
         let letters: Vec<char> = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
         if letters.len() <= WORDS {
             return letters.iter().collect();
         }
-        let lower: Vec<String> = letters.iter().map(|c| c.to_lowercase().collect()).collect();
-        let hit = (0..letters.len()).find(|at| lower[*at..].concat().starts_with(query)).unwrap_or(0);
+        let lower: String = letters.iter().copied().map(plain).collect();
+        let lower: Vec<char> = lower.chars().collect();
+        let hit =
+            (0..letters.len()).find(|at| lower[*at..].starts_with(&query.chars().collect::<Vec<_>>())).unwrap_or(0);
         let from = hit.saturating_sub(WORDS / 3).min(letters.len() - WORDS);
         let cut: String = letters[from..from + WORDS].iter().collect();
         let cut = if from > 0 { cut.split_once(' ').map_or(cut.as_str(), |(_, rest)| rest) } else { &cut };
@@ -748,7 +773,7 @@ mod tests {
     #[test]
     fn a_long_message_is_cut_around_the_word() {
         let long = format!("{} İstanbul LAMP {}", "ż".repeat(200), "and more ".repeat(30));
-        let cut = around(&long, &long.to_lowercase(), "lamp");
+        let cut = around(&long, &plainly(&long), "lamp");
         assert!(cut.contains("LAMP") && cut.starts_with('…') && cut.ends_with('…'), "{cut}");
         assert!(cut.chars().count() <= WORDS + 2);
         assert_eq!(around("a\nshort  one", "a\nshort  one", "one"), "a short one");
@@ -762,8 +787,8 @@ mod tests {
         let pieces = ["ż", "İ", "ab", "Lamp", "lam", " ", "  ", "\n", "\t", "word", "longerword", "😀", "É"];
         for _ in 0..3_000 {
             let text: String = (0..dice.upto(90)).map(|_| dice.of(&pieces)).collect();
-            for query in ["lamp", "ż", "é", "nowhere"] {
-                assert_eq!(around(&text, &text.to_lowercase(), query), plainly(&text, query), "{query} in {text:?}");
+            for query in ["lamp", "z", "e", "nowhere"] {
+                assert_eq!(around(&text, &plainly(&text), query), slowly(&text, query), "{query} in {text:?}");
             }
         }
     }
@@ -773,7 +798,7 @@ mod tests {
     fn a_word_at_the_end_of_a_long_text_is_found_in_one_walk() {
         let text = format!("{}^", "2026-12-30 01:02:03 status 200\n".repeat(2_000));
         work::count("letter");
-        assert!(around(&text, &text.to_lowercase(), "^").ends_with("200 ^"));
+        assert!(around(&text, &plainly(&text), "^").ends_with("200 ^"));
         assert!(work::count("letter") <= text.len());
     }
 }

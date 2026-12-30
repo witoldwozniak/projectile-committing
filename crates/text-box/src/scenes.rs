@@ -77,6 +77,7 @@ pub(crate) fn all() -> Vec<Made> {
             marked,
         ),
         scene("text-box/chips", "Chips for a command, a file, a thread and a model, and files", (760.0, 140.0), chips),
+        scene("text-box/pictures", "A picture that goes along, and a file that only says it is one", WIDE, pictures),
         scene("text-box/narrow", "The same in a narrow column", (340.0, 260.0), chips),
         scene("text-box/commands", "What a / offers, with two of the same name", (760.0, 300.0), commands_shown),
         scene("text-box/mentions", "What an @ offers: threads, files and models", WIDE, mentions),
@@ -124,7 +125,7 @@ pub(crate) fn model(provider: &str, id: &str) -> ModelChoice {
     ModelChoice { provider: provider.into(), id: id.into(), effort: None }
 }
 
-fn catalog() -> Catalog {
+pub(crate) fn catalog() -> Catalog {
     let provider = |id: &str, name: &str, signed_in, subscription| Provider {
         id: id.into(),
         name: name.into(),
@@ -274,6 +275,20 @@ fn marked(look: Look) -> Window {
 
 pub(crate) fn picture() -> Attachment {
     Attachment { name: "harbor.png".into(), mime: "image/png".into(), data: Some("A".repeat(64_000)) }
+}
+
+/// A real picture, and one that says it is one and isn't.
+pub(crate) fn pictures(look: Look) -> Window {
+    let mut stage = with(look, SESSION, "Is this the lamp that you mean?");
+    let icon = include_bytes!("../../phone/page/icon-192.png");
+    let lamp = Attachment { name: "lamp.png".into(), mime: "image/png".into(), data: Some(crate::files::base64(icon)) };
+    let draft = stage.part.draft_mut(SESSION).expect("just made");
+    draft.files = vec![lamp.into(), picture().into()];
+    // They are read beside the window, which would draw them a moment later.
+    while !crate::files::need_pictures(&mut stage) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    stage
 }
 
 fn chips(look: Look) -> Window {
