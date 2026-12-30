@@ -647,6 +647,7 @@ fn list(session: &str, label: &str) -> El {
         .label(label.to_owned())
         .w_full()
         .shrink()
+        .min_h(0.0)
         .max_h(340.0)
         .scroll(rune::ScrollSpec::default())
         .padding(space::XS)
@@ -716,10 +717,10 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
         .child(head(look, title(&open.kind)))
         .children(search)
         .child(list);
-    // What a button opens stands right above that button.
+    // What a button opens stands right above that button. In a low window its rows scroll, and its name and the search stay.
     Some(match button(&open.kind) {
         Some(name) if !s.only_answers(session) => {
-            panel.w(BESIDE_BUTTON).anchored(format!("{name}-{session}"), Side::Top, Align::Start, space::XS)
+            panel.w(BESIDE_BUTTON).anchored_fit(format!("{name}-{session}"), Side::Top, Align::Start, space::XS)
         }
         _ => whole(panel),
     })

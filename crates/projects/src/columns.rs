@@ -160,8 +160,7 @@ fn to_channels<H: ProjectsHost>(s: &H) -> Option<El> {
 /// What stands over the display while it has the place of the chat of `session`: the way back to that.
 pub fn alone<H: ProjectsHost>(s: &H, session: &str, to_chat: fn(&mut H, &mut Tx)) -> El {
     let look = s.look();
-    let back = look::button(look, "show-chat", "Back to the chat")
-        .fill(look.accent)
+    let back = look::main(look, look::button(look, "show-chat", "Back to the chat"))
         .on_press(move |s: &mut H, tx: &mut Tx| to_chat(s, tx));
     let bar = row().key("heading").w_full().h(size::HEADING).items_center().gap(space::S).px(space::M);
     let name = rune::text(s.name(session)).font(text::HEADING).color(look.text).truncate();

@@ -1789,6 +1789,36 @@ fn nothing_runs_out_of_a_narrow_window() {
 }
 
 #[test]
+fn the_channels_are_dragged_wider_and_narrower() {
+    let mut drawn = drawn_in(project(Look::dark()), (1600.0, 900.0));
+    settle(&mut drawn);
+    let wide = |drawn: &Runtime<Window>| drawn.presented("channels").unwrap().0[2];
+    let drag = |drawn: &mut Runtime<Window>, by: f32| {
+        let (x, y) = drawn.find("channels-edge").unwrap();
+        drawn.pointer_down(x, y);
+        drawn.pointer_move(x + by, y);
+        drawn.frame(1.0 / 60.0);
+        drawn.pointer_up(x + by, y);
+        settle(drawn);
+    };
+    assert_eq!(wide(&drawn), look::size::CHANNELS);
+    for (by, now) in [(60.0, 340.0), (900.0, 400.0), (-900.0, 200.0), (50.0, 250.0)] {
+        drag(&mut drawn, by);
+        assert!((wide(&drawn) - now).abs() < 1.0, "{by}: {}", wide(&drawn));
+    }
+    // It is kept, and in a smaller window a wide list gives way before the chat and the display do.
+    drag(&mut drawn, 900.0);
+    assert_eq!(drawn.state.part.kept().channels, Some(400.0));
+    drawn.set_viewport((1150.0, 900.0), 1.0);
+    settle(&mut drawn);
+    let left = 1150.0 - look::size::STRIP - look::size::LINE - BOTH;
+    assert!((wide(&drawn) - left).abs() < 2.0, "{}, not {left}", wide(&drawn));
+    drawn.set_viewport((1600.0, 900.0), 1.0);
+    settle(&mut drawn);
+    assert_eq!(wide(&drawn), 400.0);
+}
+
+#[test]
 fn a_narrow_window_folds_the_channels_behind_a_button() {
     let wide = drawn(project(Look::dark()));
     assert!(wide.find("channels").is_some() && wide.find("show-channels").is_none());
@@ -2999,6 +3029,26 @@ fn a_command_that_can_do_nothing_now_says_why_and_does_nothing() {
     assert!(drawn.state.done.is_empty() && drawn.state.part.finder.is_some());
 }
 
+/// On a phone with large letters two lines held little more than "Wants to run".
+#[test]
+fn a_command_that_waits_has_three_lines_on_home() {
+    let high = |command: String| {
+        let mut stage = start(Look::dark());
+        let types::Ask::Approval(asks) = types::recordings::approval().ask else { panic!("it is an approval") };
+        let ask = types::Ask::Approval(types::Approval { resources: vec![command], ..asks });
+        let request = types::Request { id: "per_long".into(), ask, ..types::recordings::approval() };
+        stage.hear(Update::Asked(request));
+        let mut drawn = drawn(stage);
+        settle(&mut drawn);
+        let row = drawn.elements().into_iter().find(|one| one.key.as_deref() == Some("waits-per_long"));
+        row.expect("it waits on Home").rect[3]
+    };
+    let more = high("git push origin lamp ".repeat(50)) - high("ls".into());
+    let line = rune::text::measure("ls", &[], look::text::NAME, None).1;
+    // The short one is as high as its picture, which is a little more than its lines.
+    assert!(more > 1.5 * line, "{more} is not two more lines of {line}");
+}
+
 #[test]
 fn a_question_stays_until_it_is_answered_and_stands_on_home_too() {
     let mut stage = start(Look::dark());
@@ -3015,15 +3065,26 @@ fn a_question_stays_until_it_is_answered_and_stands_on_home_too() {
     drawn.frame(20.0);
     let (corner, home) = (format!("note-stop-{key}"), format!("home-stop-{key}"));
     settle(&mut drawn);
-    assert!(drawn.find("note-news 4").is_none() && drawn.find(&corner).is_some() && drawn.find(&home).is_some());
+    assert!(drawn.find("note-news 4").is_none() && drawn.find(&home).is_some());
     assert_eq!(says(&drawn, "Home"), ["Home: 3 need you"]);
+    assert!(
+        drawn.find(&corner).is_none() && !covers(&drawn.state),
+        "Home shows it once, and nothing lies over the page"
+    );
+    // Anywhere else it is over the window.
+    drawn.update(|s, _| s.place = Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+    settle(&mut drawn);
+    assert!(drawn.find(&corner).is_some() && drawn.find(&home).is_none());
     assert!(covers(&drawn.state));
     // Closed, it is still on Home, and stays closed when it comes again.
     click(&mut drawn, &format!("close-note-{key}"));
     drawn.update(|s, _| show_note(s, note.clone()));
     settle(&mut drawn);
-    assert!(drawn.find(&corner).is_none() && drawn.find(&home).is_some());
+    assert!(drawn.find(&corner).is_none());
     assert!(!covers(&drawn.state), "nothing is over the window any more");
+    drawn.update(|s, _| s.place = Place::Home);
+    settle(&mut drawn);
+    assert!(drawn.find(&home).is_some());
     click(&mut drawn, &home);
     click(&mut drawn, &format!("home-go_on-{key}"));
     assert_eq!(chosen_in_notes(&mut drawn.state), [Chosen { key: key.clone(), choice: "stop".into() }], "once");

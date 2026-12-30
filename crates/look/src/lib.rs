@@ -16,8 +16,8 @@ use rune::{Color, TextStyle};
 use rune_kit::{Kit, MarkdownStyle};
 
 pub use elements::{
-    Mark, Ringed, badge, button, icon_button, line_across, line_down, mark, picture, project, reaction, ring_over,
-    ringed_link, rings, wrapping_button,
+    Mark, Ringed, badge, button, choice, choices, icon_button, line_across, line_down, main, mark, picture, project,
+    reaction, ring_over, ringed_link, rings, wrapping_button,
 };
 pub use page::{Pages, Part, page};
 /// Letters that nobody sees. The types need it too, for the line that says what an agent waits for.
@@ -175,6 +175,11 @@ pub struct Look {
 }
 
 impl Look {
+    /// The edge of a button. It is seen on every ground, also on a row under the pointer that has the button's color then.
+    pub fn edge(&self) -> Color {
+        self.selected.mix(Color::WHITE, 0.025)
+    }
+
     /// The look the app has by default.
     pub fn dark() -> Look {
         Look {

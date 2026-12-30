@@ -102,20 +102,17 @@ pub fn switch(look: &Look, key: &str, says: &str, on: bool) -> El {
 /// One of several that stand beside each other, of which one is picked.
 pub fn choice<S: 'static, T: Copy + PartialEq + 'static>(
     look: &Look,
-    key: &str,
+    (key, says): (&str, &str),
     options: &[(T, &str)],
     picked: T,
     pick: impl Fn(&mut S, T, &mut Tx) + Copy + 'static,
 ) -> El {
     let options = options.iter().enumerate().map(|(at, (value, words))| {
-        let (value, here) = (*value, *value == picked);
-        let words = body(look, *words).color(if here { look.text } else { look.muted }).nowrap();
-        let option = pressable(look, format!("{key}-{at}"), "").h(look.row).px(space::M).child(words);
-        let option = option.role("radio").checked(here).label(options[at].1.to_owned());
-        let option = if here { option.fill(look.selected) } else { option.fill(look.raised) };
+        let value = *value;
+        let option = look::choice(look, &format!("{key}-{at}"), words, value == picked);
         option.on_press(move |s: &mut S, tx: &mut Tx| pick(s, value, tx))
     });
-    row().key(key.to_owned()).role("radiogroup").flex_wrap().gap(2.0).children(options)
+    look::choices(look, key, says).children(options)
 }
 
 /// A button with a picture that fits into a row.

@@ -3,7 +3,9 @@
 //! the page.
 
 use host::{Host as _, Place};
-use rune::{Key, KeyEvent, Mods, PointerButton, Tx};
+use look::{Ringed as _, corner, size, space, text};
+use rune::{El, Key, KeyEvent, Mods, PointerButton, Tx, row};
+use rune_theme_opencode::icons;
 
 use crate::app::App;
 use crate::keyboard;
@@ -75,6 +77,44 @@ fn lead(s: &mut App, place: Place, tx: &mut Tx) {
     s.back.goes = true;
     s.go(place, tx);
     s.back.goes = false;
+}
+
+/// The button that leads back, over a page that has none. It says where to.
+pub fn way(s: &App) -> El {
+    let look = s.look();
+    let words = match s.back.places.last() {
+        Some(Place::Settings) => "Settings".to_owned(),
+        Some(Place::Usage) => "Usage".to_owned(),
+        Some(Place::Home) => "Home".to_owned(),
+        Some(Place::SetUp) => "Set up".to_owned(),
+        Some(Place::Accounts(_)) => "AI providers".to_owned(),
+        Some(Place::Setup(_)) => "Environment".to_owned(),
+        Some(Place::Session(session)) => format!("#{}", s.name(session)),
+        Some(_) => "Back".to_owned(),
+        // After a start on the page it leads to their conversation.
+        None => s.info().map_or("Home".to_owned(), |session| format!("#{}", s.name(&session.id))),
+    };
+    let says = if words == "Back" { "Back (Escape)".to_owned() } else { format!("Back to {words} (Escape)") };
+    let arrow = rune::icon(&icons::ARROW_LEFT, size::SMALL_SIGN).color(look.muted);
+    let words = rune::text(words).font(text::SMALL).color(look.muted).truncate().min_w(0.0).shrink();
+    let button = row()
+        .key("back")
+        .role("button")
+        .label(says.clone())
+        .help(says)
+        .focusable(true)
+        .max_w_full()
+        .h(size::LOW)
+        .items_center()
+        .gap(space::XS)
+        .px(space::S)
+        .radius(corner::ROW)
+        .hover(look.selected)
+        .ring(look)
+        .on_press(back)
+        .child(arrow)
+        .child(words);
+    row().w_full().shrink_by(0.0).px(space::M).pt(space::S).child(button)
 }
 
 /// Leads back. Without anything to go back to, such as after a start on a page, they get to their conversation.
@@ -168,6 +208,19 @@ mod tests {
         assert_eq!(app.place(), talk);
         // In a conversation Escape is somebody else's.
         assert!(!key(&mut app, &ESCAPE, tx));
+    }
+
+    #[test]
+    fn a_page_behind_the_settings_has_a_button_back_to_them() {
+        let mut app = crate::app::tests::app();
+        let tx = &mut Tx::default();
+        app.go(Place::Settings, tx);
+        app.go(Place::Setup(None), tx);
+        let mut drawn = host::draw(app, (1200.0, 800.0), crate::view::view);
+        assert!(host::words(&mut drawn).contains("Back to Settings (Escape)"));
+        host::click(&mut drawn, "back");
+        assert_eq!(drawn.state.place(), Place::Settings);
+        assert!(drawn.find("back").is_none(), "it has its button on the strip");
     }
 
     #[test]

@@ -95,8 +95,7 @@ pub fn view<H: DuelHost>(s: &H) -> El {
     let duels = decided(s).filter(|(duel, _)| picked.is_none_or(|kind| *kind == kind_of(duel))).count();
     let option = |kind: Option<String>, words: String| {
         let here = kind.as_ref() == picked;
-        let button = look::button(look, &format!("kind-{}", kind.as_deref().unwrap_or("")), &words).role("radio");
-        let button = button.checked(here).fill(if here { look.selected } else { look.raised });
+        let button = look::choice(look, &format!("kind-{}", kind.as_deref().unwrap_or("")), &words, here);
         button.on_press(move |s: &mut H, _: &mut Tx| s.duels_mut().kind = kind.clone())
     };
     let all = option(None, "All kinds of work".into());
@@ -105,7 +104,7 @@ pub fn view<H: DuelHost>(s: &H) -> El {
         let words = if kind.is_empty() { "No kind".to_owned() } else { bits::line(kind) };
         option(Some(kind.clone()), words)
     });
-    let options = row().w_full().flex_wrap().gap(space::XS).role("radiogroup").child(all).children(options);
+    let options = look::choices(look, "duel-kinds-of-table", "Kind of work").child(all).children(options);
     let cell = |(at, words): (usize, String)| {
         let wide = if at == 4 { LAST_CELL } else { CELL };
         row().w(wide).shrink_by(0.0).justify_end().child(bits::body(look, words))
