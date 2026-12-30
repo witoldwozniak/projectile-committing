@@ -198,7 +198,7 @@ fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
     }
     let records = &s.store().records;
     let Some(project) = records.project_at(&form.home).map(|record| record.id.clone()) else {
-        let why = "The app hasn't added this project yet, so nothing was started.";
+        let why = "This project isn't in the list of projects with tasks, so nothing was started.";
         change(s, |form| form.problem = Some(why.into()));
         return;
     };

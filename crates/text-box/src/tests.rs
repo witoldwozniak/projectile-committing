@@ -3526,3 +3526,55 @@ fn a_long_message_gets_a_third_of_the_window() {
         assert!((0.28..0.38).contains(&part), "{part} of {window_high}");
     }
 }
+
+#[test]
+fn a_picture_is_shown_small_and_can_be_taken_off() {
+    let mut drawn = on(crate::scenes::pictures(Look::dark()));
+    rest(&mut drawn);
+    let place = |drawn: &Drawn, name: &str| drawn.presented(&format!("file-{SESSION}-{name}")).map(|(place, _)| place);
+    let lamp = place(&drawn, "lamp.png").expect("it is there");
+    assert_eq!((lamp[2], lamp[3]), (look::small::SIDE, look::small::SIDE));
+    let shown = words(&mut drawn);
+    assert!(shown.contains("lamp.png, 3 KB") && shown.contains("harbor.png"), "their names are said: {shown}");
+    assert!(place(&drawn, "harbor.png").unwrap()[3] < look::small::SIDE, "what is no picture has only its name");
+    click(&mut drawn, &format!("remove-{SESSION}-0"));
+    rest(&mut drawn);
+    assert!(place(&drawn, "lamp.png").is_none() && draft(&drawn).files.len() == 1);
+}
+
+/// Without the reason, the words would only seem not to have gone out.
+#[test]
+fn why_a_task_was_not_added_is_in_sight() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    type_in(&mut drawn, "/task Light the lamp");
+    press(&mut drawn, Key::Enter);
+    rest(&mut drawn);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("The task wasn't added") && text(&drawn) == "/task Light the lamp", "{shown}");
+    assert!(drawn.find(&format!("menu-rows-{SESSION}")).is_none(), "nothing lies over it");
+    type_in(&mut drawn, "s");
+    assert!(drawn.find(&format!("menu-rows-{SESSION}")).is_some(), "it helps again with the next letter");
+
+    let mut stage = window(Look::dark(), SESSION);
+    knows_project(&mut stage);
+    let mut drawn = on(stage);
+    type_in(&mut drawn, "/task Light the lamp");
+    press(&mut drawn, Key::Enter);
+    let Some(Done::Saved(_)) = drawn.state.done.last() else { panic!("{:?}", drawn.state.done) };
+    let ticket = Ticket(drawn.state.done.len() as u64);
+    drawn.update(|s, tx| crate::hear_tracker(s, &tracker::Update::Done(ticket), tx));
+    rest(&mut drawn);
+    assert!(words(&mut drawn).contains("Added the task “Light the lamp”."), "{}", words(&mut drawn));
+}
+
+#[test]
+fn a_message_that_comes_back_says_why() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    type_in(&mut drawn, "Light the lamp");
+    press(&mut drawn, Key::Enter);
+    let ticket = Ticket(drawn.state.done.len() as u64);
+    hear(&mut drawn, Update::Refused { ticket, why: Refusal::Failed("The lamp is out.".into()) });
+    assert_eq!(text(&drawn), "Light the lamp");
+    let shown = words(&mut drawn);
+    assert!(shown.contains("wasn't sent") && shown.contains("The lamp is out."), "{shown}");
+}

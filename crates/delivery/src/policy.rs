@@ -70,6 +70,8 @@ pub const UNCLEAR: Time = 10 * MINUTE;
 pub const LOST: Time = DAY;
 /// The wait before something that couldn't be saved is saved again.
 pub const SAVE_AGAIN: Time = 10 * SECOND;
+/// The wait before a reminder that the desktop didn't show is shown again.
+pub const REMIND_AGAIN: Time = MINUTE;
 /// How long a notification is remembered, to take it back or to open what it is about.
 pub const REMEMBER: Time = 7 * DAY;
 

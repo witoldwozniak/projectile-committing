@@ -514,7 +514,10 @@ pub(crate) fn changed<H: TextBoxHost>(s: &mut H, session: &str) {
     let state = s.text_box_mut();
     state.at = 0;
     state.closed = None;
-    state.draft_mut(session).expect("an open session has a text box").typed();
+    let draft = state.draft_mut(session).expect("an open session has a text box");
+    draft.typed();
+    // It was about what went before.
+    draft.notice = None;
     let words = match menu::typed(s, session) {
         Some(Typed::Mention(_, word)) => word,
         Some(Typed::Words(Own::Open, words)) => words,

@@ -120,6 +120,16 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec
         loud(&home).then(|| note(about, home, "needs you".into(), text, "home".into()))
     });
 
+    let tasks = store.questions().into_iter().filter_map(|(record, event, session)| {
+        let home = store.records.get(&event.project).and_then(|record| match &record.content {
+            Content::Project(project) => Some(project.directory.as_str()),
+            _ => None,
+        });
+        let opens = session.map_or_else(|| "home".to_owned(), |session| format!("session/{session}"));
+        let about = types::question_name(record);
+        loud(&home).then(|| note(about, home, "needs you".into(), event.text.clone(), opens))
+    });
+
     // A thread reports to its coordinator, which tells the user.
     let ended = store.all_conversations().into_iter().filter(|session| session.unread() && !store.works(&session.id));
     // The user has just compared the attempts of a duel, and the choice shows them as conversations like any other.
@@ -136,10 +146,11 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec
         loud(&home).then(|| note(about, home, title.into(), session.title.clone(), format!("session/{}", session.id)))
     });
 
-    // The user asked for these, so a muted project doesn't keep them back. The program that delivers marks one as done
-    // when it told the user on the computer, which says nothing about the phone.
+    // The user asked for these, so a muted project doesn't keep them back.
     let reminders = store.records.iter().filter_map(|record| match &record.content {
-        Content::Reminder(reminder) if (since..=now).contains(&reminder.at) => Some((record, reminder)),
+        Content::Reminder(reminder) if !reminder.done && (since..=now).contains(&reminder.at) => {
+            Some((record, reminder))
+        }
         _ => None,
     });
     let reminders = reminders.map(|(record, reminder)| {
@@ -150,7 +161,7 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec
         let opens = format!("message/{session}/{}", reminder.on.message);
         note(about, store.home(session), title.to_owned(), text.to_owned(), opens)
     });
-    requests.chain(limits).chain(duels).chain(ended).chain(reminders).collect()
+    requests.chain(limits).chain(duels).chain(tasks).chain(ended).chain(reminders).collect()
 }
 
 /// What each phone was told, kept for the next start.
@@ -381,17 +392,19 @@ mod tests {
         use types::tracker::{self, Author, Mark, MessageRef, Record, Reminder};
         let mark = Mark { by: Author::User, at: 1 };
         let on = MessageRef { session: "ses_a".into(), message: "msg_b".into() };
-        let content = Content::Reminder(Reminder { on, at: 50, note: "Look at the lamp".into(), done: true });
-        let record = Record {
-            id: "reminder_1".into(),
-            revision: 1,
-            changed_from: None,
-            made: mark.clone(),
-            changed: mark,
-            content,
+        let record = |revision, done| {
+            let on = on.clone();
+            Record {
+                id: "reminder_1".into(),
+                revision,
+                changed_from: None,
+                made: mark.clone(),
+                changed: mark.clone(),
+                content: Content::Reminder(Reminder { on, at: 50, note: "Look at the lamp".into(), done }),
+            }
         };
         let mut store = Store::default();
-        store.records.apply(tracker::Update::Record(Box::new(record)));
+        store.records.apply(tracker::Update::Record(Box::new(record(1, false))));
         let mut settings = Settings::default();
         assert!(wanted(&store, &settings, 2, 49).is_empty());
         let told = wanted(&store, &settings, 2, 50);
@@ -399,12 +412,75 @@ mod tests {
         assert!(wanted(&store, &settings, 51, 60).is_empty(), "it was due before the phone listened");
         settings.notifications = Notifications::Off;
         assert!(wanted(&store, &settings, 2, 50).is_empty());
+        settings = Settings::default();
+        store.records.apply(tracker::Update::Record(Box::new(record(2, true))));
+        assert!(wanted(&store, &settings, 2, 50).is_empty(), "the user ticked it off");
     }
 
     #[test]
     fn a_long_text_is_cut_between_letters() {
         assert_eq!(short("a  b\nc", 9), "a b c");
         assert_eq!(short("żółwżółw", 5), "żółw…");
+    }
+
+    #[test]
+    fn a_worker_that_asks_waits_for_the_user_until_it_works_again() {
+        use types::agents::{Place, Update};
+        use types::tracker::{self, Asks, Author, Event, Happened, Task, TaskState, sample};
+        let worker = || Author::Agent("ses_w".into());
+        let task = |state, session: Option<&str>| {
+            Content::Task(Box::new(Task {
+                project: "project_1".into(),
+                issue: None,
+                goal: "Light it".into(),
+                agent: None,
+                model: None,
+                permissions: None,
+                place: Place::Folder("/work/lamp".into()),
+                check: String::new(),
+                state,
+                session: session.map(str::to_owned),
+                commits: Vec::new(),
+                pull_requests: Vec::new(),
+                position: 1.0,
+            }))
+        };
+        let event = |text: &str, asks| {
+            Content::Event(Event {
+                project: "project_1".into(),
+                task: Some("task_1".into()),
+                who: worker(),
+                what: Happened::Asked,
+                text: text.into(),
+                why: None,
+                asks,
+                leads_to: None,
+                at: 1,
+            })
+        };
+        let store = |state, session, asks| {
+            let mut store = Store::default();
+            let events = [("event_1", "Light it: Red?"), ("event_2", "Light it: Or blue?")];
+            let events =
+                events.into_iter().zip(2..).map(|((id, text), at)| sample(id, worker(), at, event(text, asks)));
+            for record in std::iter::once(sample("task_1", worker(), 1, task(state, session))).chain(events) {
+                store.records.apply(tracker::Update::Record(Box::new(record)));
+            }
+            store
+        };
+        let told = |store: &Store| -> Vec<(String, String)> {
+            wanted(store, &Settings::default(), 0, 10).into_iter().map(|note| (note.text, note.opens)).collect()
+        };
+        let mut waits = store(TaskState::NeedsUser, Some("ses_w"), Some(Asks::Answer));
+        assert_eq!(told(&waits), [("Light it: Or blue?".to_owned(), "session/ses_w".to_owned())], "only the newest");
+        waits.apply(Update::Works { session: "ses_w".into(), works: true });
+        assert_eq!(told(&waits), [], "it was answered");
+        let agrees = store(TaskState::NeedsUser, None, None);
+        assert_eq!(told(&agrees), [("Light it: Or blue?".to_owned(), "home".to_owned())]);
+        assert_eq!(told(&store(TaskState::NeedsUser, Some("ses_w"), None)), [], "an approval says it itself");
+        assert_eq!(told(&store(TaskState::Done, Some("ses_w"), Some(Asks::Answer))), []);
+        let off = Settings { notifications: Notifications::Off, ..Settings::default() };
+        assert!(wanted(&store(TaskState::NeedsUser, None, None), &off, 0, 10).is_empty());
     }
 
     #[test]

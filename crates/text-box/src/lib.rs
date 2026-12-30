@@ -79,6 +79,8 @@ pub struct State {
     #[cfg(test)]
     went: Vec<(String, bool)>,
     reading: files::Reading,
+    /// The pictures among the files, small.
+    small: look::small::Small,
     ears: Box<dyn dictation::Ears>,
     listening: Option<dictation::Listening>,
     /// Why nothing listens, for the session where the microphone was pressed.
@@ -113,6 +115,7 @@ impl State {
             #[cfg(test)]
             went: Vec::new(),
             reading: files::Reading::default(),
+            small: look::small::Small::default(),
             ears,
             listening: None,
             deaf: None,
@@ -259,13 +262,17 @@ pub trait TextBoxHost: Host {
     }
 }
 
-/// Whether another conversation in the project of `session` is being begun: its first message is on its way.
+/// Whether another conversation in the project of `session` is being begun, so that this one isn't the first: its first message
+/// is on its way, or was written before anything was here.
 pub fn begins_another<H: TextBoxHost>(s: &H, session: &str) -> bool {
     let (store, drafts) = (s.store(), &s.text_box().drafts);
-    let Some(here) = drafts.get(session).map(|draft| store.projects.around(&draft.directory)) else { return false };
+    let Some(own) = drafts.get(session) else { return false };
+    let here = store.projects.around(&own.directory);
     let others = drafts.values().filter(|draft| draft.session != session && store.session(&draft.session).is_none());
-    let mut sending = others.filter(|draft| draft.sending());
-    sending.any(|draft| store.projects.around(&draft.directory) == here)
+    // A later one's id comes first in the alphabet.
+    let before = |draft: &&Draft| !draft.is_empty() && (own.is_empty() || draft.session > own.session);
+    let mut first = others.filter(|draft| draft.sending() || !own.sending() && before(draft));
+    first.any(|draft| store.projects.around(&draft.directory) == here)
 }
 
 /// Whether `session` still has a text box. A click or a key can be on its way when its conversation is deleted, and acts on
@@ -480,6 +487,7 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     }
     let look = s.look();
     let files = draft.files.iter().enumerate().map(|(at, file)| {
+        let small = s.text_box().small.draw(look, &files::picture_name(file));
         let glyph = if file.mime.starts_with("image/") { &icons::PHOTO } else { &icons::FILE_DOCUMENT };
         let (session, name) = (draft.session.clone(), file.name.clone());
         let remove = look::icon_button(look, &format!("remove-{session}-{at}"), "Take it off", &icons::CLOSE_SMALL)
@@ -493,8 +501,14 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
                 }
                 focus(&session, tx);
             });
+        let key = format!("file-{}-{}", draft.session, file.name);
+        if let Some(small) = small {
+            let about = format!("{}, {}", file.name, files::size(file));
+            let remove = remove.fill(look.raised).pin(None, Some(2.0), Some(2.0), None);
+            return small.key(key).label(about.clone()).help(about).transition(look::motion::pop()).child(remove);
+        }
         row()
-            .key(format!("file-{}-{}", draft.session, file.name))
+            .key(key)
             .label(file.name.clone())
             .h(look.icon)
             .max_w_full()
@@ -650,7 +664,7 @@ fn fullness<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     };
     let color = if percent.is_some_and(|percent| percent >= 80) { look.waits } else { look.muted };
     // OpenCode does that by itself, unless its settings say otherwise.
-    let says = format!("{}. When it's nearly full, older messages are summed up", fullness_words(s, session)?);
+    let says = format!("{}. When it's nearly full, older messages are usually summed up", fullness_words(s, session)?);
     let here = session.to_owned();
     let words = rune::text(words).font(text::SMALL).color(color).nowrap();
     let button = pressable(look, &format!("full-{session}")).h(least(look, 24.0)).shrink_by(0.0).px(space::XS);
@@ -741,11 +755,17 @@ fn send_button<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     place.fill(look.selected).opacity(0.6).child(glyph)
 }
 
-/// What there is to say under the text box: what the microphone does, or what Enter does.
+/// What there is to say under the text box: what the microphone does, why what is written came back, what became of a
+/// command, or what Enter does.
 fn below<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     let look = s.look();
+    let came_back = draft.problem.as_ref().filter(|_| !draft.written().is_empty() && draft.changing().is_none());
     let (words, problem) = if let Some(words) = dictation::words(s, &draft.session) {
         words
+    } else if let Some(why) = came_back.filter(|_| draft.recalled().is_none()) {
+        (why.clone(), true)
+    } else if let Some(notice) = &draft.notice {
+        (notice.clone(), false)
     } else if draft.changing().is_some() {
         let (enter, escape) = if for_touch(look) { ("The arrow", "Cancel") } else { ("Enter", "Escape") };
         (format!("{enter}: save. {escape}: leave the message as it was."), false)
@@ -975,6 +995,7 @@ fn tick<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
     files::take_in(s)
+        | files::need_pictures(s)
         | dictation::take_in(s)
         | keep::poll(s, tx)
         | submit::send_what_waited(s, tx)

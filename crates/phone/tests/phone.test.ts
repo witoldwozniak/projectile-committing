@@ -163,7 +163,7 @@ test("a message gets a reaction, and a task is started and stopped", async () =>
 	await world.record(task.id, "task", { ...task.fields, state: "working", session: worker }, task.revision)
 	await says(page, "Stop this task: Light the lamp")
 	// The worker's row comes on its own, and moves the task down.
-	await says(page, "Lamps, works")
+	await says(page, "Lamps, working")
 	await Bun.sleep(600)
 	await touch(page, "button", "Stop this task: Light the lamp")
 	await until("the end of the work", async () => !(await works()).includes(worker))
@@ -452,7 +452,7 @@ test("the number on Home is how much stands there, and the app's icon has the sa
 	const { page, context } = await world.paired()
 	await page.evaluate(() => (navigator.setAppBadge = async (number) => void document.documentElement.setAttribute("data-badge", `${number}`)))
 	const counted = async (number: number) => {
-		await says(page, number > 0 ? `Home, ${number} wait${number === 1 ? "s" : ""} for you` : "Nothing.")
+		await says(page, number > 0 ? `Home, ${number} need${number === 1 ? "s" : ""} you` : "Nothing.")
 		await until(`${number} on the icon`, async () => (await page.locator("html").getAttribute("data-badge")) === `${number}`)
 	}
 	const asks = await world.say("run")

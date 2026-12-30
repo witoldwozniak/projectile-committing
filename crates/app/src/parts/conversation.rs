@@ -108,8 +108,7 @@ mod tests {
         app.store.apply(Update::Messages { session: HERE.into(), messages, older: false });
         app.writing_mut().edit = TextEdit::new("Light the harbor.");
         asked.take(&app.agents);
-        // The text box has room in one line, so what flies out of it starts at the height of its buttons.
-        let size = (1280.0, 800.0);
+        let size = (1200.0, 800.0);
         let spec = AppSpec {
             fonts: rune_theme_opencode::FONTS,
             families: rune_theme_opencode::FAMILIES,
@@ -383,6 +382,9 @@ mod tests {
     #[test]
     fn the_buttons_of_the_text_box_work_while_a_message_flies_over_them() {
         let (mut drawn, asked) = window(2, false);
+        // Here the words are as wide as the text box, so they lie over a part of the button while they set off.
+        drawn.set_viewport((1170.0, 800.0), 1.0);
+        run(&mut drawn, 60);
         let send = format!("send-{HERE}");
         host::click(&mut drawn, &send);
         let flying = format!("sent-{}", sent_id(&drawn));

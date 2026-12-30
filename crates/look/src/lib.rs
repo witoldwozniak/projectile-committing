@@ -6,6 +6,7 @@
 mod elements;
 mod entries;
 pub mod motion;
+pub mod small;
 pub mod unseen;
 
 use std::sync::Arc;

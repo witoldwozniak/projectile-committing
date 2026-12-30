@@ -306,8 +306,8 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
                 Row::new(key, title, says, Does::Rewind(to.clone(), files, false))
             };
             vec![
-                row("messages", "Only the messages", "The files stay as they are now", false),
-                row("files", "The messages and the files", "The files go back to what they were then", true),
+                row("messages", "Keep the files as they are", "Only the messages are removed", false),
+                row("files", "Also undo its file changes", "The files go back to what they were then", true),
             ]
         }
         Kind::Overwrites { to, files, unclear } => {
@@ -321,8 +321,8 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
                 files.iter().enumerate().map(row).collect()
             };
             let mut rows = vec![
-                Row::new("leave", "Leave everything as it is", "", Does::Nothing),
-                Row::new("messages", "Only the messages", "The files stay as they are now", does(false, false)),
+                Row::new("leave", "Cancel", "", Does::Nothing),
+                Row::new("messages", "Keep the files as they are", "Only the messages are removed", does(false, false)),
                 Row {
                     warns: true,
                     ..Row::new("overwrite", "Overwrite the files", "What is in them now is lost", does(true, true))

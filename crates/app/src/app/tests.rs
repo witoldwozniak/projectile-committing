@@ -3073,23 +3073,72 @@ fn a_sign_in_opens_a_terminal_beside_a_conversation() {
     assert!(asked.contains(&format!("terminal {ROOT} Sign in to gh: gh auth login")), "{asked:?}");
 }
 
+/// The plugin stands in for itself here: it writes the files and answers.
 #[test]
-fn a_setup_is_stored_and_a_change_from_elsewhere_is_said() {
+fn a_setup_is_stored_by_the_plugin_and_a_change_from_elsewhere_is_said() {
     use ::tools::ToolsHost as _;
     let (mut app, _, folder) = on_setup();
-    let mut setups = app.setups().clone();
-    setups.general.tools.insert("gh".into(), types::Reach::Never);
+    let example: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../format/setups/take_setups.json")).unwrap();
+    let input = &example["request"]["input"];
+    let [before, wanted] = ["before", "setups"].map(|name| input[name].clone());
+    let put = |name: &str, setups: &serde_json::Value| std::fs::write(folder.join(name), setups.to_string()).unwrap();
+    let asked = |app: &App| {
+        let last = app.asked.iter().rev().find_map(|(ticket, command)| match command {
+            Command::Setups { method, input, .. } if method != "look" => Some((*ticket, method.clone(), input.clone())),
+            _ => None,
+        });
+        last.expect("the plugin was asked")
+    };
+    let answers = |app: &mut App, ticket, answer| {
+        let update = Update::Setups { ticket: Some(ticket), directory: "/".into(), answer };
+        crate::parts::tools::hear(app, &update, &mut Tx::default());
+    };
+    put("setups.json", &before);
+    app.tools = crate::parts::tools::Part::new(&folder);
+    let setups: types::Setups = serde_json::from_value(wanted.clone()).unwrap();
     app.change_setups(setups.clone());
+    // It shows at once, and the file is the plugin's.
     assert_eq!((app.problem.clone(), app.setups()), (None, &setups));
-    let file = folder.join("setups.json");
-    assert!(std::fs::read_to_string(&file).unwrap().contains("never"));
-    std::fs::write(&file, r#"{"general": {"tools": {"gh": "freely"}}}"#).unwrap();
+    let (first, method, sent) = asked(&app);
+    let same = |one: &serde_json::Value| serde_json::from_value::<types::Setups>(one.clone()).unwrap();
+    assert_eq!(method, "take_setups");
+    assert_eq!((same(&sent["before"]), same(&sent["setups"])), (same(&before), same(&wanted)));
+    assert_eq!(std::fs::read_to_string(folder.join("setups.json")).unwrap(), before.to_string());
+    // Two more before it answered: the last one goes when the first is stored, and says what it began from.
+    let mut later = setups.clone();
+    for reach in [types::Reach::Freely, types::Reach::AlwaysAsk] {
+        later.general.tools.insert("cf".into(), reach);
+        app.change_setups(later.clone());
+    }
+    assert_eq!((asked(&app).0, app.setups()), (first, &later));
+    put("setups.json", &wanted);
+    answers(&mut app, first, Ok(json!({})));
+    let (second, _, sent) = asked(&app);
+    assert!(second != first);
+    assert_eq!((same(&sent["before"]), same(&sent["setups"]), app.setups()), (setups.clone(), later.clone(), &later));
+    // One that isn't stored doesn't show, and the user hears why.
+    answers(&mut app, second, Err(types::agents::DisplayRefusal::Refused("It was changed elsewhere.".into())));
+    assert_eq!((app.problem.take().unwrap().as_str(), app.setups()), ("It was changed elsewhere.", &setups));
+
+    put("setups.outside.json", &before);
     app.tools = crate::parts::tools::Part::new(&folder);
     // Wherever the user is.
     app.go(Place::Session(ROOT.into()), &mut Tx::default());
     let said = app.chat_trouble().join(" ");
-    assert!(said.contains("Something other than this app changed") && said.contains("tools > gh"), "{said}");
+    assert!(said.contains("Something outside the app changed") && said.contains("tools > gh"), "{said}");
+    assert_eq!(app.setups(), &setups);
+    // Nothing is changed over it.
+    app.change_setups(later);
+    assert!(app.problem.take().unwrap().contains("Decide about that first"));
+    app.keep_it();
+    assert_eq!(same(&asked(&app).2["setups"]), same(&before));
+    app.tools = crate::parts::tools::Part::new(&folder);
     app.put_back();
+    let (third, method, _) = asked(&app);
+    assert_eq!((method.as_str(), app.setups()), ("leave_setups", &setups));
+    std::fs::remove_file(folder.join("setups.outside.json")).unwrap();
+    answers(&mut app, third, Ok(json!({})));
     assert_eq!((app.setups(), app.tools.trouble()), (&setups, None));
     std::fs::remove_dir_all(folder).unwrap();
 }
@@ -4342,6 +4391,27 @@ fn what_was_typed_is_there_after_a_kill() {
     assert_eq!(edited(&mut next, "a.md").text(), "one\nbefore the kill\n");
 }
 
+/// Whoever looks at a list of windows sees that something waits.
+#[test]
+fn the_title_says_how_much_waits_for_the_user() {
+    let mut app = app();
+    arrive(&mut app, vec![session("ses_a", None, "/work", 1)]);
+    app.open("ses_a", &mut Tx::default());
+    let quiet = app.title();
+    assert!(!quiet.starts_with('('), "{quiet}");
+    let asked = |id: &str| types::Request {
+        id: id.into(),
+        session: Some("ses_a".into()),
+        directory: None,
+        ask: types::Ask::Approval(types::Approval { action: "shell".into(), ..Default::default() }),
+    };
+    for (count, id) in [(1, "per_1"), (2, "per_2")] {
+        app.know(Update::Asked(asked(id)));
+        app.poll(0.0, &mut Tx::default());
+        assert_eq!(app.titled, format!("({count}) {quiet}"));
+    }
+}
+
 /// The first message can be on its way for a while, and the server knows of no conversation yet.
 #[test]
 fn only_the_first_conversation_of_a_project_begins_as_general() {
@@ -4362,7 +4432,19 @@ fn only_the_first_conversation_of_a_project_begins_as_general() {
     assert_eq!(app.name(&next), "New conversation");
     say(&mut app, "And the pier.");
     assert_eq!(begun_as(&app), None);
+    // Two that hold words which nobody sent.
     app.open_new("/elsewhere".into(), &mut Tx::default());
+    app.writing_mut().edit = TextEdit::new("A boat");
+    let written = app.here().to_owned();
+    let later = app.start_draft("/elsewhere".into());
+    for words in ["", "A pier"] {
+        app.text_box.state.draft_mut(&later).unwrap().edit = TextEdit::new(words);
+        assert_eq!((app.starts_as(&written).as_deref(), app.starts_as(&later)), (Some("general"), None), "{words}");
+    }
+    // The first one is empty now, so the one with words is the first that goes out.
+    app.text_box.state.draft_mut(&written).unwrap().edit = TextEdit::new("");
+    assert_eq!((app.starts_as(&written), app.starts_as(&later).as_deref()), (None, Some("general")));
+    app.text_box.state.draft_mut(&written).unwrap().edit = TextEdit::new("A boat");
     say(&mut app, "Something else.");
     assert_eq!(begun_as(&app).as_deref(), Some("general"));
 }
@@ -4446,6 +4528,31 @@ fn a_new_name_is_written_in_its_field_and_nowhere_else() {
             assert!(has(&drawn, &format!("text-box-{chat}")) && renamed(&drawn).is_empty(), "{chat} {between}");
             // So that the next click is a first one again.
             frames(&mut drawn, 60);
+        }
+    }
+    // Without room for the channels they close with the first click, over the messages or over the text box.
+    for (height, letter) in [(900.0, "a"), (400.0, "b"), (300.0, "c")] {
+        for chat in [ROOT, "ses_other"] {
+            drawn.set_viewport((640.0, height), 1.0);
+            frames(&mut drawn, 60);
+            host::click(&mut drawn, "show-channels");
+            frames(&mut drawn, 60);
+            let (x, y) = drawn.find(&format!("channel-{chat}")).unwrap();
+            drawn.state.asked.clear();
+            for _ in 0..2 {
+                drawn.pointer_down(x, y);
+                drawn.pointer_up(x, y);
+                frames(&mut drawn, 3);
+            }
+            press(&mut drawn, rune::Key::Text("N".into()));
+            // Now there is room.
+            drawn.set_viewport((1300.0, 900.0), 1.0);
+            frames(&mut drawn, 30);
+            press(&mut drawn, rune::Key::Text(letter.into()));
+            assert!(has(&drawn, &format!("rename-heading-{chat}")), "{chat} {height}");
+            press(&mut drawn, rune::Key::Enter);
+            assert_eq!(renamed(&drawn), [(chat.to_owned(), format!("N{letter}"))]);
+            assert_eq!(texts(&drawn), ["half a thought", "the other one"], "{chat} {height}");
         }
     }
     assert_eq!(texts(&drawn), ["half a thought", "the other one"]);

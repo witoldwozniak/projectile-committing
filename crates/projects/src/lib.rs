@@ -21,6 +21,7 @@ mod sample;
 mod scenes;
 mod settings;
 mod settled;
+mod steady;
 mod strip;
 #[cfg(test)]
 mod tests;
@@ -78,6 +79,7 @@ pub struct State {
     notes: notes::Notes,
     asks: asks::Asks,
     settled: settled::Settled,
+    steady: steady::Steady,
     pictures: icons::Pictures,
     /// The column in the center while the line is dragged.
     share: Option<f32>,
@@ -87,6 +89,8 @@ pub struct State {
     narrow: std::cell::Cell<bool>,
     /// In such a window, the channels lie over this session.
     channels_over: Option<Place>,
+    /// They closed with a click on this channel, and until then, on the window's clock, a second one renames it.
+    clicked: Option<(String, f64)>,
     /// Until when chat and display are covered, on the window's clock.
     covered: Option<f64>,
     /// How far the strip and the channels are scrolled.
@@ -482,6 +486,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
         // They stand beside the session again, and must not come back over it by themselves.
         s.projects_mut().channels_over = None;
     }
+    changed |= channels::poll(s, tx);
     changed |= icons::give_colors(s);
     changed |= icons::poll(s);
     changed |= timeline::poll(s, tx);
@@ -492,6 +497,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= asks::poll(s, tx);
     changed |= read_thread(s);
     changed |= notes::poll(s, tx);
+    changed |= steady::poll(s, tx);
     changed | settled::poll(s, tx)
 }
 

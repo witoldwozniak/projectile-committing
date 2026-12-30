@@ -162,6 +162,26 @@ pub fn paste<H: TextBoxHost>(s: &mut H, session: &str, pasted: &ClipboardContent
     true
 }
 
+/// Names a picture among those that are read small: another one can have the same name later.
+pub(crate) fn picture_name(file: &Attachment) -> String {
+    let data = file.data.as_deref().unwrap_or_default();
+    // A picture ends with a sum of its content, or close to it.
+    let end = data.get(data.len().saturating_sub(64)..).unwrap_or_default();
+    format!("{} {} {end}", file.name, data.len())
+}
+
+/// Reads the pictures among the files, small. Returns whether one is here that wasn't.
+pub(crate) fn need_pictures<H: TextBoxHost>(s: &mut H) -> bool {
+    let mut small = std::mem::take(&mut s.text_box_mut().small);
+    let files = s.text_box().drafts.values().flat_map(|draft| &draft.files).filter(|file| file.is_picture());
+    let files: Vec<(String, &Attachment)> = files.map(|file| (picture_name(file), &file.file)).collect();
+    let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
+    let content = |name: &str| files.iter().find(|(other, _)| other == name)?.1.bytes();
+    let arrived = small.need(&names, || s.waker(), content);
+    s.text_box_mut().small = small;
+    arrived
+}
+
 fn attachment(name: String, mime: String, bytes: &[u8]) -> Attachment {
     Attachment { name, mime, data: Some(base64(bytes)) }
 }

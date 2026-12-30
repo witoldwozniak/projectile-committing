@@ -82,7 +82,7 @@ test("a request that waits is told once, and one that was answered isn't", async
 	expect(note).toEqual({
 		about: `request/${request.id}`,
 		title: "lighthouse: needs you",
-		text: expect.stringContaining("shell"),
+		text: expect.stringContaining("Wants to run: "),
 		opens: `request/${request.id}`,
 	})
 	expect(message.headers.get("content-encoding")).toBe("aes128gcm")

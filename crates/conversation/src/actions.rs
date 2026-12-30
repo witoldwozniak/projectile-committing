@@ -318,7 +318,9 @@ pub(crate) fn accept_rule<H: ConversationHost>(s: &mut H, session: &str, id: &st
     let Some((revision, rule)) = rule(s, session, id) else { return };
     let project = project_of(s.store(), &rule).map(|(project, _)| project.to_owned());
     if project.is_none() && !all {
-        return s.say("The app is still adding this project, so the rule can't be kept for it alone yet.".into());
+        return s.say(
+            "This project isn't in the list of projects with tasks, so the rule can't be kept for it alone.".into(),
+        );
     }
     let rule = Rule { project: project.filter(|_| !all), state: RuleState::On, ..rule };
     save_rule(s, session, id, rule, revision);
