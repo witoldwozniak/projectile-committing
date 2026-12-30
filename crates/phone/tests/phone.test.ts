@@ -175,8 +175,14 @@ test("a task is started on a phone that opened no conversation yet", async () =>
 	const task = { project: "project_lighthouse", goal: "Clean the lens", check: "It is clean", place: { folder: world.project }, state: "next", position: 2 }
 	const id = "task_cleanthelens000001"
 	await world.record(id, "task", task)
-	await says(page, "Start: Clean the lens")
+	// Somebody else wrote it, so the first touch shows what it gives.
+	await says(page, "Start…: Clean the lens")
 	// A touch right after the list changed doesn't count.
+	await Bun.sleep(600)
+	await scroll(page, "Start…: Clean the lens")
+	await Bun.sleep(600)
+	await touch(page, "button", "Start…: Clean the lens")
+	await says(page, "Start: Clean the lens")
 	await Bun.sleep(600)
 	await scroll(page, "Start: Clean the lens")
 	await Bun.sleep(600)
