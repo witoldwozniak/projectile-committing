@@ -752,7 +752,8 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             let now = s.clock();
             if let Some(Asked::Changes(id)) = s.display_mut().asked.remove(ticket) {
                 s.display_mut().changes.answered(&id, now);
-                s.display_mut().changes.arrived(&id, changes);
+                let waker = s.waker();
+                s.display_mut().changes.arrived(&id, changes, &waker);
                 changes::place_comments(s);
             }
         }
@@ -828,7 +829,7 @@ pub fn hear_tracker<H: DisplayHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     shown::note(s);
-    let changed = prepare(s, tx);
+    let changed = changes::poll(s) | prepare(s, tx);
     // After the terminals were attached to.
     opened::poll(s, tx);
     shown::keep(s);

@@ -2,13 +2,15 @@
 //! what a request that waits for the user would change in a file.
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use look::{Look, space, text, unseen};
 use rune::{El, Tx, col, row};
 use rune_kit::diff::{
     Annotation, DiffRowKind, DiffRowMeta, DiffState, DiffView, FileDiff, LineKind, LineRange, LineRef, Side, parse,
 };
-use types::agents::Since;
+use types::agents::{Since, Waker};
 use types::{Approval, Change, ChangeKind, Command, Item, Refusal};
 
 use crate::{Asked, DisplayHost, comment, frame, kind, request};
@@ -44,8 +46,10 @@ struct Changes {
     asked: Option<f64>,
     /// When it is asked for again although nobody said that something changed.
     again: f64,
-    /// What came last, so that the same again costs nothing.
-    last: Vec<Change>,
+    /// What is here, so that the same again costs nothing.
+    last: Arc<[Change]>,
+    /// What came after it and is still being read.
+    reading: Option<Reading>,
     /// A part of it isn't written like a change, so it may do more than it shows.
     unread: bool,
     /// What it does besides its lines, such as moving the file.
@@ -55,6 +59,28 @@ struct Changes {
     /// How long its line numbers are.
     digits: u32,
 }
+
+/// Changes that another thread reads.
+struct Reading {
+    of: Arc<[Change]>,
+    done: Receiver<Read>,
+    /// What came meanwhile.
+    next: Option<Arc<[Change]>>,
+}
+
+/// What stands in changes, ready to be drawn.
+struct Read {
+    files: Vec<FileDiff>,
+    counts: (u32, u32),
+    hidden: Vec<String>,
+    unread: bool,
+    notes: Vec<String>,
+    long: HashMap<(usize, Option<u32>, Option<u32>), Long>,
+    digits: u32,
+}
+
+/// Patches with more bytes than this are read on another thread. This is about 500 lines, which take less than a frame.
+const AT_ONCE: usize = 20_000;
 
 struct Long {
     kind: LineKind,
@@ -88,39 +114,127 @@ fn long(kind: LineKind, text: &str) -> Option<Long> {
     (run > WORD).then(|| Long { kind, text: text.to_owned(), run })
 }
 
-impl All {
-    pub fn arrived(&mut self, id: &Id, changes: &[Change]) {
-        let entry = self.0.entry(id.clone()).or_default();
-        entry.asked = None;
-        if entry.here.is_some() && entry.problem.is_none() && entry.last == changes {
-            return;
+#[cfg(test)]
+thread_local! {
+    /// How many bytes of patches this thread has read. A count is the same on every computer, and a time isn't.
+    pub static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Reads changes. For 100,000 lines this takes longer than ten frames.
+fn read(changes: &[Change]) -> Read {
+    #[cfg(test)]
+    READ.set(READ.get() + bytes(changes));
+    let files: Vec<_> = changes.iter().flat_map(|change| parse(&spelled(&patch(change)))).collect();
+    let mut lines = Vec::new();
+    for (at, file) in files.iter().enumerate() {
+        lines.extend(file.hunks.iter().flat_map(|hunk| &hunk.lines).map(|line| ((at, line.old, line.new), line)));
+    }
+    let long: HashMap<_, _> = lines.iter().filter_map(|(at, line)| Some((*at, long(line.kind, &line.text)?))).collect();
+    // A row is known by its numbers alone. With two of the same, the wrong line would stand there.
+    let twice = lines.iter().filter(|(at, _)| long.contains_key(at)).count() > long.len();
+    let last = lines.iter().filter_map(|((_, old, new), _)| *old.max(new)).max();
+    Read {
+        counts: changes.iter().fold((0, 0), |(more, less), change| (more + change.added, less + change.removed)),
+        hidden: changes.iter().filter_map(hidden).collect(),
+        unread: twice,
+        notes: changes.iter().filter_map(endings).collect(),
+        long,
+        digits: last.map_or(1, |last| last.ilog10() + 1),
+        files,
+    }
+}
+
+fn bytes(changes: &[Change]) -> usize {
+    changes.iter().filter_map(|change| change.patch.as_ref()).map(String::len).sum()
+}
+
+/// Wakes the window when it is dropped.
+struct Wakes(Waker);
+
+impl Drop for Wakes {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+impl Changes {
+    fn read(&mut self, changes: Arc<[Change]>, waker: &Waker) {
+        // A browser has no other thread.
+        if bytes(&changes) > AT_ONCE && !cfg!(target_arch = "wasm32") {
+            let (tell, done) = channel();
+            let (of, wakes) = (changes.clone(), Wakes(waker.clone()));
+            let reads = move || {
+                // It wakes the window once `tell` is gone, also when they couldn't be read.
+                let _wakes = wakes;
+                let tell = tell;
+                // When this fails, nobody waits for it any more.
+                _ = tell.send(read(&of));
+            };
+            if std::thread::Builder::new().name("changes".into()).spawn(reads).is_ok() {
+                self.reading = Some(Reading { of: changes, done, next: None });
+                return;
+            }
         }
-        entry.last = changes.to_vec();
-        let files: Vec<_> = changes.iter().flat_map(|change| parse(&spelled(&patch(change)))).collect();
-        entry.long = HashMap::new();
-        let mut lines = Vec::new();
-        for (at, file) in files.iter().enumerate() {
-            lines.extend(file.hunks.iter().flat_map(|hunk| &hunk.lines).map(|line| ((at, line.old, line.new), line)));
-        }
-        entry.long.extend(lines.iter().filter_map(|(at, line)| Some((*at, long(line.kind, &line.text)?))));
-        // A row is known by its numbers alone. With two of the same, the wrong line would stand there.
-        let twice = lines.iter().filter(|(at, _)| entry.long.contains_key(at)).count() > entry.long.len();
-        entry.digits =
-            lines.iter().filter_map(|((_, old, new), _)| *old.max(new)).max().map_or(1, |last| last.ilog10() + 1);
-        match &mut entry.here {
+        let read = read(&changes);
+        self.take(changes, read);
+    }
+
+    /// Puts what was read on screen.
+    fn take(&mut self, changes: Arc<[Change]>, read: Read) {
+        let Read { files, counts, hidden, unread, notes, long, digits } = read;
+        match &mut self.here {
             // Where the user reads stays.
             Some(state) => state.set_files(files),
             None => {
                 let mut state = DiffState::new(files);
                 // What is far to the right would be missed.
                 state.set_wrap(true);
-                entry.here = Some(state);
+                self.here = Some(state);
             }
         }
-        entry.counts = changes.iter().fold((0, 0), |(more, less), change| (more + change.added, less + change.removed));
-        entry.hidden = changes.iter().filter_map(hidden).collect();
-        (entry.problem, entry.no_git, entry.refused) = (None, false, None);
-        (entry.unread, entry.notes) = (twice, changes.iter().filter_map(endings).collect());
+        self.last = changes;
+        (self.counts, self.hidden, self.unread, self.notes) = (counts, hidden, unread, notes);
+        (self.long, self.digits) = (long, digits);
+        (self.problem, self.no_git, self.refused) = (None, false, None);
+    }
+}
+
+impl All {
+    /// Takes in what changed. A large patch is read on another thread, which calls `waker` when it is done, and
+    /// [`All::take_read`] brings it here. Until then the lines from before stay.
+    pub fn arrived(&mut self, id: &Id, changes: &[Change], waker: &Waker) {
+        let entry = self.0.entry(id.clone()).or_default();
+        entry.asked = None;
+        if let Some(reading) = &mut entry.reading {
+            // One at a time, so that large changes that go on changing are seen too. Only the newest waits.
+            reading.next = (*reading.of != *changes).then(|| changes.into());
+            return;
+        }
+        if entry.here.is_some() && entry.problem.is_none() && *entry.last == *changes {
+            return;
+        }
+        entry.read(changes.into(), waker);
+    }
+
+    /// Brings here what was read on other threads. Returns whether there was anything.
+    pub fn take_read(&mut self, waker: &Waker) -> bool {
+        let mut any = false;
+        for entry in self.0.values_mut() {
+            let Some(reading) = &entry.reading else { continue };
+            let read = match reading.done.try_recv() {
+                Ok(read) => Ok(read),
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => Err("The app couldn't read them.".to_owned()),
+            };
+            let Reading { of, next, .. } = entry.reading.take().expect("it is there");
+            match read {
+                Ok(read) => entry.take(of, read),
+                Err(why) => entry.problem = Some(why),
+            }
+            next.into_iter().for_each(|next| entry.read(next, waker));
+            any = true;
+        }
+        any
     }
 
     /// The whole of what a request would change. It comes as a patch alone.
@@ -152,15 +266,20 @@ impl All {
         // Something without lines is still a change.
         let whole = [patch.to_owned()];
         let parts = if parts.is_empty() { &whole } else { &parts[..] };
-        self.arrived(&id, &parts.iter().map(|part| of_patch(path, part)).collect::<Vec<_>>());
-        let entry = self.0.get_mut(&id).expect("it arrived");
+        let changes: Arc<[Change]> = parts.iter().map(|part| of_patch(path, part)).collect();
+        // At once, however long it is: the user is asked about it, and must not see it without its notes.
+        let entry = self.0.entry(id).or_default();
+        (entry.asked, entry.reading) = (None, None);
+        let read = read(&changes);
+        entry.take(changes, read);
         entry.unread |= !all;
         entry.notes.splice(0..0, notes);
     }
 
     pub fn failed(&mut self, id: &Id, why: &Refusal) {
         let entry = self.0.entry(id.clone()).or_default();
-        (entry.problem, entry.asked) = (Some(why.words().to_owned()), None);
+        // What is still being read is older than this.
+        (entry.problem, entry.asked, entry.reading) = (Some(why.words().to_owned()), None, None);
         entry.no_git = matches!(why, Refusal::NoRepository(_));
     }
 
@@ -664,6 +783,16 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
 /// Whether the comment of `session` stands under its line in the changes `id`.
 fn shows_comment<H: DisplayHost>(s: &H, session: &str, id: &Id) -> bool {
     s.display().changes.state(id).annotations().iter().any(|at| at.id == session)
+}
+
+/// Takes in the large changes that were read since. Returns whether there is something new to draw.
+pub fn poll<H: DisplayHost>(s: &mut H) -> bool {
+    let waker = s.waker();
+    let any = s.display_mut().changes.take_read(&waker);
+    if any {
+        place_comments(s);
+    }
+    any
 }
 
 /// Puts each comment that somebody writes under the last of its lines, and marks these.
