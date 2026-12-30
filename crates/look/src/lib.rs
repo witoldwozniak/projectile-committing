@@ -12,7 +12,7 @@ pub mod unseen;
 use std::sync::Arc;
 
 use rune::{Color, TextStyle};
-use rune_kit::Kit;
+use rune_kit::{Kit, MarkdownStyle};
 
 pub use elements::{
     Mark, Ringed, badge, button, icon_button, line_across, line_down, mark, picture, project, reaction, ring_over,
@@ -43,17 +43,27 @@ pub mod size {
     /// The ring around what has the keyboard.
     pub const RING: f32 = 2.0;
     /// The strip of projects.
-    pub const STRIP: f32 = 58.0;
+    pub const STRIP: f32 = 68.0;
     /// The column of channels.
-    pub const CHANNELS: f32 = 250.0;
+    pub const CHANNELS: f32 = 280.0;
     /// The heading of each column.
-    pub const HEADING: f32 = 40.0;
+    pub const HEADING: f32 = 48.0;
     /// The icon of a project.
-    pub const PROJECT: f32 = 36.0;
+    pub const PROJECT: f32 = 44.0;
     /// The picture beside a message.
-    pub const PICTURE: f32 = 34.0;
+    pub const PICTURE: f32 = 40.0;
     /// A row in a list, and a button.
-    pub const ROW: f32 = 30.0;
+    pub const ROW: f32 = 34.0;
+    /// What is lower than a row: a button in one, or a line under a message.
+    pub const LOW: f32 = 28.0;
+    /// A button with only a sign on it.
+    pub const BUTTON: f32 = 32.0;
+    /// The sign on such a button, and beside [`super::text::BODY`].
+    pub const SIGN: f32 = 18.0;
+    /// A sign beside [`super::text::SMALL`].
+    pub const SMALL_SIGN: f32 = 16.0;
+    /// The arrow that folds something, and the sign on a mark.
+    pub const ARROW: f32 = 14.0;
     /// The least height of whatever a finger touches.
     pub const TOUCH: f32 = 44.0;
     /// The least width of each side when two things stand beside each other on the display.
@@ -76,18 +86,37 @@ pub mod text {
     use super::TextStyle;
 
     /// What people and agents say.
-    pub const BODY: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
+    pub const BODY: TextStyle = TextStyle::new(16.0, 400.0).lh(22.0);
     /// Who says it, and the name of something that is new or open.
-    pub const NAME: TextStyle = TextStyle::new(14.0, 600.0).lh(20.0);
+    pub const NAME: TextStyle = TextStyle::new(16.0, 600.0).lh(22.0);
     /// Times, notes, and the rows of lists.
-    pub const SMALL: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
+    pub const SMALL: TextStyle = TextStyle::new(14.0, 400.0).lh(18.0);
     /// The label with the model or the project.
-    pub const BADGE: TextStyle = TextStyle::new(9.5, 700.0).lh(12.0);
+    pub const BADGE: TextStyle = TextStyle::new(12.0, 700.0).lh(16.0);
     /// What stands at the top of a column.
-    pub const HEADING: TextStyle = TextStyle::new(14.0, 600.0).lh(20.0);
+    pub const HEADING: TextStyle = TextStyle::new(16.0, 600.0).lh(22.0);
     /// What a page is about.
-    pub const TITLE: TextStyle = TextStyle::new(20.0, 700.0).lh(26.0);
-    pub const CODE: TextStyle = TextStyle::new(13.0, 400.0).lh(19.0).mono();
+    pub const TITLE: TextStyle = TextStyle::new(24.0, 700.0).lh(30.0);
+    pub const CODE: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0).mono();
+
+    /// The text of Rune's own parts, in whole numbers.
+    pub(crate) fn of_kit(theirs: rune_kit::Type) -> rune_kit::Type {
+        let sized = |style: TextStyle, size: f32, line: f32| TextStyle { size, line_height: line, ..style };
+        rune_kit::Type {
+            ui: sized(theirs.ui, 15.0, 22.0),
+            ui_medium: sized(theirs.ui_medium, 15.0, 22.0),
+            ui_compact: sized(theirs.ui_compact, 15.0, 20.0),
+            small: sized(theirs.small, 13.0, 18.0),
+            small_medium: sized(theirs.small_medium, 13.0, 18.0),
+            body: sized(theirs.body, 16.0, 22.0),
+            body_medium: sized(theirs.body_medium, 16.0, 22.0),
+            text_small: sized(theirs.text_small, 15.0, 20.0),
+            text_small_medium: sized(theirs.text_small_medium, 15.0, 20.0),
+            text_xsmall: sized(theirs.text_xsmall, 14.0, 18.0),
+            text_xsmall_medium: sized(theirs.text_xsmall_medium, 14.0, 18.0),
+            mono: sized(theirs.mono, 14.0, 20.0),
+        }
+    }
 }
 
 /// The colors of a person's, an agent's or a project's icon, and of its name.
@@ -173,7 +202,7 @@ impl Look {
             // Document, slides, design, sheet, data, whiteboard, 3D build.
             kinds: [0x6aa9f4, 0xf0974a, 0xb095f5, 0x62c486, 0xf07f83, 0xe884b5, 0xcfa070].map(Color::srgb),
             row: size::ROW,
-            icon: 28.0,
+            icon: size::BUTTON,
         }
     }
 
@@ -188,7 +217,7 @@ impl Look {
             line: Color::srgb(0x3c3d43),
             sunken: Color::srgb(0x2a2b2f),
             text: Color::srgb(0xe6e7ea),
-            muted: Color::srgb(0xa9acb4),
+            muted: Color::srgb(0xaeb1b9),
             link: Color::srgb(0x70b6f6),
             done: Color::srgb(0x5fc487),
             tints: dark.tints.map(|tint| Tint { name: tint.name.mix(Color::WHITE, 0.15), ..tint }),
@@ -216,7 +245,9 @@ impl Look {
 
     /// Rune's own parts (text areas, menus, Markdown, diffs) in these colors and corners.
     pub fn kit(&self) -> Arc<Kit> {
-        let mut kit = rune_theme_opencode::kit(true).clone();
+        // Its own text is two smaller than what stands beside it here.
+        let mut kit = rune_theme_opencode::kit(true).with_text_scale(text::BODY.size / 14.0);
+        kit.ty = text::of_kit(kit.ty);
         let c = &mut kit.c;
         (c.page, c.bg_base, c.bg_deep) = (self.chat, self.chat, self.side);
         (c.layer_01, c.layer_02, c.layer_03, c.layer_04) = (self.raised, self.raised, self.selected, self.selected);
@@ -238,6 +269,14 @@ impl Look {
         (corners.lg, corners.xl) = (corner::MENU, corner::MENU);
         Arc::new(kit)
     }
+}
+
+/// How Markdown looks with a [`Look::kit`].
+pub fn markdown(kit: &Kit) -> MarkdownStyle {
+    let style = MarkdownStyle::from_kit(kit).body_font(text::BODY).code_block_font(text::CODE);
+    [(1, 22.0, 28.0), (2, 19.0, 26.0), (3, 17.0, 24.0), (4, 16.0, 22.0), (5, 16.0, 22.0), (6, 16.0, 22.0)]
+        .into_iter()
+        .fold(style, |style, (level, size, line)| style.heading_font(level, TextStyle::new(size, 600.0).lh(line)))
 }
 
 /// The letters on the icon of `name`, such as "Pc" for "projectile-committing".
@@ -279,12 +318,23 @@ mod tests {
     #[test]
     fn text_can_be_read_in_both_sets() {
         for look in [Look::dark(), Look::lighter()] {
-            for ground in [look.side, look.chat, look.raised, look.sunken] {
+            for ground in [look.side, look.chat, look.selected, look.raised, look.sunken] {
                 let words = [look.text, look.muted, look.link, look.waits, look.done];
                 for color in words.into_iter().chain(look.tints.map(|tint| tint.name)) {
                     assert!(contrast(color, ground) >= 4.5, "{color:?} on {ground:?}: {}", contrast(color, ground));
                 }
             }
+        }
+    }
+
+    /// Letters are sharpest in whole numbers, and smaller ones can't be read from a desk.
+    #[test]
+    fn no_text_is_smaller_than_twelve() {
+        let kit = Look::dark().kit();
+        let theirs = [kit.ty.ui, kit.ty.ui_compact, kit.ty.small, kit.ty.body, kit.ty.text_small, kit.ty.text_xsmall];
+        let ours = [text::BODY, text::NAME, text::SMALL, text::BADGE, text::HEADING, text::TITLE, text::CODE];
+        for style in ours.into_iter().chain(theirs).chain([kit.ty.mono]) {
+            assert!(style.size >= 12.0 && style.size.fract() == 0.0 && style.line_height.fract() == 0.0, "{style:?}");
         }
     }
 

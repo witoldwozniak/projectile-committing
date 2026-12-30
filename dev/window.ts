@@ -37,6 +37,7 @@ export class Window {
 	readonly #waits = new Map<number, { resolve: (value: any) => void; reject: (problem: Error) => void }>()
 
 	readonly #socket: Socket
+	#gone = false
 
 	private constructor(
 		socket: Socket,
@@ -47,6 +48,7 @@ export class Window {
 		socket.setEncoding("utf8")
 		this.#socket.on("data", (part) => this.#hear(String(part)))
 		this.#socket.on("close", () => {
+			this.#gone = true
 			for (const { reject } of this.#waits.values()) reject(new Error("The window is gone."))
 			this.#waits.clear()
 		})
@@ -78,6 +80,8 @@ export class Window {
 	ask(method: string, params: object = {}): Promise<any> {
 		const id = ++this.#next
 		const answer = new Promise<any>((resolve, reject) => {
+			// It can go right after somebody reached it, as the one for setting up does. Nobody would answer then.
+			if (this.#gone) return reject(new Error("The window is gone."))
 			this.#waits.set(id, { resolve, reject })
 			this.#socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`)
 		})

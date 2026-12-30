@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { changes, isKept, Kept, names } from "./guard.ts"
+import { changes, isKept, Kept, names, writesGuarded } from "./guard.ts"
 
 let home: string
 let kept: Kept
@@ -25,6 +25,8 @@ beforeAll(() => {
 		"work/lamp/setups.json": "{}",
 		"work/lamp/opencode.json": "{}",
 		"work/lamp/src/a.ts": "",
+		"work/lamp/.git/config": "",
+		"work/lamp/.git/hooks/a.sample": "",
 	})) {
 		mkdirSync(join(home, file, ".."), { recursive: true })
 		writeFileSync(join(home, file), text)
@@ -179,6 +181,25 @@ test("changing the settings is seen, reading them isn't one", () => {
 	const changed = (command: string) => changes(command, project(), settings())
 	for (const command of ["rm *.json", "sed -i s/a/b/ *.json", "echo > $D/opencode.json", "find . -name '*.json' -delete", "find . -name '*.json' | xargs sed -i s/a/b/", "rm -rf ../lamp", "mkdir .opencode", "F=opencode.json; echo > $F"]) expect([command, changed(command)]).toEqual([command, true])
 	for (const command of ["cat *.json", "rm *.ts", "find . -name '*.ts' -delete", "find . -name '*.json' | xargs cat", "find . -name '*.json' -exec grep x {} +", "jq . $D/a.json", "git add opencode.json"]) expect([command, changed(command)]).toEqual([command, false])
+})
+
+test("what writes to Git's folder or to what tells agents how to work is seen, and what reads there isn't", () => {
+	const at = (command: string, folder = project()) => writesGuarded(command, folder, project(), home)
+	const writes = [
+		"echo x > .git/hooks/pre-commit", "echo x >> ./.git/config", "echo 'x' >.claude/settings.json", "cat a 2> .agents/skills/x/SKILL.md", "echo x | tee .opencode/plugins/a.ts",
+		"echo x | tee -a src/a.ts .git/config", "cp a .git/hooks/pre-commit", "cp -t .git/hooks a", "cp --target-directory=.git/hooks a", "ln -s ../../a .git/hooks/post-checkout", "install -m 755 a .git/hooks/x",
+		"mv a .claude/agents/b.md", "sed -i s/a/b/ .claude/settings.json", "sed -i.old s/a/b/ opencode.json", "sed --in-place s/a/b/ opencode.jsonc", "rm .git/hooks/x", "mkdir -p .agents/skills/x", "touch .claude/a", "dd if=a of=.git/config",
+		"cd .git/hooks && cp ../../a pre-commit", "cd .git && echo x > config", "sh -c 'echo x > .git/config'", "ls; echo x > .git/config", `echo x > ${project()}/.git/config`, "echo x > src/../.git/config", "echo x > .g*/config", "D=.git; echo x > $D/hooks/a",
+		"find .git/hooks -name '*.sample' -delete", "awk -i inplace 1 .claude/a", "sort -o .claude/a .claude/a", "python3 make.py .git/config",
+		`awk 'BEGIN{print "x" > ".git/hooks/pre-commit"}'`, `awk '{print > "opencode.json"}' a`, "sed -n 'w .git/config' a", "sed -n w.git/config a", "sed 's/a/b/w .claude/a' b", `python3 -c "open('.git/config', 'w')"`, `perl -e 'open(F, ">.git/config")'`, `node -e 'fs.writeFileSync(".claude/a", "")'`, "python3 <<< 'open(\".git/config\", \"w\")'",
+	]
+	for (const command of writes) expect([command, at(command)]).toEqual([command, true])
+	for (const command of writes.slice(0, 2)) expect([command, at(`cd .. && ${command}`, join(project(), "src"))]).toEqual([command, true])
+	const others = [
+		"cat .git/config", "cat .claude/settings.json > a", "cp .agents/skills/x/SKILL.md a", "cp -r .claude /tmp/x", "ls -la .git", "sed -n 1,20p .claude/a", "jq . opencode.json", "grep -r x .claude", "find .claude -name '*.md'", "head .git/HEAD | tee a",
+		"echo x > .gitignore", "echo x > .github/a.yml", "echo x > git/a", "echo x > src/a.ts", "git commit -m 'about .git/hooks'", "git status", "git add .claude/a", "echo 'x > .git/config'", "GIT_DIR=.git git status", "awk '{print $1}' .claude/a", "sed 's/w/x/' .claude/a", `awk '{print > "a.txt"}' .git/HEAD`, "sed -n 'w a.txt' .git/HEAD", `python3 -c "print('.gitignore')"`, "mkdir -p src/b && touch src/b/c", "npm test",
+	]
+	for (const command of others) expect([command, at(command)]).toEqual([command, false])
 })
 
 test("thousands of files take no time", () => {

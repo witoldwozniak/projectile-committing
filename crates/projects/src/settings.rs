@@ -40,7 +40,7 @@ fn change<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Settings)) {
 }
 
 /// What the words of a line get at least. A control that leaves less stands below them.
-const WORDS: f32 = 180.0;
+const WORDS: f32 = 200.0;
 
 /// A row with what is set, a word about it, and the control.
 fn line<H: ProjectsHost>(s: &H, words: &str, note: &str, control: El) -> El {
@@ -341,7 +341,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         vec![
             line(
                 s,
-                "Accounts",
+                "AI providers",
                 "The services whose models answer: signed in with a key, a subscription or Claude Code.",
                 look::button(look, "open-accounts", "Open")
                     .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Accounts(None), tx)),
@@ -427,7 +427,7 @@ fn versions<H: ProjectsHost>(s: &H, models: &Models) -> Vec<El> {
     });
     let looking = versions.asked.is_some();
     let now = look::button(look, "look-now", if looking { "Looking…" } else { "Look now" })
-        .h(bits::low(look, 28.0))
+        .h(bits::low(look, size::LOW))
         .fill(look.raised)
         .disabled(looking);
     let now = if looking { now } else { now.on_press(|s: &mut H, _: &mut Tx| look_for_versions(s)) };
@@ -508,7 +508,7 @@ fn model<H: ProjectsHost>(s: &H, models: &Models, home: Option<&String>) -> El {
         .fill(look.raised)
         .hover(look.selected)
         .child(bits::body(look, words).nowrap())
-        .child(bits::glyph(look, &bits::DOWN, 12.0));
+        .child(bits::glyph(look, &bits::DOWN, size::ARROW));
     let (of, from) = (Of::Model(home.cloned()), key);
     button.has_popup(HasPopup::Menu).on_press(move |s: &mut H, tx: &mut Tx| {
         menu::open(s, of.clone(), from.clone(), Side::Bottom, tx);

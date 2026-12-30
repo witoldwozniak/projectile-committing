@@ -8,7 +8,7 @@ import { build } from "esbuild";
 const web = new URL("..", import.meta.url).pathname;
 const COLORS = `:root { --side: #121214; --chat: #1a1a1e; --selected: #2c2c30; --raised: #222327; --line: #28282d;
   --text: #dfe0e3; --muted: #94979f; --accent: #5865a8; --link: #5aa7f0; --done: #4fb477 }
-  html, body { height: 100%; margin: 0; background: var(--chat); color: var(--text); font: 14px/20px Inter, system-ui, sans-serif }
+  html, body { height: 100%; margin: 0; background: var(--chat); color: var(--text); font: 15px/20px Inter, system-ui, sans-serif }
   button, select, input, textarea { font: inherit; color: inherit; background: var(--raised); border: 0; border-radius: 4px;
   padding: 4px 10px; height: 28px; box-sizing: border-box; white-space: nowrap } textarea { height: auto; white-space: pre-wrap }`;
 

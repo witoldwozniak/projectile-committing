@@ -1935,7 +1935,9 @@ fn the_name_of_the_tool_is_in_sight_on_a_phone_with_large_letters() {
     let drawn = in_window(long(Look::dark().for_touch()), (375.0 / 1.6, 900.0 / 1.6));
     let all = drawn.elements();
     let tool = all.iter().find(|one| one.text.as_deref() == Some("wants to run a command")).expect("it is named");
-    assert!(tool.visible[3] >= tool.rect[3] - 1.0, "{:?} of {:?}", tool.visible, tool.rect);
+    // The letters end above the last points of their line, which are empty.
+    let empty = (tool.rect[3] - look::text::NAME.size) / 3.0;
+    assert!(tool.visible[3] >= tool.rect[3] - empty, "{:?} of {:?}", tool.visible, tool.rect);
 }
 
 /// The harness names all files that aren't as they were, and not which of them changed since the last answer.
