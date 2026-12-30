@@ -163,8 +163,7 @@ pub enum Trouble {
 
 impl Found {
     pub fn read(answer: &Value) -> Result<Found, String> {
-        Found::deserialize(answer)
-            .map_err(|problem| format!("The plugin for project setups answered something else: {problem}"))
+        Found::deserialize(answer).map_err(|problem| format!("What is on this computer can't be read: {problem}"))
     }
 
     pub fn tool(&self, name: &str) -> Option<Tool> {

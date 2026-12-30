@@ -61,6 +61,12 @@ impl Files {
         }
         self.asked.extend(new.iter().cloned());
         for home in new {
+            if types::is_own(&home) {
+                // Its folder is a copy of this program, whose icon is known.
+                self.found.0.send((home, Arc::from(&include_bytes!("../../../../../team/desktop/icon.svg")[..]))).ok();
+                waker();
+                continue;
+            }
             // Each on its own, so that a folder on a disk that doesn't answer holds back no other.
             let (found, waker) = (self.found.0.clone(), waker.clone());
             std::thread::spawn(move || {

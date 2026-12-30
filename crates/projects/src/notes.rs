@@ -6,7 +6,8 @@ use host::Place;
 use look::{Mark, corner, motion, size, space, text};
 use rune::{El, Tx, col, el, row};
 
-use crate::{ProjectsHost, bits, list, settled};
+use crate::kept::Settled;
+use crate::{ProjectsHost, bits, channels, list, settled};
 
 /// How long a note stays that asks nothing, in seconds.
 const STAYS: f64 = 8.0;
@@ -60,6 +61,8 @@ pub struct Notes {
 pub enum Undo {
     /// The project in this folder was taken off the list.
     Removed(String),
+    /// These sessions were archived, each with what the user had done with it before.
+    Archived(Vec<(String, Option<Settled>)>),
 }
 
 /// A note, and when it goes, on the window's clock.
@@ -73,6 +76,8 @@ pub struct Shown {
     answer: Option<String>,
     /// What its button "Undo" takes back.
     undo: Option<Undo>,
+    /// Its buttons that lead somewhere, each with its words. The note goes with the click.
+    ways: Vec<(String, Place)>,
 }
 
 pub fn show<H: ProjectsHost>(s: &mut H, note: Note) {
@@ -81,7 +86,7 @@ pub fn show<H: ProjectsHost>(s: &mut H, note: Note) {
     // A question that is told again stays as the user left it.
     let known = notes.iter().position(|shown| shown.note.key == note.key).map(|at| notes.remove(at));
     let closed = known.is_some_and(|known| known.closed && known.note == note);
-    notes.push(Shown { note, until, closed, answer: None, undo: None });
+    notes.push(Shown { note, until, closed, answer: None, undo: None, ways: Vec::new() });
     let mut brief = notes.iter().filter(|shown| !shown.note.asks()).count();
     notes.retain(|shown| {
         let goes = !shown.note.asks() && brief > MOST;
@@ -96,6 +101,14 @@ pub fn show_with_undo<H: ProjectsHost>(s: &mut H, note: Note, undo: Undo) {
     let until = s.clock() + UNDOES;
     let shown = s.projects_mut().notes.all.last_mut().expect("it was just shown");
     (shown.until, shown.undo) = (until, Some(undo));
+}
+
+/// Shows a note with a button for each of `ways`: its words, and where it leads. It stays as long.
+pub fn show_with_ways<H: ProjectsHost>(s: &mut H, note: Note, ways: Vec<(String, Place)>) {
+    show(s, note);
+    let until = s.clock() + UNDOES;
+    let shown = s.projects_mut().notes.all.last_mut().expect("it was just shown");
+    (shown.until, shown.ways) = (until, ways);
 }
 
 /// Asks a question on Home only. On a phone the note would lie over the same question in that list.
@@ -171,7 +184,8 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let before = notes.len();
     // Whoever is there already needs no note.
     notes.retain(|shown| {
-        shown.note.asks() || shown.until > clock && (shown.undo.is_some() || shown.note.opens != place)
+        shown.note.asks()
+            || shown.until > clock && (shown.undo.is_some() || !shown.ways.is_empty() || shown.note.opens != place)
     });
     let brief = notes.iter().filter(|shown| !shown.note.asks());
     if let Some(next) = brief.map(|shown| shown.until).reduce(f64::min) {
@@ -241,9 +255,24 @@ fn undo<H: ProjectsHost>(look: &look::Look, what: &Undo, key: &str) -> El {
         take_back(s, &note);
         match &what {
             Undo::Removed(home) => list::undo(s, home),
+            Undo::Archived(before) => channels::unarchive(s, before),
         }
     });
     row().pt(space::XS).child(button)
+}
+
+/// The buttons that lead somewhere, below one another.
+fn ways<H: ProjectsHost>(look: &look::Look, shown: &Shown) -> Option<El> {
+    let buttons = shown.ways.iter().enumerate().map(|(at, (words, place))| {
+        let (note, place) = (shown.note.key.clone(), place.clone());
+        let button = look::button(look, &format!("way-{at}-{}", shown.note.key), words);
+        let button = button.min_h(bits::low(look, size::LOW)).fill(look.selected);
+        button.on_press(move |s: &mut H, tx: &mut Tx| {
+            close(s, &note);
+            s.go(place.clone(), tx);
+        })
+    });
+    (!shown.ways.is_empty()).then(|| col().items_start().gap(space::XS).pt(space::XS).children(buttons))
 }
 
 pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
@@ -275,7 +304,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
                     .wrap_anywhere(),
             )
             .children(choices(s, shown, "note"))
-            .children(shown.undo.as_ref().map(|what| undo::<H>(look, what, &note.key)));
+            .children(shown.undo.as_ref().map(|what| undo::<H>(look, what, &note.key)))
+            .children(ways::<H>(look, shown));
         let (key, opens) = (note.key.clone(), note.opens.clone());
         bits::pressable(look, format!("note-{key}"), label(s, note))
             .w_full()

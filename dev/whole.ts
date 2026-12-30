@@ -207,7 +207,11 @@ async function run() {
 	})
 	await step("A conversation with the Coordinator", async () => {
 		answers("What is this project", { text: "A harbor with one lamp." })
-		await window.click({ key: `project-${project}` })
+		// A project is on the list once somebody opened it.
+		await window.click({ key: "first-folder" })
+		await window.see({ key: "finder-field" })
+		await window.type(project)
+		await window.press("Return")
 		await window.click({ key: "prompt" })
 		await window.type("What is this project?")
 		await window.press("Return")
@@ -224,7 +228,7 @@ async function run() {
 	await step("The task starts from Home", async () => {
 		await window.click({ key: "to-home" })
 		await window.answer({ key: `start-${task}` })
-		await window.see({ text: "works", within: `task-${task}` })
+		await window.see({ text: "working", within: `task-${task}` })
 	})
 	await step("An approval", async () => {
 		await window.see({ text: "gh pr create" })
@@ -257,6 +261,8 @@ async function run() {
 		if ((await window.all({ text: "The question is gone" })).length > 0) throw new Error("the window says that the question is gone, but it was answered")
 	})
 	await step("The same approval again, because it was allowed once", async () => {
+		// The thread asks, so here it is a line above the text box, and a click opens its card.
+		await window.click({ text: "Look" })
 		await window.answer({ label: "Allow once" })
 		// The text box is back, and the answer isn't in it to be sent again.
 		await window.see({ key: "prompt" })

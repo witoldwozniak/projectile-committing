@@ -1,22 +1,49 @@
 //! What can be opened and made. It fills an empty display, and "+" shows it above what is there.
 
+use host::keys::{self, Shortcut};
 use look::{Kind, Look, Ringed, space, text};
 use rune::{El, Icon, Tx, col, icon, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
-use types::agents::{Since, Terminal};
-use types::{Command, Item};
+use types::Item;
+use types::agents::Since;
 
-use crate::{DisplayHost, changes, terminals, web};
+use crate::{DisplayHost, changes, shortcuts, terminals, web};
 
 /// The key of the field for the address of a web page.
 pub const ADDRESS: &str = "display-address";
 
 /// Says that what was entered as an address leads to no page.
-pub fn wrong_address(look: &Look) -> El {
-    let words = rune::text("This address can't be opened here. Pages of the web can.".to_owned());
+pub fn wrong_address(look: &Look, typed: &str) -> El {
+    let words = if names_somebody(typed) {
+        "This address can't be opened here, because a name or a password stands before the site. Take out what is before the \
+         \u{201c}@\u{201d}. It wasn't sent anywhere."
+    } else {
+        "This address can't be opened here. Pages of the web can."
+    };
+    let words = rune::text(words.to_owned());
     let line = row().key("address-wrong").role("alert").w_full().shrink_by(0.0).px(space::M).py(space::XS);
     line.child(words.font(text::SMALL).color(look.waits).wrap().grow(1.0).min_w(0.0))
+}
+
+/// Whether something stands before the site, such as in "name:password@site". What stands there can let somebody in, and can have
+/// a space or a "/" in it.
+pub fn names_somebody(typed: &str) -> bool {
+    let typed = typed.trim();
+    let before = |words: &str| words.split_once('@').map(|(before, _)| before.to_owned()).filter(|one| !one.is_empty());
+    let site = |words: &str| words.split(['/', '?', '#']).next().unwrap_or_default().to_owned();
+    if let Some((_, rest)) = typed.split_once("://") {
+        return before(&site(rest)).is_some();
+    }
+    let alone = typed.split_whitespace().next().and_then(|word| before(&site(word))).is_some();
+    let colon = typed.split_once(':').filter(|(name, _)| site(name) == *name);
+    let after_colon = colon.and_then(|(_, rest)| before(rest)).is_some_and(|secret| {
+        // A port, or words to look for. With a space it is no address, so it would be looked for.
+        let after = secret.trim_start_matches(|letter: char| letter.is_ascii_digit());
+        let is_port = after.len() < secret.len() && after.starts_with('/') && !secret.contains(' ');
+        !is_port && !secret.starts_with(' ')
+    });
+    alone || after_colon
 }
 
 /// Above something it leaves room for that, and scrolls when it has more.
@@ -63,7 +90,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, is_empty: bool) -> El {
     };
     let open = [
         vec![changed(s, session, is_empty), files(s, session, is_empty), browser(s, session, is_empty)],
-        s.display().is_wrong.then(|| wrong_address(look)).into_iter().collect(),
+        s.display().is_wrong.then(|| wrong_address(look, &s.display().address.text)).into_iter().collect(),
         shells(s, session, is_empty),
         more.opens,
     ];
@@ -117,11 +144,14 @@ fn changed<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> El {
         row().gap(space::S).children(more).children(less)
     });
     let entry = look::entry(look, "open-changes", &says, &look::CHANGES, "Changes", roomy).children(counts);
+    let entry = entry.child(key_of(look, keys::CHANGES));
     opens::<H>(entry, session, Item::Changes { since: Since::LastCommit })
 }
 
 fn files<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> El {
-    let entry = look::entry(s.look(), "open-files", "Files", &icons::FOLDER, "Files", roomy);
+    let look: &Look = s.look();
+    let entry = look::entry(look, "open-files", "Files", &icons::FOLDER, "Files", roomy);
+    let entry = entry.child(key_of(look, keys::FILES));
     opens::<H>(entry, session, Item::Folder { path: String::new() })
 }
 
@@ -131,7 +161,7 @@ fn browser<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> El {
     let session = session.to_owned();
     let field = TextInput::new(&s.display().address)
         .label("Address of a web page")
-        .placeholder("Type an address")
+        .placeholder("Address")
         .plain()
         .width(None)
         .on_edit(|s: &mut H| {
@@ -168,6 +198,13 @@ fn browser<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> El {
         .child(name)
         // The field has room of its own before the words.
         .child(row().grow(1.0).min_w(0.0).ml(-space::S).child(field))
+        .child(look::detail(keys::ADDRESS.shown(), look.muted))
+}
+
+/// The key that does the same as a row, at its right end.
+fn key_of(look: &Look, key: Shortcut) -> El {
+    let words = look::detail(key.shown(), look.muted);
+    row().grow(1.0).min_w(0.0).shrink_by(1000.0).child(rune::spacer()).child(words)
 }
 
 fn line_icon(look: &Look, glyph: &'static Icon) -> El {
@@ -177,16 +214,15 @@ fn line_icon(look: &Look, glyph: &'static Icon) -> El {
 /// Starts a new one, and those that run.
 fn shells<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Vec<El> {
     let look: &Look = s.look();
-    let all = s.store().talk(session).map(|talk| talk.terminals.as_slice()).unwrap_or_default();
-    let (of, name) = (session.to_owned(), Terminal::free_name(all));
+    let of = session.to_owned();
     let new = look::entry(look, "open-terminal", "New terminal", &icons::TERMINAL, "New terminal", roomy);
-    let new = new.on_press(move |s: &mut H, tx: &mut Tx| {
-        s.send(Command::StartTerminal { session: of.clone(), name: name.clone(), command: None });
-        crate::show(s, &of, Item::Terminal { name: name.clone(), id: None }, host::Beside::Tab, tx);
-    });
+    let new = new.child(key_of(look, keys::NEW_TERMINAL));
+    let new = new.on_press(move |s: &mut H, tx: &mut Tx| shortcuts::start(s, &of, tx));
+    let latest = shortcuts::latest(s, session).map(|one| &*one.id);
     // What ended, such as a sign-in, stays on its tab.
     let running = terminals::called(s, session).into_iter().filter(|(one, _)| one.runs).map(|(one, name)| {
         let entry = look::quiet_entry(look, &format!("open-terminal-{}", one.id), &format!("Terminal {name}"), &name);
+        let entry = entry.children((latest == Some(&*one.id)).then(|| key_of(look, keys::TERMINAL)));
         opens::<H>(entry, session, Item::Terminal { name: one.name.clone(), id: Some(one.id.clone()) })
     });
     std::iter::once(new).chain(running).collect()

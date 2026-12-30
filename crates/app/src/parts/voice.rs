@@ -275,7 +275,7 @@ pub fn no_dictation(s: &App) -> Option<String> {
     let state = &s.voice.state;
     match state.session() {
         Some(there) => Some(format!(
-            "Voice is on in “{}” and has the microphone. Choose “Write instead” there to dictate.",
+            "Voice is on in “{}” and has the microphone. Choose “Switch to typing” there to dictate.",
             s.name(there)
         )),
         None => state.microphone_is_on().then(|| "The microphone is being closed. Try again in a moment.".into()),
@@ -352,6 +352,10 @@ pub fn before_dictation(s: &App) -> dictation::First {
 }
 
 /// For the settings page.
+pub fn words(s: &App) -> String {
+    voice_view::words(s)
+}
+
 pub fn settings(s: &App) -> El {
     voice_view::settings(s)
 }

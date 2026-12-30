@@ -56,7 +56,15 @@ fn alone(command: String) -> Runtime<Window> {
     let part = Part { instead: Some(command), ..Part::default() };
     let start = || STARTED.set(STARTED.get() + 1);
     let size = Small::new(SIZE, None, 1.0);
-    let state = Window { look: Look::dark(), size, part, waker: Some(std::sync::Arc::new(|| {})), start };
+    let state = Window {
+        look: Look::dark(),
+        pages: look::Pages::default(),
+        size,
+        part,
+        waker: Some(std::sync::Arc::new(|| {})),
+        start,
+        lines: None,
+    };
     let mut drawn = window().with_state(state).headless_runtime(SIZE, Env::new(true, 1.0));
     drawn.update(|s, _| setup::check(s));
     drawn.frame(0.1);

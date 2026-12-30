@@ -16,6 +16,7 @@ use types::agents::Running;
 use types::{Command, Ticket, Update};
 
 use crate::app::App;
+use crate::crash;
 use crate::parts::{display, voice};
 
 /// Until then it only looks as if the window took a moment.
@@ -33,11 +34,13 @@ pub enum Leaves {
     Asked(Ticket, Instant),
     /// The person decides. `None`: the server didn't say.
     Runs(Option<Vec<Running>>),
+    /// The person decides, because what they wrote or set can't be kept, and why.
+    Unkept(String),
 }
 
 /// What the parts are still saving, by the name that the person knows it by.
 fn waits_for(s: &App) -> Vec<String> {
-    let tracker = s.tracker_waits().then(|| "changes in the work tracker".to_owned());
+    let tracker = s.tracker_waits().then(|| "changes to tasks, reactions or reminders".to_owned());
     display::saving(s).into_iter().chain(tracker).chain(sends(s).then(|| "a message to an agent".to_owned())).collect()
 }
 
@@ -86,13 +89,39 @@ pub fn hear(s: &mut App, update: &Update) {
 fn goes_on(s: &mut App, tx: &mut Tx) {
     s.leaves = None;
     saves(s, tx);
+    if s.leaves.is_none() {
+        waits(s, tx);
+    }
+}
+
+/// The window closes with one of the next frames.
+fn waits(s: &mut App, tx: &mut Tx) {
     s.closing = Some(Instant::now());
     tx.wake_after(Duration::ZERO);
+}
+
+/// It is lost, and the person wants it so.
+fn lets_go(s: &mut App, tx: &mut Tx) {
+    s.leaves = None;
+    waits(s, tx);
+}
+
+/// Why something that the person wrote or set would be gone when the window closed now. It is tried once more before.
+fn unkept(s: &mut App) -> Option<String> {
+    text_box::save(s);
+    s.kept.again_what_failed();
+    let drafts = text_box::unkept(&s.text_box.state).map(str::to_owned);
+    let fields = || crash::unkept(s).map(str::to_owned);
+    drafts.or_else(fields).or_else(|| s.kept.failed().map(str::to_owned))
 }
 
 fn saves(s: &mut App, tx: &mut Tx) -> CloseResponse {
     voice::end(s, tx);
     display::quit(s, tx);
+    if let Some(why) = unkept(s) {
+        s.leaves = Some(Leaves::Unkept(why));
+        return CloseResponse::Defer;
+    }
     if waits_for(s).is_empty() {
         return CloseResponse::Close;
     }
@@ -120,7 +149,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         Some(Leaves::Runs(Some(programs))) if programs.is_empty() => {
             goes_on(s, tx);
         }
-        Some(Leaves::Runs(_)) => return false,
+        Some(Leaves::Runs(_) | Leaves::Unkept(_)) => return false,
         None => {}
     }
     let Some(since) = s.closing else { return false };
@@ -138,18 +167,25 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 pub fn layer(s: &App) -> Option<El> {
     match &s.leaves {
         Some(Leaves::Asked(_, since)) if since.elapsed() >= SAYS => {
-            let words = "Whatever it is ends when the app closes.";
-            return Some(dialog(s, "Looking at what runs in your terminals", Vec::new(), words, goes_on));
+            let words = "It ends when the app closes.";
+            return Some(dialog(s, "Checking what runs in your terminals", Vec::new(), words, goes_on));
         }
         Some(Leaves::Asked(..)) => return None,
         Some(Leaves::Runs(programs)) => return ends_in_terminals(s, programs.as_deref()),
+        Some(Leaves::Unkept(why)) => {
+            let words = format!(
+                "{why}. Send what you wrote or copy it before you close the app, or put that right and try again."
+            );
+            let title = "What you wrote or changed last would be lost";
+            return Some(dialog(s, title, Vec::new(), &words, lets_go));
+        }
         None => {}
     }
     s.closing.filter(|since| since.elapsed() >= SAYS)?;
     let words = if sends(s) {
-        "What doesn't get through before the window closes is kept for the next one. The message is in its text box there."
+        "If you close now, the rest is kept for the next time you open the app. The message is in its text box then."
     } else {
-        "What isn't saved when the window closes is kept, and the next window saves it."
+        "If you close now, the rest is kept and saved the next time you open the app."
     };
     let anyway = |_: &mut App, tx: &mut Tx| tx.close_window();
     Some(dialog(s, "Still saving", waits_for(s), words, anyway))
@@ -162,10 +198,10 @@ fn ends_in_terminals(s: &App, programs: Option<&[Running]>) -> Option<El> {
         Some([]) => return None,
         Some(programs) => {
             let line = |one: &Running| {
-                let place = format!("{} of #{}", one.terminal, host::Host::name(s, &one.session));
+                let place = format!("{} in #{}", one.terminal, host::Host::name(s, &one.session));
                 let line = match &one.program {
-                    Some(program) => format!("{program}, in {place}"),
-                    None => format!("Maybe something, in {place}"),
+                    Some(program) => format!("{program}, {place}"),
+                    None => format!("{place} may still be running something"),
                 };
                 look::unseen::spelled(&line)
             };
@@ -173,7 +209,7 @@ fn ends_in_terminals(s: &App, programs: Option<&[Running]>) -> Option<El> {
             (title, programs.iter().map(line).collect(), "It ends when the app closes.")
         }
         None => {
-            let words = "The server didn't say what runs in your terminals. Whatever it is ends when the app closes.";
+            let words = "It isn't known what runs in your terminals. It ends when the app closes.";
             ("Something may still run in a terminal", Vec::new(), words)
         }
     };

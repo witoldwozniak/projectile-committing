@@ -106,6 +106,9 @@ impl Host for Window {
     fn look(&self) -> &Look {
         &self.look
     }
+    fn pages(&self) -> &look::Pages {
+        unreachable!("nothing is drawn here")
+    }
     fn store(&self) -> &Store {
         &self.store
     }
@@ -158,6 +161,9 @@ impl Host for Window {
         panic!("the overview shows nothing on the display")
     }
     fn insert(&mut self, _: &str, _: Insert, _: &mut Tx) {
+        panic!("the overview writes in no text box")
+    }
+    fn take_out(&mut self, _: &str, _: &Insert) {
         panic!("the overview writes in no text box")
     }
     fn follow(&mut self, _: &str, link: &str, _: Option<&str>, _: bool, _: &mut Tx) {

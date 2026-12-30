@@ -34,6 +34,9 @@ pub struct Kept {
     pub folders: BTreeMap<u64, Named>,
     /// What the user did with a finished thread, by its session.
     pub settled: BTreeMap<String, Settled>,
+    /// The main channels whose place a new one takes, by the new one. That one is on its way to the server, and the window
+    /// can close before it is there.
+    pub succeeds: BTreeMap<String, String>,
     /// Up to when the user has read a thread. The harness keeps it for conversations only.
     pub read: BTreeMap<String, Time>,
     /// When this was first kept. What ended before that isn't news.

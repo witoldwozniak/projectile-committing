@@ -245,7 +245,7 @@ async function offerNotifications(key: string) {
 			localStorage.setItem(NOT_NOW, "1")
 			done()
 		}
-		const about = "The phone tells you when an agent waits for you or failed, also when it is locked. What you chose on the computer counts here too."
+		const about = "The phone tells you when an agent needs you or failed, also when it is locked. What you chose on the computer counts here too."
 		show(element("h1", "Know when an agent needs you"), element("p", about), yes, no)
 	})
 }

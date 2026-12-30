@@ -6,7 +6,9 @@
 mod elements;
 mod entries;
 pub mod motion;
-pub mod unseen;
+pub mod page;
+mod piled;
+pub mod small;
 
 use std::sync::Arc;
 
@@ -17,10 +19,15 @@ pub use elements::{
     Mark, Ringed, badge, button, icon_button, line_across, line_down, mark, picture, project, reaction, ring_over,
     ringed_link, rings, wrapping_button,
 };
+pub use page::{Pages, Part, page};
+/// Letters that nobody sees. The types need it too, for the line that says what an agent waits for.
+pub use types::unseen;
 
 pub use entries::{
     CHANGES, DUEL, Kind, TEMPORARY, detail, entries_heading, entry, entry_height, quiet_entry, seldom_entry, tile,
 };
+
+pub use piled::unpiled;
 
 /// The fonts, for `AppSpec::fonts` and `AppSpec::families`: Inter and IBM Plex Mono, both under the SIL Open Font License.
 pub const FONTS: &[&[u8]] = rune_theme_opencode::FONTS;

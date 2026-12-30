@@ -5,16 +5,20 @@ use look::{Look, Ringed, corner, motion, size, space, text};
 use rune::{El, Icon, Tx, col, el, icon, row};
 use rune_kit::diff::{DiffState, DiffView};
 use rune_theme_opencode::icons as shared;
-use types::{Attachment, Change, FileLinks, Item, Step};
+use types::{Attachment, Change, FileLinks, Item, Step, StepState, Store};
 
+use crate::bounds;
 use crate::page::Goes;
 use crate::view::{Drawing, fold};
-use crate::{ConversationHost, dense};
+use crate::{ConversationHost, dense, ours};
 
 /// The most lines of output that are drawn. The newest matter most.
 const LINES: usize = 200;
 /// Higher than this, what is in a step scrolls by itself.
 const HIGH: f32 = 360.0;
+
+/// The width of the labels beside what went into a tool of ours.
+const LABELS: f32 = 72.0;
 
 /// What a tool does, in words for while it runs and for after.
 struct Verb {
@@ -41,13 +45,19 @@ fn verb(tool: &str) -> Option<Verb> {
         "canvas_show" | "display_open" => (&shared::OUTLINE_BROWSER_ANNOTATE, "Showing you", "Showed you"),
         "canvas_close" | "display_close" => (&shared::OUTLINE_BROWSER_ANNOTATE, "Closing", "Closed"),
         "canvas_look" | "display_look" => (&shared::EYE, "Looking at your display", "Looked at your display"),
-        _ => return None,
+        _ => {
+            let tool = ours::tool(tool)?;
+            (tool.glyph, tool.does, tool.did)
+        }
     };
     Some(Verb { glyph, does, did })
 }
 
 /// What the step is about, when its title doesn't say it.
-fn about(step: &Step) -> String {
+fn about(store: &Store, step: &Step) -> String {
+    if let Some(about) = ours::about(store, step) {
+        return about;
+    }
     if !step.title.trim().is_empty() {
         return step.title.trim().to_owned();
     }
@@ -59,25 +69,25 @@ fn about(step: &Step) -> String {
 }
 
 /// What the step is about, or at least its tool.
-pub(crate) fn name(step: &Step) -> String {
-    let about = about(step);
+pub(crate) fn name(store: &Store, step: &Step) -> String {
+    let about = about(store, step);
     if about.is_empty() { step.tool.replace('_', " ") } else { about }
 }
 
 /// Such as "Read docs/rooms.md".
-pub(crate) fn words(step: &Step, goes: Goes) -> String {
-    let about = about(step);
-    let named = name(step);
+pub(crate) fn words(store: &Store, step: &Step, goes: Goes) -> String {
+    let about = about(store, step);
+    let named = name(store, step);
     // The title of a command says already what it does.
     let titled = !step.title.trim().is_empty() && step.input.get("command").is_some_and(|it| *it != *step.title);
     let verb = match (goes, verb(&step.tool)) {
         (Goes::Failed, _) => return format!("Failed: {named}"),
-        (Goes::BrokeOff, _) => return format!("Broke off: {named}"),
+        (Goes::BrokeOff, _) => return format!("Cut off: {named}"),
         (Goes::Stopped, _) => return format!("Stopped: {named}"),
         _ if titled => return about,
         (_, None) => step.tool.replace('_', " "),
         (Goes::Runs, Some(verb)) => verb.does.to_owned(),
-        (Goes::Done, Some(verb)) => verb.did.to_owned(),
+        (Goes::Done, Some(verb)) => ours::tool(&step.tool).map_or(verb.did, |tool| ours::did(step, &tool)).to_owned(),
     };
     if about.is_empty() { verb.trim_end_matches(':').to_owned() } else { format!("{verb} {about}") }
 }
@@ -102,7 +112,7 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &
         step.changes.iter().fold((0, 0), |(added, removed), change| (added + change.added, removed + change.removed));
     let runs = goes == Goes::Runs;
     let open = room.is_open(&key);
-    let words = words(step, goes);
+    let words = bounds::plain(&words(s.store(), step, goes));
     let line = row()
         .key(key.clone())
         .role("button")
@@ -127,8 +137,9 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &
         });
     // Why it failed stands there without a click.
     let why = step.error.as_deref().filter(|_| !open && goes != Goes::Stopped).and_then(|error| error.lines().next());
+    let why = why.map(str::to_owned).or_else(|| ours::falls_short(step).filter(|_| !open));
     let why = why.map(|why| {
-        let why = rune::text(why.to_owned()).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
+        let why = rune::text(bounds::plain(&why)).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
         row().w_full().pl(space::XS + size::SMALL_SIGN + space::S).child(why.shrink().min_w(0.0))
     });
     let inside = room.draws(&key).then(|| details(s, d, reply, step, &key));
@@ -163,6 +174,16 @@ fn toggle<H: ConversationHost>(s: &mut H, session: &str, key: &str, changes: &[C
 fn details<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &Step, key: &str) -> El {
     let look = s.look();
     let mut parts: Vec<El> = Vec::new();
+    let is_ours = ours::tool(&step.tool).is_some();
+    let says = if is_ours { ours::says(s.store(), step) } else { Vec::new() };
+    for (at, (label, words)) in says.into_iter().enumerate() {
+        // In a column of its own no word of an agent can stand where the labels are.
+        let label = rune::text(label).font(text::SMALL).color(look.muted).nowrap().w(LABELS).shrink_by(0.0);
+        let words =
+            rune::text(bounds::plain(words)).font(text::SMALL).color(look.text).selectable(true).wrap_anywhere();
+        let line = row().key(format!("{key}-says-{at}")).w_full().gap(space::S).items_start();
+        parts.push(line.child(label).child(words.grow(1.0).min_w(0.0)));
+    }
     if let Some(command) = step.input.get("command").and_then(|command| command.as_str()) {
         parts.push(code(look, &format!("{key}-command"), &format!("$ {command}")));
     } else if let Some(prompt) = step.input.get("prompt").and_then(|prompt| prompt.as_str()) {
@@ -176,6 +197,10 @@ fn details<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &Step, ke
         parts.push(changes(s, d, key, diff));
     } else if let Some(content) = step.input.get("content").and_then(|content| content.as_str()) {
         parts.push(code(look, &format!("{key}-content"), content));
+    } else if is_ours {
+        // The rest of it is for the agent.
+        let answer = ours::answer(step).filter(|_| step.state == StepState::Done);
+        parts.extend(answer.map(|answer| code(look, &format!("{key}-output"), &answer)));
     } else if !step.output.trim().is_empty() {
         parts.push(code(look, &format!("{key}-output"), step.output.trim_end()));
     }
@@ -284,7 +309,7 @@ fn code(look: &Look, key: &str, words: &str) -> El {
     };
     let more = (left > 0)
         .then(|| rune::text(format!("{left} lines before these are left out")).font(text::SMALL).color(look.muted));
-    let words = rune::text(shown).font(text::CODE).color(look.text).selectable(true).wrap_anywhere();
+    let words = rune::text(bounds::plain(&shown)).font(text::CODE).color(look.text).selectable(true).wrap_anywhere();
     col()
         .key(key.to_owned())
         .w_full()

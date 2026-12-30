@@ -301,10 +301,12 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     let by_project =
         col().w_full().child(bits::note(look, "By project. Open one for its threads and tasks")).children(by_project);
     let about = "With a subscription, the cost is what the same work would have cost through the API. What a model used to \
-                 write the overview on Home isn't counted, because OpenCode doesn't tell it.";
+                 write the overview on Home isn't counted, because the app isn't told.";
     let spent =
         col().w_full().gap(space::M).child(head).child(all).child(by_project).child(bits::note(look, about).wrap());
-    bits::page(look, "usage", vec![limits, spent])
+    let part = |key: &str, about, content| look::Part { key: key.to_owned(), about, content };
+    let parts = vec![part("limits", 400.0, limits), part("spent", 500.0, spent)];
+    look::page(look, s.pages(), H::pages, "usage", None, None, parts)
 }
 
 /// What a plan's pace comes to, in one sentence, when that can be said honestly. `read` is when its numbers were read.
@@ -405,8 +407,8 @@ fn banked<H: ProjectsHost>(s: &H, resets: &[BankedReset]) -> El {
     // One that expired is lost, and counts no more.
     let resets: Vec<&BankedReset> = resets.iter().filter(|reset| reset.until > s.now()).collect();
     let words = match resets.len() {
-        0 => "No banked resets".to_owned(),
-        n => format!("{}:", bits::count(n, "banked reset, lost on", "banked resets, lost on")),
+        0 => "No saved resets".to_owned(),
+        n => format!("{}:", bits::count(n, "saved reset, lost on", "saved resets, lost on")),
     };
     let dates = resets.into_iter().map(|reset| {
         let date = rune::text(bits::date(reset.until)).font(text::SMALL).color(look.text).nowrap();

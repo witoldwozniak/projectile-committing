@@ -14,6 +14,7 @@ use setup::{Ask, SetupHost, State, Tell, Typed};
 
 use crate::app::{App, NAME, Page};
 use crate::larger::Small;
+use crate::starting;
 
 /// The argument that asks for the window without a team.
 const FLAG: &str = "--setup";
@@ -156,6 +157,9 @@ impl SetupHost for App {
     fn look(&self) -> &Look {
         host::Host::look(self)
     }
+    fn pages(&self) -> &look::Pages {
+        host::Host::pages(self)
+    }
     fn setup(&self) -> &State {
         &self.setting_up.state
     }
@@ -214,16 +218,22 @@ pub fn setting(s: &App) -> El {
 
 struct Window {
     look: Look,
+    pages: look::Pages,
     size: Small,
     part: Part,
     waker: Option<Waker>,
     /// Ends the program, and the team starts.
     start: fn(),
+    /// The start says there when the person clicked on the app's icon again.
+    lines: Option<Receiver<starting::Line>>,
 }
 
 impl SetupHost for Window {
     fn look(&self) -> &Look {
         &self.look
+    }
+    fn pages(&self) -> &look::Pages {
+        &self.pages
     }
     fn setup(&self) -> &State {
         &self.part.state
@@ -256,10 +266,16 @@ fn window() -> AppSpec<Window> {
         fonts: look::FONTS,
         families: look::FAMILIES,
         setup: Some(|s: &mut Window, waker| {
+            s.lines = Some(starting::read(waker.clone()));
             s.waker = Some(waker);
             setup::check(s);
         }),
-        poll: Some(|s: &mut Window, _, tx| hear(s, |s| &mut s.part) | s.size.fit(tx)),
+        poll: Some(|s: &mut Window, _, tx| {
+            if s.lines.iter().flat_map(Receiver::try_iter).any(|line| line == starting::Line::Front) {
+                tx.focus_window("main");
+            }
+            hear(s, |s| &mut s.part) | s.size.fit(tx)
+        }),
         ..AppSpec::new(
             NAME,
             SIZE,
@@ -275,7 +291,15 @@ fn window() -> AppSpec<Window> {
 
 pub fn open() {
     let start = || std::process::exit(STARTS);
-    let state = Window { look: Look::dark(), size: Small::as_chosen(SIZE), part: Part::default(), waker: None, start };
+    let state = Window {
+        look: Look::dark(),
+        pages: look::Pages::default(),
+        size: Small::as_chosen(SIZE),
+        part: Part::default(),
+        waker: None,
+        start,
+        lines: None,
+    };
     window()
         .with_state(state)
         .color_scheme(ColorScheme::Dark)

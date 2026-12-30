@@ -175,6 +175,11 @@ fn serve(s: &mut Window) {
                     };
                     Update::Listed { ticket, entries: entries.iter().map(|path| entry(path)).collect() }
                 }
+                Command::Find { words, .. } => {
+                    let all = ["docs/guide.md", "docs/lamps.csv", "src/door.rs", "src/lamp.rs", "tests/lamp/turn.rs"];
+                    let found = all.iter().filter(|path| path.contains(&*words));
+                    Update::Found { ticket, paths: found.map(|path| (*path).to_owned()).collect() }
+                }
                 Command::Changes { .. } => {
                     let change = |path: &str, change, added, removed, patch: &str| Change {
                         path: path.into(),
@@ -297,6 +302,51 @@ fn no_git_yet(look: Look) -> Window {
     let mut stage = no_git(look);
     let why = "An agent in this folder waits for an answer, and its question would be lost. Answer it first.";
     stage.display_mut().changes.started("/work/lighthouse", Some(&Refusal::Failed(why.into())));
+    stage
+}
+
+/// One file is asked about, and another one was taken back.
+fn discards(look: Look) -> Window {
+    let mut stage = one(look, changes());
+    let id = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    let done = serde_json::json!({ "id": "2099-12-31-0a1b2c3d4e5f" });
+    let about = discard::Ask::Discard { was: ChangeKind::Modified };
+    discard::answered(&mut stage, &id, "docs/night.md", &about, Ok(&done));
+    discard::asks(&mut stage, &id, "src/lamp.rs");
+    stage
+}
+
+/// Three repositories inside: one that is open, one that Git knows at another commit, and one that nobody can look into.
+fn inside(look: Look) -> Window {
+    let mut stage = one(look, changes());
+    let id = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    let change = |path: &str, change, patch: Option<&str>| Change {
+        path: path.into(),
+        change,
+        added: 0,
+        removed: 0,
+        patch: patch.map(str::to_owned),
+    };
+    let moved = "diff --git a/lens b/lens\nindex 1a2b3c4..5d6e7f8 160000\n--- a/lens\n+++ b/lens\n@@ -1 +1 @@\n\
+                 -Subproject commit 1a2b3c4\n+Subproject commit 5d6e7f8\n";
+    let repository = |changed| ChangeKind::Repository { changed };
+    let list = [
+        change("bell/", repository(Some(2)), None),
+        change("lens", repository(Some(0)), Some(moved)),
+        change("tower/", repository(None), None),
+        Change { added: 2, removed: 1, ..change("src/lamp.rs", ChangeKind::Modified, Some(HUNKS)) },
+    ];
+    let within = [
+        change("bell/ring.rs", ChangeKind::Modified, Some("@@ -1 +1 @@\n-Ding\n+Dong\n")),
+        change("bell/rope.md", ChangeKind::Added, Some("@@ -0,0 +1 @@\n+Pull here.\n")),
+    ];
+    changes::came(&mut stage, &id, &list);
+    for path in ["bell/", "tower/"] {
+        changes::toggle(&mut stage, &id, path);
+    }
+    changes::came_inside(&mut stage, &id, "bell/", Ok(&within));
+    let why = Refusal::Failed("Git can't read the repository in tower/. It says: bad config line 1".into());
+    changes::came_inside(&mut stage, &id, "tower/", Err(&why));
     stage
 }
 
@@ -474,7 +524,7 @@ fn lost(look: Look) -> Window {
     let mut stage = guide(look);
     let away = types::Session { id: "ses_away".into(), directory: "/work/lighthouse".into(), ..Default::default() };
     stage.store.apply(Update::Session(Box::new(away)));
-    stage.store.apply(Update::MessagesFailed { session: "ses_away".into(), why: "The server didn't answer.".into() });
+    stage.store.apply(Update::MessagesFailed { session: "ses_away".into(), why: "There was no answer.".into() });
     let item = Item::Attached { session: "ses_away".into(), message: "msg_plan".into(), step: None, at: 0 };
     crate::show(&mut stage, ROOT, item, host::Beside::Over, &mut Tx::default());
     poll(&mut stage, &mut Tx::default());
@@ -511,6 +561,18 @@ fn page(look: Look) -> Window {
     let mut stage = one(look, Item::Web { address, profile: Profile::Agents });
     #[cfg(not(target_arch = "wasm32"))]
     stage.part.web.stand_in(PAGE.as_bytes());
+    stage
+}
+
+fn failed_page(look: Look) -> Window {
+    let address = "https://example.org/lamps".to_owned();
+    #[allow(unused_mut, reason = "without a browser there is nothing to say")]
+    let mut stage = one(look, Item::Web { address, profile: Profile::Agents });
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        stage.part.web.fails = Some("ERR_CERT_AUTHORITY_INVALID".to_owned());
+        stage.part.web.more = true;
+    }
     stage
 }
 
@@ -595,7 +657,8 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/narrow", "The same in a window without room for both", (900.0, 760.0), split, draw),
         Scene::new("display/code", "Code at the lines an agent named, and a comment on it", ONE, code, draw),
         Scene::new("display/long", "Code that is longer than its room, to scroll in", ONE, long, draw),
-        Scene::new("display/clash", "The user and an agent changed the same line", ONE, clash, draw),
+        Scene::new("display/clash", "The user and somebody else changed the same line", ONE, clash, draw),
+        Scene::new("display/clash-narrow", "The same with little room", NARROW, clash, draw),
         Scene::new("display/left", "What isn't saved and has no tab, under \"+\"", ONE, deleted, draw),
         Scene::new("display/closed", "A tab that stays for the user, with a file that was deleted", ONE, closed, draw),
         Scene::new("display/deleted", "A file that was deleted while the user typed in it", TWO, deleted_over, draw),
@@ -615,6 +678,8 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/changes-comment", "A comment on a changed line", ONE, noted, draw),
         Scene::new("display/changes-unread", "Changes that Git can't look at, and why", ONE, unread, draw),
         Scene::new("display/changes-git-refused", "Git didn't start there, and why", ONE, no_git_yet, draw),
+        Scene::new("display/changes-discard", "A file is taken back to the last commit", ONE, discards, draw),
+        Scene::new("display/changes-inside", "Repositories inside of the project", ONE, inside, draw),
         Scene::new("display/changes-no-git", "A folder without Git, and the way to start it", ONE, no_git, draw),
         Scene::new("display/asked-parts", "The same in two parts, with hidden characters", ONE, asked_in_parts, draw),
         Scene::new("display/asked-move", "A file that would move over another one", ONE, asked_move, draw),
@@ -627,6 +692,7 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("display/web", "A web page, with a picture in place of the browser", ONE, page, draw),
+        Scene::new("display/web-failed", "A web page that can't be shown, with \"More\" open", ONE, failed_page, draw),
         Scene::new(
             "display/project-page",
             "A page of the project with its files, so its scripts don't run",
@@ -650,6 +716,9 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/busy", "Terminals run, and something isn't saved", WIDE, busy, draw),
         Scene::new("display/busy-narrow", "The same in a narrow window", NARROW, busy, draw),
         Scene::new("display/no-plugin", "A server without the plugin", ONE, no_plugin, draw),
+        Scene::new("display/files-beside", "The files stay beside the one that is open", ONE, beside_files, draw),
+        Scene::new("display/files-naming", "A file in the tree gets another name", ONE, naming, draw),
+        Scene::new("display/files-found", "A file is looked for by its name", ONE, finds, draw),
         Scene::new("display/moves", "What moves. The button does what an agent would", TWO, guide, moves),
         Scene::new("display/dialog", "A file that a link led to, over the window", TWO, dialog, draw),
     ]
@@ -659,6 +728,42 @@ fn folder(look: Look) -> Window {
     let mut stage = one(look, Item::Folder { path: String::new() });
     let id = ("/work/lighthouse".to_owned(), String::new());
     stage.part.folders.open(&id, "docs");
+    serve(&mut stage);
+    stage
+}
+
+/// The tree stays beside the file that was opened from it.
+fn beside_files(look: Look) -> Window {
+    let mut stage = one(look, a("src/lamp.rs"));
+    stage.part.browse.looks(ROOT, "");
+    let id = ("/work/lighthouse".to_owned(), String::new());
+    serve(&mut stage);
+    stage.part.folders.open(&id, "src");
+    serve(&mut stage);
+    stage
+}
+
+/// A file gets another name, after another one went to the trash.
+fn naming(look: Look) -> Window {
+    let mut stage = beside_files(look);
+    let of = |path: &str| filing::Of {
+        session: ROOT.into(),
+        directory: "/work/lighthouse".into(),
+        path: path.into(),
+        is_folder: false,
+    };
+    let gone = json!({ "id": "2099-12-31-0a1b2c3d4e5f" });
+    filing::answered(&mut stage, &of("src/old.rs"), &filing::Ask::Delete, Ok(&gone), &mut Tx::default());
+    let (of, names) = (of("src/door.rs"), filing::Names::Rename);
+    filing::asks_for(&mut stage, of, names, [110.0, 170.0], &mut Tx::default());
+    serve(&mut stage);
+    stage
+}
+
+/// Somebody looks for a file by its name.
+fn finds(look: Look) -> Window {
+    let mut stage = beside_files(look);
+    stage.part.browse.words = rune::TextEdit::new("lamp");
     serve(&mut stage);
     stage
 }

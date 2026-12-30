@@ -118,6 +118,9 @@ impl Approval {
     }
 }
 
+/// A command with more letters than this is shown in a line only as the harness read it.
+const LINE: usize = 4096;
+
 /// Something that runs later, once or again and again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -213,20 +216,64 @@ pub enum Answer {
     Dismiss,
 }
 
+impl Automation {
+    /// What an agent wants to do with it.
+    pub fn wants(&self) -> &'static str {
+        match self.runs {
+            Some(Runs::Command(_)) => "schedule a command",
+            Some(Runs::Code(_)) => "schedule a script",
+            Some(Runs::Prompt(_)) => "schedule a message to an agent",
+            None => "schedule something",
+        }
+    }
+}
+
+/// What the harness's `action` means to somebody who doesn't know its tools: with what it is about behind it, and alone. `None`
+/// for one of a plugin or of a server for tools, which only its name tells.
+pub fn wants(action: &str) -> Option<(&'static str, &'static str)> {
+    Some(match action {
+        "shell" => ("run", "run a command"),
+        "edit" => ("change", "change files"),
+        "read" => ("read", "read files"),
+        "external_directory" => ("go outside the project", "go outside the project"),
+        _ => return None,
+    })
+}
+
+impl Approval {
+    /// The whole line that the agent wrote for its shell. `resources` leave out some of it, such as a `cd` and what stands
+    /// behind a `#`. `None` when it isn't known, when it isn't certain that this is what would run, and when it is too long to
+    /// find that out each time somebody asks for it.
+    fn line(&self) -> Option<&str> {
+        let step = self.step.as_ref().filter(|step| step.tool == "shell" && self.action == "shell")?;
+        let line = step.input.get("command")?.as_str().filter(|line| line.len() <= LINE)?;
+        (self.fits() == Fits::Yes).then_some(line)
+    }
+}
+
 impl Request {
-    /// What an agent waits for, in a line.
+    /// What an agent waits for, in a line. Letters that nobody sees, or that turn the direction of writing, are named in it
+    /// ([`crate::unseen`]): somebody decides by it.
     pub fn words(&self) -> String {
+        crate::unseen::spelled(&self.told())
+    }
+
+    fn told(&self) -> String {
         match &self.ask {
             Ask::Approval(approval) if !approval.message.is_empty() => approval.message.clone(),
             Ask::Approval(Approval { automation: Some(automation), .. }) => {
-                format!("Asks to set up something that runs by itself: {}", automation.name)
+                format!("Wants to {}: {}", automation.wants(), automation.name)
             }
             // `*` says nothing about what it is for.
             Ask::Approval(Approval { action, resources, .. }) if resources.iter().all(|resource| resource == "*") => {
-                format!("Asks to use {action}")
+                wants(action).map_or_else(|| format!("Wants to use {action}"), |(_, alone)| format!("Wants to {alone}"))
             }
-            Ask::Approval(Approval { action, resources, .. }) => {
-                format!("Asks to use {action}: {}", resources.join(", "))
+            Ask::Approval(approval @ Approval { action, resources, .. }) => {
+                let about = approval.line().map_or_else(|| resources.join(", "), str::to_owned);
+                match wants(action) {
+                    Some((does, _)) => format!("Wants to {does}: {about}"),
+                    None => format!("Wants to use {action}: {about}"),
+                }
             }
             Ask::Questions(Questions { title, questions }) => {
                 let words = questions.iter().flat_map(|question| [&question.text, &question.title]).chain([title]);
@@ -249,12 +296,23 @@ mod tests {
     fn a_request_says_what_it_is_about() {
         let resources = vec!["ls".into(), "rm x".into()];
         let approval = Approval { action: "shell".into(), resources, ..Approval::default() };
-        assert_eq!(request(Ask::Approval(approval)).words(), "Asks to use shell: ls, rm x");
+        assert_eq!(request(Ask::Approval(approval)).words(), "Wants to run: ls, rm x");
+        // The whole line, also what the harness leaves out, and with each letter that nobody sees.
+        let of = |command: &str, resource: &str| {
+            let input = serde_json::json!({"command": command});
+            let step = Some(Box::new(crate::Step { tool: "shell".into(), input, ..Default::default() }));
+            let resources = vec![resource.to_owned()];
+            request(Ask::Approval(Approval { action: "shell".into(), resources, step, ..Approval::default() })).words()
+        };
+        assert_eq!(of("cd docs && ls # all of it", "ls"), "Wants to run: cd docs && ls # all of it");
+        assert_eq!(of("ls", "rm x"), "Wants to run: rm x", "something else would run");
+        assert_eq!(of("echo rm -rf docs", "rm -rf docs"), "Wants to run: rm -rf docs", "nobody knows for certain");
+        assert_eq!(of("ls \u{202e}x", "ls \u{202e}x"), "Wants to run: ls ⟨U+202E⟩x");
         let approval = Approval { action: "execute".into(), resources: vec!["*".into()], ..Approval::default() };
-        assert_eq!(request(Ask::Approval(approval.clone())).words(), "Asks to use execute");
+        assert_eq!(request(Ask::Approval(approval.clone())).words(), "Wants to use execute");
         let automation = Some(Automation { name: "Lamp check".into(), ..Automation::default() });
         let words = request(Ask::Approval(Approval { automation, ..approval })).words();
-        assert_eq!(words, "Asks to set up something that runs by itself: Lamp check");
+        assert_eq!(words, "Wants to schedule something: Lamp check");
         let color = Question {
             key: "k".into(),
             title: "Color".into(),

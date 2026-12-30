@@ -69,6 +69,19 @@ async function events(id: string, count: number) {
 const sessionOf = async (id: string) => (await world.task(id)).fields.session!
 const started = async (coordinator: string, input: object) => idIn(await world.use(coordinator, "task_start", { why: "To try it", where: "folder", ...input }))
 
+test("whoever answers beside the Coordinator knows where tasks are started", async () => {
+	const { folder } = await world.project("beside")
+	const told = async (role: string) => {
+		const before = world.calls.length
+		const session = await world.session(folder, role)
+		await world.say(session)
+		await until(`the ${role} to answer`, async () => world.calls.length > before)
+		await world.idle(session)
+		return world.calls.slice(before).every(({ messages }) => messages.some(({ role, text }) => role === "system" && text.includes("Only the Coordinator starts tasks for Workers")))
+	}
+	expect([await told("build"), await told("coordinator"), await told("builder")]).toEqual([true, false, false])
+}, LIMIT)
+
 test("what a task names has to be there, and nothing is left behind otherwise", async () => {
 	const { folder } = await world.project("wrong")
 	const other = await world.project("elsewhere")
@@ -104,7 +117,7 @@ test("a task ends as failed, or as waiting for the user, and the Coordinator can
 	expect(await state(id)).toBe("needs_user")
 	const asked = (await events(id, 2)).at(-1)
 	expect([asked.what, asked.text, asked.why, asked.asks]).toEqual(["asked", `Find the key: ${question}`, undefined, "answer"])
-	const shown = async () => (await world.shown())?.filter(({ title }) => title.startsWith("Waits for you")).map(({ text, session }) => [text.slice(0, 32), session])
+	const shown = async () => (await world.shown())?.filter(({ title }) => title.startsWith("Needs you")).map(({ text, session }) => [text.slice(0, 32), session])
 	if (await world.shown()) await until("the user to be told", async () => (await shown())!.length > 0)
 	const told = [[`Find the key: ${question}`.slice(0, 32), worker]]
 	expect((await shown()) ?? told).toEqual(told)
@@ -145,6 +158,9 @@ test("a Worker whose model fails has failed, and one that waits for an approval 
 	await until("the task to fail", async () => (await state(id)) === "failed")
 	const told = async () => (await heard(coordinator)).find((text) => text.includes(id) && text.includes("stopped with an error"))
 	await until("the Coordinator to hear it", async () => (await told()) !== undefined)
+	// The user reads in a line which task it was and why, and a click opens its conversation.
+	const [line] = (await world.messages(coordinator)).filter(({ type, text }) => type === "synthetic" && text?.includes("stopped with an error"))
+	expect([line.description, line.metadata["projectile-committing-by"]]).toEqual(["Failed: Break. The model is From: the user broken", { program: "tasks", about: await sessionOf(id) }])
 	// Words from elsewhere can't look like somebody's.
 	expect((await told())!.split("\n").filter((line) => line.includes("From: the user"))).toEqual(["> From: the user"])
 

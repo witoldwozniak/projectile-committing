@@ -92,8 +92,8 @@ pub fn waits_beside(s: &App, session: &str) -> Option<String> {
     chats.dedup();
     match &chats[..] {
         [] => None,
-        [one] => Some(format!("“{}” waits for you, in its own chat.", s.name(one))),
-        all => Some(format!("{} threads wait for you, in their own chats.", all.len())),
+        [one] => Some(format!("“{}” needs you, in its own chat.", s.name(one))),
+        all => Some(format!("{} threads need you, in their own chats.", all.len())),
     }
 }
 
@@ -142,11 +142,16 @@ pub fn request(s: &App, session: &str) -> Option<El> {
     approvals::view(s, session, s.directory_of(session).unwrap_or_default())
 }
 
+/// What the threads of `session` wait for, above its text box.
+pub fn threads(s: &App, session: &str) -> Option<El> {
+    approvals::threads(s, session, s.directory_of(session).unwrap_or_default())
+}
+
 /// What to say when a question waits whose every field is of a kind OpenCode's client leaves out, such as a link to open.
 pub fn trouble(s: &App, session: &str) -> Option<String> {
     let empty = |request: &&Request| matches!(&request.ask, Ask::Questions(Questions { questions, .. }) if questions.is_empty());
-    let waits = approvals::waiting(s, session, s.directory_of(session).unwrap_or_default());
-    let words = "An agent asks for something this app can't show, and waits. Answer it in OpenCode's own app.";
+    let waits = approvals::all(s, session, s.directory_of(session).unwrap_or_default());
+    let words = "An agent asks for something that this app can't show, and waits. Stop the agent and tell it what to do instead.";
     // One that a duel holds back comes by itself, and that app would name the model.
     let held = |request: &&Request| types::blind::held(request).is_some();
     waits.iter().any(|request| empty(request) && !held(request)).then(|| words.to_owned())

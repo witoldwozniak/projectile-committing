@@ -79,7 +79,8 @@ impl SetupsFile {
         self.stamp = self.stamps();
         let [now, last, outside] = [NAME, LAST, OUTSIDE].map(|name| parsed(&self.folder.join(name)));
         let last = last.ok().flatten();
-        let taken = "Something outside the app changed what agents have to work with, and nothing was taken over";
+        let taken =
+            "Something outside the app changed the file of the page \"Environment\", and nothing was taken over";
         self.differs = match (&now, &outside) {
             (Err(problem), _) => Some(Differs {
                 says: format!("{problem}. Until it is put right, agents can't run commands."),
@@ -233,7 +234,7 @@ mod tests {
         folder.put(OUTSIDE, FREE);
         assert!(file.look());
         let differs = file.differs().unwrap();
-        for wanted in ["nothing was taken over", r#"general > tools > gh (was "Not at all", now "Freely")"#] {
+        for wanted in ["nothing was taken over", r#"general > tools > gh (was "Block", now "Allow")"#] {
             assert!(differs.says.contains(wanted), "{}", differs.says);
         }
         assert!(differs.can_stay && !differs.says.contains("the stricter of both"));
@@ -247,7 +248,7 @@ mod tests {
     fn after_a_start_it_is_said_that_the_stricter_of_both_counts() {
         let folder = Folder::new(&[(NAME, NEVER), (LAST, FREE), (OUTSIDE, NEVER)]);
         let says = folder.read().differs().unwrap().says.clone();
-        assert!(says.contains(r#"(was "Freely", now "Not at all")"#), "{says}");
+        assert!(says.contains(r#"(was "Allow", now "Block")"#), "{says}");
         assert!(says.ends_with("Until you decide, the stricter of both counts."), "{says}");
     }
 
@@ -258,8 +259,8 @@ mod tests {
         let says =
             Folder::new(&[(NAME, NEVER), (LAST, NEVER), (OUTSIDE, &outside)]).read().differs().unwrap().says.clone();
         for line in [
-            r#"general > tools > gh (was "Not at all", now not set)"#,
-            r#"/garden > tools > cf (was not set, now "Look only")"#,
+            r#"general > tools > gh (was "Block", now not set)"#,
+            r#"/garden > tools > cf (was not set, now "Read-only")"#,
             "/garden > variables > LAMP",
             "/garden > secrets > KEY",
         ] {

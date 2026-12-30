@@ -12,10 +12,12 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   each change to them. "Always allow" for another file doesn't free them there. A conversation without a mode lets an agent
   change them, and an edit tells whether the text that it replaces is in them. Whoever has secrets in such a file picks a mode.
 - Before an agent changes what Git or OpenCode takes programs, settings or skills from, such as `.git/config`, you are asked each time,
-  but not in "full access". Other files that can run something once somebody uses them, such as `package.json` or a `justfile`, and
+  but not in "full access". Also through a link, but not through a hard link, which can't be told from the file. Other files that can run something once somebody uses them, such as `package.json` or a `justfile`, and
   instructions such as `AGENTS.md` count as any other file ([more](../team/config/links/README.md#what-an-always-doesnt-free)).
 - What agents may use is changed only in the window. When a program changes the file while the app is off, the app asks at the next start,
   and the stricter of both counts until then. A program that also changes OpenCode's database while the app is off isn't noticed.
+- A command from your own settings can name an agent. In a project's main channel the Coordinator gets the conversation back at
+  once, but the command's first step may still be done by the agent that it names.
 - An `.envrc` counts only once you allowed it on the project's page, also when you ran `direnv allow` in a terminal before.
 - A secret is hidden in what commands and tools print as it is, reversed, as hex, with percent or JSON escapes, and as Base64 or
   Base32. In any other form it shows, also in pieces with something between them. Of one that a hex dump breaks into lines, a piece of up to five letters at the beginning
@@ -27,6 +29,8 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 - A message that OpenCode had taken but not begun to read when it ended is read after the restart, unless it is more than a day
   old or work doesn't go on after a restart in your settings. That needs the app or its program for messages to run on the
   same computer as OpenCode, with Linux.
+- Agents wait for the network as long as it takes, and go on when their provider can be reached again. With a provider that OpenCode
+  reaches through the AI SDK, which are those without a package of OpenCode's own, a run still fails after about a minute and a half.
 - The same can wake an agent for a message that another program put into OpenCode for its next run only, because OpenCode
   doesn't say which ones those are.
 - Two windows that are open on the same question of a Worker can both send an answer when Enter is pressed in both within a
@@ -49,12 +53,24 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
 - A page in the built-in browser can't be told that it has lost the keyboard, so it may go on drawing its cursor. What you type
   then goes nowhere, and the window says so in yellow above the text box. A click into the page gives it the keyboard.
+- Each window that is open at the same time has a browser of its own, so what you sign in to in the first isn't signed in in the
+  second. The first keeps your sign-ins, and the second its own, for the next time that there are two.
+- The addresses of the pages that you have open with your sign-ins stand in `window.json` in the app's folder, which only you can
+  read, so that they come back after a crash. They leave it when you close the tab. One with something in it that
+  is named like a code or a password isn't kept, so its page doesn't come back. Anything long that is given with an address
+  is left out of it.
+- A page that another one opened can't answer it: the engine hands over only its address. Where a site signs you in with such a
+  window ("Sign in with …"), the site doesn't hear of it. Open it in your own browser.
 - A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
   button over it changes that. With scripts one small way out is still open to it (names that WebRTC looks up), so don't
   type a secret into such a page.
 - A pane of code starts at its first line again after you looked at another conversation.
 - When the connection breaks while an editor saves, and somebody else changes the same file before it is back, a line can
   end up with an older text if the lines next to it say the same. It is rare, and nothing says so.
+- In a sheet, a formula over several sheets such as `=SUM(Q1:Q4!B2)` is never calculated again: it keeps the result that the file
+  has, also after a cell in it has changed. With the names in quotes, `=SUM('Q1:Q4'!B2)`, it is calculated.
+- A sheet shows an error where it can't calculate a formula, such as one that only another program knows. The file keeps the
+  result that it has for as long as everything that the formula names is the same.
 
 ## The server
 
@@ -63,6 +79,11 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   only the repository has it. When a repository inside of the project names a program, what isn't committed in it isn't shown.
   Git that agents and you run isn't touched ([more](../team/front/README.md)).
 - That holds for the server that the app starts. With a server of your own, Git does what the repository says, and settings such
-  as `color.ui=always` spoil what Changes shows.
+  as `color.ui=always` spoil what Changes shows. Unless you start it with `OPENCODE_CONFIG_PROJECT_DISABLE=1`, as the app does, it
+  also runs the plugins in `.opencode/plugins` of each folder that you open.
+- "Discard" refuses a file that Git brings back only through a program (a filter other than Git LFS), and one in a repository inside of
+  the project.
+- What changed in a repository inside of the project is shown only by the app's plugin, for at most 20 of them. In each, the lines
+  of 200 new files are shown, and the others are only named.
 - A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to
   exist here too.

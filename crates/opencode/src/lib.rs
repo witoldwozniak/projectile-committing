@@ -24,6 +24,7 @@ mod requests;
 #[cfg(not(target_arch = "wasm32"))]
 mod running;
 mod runs;
+mod save;
 mod server;
 mod sessions;
 mod talk;
@@ -33,6 +34,7 @@ mod terminal;
 pub mod testing;
 mod translate;
 mod usage;
+mod work;
 
 pub use computer::Computer;
 pub use engine::Opencode;

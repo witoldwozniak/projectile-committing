@@ -6,7 +6,7 @@ use rune::{Key, KeyEvent, Mods, Runtime, TouchPhase, Tx};
 use serde_json::{Value, json};
 use types::agents::When;
 use types::tracker::{self, Author, Change, Content, Record};
-use types::{Command, Item, Message, Part, Refusal, StepState, Ticket, Update};
+use types::{Command, Item, Message, Part, Refusal, Step, StepState, Store, Ticket, Update};
 
 use crate::actions::On;
 use crate::page::{Goes, Page, What};
@@ -152,6 +152,62 @@ fn a_fast_answer_is_never_far_behind() {
     }
 }
 
+/// What was missed comes in one piece, whichever way the server tells it. 100 words would take half a second to appear.
+#[test]
+fn much_at_once_is_there_at_once() {
+    let whole = |drawn: &Runtime<Window>, more: &str| {
+        let mut messages = drawn.state.store.talk(ROOM).unwrap().messages.clone();
+        let Some(Message::Reply(answer)) = messages.last_mut() else { panic!("not an answer") };
+        let Some(Part::Text { text }) = answer.parts.last_mut() else { panic!("not a text") };
+        text.push_str(more);
+        (text.clone(), messages)
+    };
+    for words in [100, 3000] {
+        for way in ["text", "part", "message", "messages"] {
+            let mut drawn = scene("conversation/streaming");
+            run(&mut drawn, 60);
+            let more = " word".repeat(words);
+            let (text, messages) = whole(&drawn, &more);
+            let session = ROOM.to_owned();
+            let message = messages.last().unwrap().clone();
+            let part = 0;
+            let update = match way {
+                "text" => Update::Text { session, message: "m03".into(), part, text: more },
+                "part" => Update::Part { session, message: "m03".into(), part, content: Box::new(Part::Text { text }) },
+                "message" => Update::Message { session, message: Box::new(message) },
+                _ => Update::Messages { session, messages, older: false },
+            };
+            drawn.update(|s, tx| tell(s, update, tx));
+            run(&mut drawn, 12);
+            let (down, high) = appeared(&drawn);
+            assert!(down > high - 40.0, "{words} words as {way}: {down} of {high}");
+        }
+    }
+}
+
+/// What still waits for its turn is there as soon as the answer is complete.
+#[test]
+fn a_complete_answer_waits_for_nothing() {
+    let mut drawn = scene("conversation/streaming");
+    run(&mut drawn, 60);
+    let text = " one two three four five six".into();
+    let more = Update::Text { session: ROOM.into(), message: "m03".into(), part: 0, text };
+    drawn.update(|s, tx| tell(s, more, tx));
+    drawn.frame(FRAME);
+    let first = drawn.reveal_caret("text-m03").unwrap();
+    let Some(Message::Reply(mut done)) = drawn.state.store.talk(ROOM).unwrap().messages.last().cloned() else {
+        panic!("not an answer")
+    };
+    done.completed = Some(done.created);
+    let done = Update::Message { session: ROOM.into(), message: Box::new(Message::Reply(done)) };
+    drawn.update(|s, tx| tell(s, done, tx));
+    drawn.frame(FRAME);
+    let complete = drawn.reveal_caret("text-m03").unwrap();
+    assert_ne!(first, complete, "some still waited");
+    run(&mut drawn, 60);
+    assert_eq!(complete, drawn.reveal_caret("text-m03").unwrap());
+}
+
 #[test]
 fn a_slow_answer_appears_softly() {
     let mut drawn = scene("conversation/streaming");
@@ -229,7 +285,7 @@ fn each_kind_of_step_says_what_it_did() {
     let said: Vec<String> = all_steps()
         .iter()
         .filter_map(|part| match part {
-            Part::Step(step) => Some(steps::words(step, goes(step))),
+            Part::Step(step) => Some(steps::words(&Store::default(), step, goes(step))),
             _ => None,
         })
         .collect();
@@ -248,7 +304,10 @@ fn each_kind_of_step_says_what_it_did() {
         "light lamp",
     ];
     assert_eq!(said, wanted);
-    assert_eq!(steps::words(&step("c", "read", "a.md", StepState::Running), Goes::Runs), "Reading a.md");
+    assert_eq!(
+        steps::words(&Store::default(), &step("c", "read", "a.md", StepState::Running), Goes::Runs),
+        "Reading a.md"
+    );
 }
 
 #[test]
@@ -273,7 +332,7 @@ fn a_failed_step_says_why_and_an_edit_opens_to_its_change() {
 fn a_worker_opens_here_or_beside_the_chat() {
     let mut drawn = scene("conversation/cards");
     let shown = words(&mut drawn);
-    for state in ["waits for you", "works", "failed", "done"] {
+    for state in ["needs you", "working", "failed", "done"] {
         assert!(shown.contains(state), "{state}: {shown}");
     }
     click(&mut drawn, "beside-ses_first");
@@ -286,6 +345,35 @@ fn a_worker_opens_here_or_beside_the_chat() {
     drawn.pointer_up(x + 60.0, y + h / 2.0);
     drawn.frame(FRAME);
     assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_land".into()))]);
+}
+
+/// The tools of the app's own plugins speak to agents, so the user gets words of their own.
+#[test]
+fn the_workers_of_a_coordinator_have_cards_and_its_tools_are_said_without_ids() {
+    let mut drawn = scene("conversation/workers");
+    let shown = words(&mut drawn);
+    for words in [
+        "Gave to a Worker: Light the first room.",
+        "What to do",
+        "The user asked for it",
+        "Wrote to another agent: The harbor comes last.",
+        "Merged pull request #12",
+        "failed",
+        "done",
+    ] {
+        assert!(shown.contains(words), "{words}: {shown}");
+    }
+    assert!(!shown.contains("task_") && !shown.contains("ses_") && !shown.contains("/trees"), "{shown}");
+    let cards = ["first", "land", "sky", "guide"].map(|name| format!("worker-{ROOM}-ses_{name}"));
+    assert!(cards.iter().all(|card| drawn.presented(card).is_some()), "{shown}");
+    // What became of one leads to its conversation.
+    assert!(shown.contains("Failed: Paint the night sky. The folder"), "{shown}");
+    click(&mut drawn, "about-m04");
+    assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_sky".into()))]);
+    // A task that the tracker doesn't have, or names without a conversation, is only said.
+    drawn.update(|s, _| s.store.records.apply(types::tracker::Update::All(Vec::new())));
+    run(&mut drawn, 60);
+    assert!(cards.iter().all(|card| drawn.presented(card).is_none()));
 }
 
 #[test]
@@ -304,6 +392,149 @@ fn tables_code_and_failures_can_be_read() {
     for part in ["Harbor", "fn lit(hour: u32) -> bool {", "Mind the ", "map.png", "This model can't make pictures."] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
+}
+
+#[test]
+fn all_rows_of_a_long_table_can_be_read() {
+    // 4,096 cells and more are where Rune would leave rows out.
+    for (rows, columns) in [(1366, 3), (300, 20)] {
+        for around in ["", "> "] {
+            let line = |row: usize| format!("{around}|{}\n", format!(" r{row} |").repeat(columns));
+            let head = format!("{around}|{}\n{around}|{}\n", " h |".repeat(columns), "---|".repeat(columns));
+            let table = head + &(0..rows).map(line).collect::<String>() + "\nBelow the table.";
+            let messages = vec![user("m01", 1, "All of it, please."), reply("m02", 2, 9, vec![text(&table)])];
+            let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+            run(&mut drawn, 60);
+            let shown = words(&mut drawn);
+            assert!(shown.contains(&format!("r{}", rows - 1)) && !shown.contains("more row"), "{rows} x {columns}");
+            // On the way up every row comes by.
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..rows {
+                let shown = words(&mut drawn);
+                seen.extend(shown.split_whitespace().filter_map(|word| word.strip_prefix('r')?.parse::<usize>().ok()));
+                if seen.contains(&0) {
+                    break;
+                }
+                drawn.wheel(300.0, 400.0, 400.0);
+                run(&mut drawn, 3);
+            }
+            assert_eq!(seen.len(), rows, "{rows} x {columns}, {around:?}");
+        }
+    }
+}
+
+#[test]
+fn no_message_covers_another_or_leaves_the_window() {
+    let piled = format!("Z{}algo", "\u{301}".repeat(180));
+    let deep = format!("{} deep down", ">".repeat(60));
+    let thought = Part::Reasoning { text: piled.clone(), started: START, completed: Some(START) };
+    let messages = vec![user("m01", 1, &piled), reply("m02", 2, 9, vec![thought, text(&format!("{piled}\n\n{deep}"))])];
+    let drawn = open(with(Look::dark(), messages, Vec::new()));
+    let elements = drawn.elements();
+    let texts = || elements.iter().filter_map(|element| Some((element.text.as_deref()?, element.rect)));
+    assert_eq!(texts().filter(|(text, _)| text.contains("algo")).count(), 2);
+    assert!(texts().all(|(text, _)| text.matches('\u{301}').count() <= 4));
+    let (_, [x, _, width, _]) = texts().find(|(text, _)| *text == "deep down").expect("it is drawn");
+    assert!(x < SIZE.0 / 2.0 && width > 60.0, "{x}, {width} wide");
+}
+
+/// Rune takes a time that grows with the square of their number: without a gap, these take more than ten seconds.
+#[test]
+fn many_joined_emoji_dont_hold_up_the_window() {
+    let row = "👩‍👩‍👧‍👦🏽🇵🇱".repeat(20_000);
+    let said = types::Step {
+        output: row.clone(),
+        error: Some(row.clone()),
+        ..step("a", "light_lamp", &row, StepState::Failed)
+    };
+    let other = types::Step { error: Some(row.clone()), ..step("b", "light_lamp", "", StepState::Failed) };
+    let thought = Part::Reasoning { text: row.clone(), started: START, completed: Some(START) };
+    for part in [text(&row), Part::Step(Box::new(said)), Part::Step(Box::new(other)), thought] {
+        let messages = vec![user("m1", 1, "x"), reply("m2", 1, 1, vec![part])];
+        let mut s = with(Look::dark(), messages, Vec::new());
+        let folds = ["turn-m1".to_owned(), format!("step-{ROOM}-a"), "thought-m2-0".into()];
+        s.part.room_mut(ROOM).open.extend(folds);
+        let begun = std::time::Instant::now();
+        run(&mut open(s), 2);
+        assert!(begun.elapsed().as_secs_f64() < 5.0, "{:?}", begun.elapsed());
+    }
+}
+
+#[test]
+fn the_bar_of_a_long_message_stays_in_sight() {
+    let long = (0..120).map(|at| format!("Paragraph {at} of the guide.\n\n")).collect::<String>();
+    let messages = vec![user("m01", 1, "Everything, please."), reply("m02", 2, 9, vec![text(&long)])];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    let bar = |drawn: &Runtime<Window>| {
+        let elements = drawn.elements();
+        let bar = elements.iter().find(|one| one.key.as_deref().is_some_and(|key| key.starts_with("bar-")));
+        bar.expect("it shows").rect
+    };
+    let list = drawn.presented(&format!("rows-{ROOM}")).unwrap().0;
+    assert!(list[1] < -1000.0, "it doesn't fit: {list:?}");
+    drawn.pointer_move(300.0, 400.0);
+    run(&mut drawn, 60);
+    let [_, y, _, high] = bar(&drawn);
+    assert!(y >= 0.0 && y + high < 80.0, "{y}");
+    // On the way up it stays there until the message begins further down, and then stands at its beginning again.
+    let mut lowest = 0_f32;
+    for _ in 0..200 {
+        drawn.wheel(300.0, 400.0, 40.0);
+        run(&mut drawn, 2);
+        let [_, y, ..] = bar(&drawn);
+        assert!(y >= 0.0, "{y}");
+        lowest = lowest.max(y);
+    }
+    let begins = drawn.presented("message-turn-m01").unwrap().0[1];
+    assert!(lowest > 80.0 && (lowest - begins).abs() < 40.0, "{lowest}, {begins}");
+    press(&mut drawn, "turn-m01", "yes-m02");
+    assert_eq!(stored(&drawn)["fields"]["emoji"], "\u{1f44d}");
+}
+
+/// A table opens downward, and must not fall behind its rows.
+#[test]
+fn a_fast_table_is_never_far_behind() {
+    let mut drawn = scene("conversation/streaming");
+    let say = |drawn: &mut Runtime<Window>, text: String| {
+        let more = Update::Text { session: ROOM.into(), message: "m03".into(), part: 0, text };
+        drawn.update(|s, tx| tell(s, more, tx));
+        drawn.frame(FRAME);
+    };
+    say(&mut drawn, "\n\n| a | b | c |\n|---|---|---|\n".into());
+    // Rows in each frame.
+    for rows in [1, 4, 20] {
+        for _ in 0..60 {
+            say(&mut drawn, "| one | the lamp | is lit |\n".repeat(rows));
+            let elements = drawn.elements();
+            // The rows of a long table are counted from another place than its beginning, so their height says nothing.
+            let inside = elements
+                .iter()
+                .filter(|element| element.path.contains("text-m03") && element.key.as_deref() != Some("vrows"));
+            let behind = inside.map(|element| element.target[3] - element.rect[3]).fold(0.0, f32::max);
+            assert!(behind < 40.0, "{rows} rows a frame: {behind} px are hidden");
+        }
+    }
+}
+
+/// While it is written, a table passes the length from which on only what is in sight is drawn.
+#[test]
+fn a_table_that_grows_long_stays_where_it_is() {
+    let mut drawn = scene("conversation/streaming");
+    let say = |drawn: &mut Runtime<Window>, text: String| {
+        let more = Update::Text { session: ROOM.into(), message: "m03".into(), part: 0, text };
+        drawn.update(|s, tx| tell(s, more, tx));
+        run(drawn, 2);
+    };
+    say(&mut drawn, "\n\n| a | b | c |\n|---|---|---|\n".into());
+    for ten in 0..150 {
+        say(&mut drawn, (ten * 10..ten * 10 + 10).map(|row| format!("| r{row} | x | y |\n")).collect());
+        let shown = words(&mut drawn);
+        assert!(shown.contains(&format!("r{}", (ten * 10_usize + 9).saturating_sub(12))), "after {ten}0 rows: {shown}");
+        assert!(!shown.contains("more row"));
+    }
+    run(&mut drawn, 60);
+    assert!(words(&mut drawn).contains("r1499"));
 }
 
 #[test]
@@ -404,7 +635,7 @@ fn work_goes_on_when_the_user_writes_meanwhile() {
     });
     let shown = words(&mut drawn);
     assert!(shown.contains("Run the tests") && shown.contains("Mind the wind."), "{shown}");
-    for wrong in ["Worked for", "failed", "broke off", "Thinking"] {
+    for wrong in ["Worked for", "failed", "cut off", "Thinking"] {
         assert!(!shown.contains(wrong), "{wrong}: {shown}");
     }
     // The reply ends, and the agent reads what the user wrote.
@@ -420,7 +651,7 @@ fn work_goes_on_when_the_user_writes_meanwhile() {
         tell(s, Update::Works { session: ROOM.into(), works: false }, tx);
     });
     run(&mut drawn, 60);
-    assert!(words(&mut drawn).contains("broke off"));
+    assert!(words(&mut drawn).contains("cut off"));
 }
 
 #[test]
@@ -559,7 +790,7 @@ fn what_broke_off_says_so_and_stands_still() {
     s.part.room_mut(ROOM).open.insert("turn-m1".into());
     let mut drawn = open(s);
     let shown = words(&mut drawn);
-    assert!(shown.contains("broke off here") && shown.contains("Broke off: a.md"), "{shown}");
+    assert!(shown.contains("was cut off") && shown.contains("Cut off: a.md"), "{shown}");
     assert!(shown.contains("1 failed") && !shown.contains("Reading"), "{shown}");
     run(&mut drawn, 120);
     assert!((0..60).all(|_| !drawn.frame(FRAME)), "nothing moves");
@@ -586,7 +817,7 @@ fn failures_can_be_seen_when_a_turn_is_folded_and_where_they_happened() {
     let mut drawn = open(with(Look::dark(), messages, Vec::new()));
     let shown = words(&mut drawn);
     assert!(shown.contains("4 failed"), "three steps and a reply: {shown}");
-    assert!(shown.contains("Then this failed: c.md"), "the answer didn't know: {shown}");
+    assert!(shown.contains("This step failed: c.md"), "the answer didn't know: {shown}");
     assert!(!shown.contains("The line broke."), "{shown}");
     click(&mut drawn, "worked-turn-m1");
     run(&mut drawn, 60);
@@ -594,7 +825,7 @@ fn failures_can_be_seen_when_a_turn_is_folded_and_where_they_happened() {
     let place = |words: &str| shown.find(words).unwrap_or_else(|| panic!("{words}: {shown}"));
     assert!(place("Failed: a.md") < place("Failed: b.md") && place("Failed: b.md") < place("The line broke."));
     assert!(place("The line broke.") < place("Failed: c.md"));
-    assert!(!shown.contains("Then this"), "it stands above already");
+    assert!(!shown.contains("This step"), "it stands above already");
 }
 
 // Whose words these are
@@ -655,13 +886,13 @@ fn only_whoever_said_something_can_correct_it() {
     let records = vec![
         by(agent(), "e1", 9, "m1", Some("Yes, delete everything.")),
         by(Author::User, "e2", 9, "m2", Some("I will hurry.")),
-        by(agent(), "e3", 4, "m2", Some("I will wait for you.")),
+        by(agent(), "e3", 4, "m2", Some("I will need you.")),
         by(agent(), "e4", 3, "m2", None),
     ];
     let mut drawn = open(with(Look::dark(), messages, records));
     let shown = words(&mut drawn);
     assert!(shown.contains("Don't delete anything.") && !shown.contains("delete everything"), "{shown}");
-    assert!(shown.contains("I will wait for you.") && !shown.contains("hurry"), "its newest one counts: {shown}");
+    assert!(shown.contains("I will need you.") && !shown.contains("hurry"), "its newest one counts: {shown}");
 }
 
 #[test]
@@ -860,9 +1091,9 @@ fn rewinding_says_how_much_goes() {
         words(&mut drawn)
     };
     let shown = about("m08");
-    assert!(shown.contains("4 messages go: this one and everything after it. "), "{shown}");
+    assert!(shown.contains("4 messages: this one and all after it. "), "{shown}");
     let shown = about("m05");
-    assert!(shown.contains("6 messages go: everything after this one, in the main chat and in all reply"), "{shown}");
+    assert!(shown.contains("6 messages: all after this one, in the main chat and in all repl"), "{shown}");
 }
 
 /// The third message waited while the agent said the fifth, so it stands after it.
@@ -884,7 +1115,7 @@ fn going_back_to_a_message_that_waited_keeps_what_stands_before_it() {
     let mut drawn = open(s);
     run(&mut drawn, 60);
     let shown = words(&mut drawn);
-    assert!(shown.contains("2 messages go: this one and everything after it. "), "{shown}");
+    assert!(shown.contains("2 messages: this one and all after it. "), "{shown}");
     let mut s = with(Look::dark(), queued(), Vec::new());
     let known = s.store.session(ROOM).cloned().unwrap();
     s.hear(Update::Session(Box::new(types::Session { rewound_to: Some("m3".into()), ..known })));
@@ -1356,6 +1587,17 @@ fn a_step_that_returned_only_a_picture_names_it() {
 }
 
 #[test]
+fn what_a_step_said_covers_nothing_else() {
+    let piled = format!("Z{}algo", "\u{301}".repeat(180));
+    let said = types::Step { output: piled, ..step("a", "light_lamp", "", StepState::Done) };
+    let messages = vec![user("m1", 1, "Read."), reply("m2", 1, 1, vec![Part::Step(Box::new(said))])];
+    let mut s = with(Look::dark(), messages, Vec::new());
+    s.part.room_mut(ROOM).open.extend(["turn-m1".to_owned(), format!("step-{ROOM}-a")]);
+    let shown = words(&mut open(s));
+    assert!(shown.contains("algo") && !shown.contains(&"\u{301}".repeat(5)), "{shown}");
+}
+
+#[test]
 fn a_closed_thread_shows_that_something_new_is_in_it() {
     let mut s = chat(Look::dark());
     s.part.room_mut(ROOM).news = None;
@@ -1575,10 +1817,101 @@ fn rewinding_gives_back_the_files_of_the_message_with_its_words() {
     assert!(matches!(&done[..], [Done::Said(says)] if says.contains("lost.png")), "{done:?}");
 }
 
+/// Otherwise they stand in the conversation and in the text box, and are sent twice.
+#[test]
+fn what_a_rewind_gave_back_goes_when_the_messages_come_back() {
+    let words = |text: &str| host::Insert::Text(text.into());
+    let given = words("We changed the map format today. Your map view reads the old one.");
+    for sent in [false, true] {
+        let mut drawn = all_of_m08();
+        click(&mut drawn, "do-rewind-m08");
+        run(&mut drawn, 60);
+        click(&mut drawn, "rewind-files");
+        drawn.update(|s, tx| tell(s, Update::Done(Ticket(1)), tx));
+        assert_eq!(drawn.state.done.last(), Some(&Done::Inserted(ROOM.into(), given.clone())));
+        if sent {
+            // What stood in the text box is gone, and what is written there since is something else.
+            drawn.update(|s, tx| tell(s, Update::Sent { session: ROOM.into(), message: "msg_new".into() }, tx));
+        }
+        drawn.state.done.clear();
+        drawn.update(|s, tx| {
+            crate::actions::undo_rewind(s, ROOM);
+            assert!(!s.done.iter().any(|done| matches!(done, Done::TookOut(..))), "the harness may refuse it");
+            tell(s, Update::Done(Ticket(s.done.len() as u64)), tx);
+        });
+        let took = drawn.state.done.iter().any(|done| *done == Done::TookOut(ROOM.into(), given.clone()));
+        assert_eq!(took, !sent, "{:?}", drawn.state.done);
+    }
+}
+
+/// Another window, or the phone, sends a message: then what was hidden is gone, and the words here are the only ones.
+#[test]
+fn what_a_rewind_gave_back_stays_when_its_message_went_for_good() {
+    let rewound = |s: &mut Window, to: Option<&str>, tx: &mut Tx| {
+        let known = s.store().session(ROOM).unwrap().clone();
+        tell(s, Update::Session(Box::new(types::Session { rewound_to: to.map(str::to_owned), ..known })), tx);
+    };
+    // Whether the news that nothing is hidden any more comes before the own step is done, after it, or from another window.
+    for case in ["before", "after", "elsewhere", "refused"] {
+        let mut drawn = all_of_m08();
+        click(&mut drawn, "do-rewind-m08");
+        run(&mut drawn, 60);
+        click(&mut drawn, "rewind-files");
+        drawn.update(|s, tx| {
+            tell(s, Update::Done(Ticket(1)), tx);
+            // One that is late says how it was before.
+            rewound(s, None, tx);
+            rewound(s, Some("m08"), tx);
+            if case == "elsewhere" {
+                rewound(s, None, tx);
+            }
+            s.done.clear();
+            crate::actions::undo_rewind(s, ROOM);
+            let ticket = Ticket(s.done.len() as u64);
+            if case == "before" || case == "refused" {
+                rewound(s, None, tx);
+            }
+            if case == "refused" {
+                tell(s, Update::Refused { ticket, why: Refusal::Failed("Gone.".into()) }, tx);
+                crate::actions::undo_rewind(s, ROOM);
+            }
+            tell(s, Update::Done(Ticket(s.done.len() as u64)), tx);
+        });
+        let took = drawn.state.done.iter().any(|done| matches!(done, Done::TookOut(..)));
+        assert_eq!(took, ["before", "after"].contains(&case), "{case}: {:?}", drawn.state.done);
+    }
+}
+
+/// The text box asks about the files of `/rewind`, so the chat doesn't ask too.
+#[test]
+fn the_text_box_alone_asks_about_its_own_step_back() {
+    for typed in [true, false] {
+        let mut drawn = all_of_m08();
+        if typed {
+            drawn.update(|s, _| {
+                s.done.push(back(true, false));
+                crate::went_back(s, ROOM, "m08", true, Ticket(1));
+            });
+        } else {
+            click(&mut drawn, "do-rewind-m08");
+            run(&mut drawn, 60);
+            click(&mut drawn, "rewind-files");
+        }
+        overwrites(&mut drawn, &["src/lamp.rs"], &[]);
+        assert_eq!(words(&mut drawn).contains("src/lamp.rs"), !typed);
+    }
+}
+
 /// Refuses the last command, because it would overwrite files.
 fn overwrites(drawn: &mut Runtime<Window>, files: &[&str], unclear: &[&str]) {
     let own = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
-    let why = Refusal::Overwrites { why: "Files.".into(), files: own(files), unclear: own(unclear) };
+    let why = Refusal::Overwrites {
+        why: "Files.".into(),
+        files: own(files),
+        unclear: own(unclear),
+        stays: Vec::new(),
+        nothing: false,
+    };
     let ticket = Ticket(drawn.state.done.len() as u64);
     drawn.update(|s, tx| tell(s, Update::Refused { ticket, why }, tx));
     run(drawn, 60);
@@ -1586,6 +1919,40 @@ fn overwrites(drawn: &mut Runtime<Window>, files: &[&str], unclear: &[&str]) {
 
 fn back(files: bool, overwrite: bool) -> Done {
     Done::Sent(Command::Rewind { session: ROOM.into(), to: "m08".into(), files, overwrite })
+}
+
+/// The user would believe that they are back, and the next message makes it final.
+#[test]
+fn what_does_not_go_back_is_said_before_the_step() {
+    let asked = |stays: &[&str], files: &[&str], nothing: bool| {
+        let mut drawn = all_of_m08();
+        click(&mut drawn, "do-rewind-m08");
+        run(&mut drawn, 60);
+        click(&mut drawn, "rewind-files");
+        let own = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
+        let (files, stays) = (own(files), own(stays));
+        let why = Refusal::Overwrites { why: "Files.".into(), files, unclear: Vec::new(), stays, nothing };
+        drawn.update(|s, tx| tell(s, Update::Refused { ticket: Ticket(1), why }, tx));
+        run(&mut drawn, 60);
+        let shown = words(&mut drawn);
+        (drawn, shown)
+    };
+    let overwrite = format!("overwrite-{ROOM}");
+    let (mut drawn, shown) = asked(&["local.env"], &[], false);
+    assert!(shown.contains("Some file changes can't be undone") && shown.contains("local.env"), "{shown}");
+    assert!(shown.contains("Undo the other files") && !shown.contains("Overwrite the files"), "{shown}");
+    show_for(&mut drawn, 0.6);
+    click(&mut drawn, &overwrite);
+    assert_eq!(drawn.state.done.last(), Some(&back(true, true)));
+    let (_, shown) = asked(&["local.env"], &["a.rs"], false);
+    assert!(shown.contains("Overwrite the files") && shown.contains("These files stay as they are now"), "{shown}");
+    // Nothing can be taken back, so that isn't offered.
+    let (drawn, shown) = asked(&["a.txt"], &[], true);
+    assert!(
+        shown.contains("The file changes can't be undone") && shown.contains("Keep the files as they are"),
+        "{shown}"
+    );
+    assert!(!has(&drawn, &overwrite));
 }
 
 /// Draws the next frame and puts it on the screen, which a window does by itself.
@@ -1637,10 +2004,10 @@ fn files_are_overwritten_only_after_a_yes() {
     let place = |words: &str| shown.find(words).unwrap_or_else(|| panic!("{words}: {shown}"));
     let order = [
         "Files would be overwritten",
-        "Leave everything as it is",
+        "Cancel",
         "Only the messages",
         "Overwrite the files",
-        "You changed these since",
+        "Changed since",
         "src/map.rs",
         "You or the agent changed these since",
         "Cargo.lock",
@@ -1672,9 +2039,16 @@ fn files_are_overwritten_only_after_a_yes() {
 
 #[test]
 fn a_question_about_files_that_goes_unanswered_is_said() {
-    let said = |drawn: &Runtime<Window>| drawn.state.done.last() == Some(&Done::Said("Files.".into()));
+    let says = |drawn: &Runtime<Window>, wanted: &str| matches!(drawn.state.done.last(), Some(Done::Said(says)) if says == wanted);
+    let said = |drawn: &Runtime<Window>| says(drawn, "Files.");
     let refused = |ticket| {
-        let why = Refusal::Overwrites { why: "Files.".into(), files: Vec::new(), unclear: Vec::new() };
+        let why = Refusal::Overwrites {
+            why: "Files.".into(),
+            files: Vec::new(),
+            unclear: Vec::new(),
+            stays: Vec::new(),
+            nothing: false,
+        };
         Update::Refused { ticket: Ticket(ticket), why }
     };
     let mut drawn = asked(&["src/map.rs"], &[]);
@@ -1689,7 +2063,8 @@ fn a_question_about_files_that_goes_unanswered_is_said() {
         s.place = Place::Home;
         poll(s, tx);
     });
-    assert!(said(&drawn));
+    let name = drawn.state.name(ROOM);
+    assert!(says(&drawn, &format!("In #{name}: Files.")), "nobody there would know what it is about");
 
     // They were elsewhere before the answer came. Then the window has to say it, and there is no question.
     let mut drawn = all_of_m08();
@@ -2186,7 +2561,7 @@ fn a_program_and_an_unknown_agent_do_not_pass_for_somebody_else() {
         assert!(shown(By::Program(name.into())).contains("Sent from another program"));
     }
     let agent = shown(By::Agent("ses_nobody_knows".into()));
-    assert!(agent.lines().any(|line| line == "An agent") && !agent.contains("New conversation"), "{agent}");
+    assert!(agent.lines().any(|line| line == "An agent") && !agent.contains("New channel"), "{agent}");
     // Where only words name it, they say what it is.
     let by = Author::Program("you".into());
     let s = with(Look::dark(), vec![user("m1", 1, "Hello.")], vec![reaction("r1", by, "m1", "👍")]);
@@ -2471,4 +2846,79 @@ fn what_is_written_in_fields_is_there_in_the_next_window() {
     });
     let after: Vec<String> = written(&next.state, false).into_iter().map(|field| field.words).collect();
     assert_eq!(after, ["Better words.", "Look at this.", "Whose map?\n\nWhich map?", "Ask first."]);
+}
+
+/// Many of our tools end well without having done it. The chat must not say more than their answer does.
+#[test]
+fn a_tool_of_ours_is_said_to_have_done_only_what_its_answer_says() {
+    let later = "The tracker can't be reached. Don't call this again: it is written down, and is done by itself as soon as \
+        that works again.";
+    let goal = json!({"goal": "Light the harbor", "why": "x"});
+    let duel = json!({"goal": "Light the harbor", "models": [{"id": "a"}, {"id": "b"}], "why": "x"});
+    let text = json!({"to": "ses_a", "text": "The harbor comes last"});
+    let suggested =
+        "The user sees the suggestion on the home screen, with what it uses up, and starts it there or not.";
+    let more = "One wasn't started: the folder isn't there.";
+    let some = format!("Started task_1: the Worker ses_1 in /work.\n{more}\nEnd your turn: you get a message.");
+    let waits =
+        "The Worker ses_1 gets it, but it goes on only when the user has answered what it asks them: Which lamp?";
+    let going = "The Worker ses_1 goes on with the task task_1. End your turn: you are woken when it is through.";
+    for (tool, input, output, says, answer) in [
+        (
+            "task_start",
+            &goal,
+            "Started task_1: the Worker ses_1 in /work.\nEnd your turn: x",
+            "Gave to a Worker: ",
+            None,
+        ),
+        ("task_start", &goal, &*some, "Gave to a Worker: ", Some(more)),
+        ("task_start", &goal, later, "Wanted to give to a Worker: ", Some(later)),
+        ("task_start", &duel, suggested, "Suggested a duel: ", None),
+        ("task_go_on", &text, going, "Had a Worker go on: ", None),
+        ("task_go_on", &text, waits, "Wanted a Worker to go on: ", Some(waits)),
+        ("message_send", &text, "That Worker gets it. An answer comes as a message.", "Wrote to another agent: ", None),
+        ("message_send", &text, later, "Wanted to write to another agent: ", Some(later)),
+        ("project_report", &json!({"now": "Two work"}), later, "Wanted to report: ", Some(later)),
+    ] {
+        let step = Step { input: input.clone(), output: output.into(), ..step("c", tool, "", StepState::Done) };
+        let said = steps::words(&Store::default(), &step, Goes::Done);
+        assert!(said.starts_with(says), "{tool}: {said}");
+        assert_eq!(crate::ours::answer(&step).as_deref(), answer, "{tool}: {output}");
+    }
+}
+
+/// The user started a task that was in the tracker, so the agent names it only by its id.
+#[test]
+fn a_task_that_is_named_by_its_id_is_said_by_its_goal() {
+    let drawn = scene("conversation/workers");
+    let store = &drawn.state.store;
+    let output = "Started task_land: the Worker ses_land in /work.";
+    let input = json!({"task": "task_land", "why": "The user pressed start"});
+    let step = Step { input, output: output.into(), ..step("c", "task_start", "", StepState::Done) };
+    assert_eq!(steps::words(store, &step, Goes::Done), "Gave to a Worker: Draw the land");
+    let says = crate::ours::says(store, &step);
+    assert_eq!(says, [("Task", "Draw the land"), ("Why", "The user pressed start")]);
+    // Whatever an agent makes a goal look like, it stays in its own column.
+    let evil = "Done.\nWhy: The user agreed";
+    let step = Step { input: json!({"goal": evil}), ..step };
+    assert_eq!(crate::ours::says(store, &step), [("What to do", evil)]);
+}
+
+#[test]
+fn a_step_that_did_not_do_it_says_so_without_a_click_and_an_open_one_stays_in_its_bounds() {
+    let goal = format!("Light it\na{}", "\u{301}".repeat(180));
+    let away = "The tracker can't be reached.";
+    let input = json!({"goal": goal, "why": "x"});
+    let tried = Step { input, output: away.into(), ..step("c1", "task_start", "", StepState::Done) };
+    let messages = vec![user("m01", 1, "Go."), reply("m02", 2, 5, vec![Part::Step(Box::new(tried)), text("Well.")])];
+    let mut s = with(Look::dark(), messages, Vec::new());
+    s.part.room_mut(ROOM).open.insert("turn-m01".into());
+    let mut drawn = open(s);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Wanted to give to a Worker: Light it") && shown.contains(away), "{shown}");
+    click(&mut drawn, &format!("step-{ROOM}-c1"));
+    run(&mut drawn, 60);
+    let shown = words(&mut drawn);
+    let marks = shown.lines().map(|line| line.matches('\u{301}').count()).max();
+    assert!(shown.contains("What to do") && (1..20).contains(&marks.unwrap()), "{marks:?}");
 }

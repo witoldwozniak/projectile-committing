@@ -79,7 +79,7 @@ something done with a message. That is in `delivery.json` too, so a restart does
 - Nothing is decided before the harness told of its conversations, because what the user did there isn't known until then.
 
 Beyond the limit the letters are kept and the user is asked, with a notification that has two buttons, and with a note with
-`choices` in every window, whatever the settings for notifications are. "Let them go on" sends them. "Stop" drops them, and
+`choices` in every window, whatever the settings for notifications are. "Let them continue" sends them. "Stop them" drops them, and
 all that follow until the user does something in one of the conversations.
 
 From one agent to one conversation 20 letters are kept. Of the ones after them only the number is, and the agent gets it in
@@ -162,7 +162,7 @@ sends, and `format/told.json` of each that it gets. The types are in `src/window
   that, everything goes to the desktop.
 - When a window closes with an approval or a question that nobody answered, that becomes a notification.
 - A Worker that ends its turn with a question for the user makes no request in OpenCode. The user is told of it by the event
-  of its task (`Event::asks_user` in `crates/types/src/tracker.rs`), as with a task that starts only once they agree. It is taken
+  of its task (`Records::questions` in `crates/types/src/tracker.rs`), as with a task that starts only once they agree. It is taken
   back when the task waits no more.
 - While the screen is locked, nobody looks at a window, whatever it says. Notifications say only which project and thread
   waits then, unless the setting `words_when_locked` is on.

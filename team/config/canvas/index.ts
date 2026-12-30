@@ -10,7 +10,7 @@ import { FOLDER } from "../setups/made.ts"
 import { beside } from "./beside.ts"
 import { inside } from "./files.ts"
 import kinds from "./kinds.json"
-import { type Canvas, close, describe, found, type Item, open, Refusal, resize, show, tabs } from "./layout.ts"
+import { type Canvas, close, describe, found, type Item, move, open, Refusal, resize, show, tabs } from "./layout.ts"
 import { Store } from "./store.ts"
 import { Trash } from "./trash.ts"
 import { Typing } from "./typing.ts"
@@ -36,11 +36,16 @@ const RPC = {
 			errors: refused,
 		},
 		beside: { input: object({ path: text }), output: object({ data: { type: "string" } }), errors: refused },
+		move: { input: { ...object({ session: text, tab: text, side: { type: "integer", minimum: 0, maximum: 1 } }), properties: { session: text, tab: text, side: { type: "integer", minimum: 0, maximum: 1 }, before: text } }, output: layout, errors: refused },
 		terminal: { input: object({ session: text, tab: text, id: text }), output: layout, errors: refused },
 		typing: { input: { ...object({ session: text, until: { type: "integer" } }), properties: { session: text, until: { type: "integer" }, path: text, tab: text } }, output: layout, errors: refused },
 		keep: { input: object({ session: text, path: text }), output: object({ path: text }), errors: refused },
 		trash: { input: object({}), output: object({ folder: text, days: { type: "number" }, files: { type: "array" }, new: { type: "array" } }) },
 		told: { input: object({ ids: { type: "array", items: text } }), output: object({ folder: text, days: { type: "number" }, files: { type: "array" }, new: { type: "array" } }) },
+		delete: { input: object({ path: text }), output: object({ id: text }), errors: refused },
+		rename: { input: object({ session: text, path: text, name: text }), output: object({ path: text }), errors: refused },
+		folder: { input: object({ path: { type: "string" }, name: text }), output: object({ path: text }), errors: refused },
+		discard: { input: object({ path: text }), output: object({ id: { anyOf: [text, { type: "null" }] } }), errors: refused },
 		back: { input: object({ session: text, id: text }), output: object({ path: text }), errors: refused },
 	},
 	events: { changed: { schema: object({ session: text, canvas: layout }) } },
@@ -80,6 +85,7 @@ interface ShowInput {
 	terminal?: string
 	thread?: string
 	beside?: boolean
+	front?: boolean
 }
 
 /** The items by the name of the field that asks for them. */
@@ -137,6 +143,10 @@ const plugin: Plugin.Plugin = {
 				const { session, ratio } = input as { session: string; ratio: number }
 				return told(store.change(session, (canvas) => resize(canvas, ratio)), failures)
 			},
+			move: (input, failures) => {
+				const { session, tab, side, before } = input as { session: string; tab: string; side: number; before?: string }
+				return told(store.change(session, (canvas) => move(canvas, tab, side, before)), failures)
+			},
 			terminal: (input, failures) => {
 				const { session, tab, id } = input as { session: string; tab: string; id: string }
 				return told(store.change(session, (canvas) => found(canvas, tab, id)), failures)
@@ -170,6 +180,27 @@ const plugin: Plugin.Plugin = {
 			told: async (input) => {
 				await trash.told((input as { ids: string[] }).ids)
 				return trash.list()
+			},
+			delete: (input, failures) => {
+				const { path } = input as { path: string }
+				return told(trash.throwAway(path).then((id) => ({ id })), failures)
+			},
+			rename: (input, failures) => {
+				const { session, path, name } = input as { session: string; path: string; name: string }
+				const rename = async () => {
+					const to = await trash.rename(path, name)
+					await follow(session, path, to)
+					return { path: to }
+				}
+				return told(rename(), failures)
+			},
+			folder: (input, failures) => {
+				const { path, name } = input as { path: string; name: string }
+				return told(trash.makeFolder(path, name).then((path) => ({ path })), failures)
+			},
+			discard: (input, failures) => {
+				const { path } = input as { path: string }
+				return told(trash.discard(path).then((id) => ({ id: id ?? null })), failures)
 			},
 			back: (input, failures) => {
 				const { session, id } = input as { session: string; id: string }
@@ -225,8 +256,12 @@ const plugin: Plugin.Plugin = {
 		const keep = async (by: string, path: string, as?: string) => {
 			const from = await inside(directory, path)
 			const to = await trash.keep(from, as)
-			for (const id of await store.showing(from)) if (id === by || (await session(id))?.location.directory === directory) await store.rename(id, from, to)
+			await follow(by, from, to)
 			return to
+		}
+		/** `from` is `to` now, on every display that has it or something in it. */
+		const follow = async (by: string, from: string, to: string) => {
+			for (const id of await store.showingIn(from)) if (id === by || (await session(id))?.location.directory === directory) await store.rename(id, from, to)
 		}
 
 		/** The item with nothing in it that isn't so, or the reason why it can't be shown. */
@@ -307,7 +342,7 @@ const plugin: Plugin.Plugin = {
 			tools.add({
 				name: "canvas_show",
 				description:
-					"Shows the person something on your canvas, the space beside this conversation in their window. Name one thing: a file of the project (a document, code, a picture, a table or a web page), a folder, the changes in the code, a web page on the internet, a terminal, or the chat of another thread, where the person can talk to it. It opens as a tab, and comes forward when it's already there. The canvas follows files, so changes to them appear by themselves. The tab that the person is in stays in front, so what you show then waits behind it with a mark. You can't change a file that they type in until they're done. " +
+					"Shows the person something on your canvas, the space beside this conversation in their window. Name one thing: a file of the project (a document, code, a picture, a table or a web page), a folder, the changes in the code, a web page on the internet, a terminal, or the chat of another thread, where the person can talk to it. It opens as a tab. On an empty canvas they see it at once. Otherwise what is in front stays there, because they may be looking at it, and yours waits behind it with a mark until they click it, so say in a few words what it is. With `beside` it opens on the other side, when nothing is there yet. When they asked in this message to see it, set `front`. The canvas follows files, so changes to them appear by themselves. You can't change a file that they type in until they're done. " +
 					`The person can also change these files there, and you with your tools for files: ${kinds.map(({ name, endings }) => `${name} (${endings.join(", ")})`).join(", ")}. ` +
 					"Before you write one that isn't a document, have `canvas_look` say how with its `kind`.",
 				options: { codemode: false },
@@ -323,13 +358,14 @@ const plugin: Plugin.Plugin = {
 						terminal: { ...text, description: 'Name of a terminal that the person started, such as "Terminal 1"' },
 						thread: { ...text, description: "ID of another session, such as that of a subagent" },
 						beside: { type: "boolean", description: "Puts it beside what is in front, in a window with room for both" },
+						front: { type: "boolean", description: "Puts it in front of what they look at. Only when they asked to see it now" },
 					},
 					additionalProperties: false,
 				},
 				execute: async (input, context) => {
 					const item = await checked(asked(input as ShowInput))
-					const beside = (input as ShowInput).beside ?? false
-					return { content: await change(context.sessionID, (canvas, agent) => show(canvas, item, beside, agent), item) }
+					const { beside = false, front = false } = input as ShowInput
+					return { content: await change(context.sessionID, (canvas, agent) => show(canvas, item, beside, { ...agent, front }), item) }
 				},
 			})
 			tools.add({

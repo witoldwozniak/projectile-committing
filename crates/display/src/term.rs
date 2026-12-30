@@ -198,6 +198,12 @@ pub fn leads_here(path: &str) -> bool {
     path.rsplit('/').next().is_some_and(|part| part.trim_start_matches("#!").starts_with(SCREEN))
 }
 
+/// The id of the terminal whose screen Rune's path of an element leads to.
+pub fn id_at(path: &str) -> Option<String> {
+    let last = path.rsplit('/').next()?.trim_start_matches("#!");
+    last.strip_prefix(SCREEN).map(str::to_owned)
+}
+
 pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) -> El {
     let look: &Look = s.look();
     let (id, runs) = match find(s, session, name, id) {
@@ -212,7 +218,8 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
                 s.send(Command::StartTerminal { session: session.clone(), name: name.clone(), command: None });
                 crate::show(s, &session, Item::Terminal { name: name.clone(), id: None }, host::Beside::Tab, tx);
             });
-            return frame::note(look, &words, "").child(button);
+            return frame::note(look, &words, "A terminal ends with its shell, and all of them when the app closes.")
+                .child(button);
         }
         Err(many) => {
             return frame::note(

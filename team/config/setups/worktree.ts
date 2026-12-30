@@ -67,7 +67,7 @@ export function worktrees(around: Around): Definition {
 			if (ran.exit === 0) continue
 			const said = [ran.out, ran.errors].map((text) => text.trim()).filter(Boolean).join("\n").slice(-2000)
 			const how = ran.exit === undefined ? "was stopped" : `failed with ${ran.exit}`
-			throw new Problem(`${when === "made" ? "The new worktree isn't ready" : "The worktree wasn't removed"}: \`${command}\` ${how}.${said && `\n\n${said}`}`)
+			throw new Problem(`${when === "made" ? "The new separate copy (Git worktree) isn't ready" : "The separate copy (Git worktree) wasn't removed"}: \`${command}\` ${how}.${said && `\n\n${said}`}`)
 		}
 	}
 }

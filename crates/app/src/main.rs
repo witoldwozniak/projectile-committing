@@ -8,14 +8,17 @@ mod crash;
 mod fields;
 mod kept;
 mod keyboard;
+mod keys;
 mod larger;
 mod launch;
+mod memory;
 mod missing;
 mod no_github;
 mod notice;
 mod parts;
 mod right_click;
 mod setting_up;
+mod starting;
 mod stopping;
 mod team;
 mod unsaved;
@@ -43,6 +46,7 @@ fn main() -> ExitCode {
     if pdf::is_reader() {
         return pdf::read_for_the_window();
     }
+    memory::goes_back();
     let args = rune::extra_args();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{}", launch::USAGE);
@@ -51,8 +55,8 @@ fn main() -> ExitCode {
     rune::set_app_id(APP_ID);
     if let Some(problem) = notice::asked(args) {
         return match problem {
-            Ok(message) => {
-                notice::show(message);
+            Ok(problem) => {
+                notice::show(problem);
                 ExitCode::SUCCESS
             }
             Err(problem) => {
@@ -65,9 +69,17 @@ fn main() -> ExitCode {
         stopping::ask(works);
         return ExitCode::SUCCESS;
     }
+    if starting::asked(args) {
+        starting::open();
+        return ExitCode::SUCCESS;
+    }
     if setting_up::asked(args) {
         setting_up::open();
         return ExitCode::SUCCESS;
+    }
+    // SAFETY: only the threads of a window use the variables, and it isn't there yet.
+    if let Err(problem) = unsafe { display::count_window() } {
+        eprintln!("If another window is open, the built-in browser works in one of them only: {problem}");
     }
     let launch = match launch::parse(args).and_then(|options| launch::launch(&options)) {
         Ok(launch) => launch,

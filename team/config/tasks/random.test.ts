@@ -63,7 +63,7 @@ function pretend(name: string, slow: () => number) {
 	}
 	const sessions = new Map<string, any>([[COORDINATOR, { id: COORDINATOR, agent: "coordinator", projectID: "p", location: { directory: folder }, metadata: { [MODE]: MOST }, time: { created: Date.now(), updated: Date.now() } }]])
 	const begins = (id: string) => Object.assign(sessions.get(id), { time: { created: Date.now(), updated: Date.now(), busy: Date.now() } })
-	const options = { base: "main", duel: { most: 6, keep_days: 7, quiet_minutes: 30 }, nudges: 2, answer_minutes: 30, restarts_a_day: 10, last_words_seconds: 60, starts_an_hour: 1000, report_after_idle_minutes: 30, report_every_minutes: 45, look_every_seconds: 1_000_000, check_every_seconds: 0, ready: { builder: { where: "folder", check: "x" }, reviewer: { where: "folder", check: "x" } } }
+	const options = { base: "main", duel: { most: 6, keep_days: 7, quiet_minutes: 30 }, nudges: 2, answer_minutes: 30, restarts_a_day: 10, last_words_seconds: 60, knock_after_seconds: [5], starts_an_hour: 1000, report_after_idle_minutes: 30, report_every_minutes: 45, look_every_seconds: 1_000_000, check_every_seconds: 0, ready: { builder: { where: "folder", check: "x" }, reviewer: { where: "folder", check: "x" } } }
 
 	let leave: () => void = () => {}
 	let server = 0
@@ -769,7 +769,7 @@ test("a click on the card counts at whatever moment it comes, and nobody asks a 
 			const where = `${at} and ${apart}`
 			for (let looks = 0; looks < 3; looks++) await fake.manager.look()
 			const events = [...records.records.values()].filter(({ kind }) => kind === "event").map(({ fields }: any) => `${fields.what}: ${fields.text}`)
-			expect([where, events.filter((one) => one.startsWith("asked"))]).toEqual([where, ["asked: Go on like that? y"]])
+			expect([where, events.filter((one) => one.startsWith("asked"))]).toEqual([where, ["asked: Continue anyway? y"]])
 			expect([where, again, events.at(-1)]).toEqual([where, ["per_1"], "started: Goes on: y"])
 			return true
 		} finally {
@@ -941,6 +941,43 @@ test("a look that began before a task was added forgets nothing about it", async
 		expect([...records.records.values()].filter(({ kind }) => kind === "event").map(({ fields }: any) => fields.text)).toEqual(["Gives more than you said: x"])
 	} finally {
 		await fake.stop()
+	}
+})
+
+test("a look that still has the ended task doesn't end what the Coordinator has just had go on", async () => {
+	for (const state of ["done", "failed"] as const) {
+		const fake = pretend(`goes on in a look ${state}`, () => 0)
+		const { records, sessions, manager } = fake
+		try {
+			records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+			const [started] = await manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+			if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+			const { task, session } = started.value
+			await manager.look()
+			await manager.end(session, state, "It is over.", undefined, [])
+			// All tasks were read, and then it goes on, before the look comes to this one.
+			const read = manager.tracker.tasks.bind(manager.tracker)
+			manager.tracker.tasks = async () => {
+				const all = await read()
+				manager.tracker.tasks = read
+				await manager.goOn(folder, COORDINATOR, task, "Once more")
+				return all
+			}
+			const stopped: string[] = []
+			manager.harness.stop = async (id) => void stopped.push(id)
+			await manager.look()
+			await manager.look()
+			expect(stopped).toEqual([])
+			expect(records.records.get(task)!.fields).toMatchObject({ state: "working", session })
+			expect(sessions.has(session)).toBe(true)
+			// Another agent that ends it in the tracker is noticed as before.
+			const now = records.records.get(task)!
+			records.save({ agent: "ses_other" }, task, now.revision, { ...now.fields, state: "done" })
+			await manager.look()
+			expect(stopped).toEqual([session])
+		} finally {
+			await fake.stop()
+		}
 	}
 })
 

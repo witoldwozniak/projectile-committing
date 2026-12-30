@@ -96,6 +96,7 @@ fn without_a_result_there_is_no_tie() {
 fn what_becomes_of_the_winner_is_said_apart_from_its_attempt() {
     use TaskState::{Done, Failed, NeedsUser, Working};
     let (worker, lead) = (crate::scenes::session("lamp", 0), "ses_coordinator".to_owned());
+    let (chat, user) = ("ses_chat".to_owned(), "user".to_owned());
     let long = "Make the lamp turn once every ten seconds. ".repeat(9);
     type Says<'a> = Option<(&'a String, Happened)>;
     type Goes<'a> = &'a [(TaskState, Says<'a>)];
@@ -113,13 +114,13 @@ fn what_becomes_of_the_winner_is_said_apart_from_its_attempt() {
         let mut drawn = draw(window, SIZE, one);
         let shown = words(&mut drawn);
         assert_eq!(shown.matches("didn't finish").count(), 1, "only the second attempt failed: {goes:?}\n{shown}");
-        assert_eq!(shown.matches("says it is done").count(), 2, "{goes:?}\n{shown}");
+        assert_eq!(shown.matches("finished").count(), 2, "{goes:?}\n{shown}");
         (shown, drawn.find("duel-next").is_some())
     };
     let done = (Done, Some((&worker, Happened::Finished)));
     let review = "the work waits for the review and the merge.";
     let failed = "But its agent couldn't bring the work to the review: The branch is protected.";
-    let cases: [(Goes, &str, bool); 9] = [
+    let cases: [(Goes, &str, bool); 11] = [
         (&[], "You chose A. Its work goes on to review.", false),
         (&[(Working, None)], "You chose A. Its agent prepares the work for the review now.", false),
         (&[(NeedsUser, None)], "prepares the work for the review and needs you.", true),
@@ -133,6 +134,12 @@ fn what_becomes_of_the_winner_is_said_apart_from_its_attempt() {
         ),
         // Every agent can write that, and only the Coordinator merges.
         (&[done, (Done, Some((&worker, Happened::Merged)))], review, false),
+        (&[done, (Done, Some((&chat, Happened::Merged)))], review, false),
+        (
+            &[(Failed, Some((&user, Happened::Failed)))],
+            "Then you stopped its agent, so the work isn't at the review.",
+            true,
+        ),
         (&[(Done, Some((&"ses_other".to_owned(), Happened::Finished)))], "Its work goes on to review.", false),
     ];
     for goal in ["Make the lamp turn", &long] {
@@ -202,7 +209,7 @@ fn what_one_attempt_did_is_shown_only_when_all_are_through() {
     assert_eq!(window.done, [], "asking for its changes would show that it is through");
     let mut drawn = draw(window, SIZE, one);
     let shown = words(&mut drawn);
-    assert_eq!(shown.lines().filter(|line| *line == "works").count(), 3, "{shown}");
+    assert_eq!(shown.lines().filter(|line| *line == "working").count(), 3, "{shown}");
     assert!(drawn.find("duel-best-B").is_none() && drawn.find("duel-tie").is_none());
     through(&mut drawn.state, "lamp", "Turn it");
     look(&mut drawn);
@@ -495,32 +502,34 @@ fn nobody_can_work_out_whose_an_attempt_is_from_the_ids() {
     assert_eq!(lots.len(), 2, "either one can be A");
 }
 
+/// The dialog with a suggestion for which an agent asked for the rights `asked`, while the project's Coordinator `has` others.
+fn opens(asked: types::agents::PermissionMode, has: Option<types::agents::PermissionMode>) -> rune::Runtime<Window> {
+    let mut window = empty(Look::dark());
+    let talk = types::Session {
+        id: "ses_coordinator".into(),
+        project: Some("p".into()),
+        directory: crate::scenes::HOME.into(),
+        agent: Some("coordinator".into()),
+        permissions: has,
+        ..types::Session::default()
+    };
+    crate::scenes::hear(&mut window, Update::Session(Box::new(talk)));
+    suggest(&mut window);
+    for id in ["task_bell", "task_bell_0", "task_bell_1"] {
+        let Some(Content::Task(task)) = window.store.records.get(id).map(|record| record.content.clone()) else {
+            panic!()
+        };
+        let task = types::tracker::Task { permissions: Some(asked), ..*task };
+        record(&mut window, id, Author::Agent("ses_coordinator".into()), Content::Task(Box::new(task)));
+    }
+    start::from_suggestion(&mut window, "duel_bell");
+    // As small as a window gets, where the rest of the form has to be scrolled to.
+    draw(window, (1280.0, 720.0), page)
+}
+
 #[test]
 fn rights_stand_above_the_button_and_an_agent_presets_no_more_than_the_coordinator_has() {
-    use types::agents::PermissionMode::{self, *};
-    let opens = |asked: PermissionMode, has: Option<PermissionMode>| {
-        let mut window = empty(Look::dark());
-        let talk = types::Session {
-            id: "ses_coordinator".into(),
-            project: Some("p".into()),
-            directory: crate::scenes::HOME.into(),
-            agent: Some("coordinator".into()),
-            permissions: has,
-            ..types::Session::default()
-        };
-        crate::scenes::hear(&mut window, Update::Session(Box::new(talk)));
-        suggest(&mut window);
-        for id in ["task_bell", "task_bell_0", "task_bell_1"] {
-            let Some(Content::Task(task)) = window.store.records.get(id).map(|record| record.content.clone()) else {
-                panic!()
-            };
-            let task = types::tracker::Task { permissions: Some(asked), ..*task };
-            record(&mut window, id, Author::Agent("ses_coordinator".into()), Content::Task(Box::new(task)));
-        }
-        start::from_suggestion(&mut window, "duel_bell");
-        // As small as a window gets, where the rest of the form has to be scrolled to.
-        draw(window, (1280.0, 720.0), page)
-    };
+    use types::agents::PermissionMode::*;
     for (asked, has, set) in [
         (FullAccess, Some(AskFirst), None),
         (FullAccess, Some(AcceptEdits), None),
@@ -582,7 +591,7 @@ fn a_duel_that_is_only_partly_there_says_so_and_can_be_taken_away() {
     let mut drawn = draw(window, SIZE, page);
     look(&mut drawn);
     let shown = words(&mut drawn);
-    assert!(shown.contains("A duel that isn't whole"), "{shown}");
+    assert!(shown.contains("An incomplete duel"), "{shown}");
     read(&mut drawn);
     click(&mut drawn, "duel-away-duel_gone");
     assert_eq!(removed(&drawn.state), ["duel_gone"]);
@@ -610,12 +619,25 @@ fn the_table_counts_wins_ties_and_none_and_says_when_that_means_little() {
     assert_eq!(all, wanted.map(|(at, score)| (choice(at), score)), "by their names, whoever won most");
     let (bugs, _) = scores(&window, Some("bug"));
     assert_eq!(bugs[0], (choice(0), score(2, 0, 0, 0)));
-    assert_eq!(crate::won(&window, &choice(0)).as_deref(), Some("won 2 of 5 duels, which says little"));
+    assert_eq!(crate::won(&window, &choice(0)).as_deref(), Some("won 2 of 5 duels, which isn't much"));
     assert_eq!(crate::won(&window, &types::ModelChoice::default()), None);
     let shown = words(&mut draw(window, SIZE, page));
-    assert!(shown.contains("Only 5 duels stand behind this, which says little."), "{shown}");
+    assert!(shown.contains("Based on only 5 duels."), "{shown}");
     for word in ["best", "winner", "recommend"] {
-        assert!(!shown.to_lowercase().contains(word), "{word}: {shown}");
+        assert!(!shown.to_lowercase().replace("no winner", "").contains(word), "{word}: {shown}");
+    }
+}
+
+/// The program for tasks (`team/config/tasks/duels.ts`) says it, and events that were saved before keep its older words.
+#[test]
+fn what_became_of_the_copies_is_said_in_the_old_words_and_in_the_new() {
+    for copy in ["The separate copy", "The worktree"] {
+        let mut window = decided(Look::dark());
+        let text = format!("{copy} of attempt B stays for now");
+        scenes::says(&mut window, "lamp", 1, Happened::Decided, &text, Some("Something in it isn't committed"));
+        let shown = words(&mut draw(window, SIZE, one));
+        assert!(shown.contains(&format!("{text}. Something in it isn't committed")), "{shown}");
+        assert!(!shown.contains("are kept for a week"), "{shown}");
     }
 }
 
@@ -1135,6 +1157,146 @@ fn what_is_written_is_there_in_the_next_window() {
     next.update(|s, _| start::from_suggestion(s, "duel_bell"));
     assert!(!texts(&next.state).starts_with("Mine"));
     assert!(take_field(&mut next.state.part.state, Field::new(&["goal"], "x").unwrap()).is_err());
+}
+
+/// Models, permissions and the kind of work are the user's wish as much as the texts are.
+#[test]
+fn what_was_picked_is_picked_in_the_next_window() {
+    let picked = |s: &Window| {
+        let form = s.part.state.start.as_ref().unwrap();
+        let models: Vec<_> = form.models.iter().map(|model| (&*model.id, model.effort.as_deref())).collect();
+        format!("{} | {models:?} | {:?}", form.kind_of_work(), form.permissions)
+    };
+    let model = |id: &str, effort: Option<&str>| types::ModelChoice {
+        provider: "p".into(),
+        id: id.into(),
+        effort: effort.map(str::to_owned),
+    };
+    type Opens = fn(&mut Window, &mut rune::Tx);
+    let ways: [Opens; 2] = [start::open, |s, _| start::from_suggestion(s, "duel_bell")];
+    for opens in ways {
+        let mut before = draw(home(Look::dark()), SIZE, page);
+        before.update(opens);
+        let first = picked(&before.state);
+        let nothing = fields(&before.state.part.state);
+        assert!(nothing.iter().all(|field| field.of[0] != "picks"), "nobody picked anything: {nothing:?}");
+        look(&mut before);
+        click(&mut before, "duel-kind-tests");
+        click(&mut before, "duel-mode-1");
+        before.state.part.state.start.as_mut().unwrap().models = vec![model("a", Some("high")), model("b", None)];
+        let left = fields(&before.state.part.state);
+        let wanted = r#"tests | [("a", Some("high")), ("b", None)] | Some(AskFirst)"#;
+        assert_eq!(picked(&before.state), wanted);
+
+        // Whether the dialog opens before that comes, after it or both.
+        for (early, again) in [(false, false), (true, false), (false, true)] {
+            let mut next = draw(home(Look::dark()), SIZE, page);
+            if early {
+                next.update(opens);
+            }
+            next.update(|s, _| left.iter().for_each(|field| take_field(&mut s.part.state, field.clone()).unwrap()));
+            if again {
+                assert_eq!(fields(&next.state.part.state), left, "nobody opened it, and the window closes");
+            }
+            if !early {
+                next.update(opens);
+            }
+            assert_eq!(picked(&next.state), wanted, "early: {early}");
+            assert_eq!(fields(&next.state.part.state).last(), left.last());
+        }
+
+        // What was picked here since then counts, and what wasn't comes back.
+        let mut next = draw(home(Look::dark()), SIZE, page);
+        next.update(opens);
+        next.state.part.state.start.as_mut().unwrap().models = vec![model("c", None)];
+        next.update(|s, _| left.iter().for_each(|field| take_field(&mut s.part.state, field.clone()).unwrap()));
+        assert_eq!(picked(&next.state), r#"tests | [("c", None)] | Some(AskFirst)"#);
+
+        // Of two windows the one that was opened last counts.
+        let mut next = draw(home(Look::dark()), SIZE, page);
+        let older =
+            Field { words: r#"{"kind":"bug","permissions":null,"models":[]}"#.into(), ..left.last().unwrap().clone() };
+        next.update(|s, tx| {
+            left.iter().chain([&older]).for_each(|field| take_field(&mut s.part.state, field.clone()).unwrap());
+            opens(s, tx);
+        });
+        assert_eq!(picked(&next.state), wanted);
+        assert_ne!(first, wanted);
+        let broken = Field { words: "{".into(), ..older };
+        assert!(take_field(&mut next.state.part.state, broken).is_err());
+    }
+}
+
+/// What an agent suggested isn't the user's wish, and the Coordinator may have fewer rights in the next window.
+#[test]
+fn only_what_the_user_picked_is_kept_and_not_the_rights_that_an_agent_asked_for() {
+    use types::agents::PermissionMode::*;
+    let models = |s: &mut Window| s.part.state.start.as_mut().unwrap().models.truncate(1);
+    for picks_rights in [false, true] {
+        let mut before = opens(AcceptEdits, Some(FullAccess));
+        assert_eq!(before.state.part.state.start.as_ref().unwrap().permissions, Some(AcceptEdits));
+        before.update(|s, _| models(s));
+        if picks_rights {
+            before.state.part.state.start.as_mut().unwrap().permissions = None;
+        }
+        let left = fields(&before.state.part.state);
+
+        let mut next = opens(AcceptEdits, Some(AskFirst));
+        next.update(|s, _| left.iter().for_each(|field| take_field(&mut s.part.state, field.clone()).unwrap()));
+        let form = next.state.part.state.start.as_ref().unwrap();
+        assert_eq!((form.permissions, form.models.len()), (None, 1));
+        read(&mut next);
+        assert!(words(&mut next).contains("so it isn't set"));
+
+        // Where the agent may ask for it, the user's own word still counts.
+        let mut next = opens(AcceptEdits, Some(FullAccess));
+        next.update(|s, _| left.iter().for_each(|field| take_field(&mut s.part.state, field.clone()).unwrap()));
+        let wanted = if picks_rights { None } else { Some(AcceptEdits) };
+        assert_eq!(next.state.part.state.start.as_ref().unwrap().permissions, wanted);
+    }
+}
+
+/// The Coordinator can lose rights while the dialog is closed, or open.
+#[test]
+fn rights_that_an_agent_asked_for_are_looked_at_until_the_duel_starts() {
+    use types::agents::PermissionMode::*;
+    let rights = |s: &Window| s.part.state.start.as_ref().unwrap().permissions;
+    let loses = |s: &mut Window| {
+        let known = s.store.session("ses_coordinator").unwrap().clone();
+        let talk = types::Session { permissions: Some(AskFirst), ..known };
+        crate::scenes::hear(s, Update::Session(Box::new(talk)));
+    };
+    for (picks, wanted) in [(None, None), (Some(FullAccess), Some(FullAccess))] {
+        for closed in [true, false] {
+            let mut drawn = opens(AcceptEdits, Some(FullAccess));
+            assert_eq!(rights(&drawn.state), Some(AcceptEdits));
+            if let Some(picks) = picks {
+                drawn.state.part.state.start.as_mut().unwrap().permissions = Some(picks);
+            }
+            if closed {
+                drawn.update(start::close);
+            }
+            drawn.update(|s, _| loses(s));
+            if closed {
+                drawn.update(|s, _| start::from_suggestion(s, "duel_bell"));
+                assert_eq!(rights(&drawn.state), wanted, "closed");
+            }
+            read(&mut drawn);
+            click(&mut drawn, "duel-begin");
+            // It started when nothing changed under the user's eyes. Otherwise they read that first.
+            let has_begun = drawn.state.part.state.begins.is_some();
+            assert_eq!(has_begun, closed || picks.is_some(), "{picks:?} {closed}");
+            assert_eq!(rights(&drawn.state), wanted);
+            assert!(picks.is_some() || words(&mut drawn).contains("so it isn't set"));
+            if !has_begun {
+                click(&mut drawn, "duel-begin");
+                assert!(drawn.state.part.state.begins.is_none(), "too soon to have read it");
+                read(&mut drawn);
+                click(&mut drawn, "duel-begin");
+                assert!(drawn.state.part.state.begins.is_some());
+            }
+        }
+    }
 }
 
 /// Nothing of what two windows left, or of what is typed before the older words are back, takes the place of the other.

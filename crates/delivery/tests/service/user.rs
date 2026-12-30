@@ -83,7 +83,7 @@ fn all_of_it(world: &mut World) -> Vec<Vec<Did>> {
 }
 
 const TITLES: [&str; 6] = [
-    "Waits for you in lighthouse",
+    "Needs you in lighthouse",
     "Title of ses_f failed in lighthouse",
     "Merged in Lighthouse",
     "Title of ses_t finished in lighthouse",
@@ -172,7 +172,7 @@ fn what_is_told_is_not_told_again_after_a_restart_and_what_came_meanwhile_is() {
     ]);
     world.pass(2000);
     ["ses_a", "ses_f", "ses_g"].iter().for_each(|session| world.messages(session, vec![]));
-    assert_eq!(world.shown(), ["Waits for you in lighthouse", "Title of ses_g failed in lighthouse"]);
+    assert_eq!(world.shown(), ["Needs you in lighthouse", "Title of ses_g failed in lighthouse"]);
 }
 
 #[test]
@@ -454,7 +454,7 @@ fn a_session_that_stands_still_after_a_restart_waits_for_the_user() {
     let mut world = World::new(Settings::default());
     world.agents(vec![Update::Session(Box::new(halted(None)))]);
     world.pass(5000);
-    assert_eq!(world.shown(), ["Stands still after a restart in lighthouse"]);
+    assert_eq!(world.shown(), ["Stopped by a restart in lighthouse"]);
     world.agents(vec![Update::Session(Box::new(session("ses_h")))]);
     assert!(world.done().contains(&Did::Closed("halted ses_h".into())));
     world.agents(vec![Update::Session(Box::new(halted(Some(START + 1_000_000))))]);
@@ -572,8 +572,8 @@ fn behind_a_locked_screen_nobody_looks_at_a_window_and_no_words_are_shown() {
         });
         shown.collect()
     };
-    let title = || "Waits for you in lighthouse".to_owned();
-    for (words_when_locked, text) in [(false, "Title of ses_a"), (true, "Title of ses_a\nAsks to use shell: ls")] {
+    let title = || "Needs you in lighthouse".to_owned();
+    for (words_when_locked, text) in [(false, "Title of ses_a"), (true, "Title of ses_a\nWants to run: ls")] {
         let mut world = World::new(Settings { words_when_locked, ..everything() });
         // The approval's own thread is on screen.
         world.window(1, true, &["ses_a"]);
@@ -603,7 +603,7 @@ fn a_question_in_a_window_that_closes_without_an_answer_is_told_then() {
         assert_eq!(world.shown(), [] as [&str; 0]);
         world.hear(Heard::Windows(windows::News::Left(1)));
         world.pass(5000);
-        assert_eq!(world.shown(), ["Waits for you in lighthouse"], "one of them still waits");
+        assert_eq!(world.shown(), ["Needs you in lighthouse"], "one of them still waits");
     }
 }
 
@@ -978,7 +978,7 @@ fn a_question_about_a_task_is_told_once_and_taken_back_with_its_answer() {
         world.record(asked.clone());
         world.pass(10_000);
         let did = world.done();
-        let expected: &[&str] = if told { &["Waits for you in Lighthouse"] } else { &none };
+        let expected: &[&str] = if told { &["Needs you in Lighthouse"] } else { &none };
         assert_eq!(titles(&did), expected, "{name}");
         let sound: &[Sound] = if told { &[Sound::Question] } else { &[] };
         assert_eq!(sounds(&did), sound, "{name}");
@@ -995,5 +995,81 @@ fn a_question_about_a_task_is_told_once_and_taken_back_with_its_answer() {
         }
         world.record(answered);
         assert_eq!(taken_back(&mut world), if told { vec!["4"] } else { vec![] }, "{name}");
+    }
+}
+
+/// The plugin writes down what it asks before the task says that it waits, and a task with a Worker counts as failed until the
+/// user agrees to start it like that.
+#[test]
+fn a_question_whose_task_waits_only_after_it_is_told_too() {
+    use types::tracker::TaskState::*;
+    let none: [&str; 0] = [];
+    for (session, state, kill) in [
+        (None, NeedsUser, false),
+        (Some("ses_w"), Failed, false),
+        (None, NeedsUser, true),
+        (Some("ses_w"), Failed, true),
+    ] {
+        let name = format!("{session:?}, killed: {kill}");
+        let (mut world, mut lamp) = (World::new(Settings::default()), Lamp(1));
+        let mut task = |by: Author, state| {
+            let mut record = lamp.task(by, "task_1", state);
+            if let Content::Task(task) = &mut record.content {
+                task.session = session.map(str::to_owned);
+            }
+            record
+        };
+        let (starts, waits) = (task(Author::User, Working), task(Author::Agent("ses_a".into()), state));
+        world.record(project());
+        world.record(starts.clone());
+        let mut started = event(lamp.0 + 1, Happened::Started, Some("task_1"), world.now);
+        (started.made.by, started.made.at) = (Author::User, world.now);
+        let mut asked = event(lamp.0 + 2, Happened::Asked, Some("task_1"), world.now);
+        asked.made.at = world.now + 1;
+        let waits = types::tracker::Record { revision: lamp.0 + 3, ..waits };
+        world.record(started.clone());
+        world.done();
+        world.record(asked.clone());
+        assert_eq!(titles(&world.done()), none, "{name}: nobody waits yet");
+        if kill {
+            world.kill();
+            world.arrive(vec![]);
+            world.tracker(all(waits.revision, vec![project(), waits, started, asked]));
+        } else {
+            world.record(waits);
+        }
+        world.pass(10_000);
+        assert_eq!(titles(&world.done()), ["Needs you in Lighthouse"], "{name}");
+        world.pass(10_000);
+        assert_eq!(titles(&world.done()), none, "{name}: once");
+        // The user agreed, and then it couldn't start. The question is answered, whoever writes that down.
+        let mut fell = event(lamp.0 + 9, Happened::Failed, Some("task_1"), world.now);
+        fell.made.at = world.now + 2;
+        world.record(fell);
+        assert_eq!(taken_back(&mut world).is_empty(), state != Failed, "{name}");
+    }
+}
+
+/// Nobody is told of a question from long ago, such as when the computer was off.
+#[test]
+fn a_question_that_waits_only_an_hour_later_is_not_told() {
+    use types::tracker::TaskState::*;
+    for (minutes, told) in [(50, 1), (61, 0)] {
+        let (mut world, mut lamp) = (World::new(Settings::default()), Lamp(1));
+        let (starts, mut waits) =
+            (lamp.task(Author::User, "task_1", Working), lamp.task(Author::Agent("ses_a".into()), "task_1", NeedsUser));
+        world.record(project());
+        world.record(starts);
+        let asked = event(lamp.0 + 1, Happened::Asked, Some("task_1"), world.now);
+        waits.revision = lamp.0 + 2;
+        if let Content::Task(task) = &mut waits.content {
+            task.session = None;
+        }
+        world.record(asked);
+        world.pass(minutes * 60_000);
+        world.done();
+        world.record(waits);
+        world.pass(10_000);
+        assert_eq!(titles(&world.done()).len(), told, "{minutes}");
     }
 }

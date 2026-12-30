@@ -31,6 +31,13 @@ pub fn named(metadata: &Value) -> Author {
     }
 }
 
+/// The session that a message of a program is about. Like the author, it only leads somewhere, and allows nothing.
+pub fn about(metadata: &Value) -> Option<String> {
+    let session = metadata[MARK]["about"].as_str()?;
+    let is_id = session.starts_with("ses_") && session.chars().all(|sign| sign.is_ascii_alphanumeric() || sign == '_');
+    is_id.then(|| session.to_owned())
+}
+
 /// The author of a message that names none, by its `text`. `parent` is the session that the message's session reports to.
 pub fn by_text(text: &str, parent: Option<&str>) -> Author {
     parent.filter(|_| text.starts_with(SPAWNED)).map_or(Author::Unknown, |parent| Author::Parent(parent.to_owned()))
@@ -61,6 +68,15 @@ mod tests {
         assert_eq!(named(&json!({MARK: {"program": "nightly"}})), Author::Program("nightly".into()));
         for nothing in [Value::Null, json!({}), json!({MARK: "somebody"}), json!({MARK: 1, "agent": "build"})] {
             assert_eq!(named(&nothing), Author::Unknown, "{nothing}");
+        }
+    }
+
+    #[test]
+    fn a_program_names_the_session_that_it_speaks_of() {
+        assert_eq!(about(&json!({MARK: {"program": "tasks", "about": "ses_a1"}})), Some("ses_a1".into()));
+        for nothing in [json!({}), json!({MARK: "user"}), json!({MARK: {"about": 1}}), json!({MARK: {"about": "../x"}})]
+        {
+            assert_eq!(about(&nothing), None, "{nothing}");
         }
     }
 

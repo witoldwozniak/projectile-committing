@@ -97,7 +97,7 @@ impl Sum {
     /// In a few words, the most pressing first.
     pub fn words(&self) -> String {
         let said = [
-            (self.waits, if self.waits == 1 { "waits for you" } else { "wait for you" }),
+            (self.waits, if self.waits == 1 { "needs you" } else { "need you" }),
             (self.unsent, "not sent"),
             (self.failed, "failed"),
             (self.works, "working"),
@@ -123,7 +123,11 @@ pub fn sums<H: ProjectsHost>(s: &H, goings: &Goings) -> HashMap<String, Sum> {
         }
     }
     for waiting in waits::tasks(s) {
-        let (Waiting::Word(record, task) | Waiting::Talk(record, task, _)) = waiting else { continue };
+        let (record, task) = match &waiting {
+            Waiting::Word(record, task) | Waiting::Talk(record, task, _) => (*record, *task),
+            Waiting::Proposals(_, tasks) => tasks[0],
+            _ => continue,
+        };
         asked.extend(task.session.as_deref());
         if let Some(home) = asks::home_of(s, record) {
             sums.entry(home.to_owned()).or_default().waits += 1;
@@ -221,15 +225,17 @@ pub fn whole_words<H: ProjectsHost>(s: &H, root: &str) -> &'static str {
 }
 
 fn say<H: ProjectsHost>(s: &H, session: &str, state: Doing) -> (Mark, &'static str) {
-    let thread = s.store().session(session).filter(|info| info.parent.is_some());
-    match (state, thread.and_then(|info| info.outcome)) {
+    let info = s.store().session(session);
+    let thread = info.filter(|info| info.parent.is_some());
+    match (state, thread.and_then(|info| s.store().outcome(info))) {
         (Doing::Waits, _) if moved(s, session).is_some() => (Mark::Waits, "not sent"),
-        (Doing::Waits, _) => (Mark::Waits, "waits for you"),
+        (Doing::Waits, _) => (Mark::Waits, "needs you"),
         (Doing::Unsent, _) => (Mark::Failed, "not sent"),
-        (Doing::Works, _) => (Mark::Works, "works"),
+        (Doing::Works, _) if info.is_some_and(|info| info.no_network) => (Mark::Quiet, "waiting for the network"),
+        (Doing::Works, _) => (Mark::Works, "working"),
         (Doing::Failed, _) => (Mark::Failed, "failed"),
         (Doing::NewReply, _) => (Mark::Done, "new reply"),
-        (Doing::Later, _) => (Mark::Quiet, "goes on later"),
+        (Doing::Later, _) => (Mark::Quiet, "continues later"),
         (Doing::Draft, _) => (Mark::Quiet, "draft"),
         (Doing::Idle, Some(Outcome::Succeeded)) => (Mark::Done, "done"),
         (Doing::Idle, Some(Outcome::Stopped)) => (Mark::Quiet, "stopped"),

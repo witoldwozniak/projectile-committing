@@ -281,6 +281,19 @@ mod tests {
     }
 
     #[test]
+    fn there_is_nothing_to_take_back_in_a_document_that_was_just_opened() {
+        let mut drawn = host::draw(opened(Look::dark(), DOC, "one"), SIZE, doc);
+        host::click(&mut drawn, &on("text"));
+        press(&mut drawn, Key::Text("z".into()), true);
+        assert_eq!(text(&drawn), "one");
+        press(&mut drawn, Key::End, true);
+        press(&mut drawn, Key::Text("!".into()), false);
+        press(&mut drawn, Key::Text("z".into()), true);
+        press(&mut drawn, Key::Text("z".into()), true);
+        assert_eq!(text(&drawn), "one");
+    }
+
+    #[test]
     fn line_ends_stay_as_they_were() {
         for (before, after) in [("a\r\nb\r\n", "a\r\nb\r\nc"), ("a\nb\r\n", "a\nb\r\nc")] {
             let mut drawn = host::draw(opened(Look::dark(), DOC, before), SIZE, doc);
@@ -331,6 +344,28 @@ mod tests {
             assert!(drawn.state.part.docs.values().all(|doc| doc.edit.text.contains(day)));
             assert_eq!(written(&drawn.state).len(), usize::from(button == "mine"));
         }
+    }
+
+    #[test]
+    fn what_can_t_be_opened_isn_t_offered_in_place_of_the_user_s() {
+        let mut stage = page(Look::dark());
+        let (turn, mine) =
+            (stage.part.file(FOLDER, BOARD).unwrap().turn(), r#"{"type": "excalidraw", "elements": [ ]}"#);
+        stage.part.file_mut(FOLDER, BOARD).unwrap().change(mine.into(), turn, 0.0);
+        hear(&mut stage, &Update::FileChanged { directory: FOLDER.into(), path: BOARD.into() }, &mut Tx::default());
+        arrives(&mut stage, r#"{"type": "excali"#);
+        let drawn = host::draw(stage, SIZE, board);
+        assert!(drawn.find(&format!("mine-{FOLDER}/{BOARD}")).is_some());
+        assert!(drawn.find(&format!("theirs-{FOLDER}/{BOARD}")).is_none());
+        // Once it is whole it is, and nobody says any more what was wrong with it.
+        let mut stage = drawn.state;
+        hear(&mut stage, &Update::FileChanged { directory: FOLDER.into(), path: BOARD.into() }, &mut Tx::default());
+        arrives(&mut stage, r#"{"type": "excalidraw", "elements": [], "a": 1}"#);
+        let mut drawn = host::draw(stage, SIZE, board);
+        let offered = drawn.find(&format!("theirs-{FOLDER}/{BOARD}")).is_some();
+        let is_open = matches!(drawn.state.part.file(FOLDER, BOARD).unwrap().stands(), Stands::Open);
+        assert!(offered || is_open);
+        assert!(!host::words(&mut drawn).contains("valid JSON"));
     }
 
     #[test]
@@ -907,7 +942,7 @@ mod tests {
         poll(&mut drawn.state, &mut Tx::default());
         assert_eq!(wanted(&drawn.state), []);
         let said = "Document.md isn't kept yet, because not all of it is saved. Try again once it is.";
-        assert_eq!(drawn.state.done.last(), Some(&host::Done::Said(said.into())));
+        assert!(drawn.state.done.contains(&host::Done::Said(said.into())));
 
         let mut drawn = host::draw(fresh(Look::dark()), SIZE, new_doc);
         host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));

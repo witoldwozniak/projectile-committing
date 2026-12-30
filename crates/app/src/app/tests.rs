@@ -156,9 +156,11 @@ fn a_threads_request_shows_in_it_and_in_what_started_it() {
     knows(&mut app, session("ses_sibling", Some(ROOT), "/work", 3));
     knows(&mut app, session("ses_other", None, "/work", 4));
     event(&mut app, "permission.asked", approval("ses_thread"));
-    let shows = |session: &str| !::approvals::waiting(&app, session, "/work").is_empty();
+    let shows = |session: &str| !::approvals::all(&app, session, "/work").is_empty();
     assert!(shows(ROOT) && shows("ses_thread"));
     assert!(!shows("ses_sibling") && !shows("ses_other"));
+    let takes_the_text_box = |session: &str| !::approvals::waiting(&app, session, "/work").is_empty();
+    assert!(takes_the_text_box("ses_thread") && !takes_the_text_box(ROOT));
     assert_eq!(app.state("ses_thread"), State::Waits);
     assert_eq!(app.state(ROOT), State::Idle, "its thread waits, not the conversation itself");
     assert_eq!(app.whole_state(ROOT), State::Waits);
@@ -666,7 +668,7 @@ fn words_of_a_deleted_conversation_begin_a_coordinator_only_where_none_is_left()
     delete(&mut app, "ses_docs");
     assert_eq!((&*app.writing().directory, on_top(&app).as_deref()), ("/work/docs", Some("ses_chat")));
 
-    // Whoever picks somebody gets them, also a second Coordinator.
+    // Whoever picks somebody gets them, but no second Coordinator.
     let mut app = self::app();
     arrive(&mut app, vec![leads(ROOT, 1), leads("ses_other", 2)]);
     app.open("ses_other", &mut Tx::default());
@@ -687,13 +689,39 @@ fn words_of_a_deleted_conversation_begin_a_coordinator_only_where_none_is_left()
         assert_eq!(starts_as(&app, &place).as_deref(), Some(wanted), "{offers:?}");
     }
     app.writing_mut().pick.agent = Some("coordinator".into());
-    assert_eq!(starts_as(&app, &place).as_deref(), Some("coordinator"));
+    assert_eq!(starts_as(&app, &place).as_deref(), Some("build"), "a project has one Coordinator");
     // The next window knows it too.
     app.writing_mut().pick.agent = None;
     text_box::save(&mut app);
     let mut next = window_with(Conversation::New("ses_next".into()), as_if_it_crashed(app));
     arrive(&mut next, vec![leads(ROOT, 1)]);
     assert_eq!(starts_as(&next, &place).as_deref(), Some("build"));
+}
+
+/// Whoever was picked last in the project answers in the next conversation, but not in the first of all: that one is the
+/// Coordinator's.
+#[test]
+fn the_first_conversation_of_a_project_is_the_coordinators_whoever_was_picked_last() {
+    for is_first in [true, false] {
+        let mut app = app();
+        let main = opencode::testing::parse_session(&json!({
+            "id": ROOT, "title": "general", "agent": "coordinator", "location": {"directory": "/work"},
+            "time": {"created": 1, "updated": 1},
+        }));
+        arrive(&mut app, if is_first { Vec::new() } else { vec![main] });
+        app.store.apply(Update::Projects(vec![types::Project { directory: "/work".into(), ..Default::default() }]));
+        let agents = ["build", "coordinator", "plan"]
+            .map(|id| types::Agent { id: id.into(), for_people: true, ..Default::default() })
+            .into();
+        let catalog = types::Catalog { agents, ..Default::default() };
+        app.store.apply(Update::Catalog { directory: "/work".into(), catalog: Ok(catalog) });
+        let kept = json!({"picked": {"/work": r#"{"agent":"plan"}"#}});
+        app.kept.keep("text-box", kept).unwrap();
+        let place = "ses_new".to_owned();
+        app.text_box.state.insert(Draft::new(place.clone(), "/work".into()));
+        let starts = text_box::choice(&app, &place).agent;
+        assert_eq!(starts.as_deref(), Some(if is_first { "coordinator" } else { "plan" }));
+    }
 }
 
 /// On a new connection the server is asked once more, because it may have been another one, or away.
@@ -1194,7 +1222,13 @@ fn a_question_about_files_is_not_said_twice() {
             host::click(&mut drawn, key);
         }
         // Its ticket is the newest, and there aren't many.
-        let why = types::Refusal::Overwrites { why: "Files.".into(), files: vec!["a".into()], unclear: Vec::new() };
+        let why = types::Refusal::Overwrites {
+            why: "Files.".into(),
+            files: vec!["a".into()],
+            unclear: Vec::new(),
+            stays: Vec::new(),
+            nothing: false,
+        };
         let refused = |ticket| Update::Refused { ticket: types::Ticket(ticket), why: why.clone() };
         let ours =
             (0..1000).rev().find(|ticket| crate::parts::conversation::shows_itself(&drawn.state, &refused(*ticket)));
@@ -1207,6 +1241,61 @@ fn a_question_about_files_is_not_said_twice() {
     };
     assert_eq!(asks(false), None);
     assert_eq!(asks(true).as_deref(), Some("Files."));
+}
+
+/// As "Rewind to here" at the message does, and "Bring them back" takes it out again.
+#[test]
+fn rewind_in_the_text_box_gives_the_message_back() {
+    let mut app = app();
+    exists(&mut app);
+    let session = app.open.clone();
+    let picture = types::Attachment { name: "map.png".into(), mime: "image/png".into(), data: Some("TWFw".into()) };
+    let said = types::UserMessage {
+        id: "msg_1".into(),
+        created: Some(1),
+        text: "Paint the lamp.".into(),
+        files: vec![picture.clone()],
+        ..Default::default()
+    };
+    let messages = vec![types::Message::User(said)];
+    app.store.apply(Update::Messages { session: session.clone(), messages, older: false });
+    let mut drawn = host::draw(app, (1400.0, 900.0), crate::view::view);
+    let press = |drawn: &mut rune::Runtime<App>, key: rune::Key| {
+        let key = rune::KeyEvent { key, mods: rune::Mods::NONE };
+        drawn.key(key.clone());
+        drawn.key_up(key);
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    drawn.update(|app, tx| {
+        app.page = Page::Talk;
+        text_box::insert(app, ROOT, host::Insert::Text("Mine".into()), tx);
+        app.text_box.state.draft_mut(ROOT).unwrap().edit = TextEdit::new("/rewind");
+        app.text_box.state.draft_mut(ROOT).unwrap().edit.focused = true;
+    });
+    drawn.frame(1.0);
+    (0..3).for_each(|_| press(&mut drawn, rune::Key::Enter));
+    let draft = |drawn: &rune::Runtime<App>| {
+        let draft = drawn.state.text_box.state.draft(ROOT).unwrap();
+        (draft.edit.text.clone(), draft.files.len())
+    };
+    assert_eq!(draft(&drawn), (String::new(), 0), "it may still be refused");
+    let hear = |drawn: &mut rune::Runtime<App>| {
+        // The ticket of the step isn't known here, and there aren't many.
+        drawn.update(|app, tx| (0..1000).for_each(|ticket| app.hear(&Update::Done(types::Ticket(ticket)), tx)));
+        drawn.frame(1.0);
+    };
+    hear(&mut drawn);
+    assert_eq!(draft(&drawn), ("Paint the lamp.".to_owned(), 1));
+    drawn.update(|app, tx| {
+        let known = app.store.session(ROOT).unwrap().clone();
+        let hidden = Update::Session(Box::new(types::Session { rewound_to: Some("msg_1".into()), ..known }));
+        app.store.apply(hidden.clone());
+        app.hear(&hidden, tx);
+    });
+    (0..3).for_each(|_| _ = drawn.frame(1.0));
+    host::click(&mut drawn, "undo-rewind-ses_root");
+    hear(&mut drawn);
+    assert_eq!(draft(&drawn), (String::new(), 0));
 }
 
 #[test]
@@ -1244,6 +1333,65 @@ fn an_error_the_person_has_seen_makes_room_for_news() {
     );
     let all = [("ses_error", State::Failed), ("ses_reply", State::NewReply), ("ses_seen", State::Idle)];
     assert_eq!(going_on(&app, "/a"), all);
+}
+
+/// Two things can go wrong at once, and a line that stood there for a moment wasn't read.
+#[test]
+fn a_new_message_leaves_the_one_before_it_until_somebody_closes_that() {
+    use host::Host as _;
+    use text_box::TextBoxHost as _;
+    let mut app = app();
+    exists(&mut app);
+    ["one", "two", "one", "three"].iter().for_each(|said| app.say((*said).into()));
+    let all = |app: &App| app.problem.iter().chain(&app.earlier).cloned().collect::<Vec<_>>().join(" ");
+    assert_eq!(all(&app), "three one two", "the same twice is one");
+    app.page = Page::Talk;
+    let mut drawn = host::draw(app, (1400.0, 900.0), crate::view::view);
+    let at = |drawn: &rune::Runtime<App>, key: &str| drawn.presented(key).map(|(rect, _)| rect[1]);
+    assert!(at(&drawn, "problem-2") < at(&drawn, "problem-1") && at(&drawn, "problem-1") < at(&drawn, "problem"));
+    let pass = |drawn: &mut rune::Runtime<App>, seconds: f64| {
+        drawn.update(|app, tx| _ = app.poll(app.clock() + seconds, tx));
+        drawn.frame(0.1);
+    };
+    host::click(&mut drawn, "close-problem-1");
+    pass(&mut drawn, 1.0);
+    assert_eq!(all(&drawn.state), "three two");
+    // A double click closes one: the next one moved under the pointer.
+    host::click(&mut drawn, "close-problem");
+    host::click(&mut drawn, "close-problem");
+    assert_eq!(all(&drawn.state), "two");
+    pass(&mut drawn, 1.0);
+    host::click(&mut drawn, "close-problem");
+    assert_eq!(all(&drawn.state), "");
+    // Whoever sends a message has seen them.
+    drawn.update(|app, _| {
+        (0..9).for_each(|at| app.say(at.to_string()));
+        assert_eq!(all(app), "8 7 6 5 4");
+        (0..5).for_each(|at| app.say(format!("{at} {}", "long ".repeat(300))));
+    });
+    drawn.frame(0.1);
+    let (rect, _) = drawn.presented("earlier-problems").unwrap();
+    assert!(rect[3] <= 240.0, "there is room to write: {rect:?}");
+    drawn.update(|app, tx| {
+        app.sent(ROOT, "msg_1", true, tx);
+        assert_eq!(all(app), "");
+    });
+}
+
+/// What isn't so any more goes, also when something else was said since.
+#[test]
+fn an_earlier_message_that_is_over_goes() {
+    let mut app = app();
+    app.says(format!("The chat was deleted.{GOES_HERE}"));
+    app.says(format!("{} The disk is full.", text_box::UNKEPT));
+    app.says("Something else.".into());
+    app.write_again(&mut Tx::default());
+    assert_eq!(app.earlier, [format!("The chat was deleted.{GOES_HERE}")]);
+    app.moved(&mut Tx::default());
+    assert_eq!(
+        (app.problem.as_deref(), &*app.earlier),
+        (Some("Something else."), &["The chat was deleted.".to_owned()][..])
+    );
 }
 
 /// It can be one of another conversation, and nobody may have read the error yet.
@@ -1390,6 +1538,13 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     let letters = |one: &String| one.starts_with("Reactions and replies may not reach the agents.");
     assert_eq!(all.iter().map(letters).collect::<Vec<_>>(), [true, true, false, false], "{all:?}");
     assert_eq!(all[2], "The program that delivers to agents says: There are no sounds.");
+    app.store.offline = Some("connection refused".into());
+    let ended = "The part of the app that runs the agents stopped. It is started again.";
+    app.projects.delivery.has(&[(About::NoServer, ended)]);
+    assert_eq!(app.trouble(), [ended]);
+    let again = "The part of the app that runs the agents stopped and was started again.";
+    app.projects.delivery.has(&[(About::NewServer, again)]);
+    assert_eq!(app.trouble(), ["connection refused", again]);
     app.projects.delivery.has(&[harness, no_tracker]);
     app.store.offline = Some(gone.into());
     told.borrow_mut().news.push(types::tracker::Update::Offline("The work tracker stopped.".into()));
@@ -1399,7 +1554,7 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     assert_eq!(all, [gone]);
     let missing = crate::missing::missing(&app).unwrap();
     assert!(
-        missing.says.starts_with("Reactions, replies, tasks") && missing.why.starts_with("The work tracker stopped.")
+        missing.says.starts_with("Tasks, reactions, replies") && missing.why.starts_with("The work tracker stopped.")
     );
 }
 
@@ -1501,7 +1656,7 @@ fn until_a_clone_is_known_nobody_is_led_into_it_and_no_words_go_astray() {
             let why = WireError::new("GET", "/api/worktree", WireKind::Shape("No.".into()));
             app.agents.hear_no_checkouts("p", why);
             listen(&mut app);
-            let says = |app: &App| app.trouble().iter().any(|says| says.contains("didn't say which project"));
+            let says = |app: &App| app.trouble().iter().any(|says| says.contains("Which project that is"));
             assert!(says(&app), "{:?}", app.trouble());
             hear(&mut app, Incoming::Reconnected);
             assert!(!says(&app), "it is asked again");
@@ -2213,7 +2368,7 @@ fn a_key_that_comes_too_early_is_not_in_the_search_for_a_service() {
 fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_text_box() {
     use types::tracker::{Asks, Content, TaskState, Update};
     /// The approval is this high at least where there is room for it.
-    const WHOLE: f32 = 220.0;
+    const WHOLE: f32 = 190.0;
     let sizes = [(1300.0, 900.0), (900.0, 600.0), (640.0, 600.0), (640.0, 500.0)];
     let all =
         [true, false].into_iter().flat_map(|waits| sizes.map(|size| [40, 650, 2000].map(|long| (waits, size, long))));
@@ -2240,7 +2395,7 @@ fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_te
         app.go(Place::Session(THREAD.into()), &mut Tx::default());
         let mut drawn = in_window(app, size);
         (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
-        assert_eq!(host::words(&mut drawn).matches("Go on like that? ").count(), 1, "{case}");
+        assert_eq!(host::words(&mut drawn).matches("Continue anyway? ").count(), 1, "{case}");
         let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there: {case}")).0;
         let whole = |key: &str, high: f32| {
             let [_, y, _, h] = place(key);
@@ -2352,7 +2507,7 @@ fn the_card_of_a_worker_stands_in_its_chat_on_the_display_too() {
         let mut drawn = in_window(app, (1300.0, 900.0));
         (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
         assert_eq!(drawn.state.chats(), [ROOT, THREAD]);
-        assert_eq!(host::words(&mut drawn).matches("Go on like that? ").count(), 1, "{waits}");
+        assert_eq!(host::words(&mut drawn).matches("Continue anyway? ").count(), 1, "{waits}");
         let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there: {waits}")).0;
         let ([left, _, width, _], [card, ..]) = (place("chat"), place("waits-task_lamp"));
         assert!(card >= left + width, "it stands on the display: {card} {left} {width}");
@@ -2564,6 +2719,8 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     let field = format!("text-box-{THREAD}/prompt");
     settle(&mut drawn);
     assert!(drawn.find("thread-bar").is_some() && drawn.find(&field).is_none());
+    let coordinator = drawn.state.name(drawn.state.store.root(THREAD));
+    assert!(host::words(&mut drawn).contains(&format!("Write to #{coordinator} instead.")));
 
     // It takes the keyboard from nobody.
     told.borrow_mut().news.push(Update::Record(Box::new(task_of_worker(TaskState::NeedsUser, 2))));
@@ -2614,7 +2771,7 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "Dark red.");
     host::click(&mut drawn, &format!("discard-{THREAD}-own"));
     settle(&mut drawn);
-    assert!(drawn.state.writing().box_is_empty() && host::words(&mut drawn).contains("Thrown away"));
+    assert!(drawn.state.writing().box_is_empty() && host::words(&mut drawn).contains("Discarded"));
     host::click(&mut drawn, &format!("undo-{THREAD}-0"));
     settle(&mut drawn);
     let kept = |drawn: &rune::Runtime<App>| drawn.state.writing().unarrived_text().contains("Dark red.");
@@ -2637,7 +2794,7 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
 #[test]
 fn agents_that_were_held_back_stand_above_the_page_only_without_their_note() {
     let mut app = app();
-    let words = "Two agents started each other 20 times within an hour.";
+    let words = "Two agents set each other to work 20 times within an hour.";
     app.projects.delivery.has(&[(delivery::windows::About::Held, words)]);
     assert_eq!(app.trouble().len(), 1);
     let stop = ::projects::Choice { id: "stop".into(), label: "Stop".into() };
@@ -2671,7 +2828,7 @@ fn without_the_program_that_delivers_the_window_says_that_nothing_reaches_the_ag
     }
     let said = missing(&app).unwrap();
     assert!(said.says.contains("don't reach the agents") && said.says.contains("from its icon"), "{said:?}");
-    assert!(said.why.contains("delivers to agents isn't running"), "{said:?}");
+    assert!(said.why.contains("to the agents isn't running"), "{said:?}");
     assert!(app.trouble().is_empty() && app.chat_trouble().is_empty(), "it is said once");
 }
 
@@ -2998,7 +3155,7 @@ fn a_question_without_a_conversation_opens_where_it_can_be_answered() {
     let place = json!({"directory": "/repo"});
     event(&mut app, "form.created", json!({"id": "frm_1", "sessionID": GLOBAL, "fields": [field], "location": place}));
     app.open_request("frm_1", &mut Tx::default());
-    assert_eq!(::approvals::waiting(&app, app.here(), &app.writing().directory).len(), 1);
+    assert_eq!(::approvals::opened(&app, app.here(), &app.writing().directory).len(), 1);
 }
 
 #[test]
@@ -3334,7 +3491,7 @@ fn a_tracker_that_is_not_there_is_said_until_it_is() {
 
     assert!(polls(&mut app, 23.0, None), "it is drawn");
     let said = missing(&app).expect("it is said");
-    assert!(said.says.contains("Reactions") && said.says.contains("tasks"), "{said:?}");
+    assert!(said.says.contains("Tasks, reactions"), "{said:?}");
     assert!(said.why.contains("tracker.log") && said.why.contains("Nobody answers."), "{said:?}");
     assert!(!polls(&mut app, 24.0, None), "and not again and again");
     polls(&mut app, 25.0, Some(Update::All(Vec::new())));
@@ -3392,7 +3549,10 @@ fn a_sign_in_opens_a_terminal_beside_a_conversation() {
     assert!(sent.contains(&READ.to_owned()) && !sent.iter().any(|one| one.starts_with("terminal")), "{sent:?}");
     answers(&mut app, Err(types::agents::DisplayRefusal::NoPlugin));
     let said = app.problem.take().unwrap();
-    assert!(said.contains("no display") && said.contains("run `gh auth login` in a terminal of your own"), "{said}");
+    assert!(
+        said.contains("display is missing") && said.contains("run `gh auth login` in a terminal of your own"),
+        "{said}"
+    );
     assert_eq!(app.page, Page::Setup);
     assert!(!asked.take(&app.agents).iter().any(|one| one.starts_with("terminal")));
     app.terminal(signs_in.clone(), &mut Tx::default());
@@ -3615,6 +3775,46 @@ fn what_a_part_says_is_drawn_at_once() {
     assert!(app.poll(4.0, tx) && !app.poll(5.0, tx), "once is enough");
 }
 
+/// As with a full disk: a folder stands where the new file has to be.
+#[test]
+fn what_can_not_be_kept_is_said_tried_again_and_asked_about_before_the_window_closes() {
+    use host::Host as _;
+    let tx = &mut Tx::default();
+    let mut app = app();
+    exists(&mut app);
+    let folder = app.kept.folder().to_owned();
+    std::fs::create_dir_all(&folder).unwrap();
+    let blocks = ["settings.json", "window.json"].map(|name| folder.join(format!("{name}.{}.new", std::process::id())));
+    blocks.iter().for_each(|block| std::fs::create_dir(block).unwrap());
+    let says =
+        |app: &App| app.chat_trouble().iter().filter(|said| said.contains("isn't kept for the next time")).count();
+    assert_eq!(says(&app), 0);
+    let quiet = types::Settings { sounds: false, ..app.settings().clone() };
+    app.change_settings(quiet);
+    assert_eq!((says(&app), app.settings().sounds), (1, false), "it holds, and stands there");
+    // Whatever else is said and closed meanwhile.
+    app.say("Something else.".into());
+    app.problem = None;
+    assert_eq!(says(&app), 1);
+    text_box::insert(&mut app, ROOT, host::Insert::Text("words that matter".into()), tx);
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    assert!(matches!(app.leaves, Some(closing::Leaves::Unkept(_))) && closing::layer(&app).is_some());
+    app.poll(app.clock() + 60.0, tx);
+    assert!(!closing::ends(&app), "it waits for the person, however long");
+    // A second time means that it may go.
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close);
+    // There is room again. Nobody has to change anything for it.
+    blocks.iter().for_each(|block| std::fs::remove_dir(block).unwrap());
+    app.leaves = None;
+    app.say(format!("{} The disk is full.", text_box::UNKEPT));
+    app.poll(app.clock() + 60.0, tx);
+    app.poll(app.clock() + 1.0, tx);
+    assert_eq!((says(&app), app.problem.clone()), (0, None), "nothing is wrong any more");
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close);
+    let next = Kept::read(folder).unwrap();
+    assert!(!next.settings().sounds && next.part("text-box").unwrap().to_string().contains("words that matter"));
+}
+
 /// The first message goes out after its conversation was made, so it needs the window for longer than others.
 #[test]
 fn a_window_that_closes_waits_for_a_message_on_its_way() {
@@ -3775,8 +3975,7 @@ fn the_question_about_terminals_names_what_runs_and_both_answers_do_what_they_sa
         app.hear(&Update::Running { ticket, programs: many }, &mut Tx::default());
         let mut drawn = host::draw(app, (900.0, 700.0), crate::view::view);
         let words = host::words(&mut drawn);
-        for says in
-            ["This still runs in a terminal", "bun, in Terminal 1 of #", "and 2 more", "ends when the app closes"]
+        for says in ["This still runs in a terminal", "bun, Terminal 1 in #", "and 2 more", "ends when the app closes"]
         {
             assert!(words.contains(says), "{says}: {words}");
         }
@@ -4266,7 +4465,11 @@ fn a_window_whose_team_ended_says_so_and_whether_there_is_another_one() {
     let control = folder.join("control.sock");
     app.problem = Some("Kept.".into());
     app.opened_by(Some(crate::team::Team::gone(control.clone())), Some("No secrets.".into()));
-    assert_eq!(app.problem.as_deref(), Some("Kept. No secrets."), "neither hides the other");
+    assert_eq!(
+        (app.problem.as_deref(), &*app.earlier),
+        (Some("No secrets."), &["Kept.".to_owned()][..]),
+        "neither hides the other"
+    );
     let tx = &mut Tx::default();
     app.poll(10.0, tx);
     assert!(app.trouble().is_empty(), "nobody looks while its server is there");
@@ -4580,6 +4783,177 @@ fn a_disk_that_takes_nothing_is_said_for_as_long_as_it_is_so() {
     assert!(app.kept.part(::editors::UNSAVED).unwrap()[0]["left"].as_str().unwrap().contains("two"));
 }
 
+/// A reply that is half written has only its copy, and that can't be made.
+#[test]
+fn a_window_asks_before_it_closes_with_a_field_that_has_no_copy() {
+    let mut app = app();
+    exists(&mut app);
+    let folder = app.kept.folder().to_owned();
+    std::fs::create_dir_all(&folder).unwrap();
+    // Nothing can be made below a file.
+    std::fs::write(folder.join("unsaved"), "").unwrap();
+    let name = r#"conversation ["reply","ses_root","msg_1"]"#;
+    let reply = json!({"of": ["reply", "ses_root", "msg_1"], "words": "half a reply"});
+    crate::fields::take_over(&mut app, name, reply).unwrap();
+    within(&mut app, 0.0, |app| crate::crash::unkept(app).is_some());
+    assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Defer);
+    assert!(matches!(app.leaves, Some(closing::Leaves::Unkept(_))));
+}
+
+/// Somebody pastes a few screenshots, and closes the window before they send them.
+#[test]
+fn pasted_pictures_are_there_in_the_next_window_however_large_they_are() {
+    let mut app = app();
+    exists(&mut app);
+    let folder = app.kept.folder().to_owned();
+    let tx = &mut Tx::default();
+    let picture = |name: &str, size: usize| types::Attachment {
+        name: name.into(),
+        mime: "image/png".into(),
+        data: Some(name[..1].repeat(size)),
+    };
+    let all = [picture("A.png", 7 << 20), picture("B.png", 9 << 20), picture("C.png", 100)];
+    let files = |app: &App| -> Vec<types::Attachment> {
+        app.text_box.state.draft(ROOT).unwrap().files.iter().map(|file| file.file.clone()).collect()
+    };
+    let there = || {
+        let all = std::fs::read_dir(&folder).unwrap().map(|file| file.unwrap());
+        all.filter(|file| file.file_name().to_string_lossy().starts_with("draft-")).collect::<Vec<_>>()
+    };
+    for file in &all {
+        text_box::insert(&mut app, ROOT, host::Insert::Attachment(file.clone()), tx);
+    }
+    text_box::save(&mut app);
+    assert_eq!(there().len(), 2);
+    let written = |file: &std::fs::DirEntry| file.metadata().unwrap().modified().unwrap();
+    let before: Vec<_> = there().iter().map(written).collect();
+    // Each word that is typed writes the drafts again, and no picture.
+    text_box::insert(&mut app, ROOT, host::Insert::Text("See these.".into()), tx);
+    text_box::save(&mut app);
+    assert_eq!(there().iter().map(written).collect::<Vec<_>>(), before);
+    assert!(std::fs::metadata(folder.join("window.json")).unwrap().len() < 10_000);
+    app.quit();
+
+    let after = |app: App| window_with(Conversation::New(ROOT.into()), as_if_it_crashed(app));
+    let mut next = after(app);
+    assert_eq!((files(&next), next.problem.take()), (all.to_vec(), None));
+    next.text_box.state.remove(ROOT);
+    text_box::save(&mut next);
+    assert!(there().is_empty(), "nobody has them any more");
+    next.text_box.state.insert(Draft::new(ROOT.into(), "/work".into()));
+
+    // One that is gone is named.
+    text_box::insert(&mut next, ROOT, host::Insert::Attachment(all[0].clone()), tx);
+    text_box::save(&mut next);
+    there().iter().for_each(|file| std::fs::remove_file(file.path()).unwrap());
+    let mut last = after(next);
+    assert!(files(&last).is_empty());
+    assert!(last.problem.take().is_some_and(|said| said.contains("A.png")));
+}
+
+/// Ctrl+S, and again in the empty text box.
+#[test]
+fn a_draft_with_large_pictures_can_be_saved_for_later() {
+    let mut app = app();
+    exists(&mut app);
+    let folder = app.kept.folder().to_owned();
+    let data = Some("A".repeat(5 << 20));
+    let picture = types::Attachment { name: "A.png".into(), mime: "image/png".into(), data };
+    text_box::insert(&mut app, ROOT, host::Insert::Attachment(picture.clone()), &mut Tx::default());
+    app.page = Page::Talk;
+    app.writing_mut().edit.focused = true;
+    let mut drawn = host::draw(app, (1400.0, 900.0), crate::view::view);
+    let mut save_for_later = || {
+        let key = rune::KeyEvent { key: rune::Key::Command('s'), mods: rune::Mods { ctrl: true, ..rune::Mods::NONE } };
+        drawn.key(key.clone());
+        drawn.key_up(key);
+        drawn.frame(1.0);
+        let kept = drawn.state.kept.part("text-box").map(Value::to_string).unwrap_or_default();
+        let in_it = kept.contains("draft-") && kept.len() < 10_000;
+        let files = &drawn.state.text_box.state.draft(ROOT).unwrap().files;
+        (files.iter().map(|file| file.file.clone()).collect::<Vec<_>>(), in_it, drawn.state.problem.clone())
+    };
+    assert_eq!(save_for_later(), (Vec::new(), true, None));
+    let (files, _, problem) = save_for_later();
+    assert_eq!((files, problem), (vec![picture.clone()], None));
+    // Nobody needs the file for a moment. With the next save the draft has it again.
+    text_box::save(&mut drawn.state);
+    let kept = Kept::read(folder).unwrap().part("text-box").unwrap().to_string();
+    let name = &kept[kept.find("draft-").unwrap()..][..74];
+    assert!(drawn.state.kept.kept_file(name).is_ok());
+
+    // The words come back without the picture, when that is gone or isn't what was kept.
+    for broken in [false, true] {
+        drawn.state.problem = None;
+        drawn.state.text_box.state.remove(ROOT);
+        let mut draft = Draft::new(ROOT.into(), "/work".into());
+        (draft.edit, draft.edit.focused) = (TextEdit::new("See this."), true);
+        drawn.state.text_box.state.insert(draft);
+        text_box::insert(&mut drawn.state, ROOT, host::Insert::Attachment(picture.clone()), &mut Tx::default());
+        let press = |drawn: &mut rune::Runtime<App>| {
+            let key =
+                rune::KeyEvent { key: rune::Key::Command('s'), mods: rune::Mods { ctrl: true, ..rune::Mods::NONE } };
+            drawn.key(key.clone());
+            drawn.key_up(key);
+            drawn.frame(1.0);
+        };
+        press(&mut drawn);
+        let file = std::fs::read_dir(drawn.state.kept.folder()).unwrap().map(|file| file.unwrap());
+        let file = { file }.find(|file| file.file_name().to_string_lossy().starts_with("draft-")).unwrap().path();
+        if broken {
+            std::fs::write(&file, "A").unwrap()
+        } else {
+            std::fs::remove_file(&file).unwrap()
+        }
+        press(&mut drawn);
+        let draft = drawn.state.text_box.state.draft(ROOT).unwrap();
+        assert_eq!((draft.edit.text.as_str(), draft.files.len()), ("See this.", 0), "{broken}");
+        assert!(drawn.state.problem.as_ref().is_some_and(|said| said.contains("A.png")), "{broken}");
+    }
+}
+
+#[test]
+fn a_window_that_somebody_comes_to_has_what_they_changed_in_another_one() {
+    let mut app = app();
+    let folder = app.kept.folder().to_owned();
+    host::Host::keep(&mut app, "projects", json!({"order": [["/a"], ["/b"]]}));
+    let mut other = next_window(&folder);
+    let settings = Settings { go_on: false, colors: types::Colors::Lighter, ..Settings::default() };
+    host::Host::change_settings(&mut other, settings.clone());
+    host::Host::keep(&mut other, "projects", json!({"swapped": true}));
+    app.looks(false);
+    assert_ne!(app.kept.settings(), &settings);
+    app.looks(true);
+    assert_eq!(app.kept.settings(), &settings);
+    assert_eq!(app.kept.part("projects").unwrap()["swapped"], true);
+    assert_eq!(app.agents.goes_on(), Some(false), "the adapter of this window hears it too");
+}
+
+/// The text box writes only the drafts that changed since the last time.
+#[test]
+fn a_draft_is_kept_when_the_file_broke_while_the_window_was_open() {
+    for something_is_written in [true, false] {
+        let mut app = app();
+        exists(&mut app);
+        let folder = app.kept.folder().to_owned();
+        let tx = &mut Tx::default();
+        for words in ["first words", "and the last words"] {
+            text_box::insert(&mut app, ROOT, host::Insert::Text(words.into()), tx);
+            text_box::save(&mut app);
+        }
+        std::fs::write(folder.join("window.json"), "").unwrap();
+        if something_is_written {
+            host::Host::keep(&mut app, "projects", json!({"swapped": true}));
+        }
+        assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close);
+        app.quit();
+        let kept = Kept::read(folder).unwrap();
+        assert_eq!(kept.problem, None, "it is right already");
+        let kept = kept.part("text-box").unwrap().to_string();
+        assert!(kept.contains("first words") && kept.contains("and the last words"), "{kept}");
+    }
+}
+
 #[test]
 fn a_window_that_closes_and_cannot_keep_its_text_leaves_the_copy() {
     let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
@@ -4843,7 +5217,7 @@ fn the_title_says_how_much_waits_for_the_user() {
 #[test]
 fn only_the_first_conversation_of_a_project_begins_as_general() {
     let mut app = app();
-    assert_eq!(app.name(app.here()), "New conversation", "until the server lists them, there may be others");
+    assert_eq!(app.name(app.here()), "New channel", "until the server lists them, there may be others");
     arrive(&mut app, vec![]);
     let begun_as = |app: &App| match &app.asked.last().unwrap().1 {
         Command::Start(start) => start.title.clone(),
@@ -4856,7 +5230,7 @@ fn only_the_first_conversation_of_a_project_begins_as_general() {
     app.open_new("/work".into(), &mut Tx::default());
     let next = app.here().to_owned();
     assert_ne!(first, next);
-    assert_eq!(app.name(&next), "New conversation");
+    assert_eq!(app.name(&next), "New channel");
     say(&mut app, "And the pier.");
     assert_eq!(begun_as(&app), None);
     // Two that hold words which nobody sent.
@@ -4874,6 +5248,351 @@ fn only_the_first_conversation_of_a_project_begins_as_general() {
     app.text_box.state.draft_mut(&written).unwrap().edit = TextEdit::new("A boat");
     say(&mut app, "Something else.");
     assert_eq!(begun_as(&app).as_deref(), Some("general"));
+}
+
+/// The settings that name these agents for the user to talk to.
+fn offers(app: &mut App, agents: &[&str]) {
+    let agent =
+        |id: &&str| types::Agent { id: (*id).into(), name: (*id).into(), for_people: true, ..Default::default() };
+    let models = vec![types::Model { provider: "p".into(), id: "m".into(), name: "M".into(), ..Default::default() }];
+    let catalog = types::Catalog { agents: agents.iter().map(agent).collect(), models, ..Default::default() };
+    app.store.apply(Update::Catalog { directory: "/work".into(), catalog: Ok(catalog) });
+}
+
+fn talk(id: &str, title: &str, agent: &str, created: i64) -> SessionInfo {
+    opencode::testing::parse_session(&json!({
+        "id": id, "title": title, "projectID": "p", "agent": agent, "location": {"directory": "/work"},
+        "time": {"created": created, "updated": created},
+    }))
+}
+
+/// The last message that went out: whether it began a conversation and how that is called, and who answers.
+fn went(app: &App) -> (Option<String>, Option<String>) {
+    let commands = app.asked.iter().rev().map(|(_, command)| command);
+    let mut found = commands.filter_map(|command| match command {
+        Command::Start(start) => Some((start.title.clone(), start.prompt.agent.clone())),
+        Command::Send { prompt, .. } => Some((None, prompt.agent.clone())),
+        _ => None,
+    });
+    found.next().expect("something was sent")
+}
+
+/// Whom the user can pick beside the text box, by a click on the button for it.
+fn can_pick(app: App, session: &str) -> (Vec<String>, App) {
+    let mut drawn = in_window(app, (1300.0, 900.0));
+    (0..6).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let words = match drawn.find(&format!("agent-{session}")) {
+        None => String::new(),
+        Some((x, y)) => {
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+            (0..20).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+            host::words(&mut drawn)
+        }
+    };
+    // Behind the name stands what it does.
+    let names =
+        |line: &str, id: &str| line.strip_prefix(id).is_some_and(|does| does.is_empty() || does.starts_with(' '));
+    let rows = ["coordinator", "build", "plan"].into_iter().filter(|id| words.lines().any(|line| names(line, id)));
+    let rows = rows.map(str::to_owned).collect();
+    drawn.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+    (0..6).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    (rows, drawn.state)
+}
+
+fn some(words: &str) -> Option<String> {
+    Some(words.to_owned())
+}
+
+#[test]
+fn only_the_coordinator_answers_in_the_main_channel_and_nowhere_else() {
+    let mut app = app();
+    arrive(&mut app, vec![]);
+    offers(&mut app, &["build", "coordinator", "plan"]);
+    let main = app.here().to_owned();
+    // It was picked before this was known.
+    app.writing_mut().pick.agent = some("build");
+    assert_eq!((&*app.name(&main), text_box::choice(&app, &main).agent), ("general", some("coordinator")));
+    let (rows, mut app) = can_pick(app, &main);
+    assert_eq!(rows, [""; 0]);
+    say(&mut app, "Light the harbor.");
+    assert_eq!(went(&app), (some("general"), some("coordinator")));
+    let now = app.now();
+    knows(&mut app, talk(&main, "general", "coordinator", now));
+    app.writing_mut().pick.agent = some("plan");
+    let (rows, mut app) = can_pick(app, &main);
+    assert_eq!((rows, text_box::choice(&app, &main).agent), (vec![], some("coordinator")));
+    say(&mut app, "And the pier.");
+    assert_eq!(went(&app), (None, None), "it stays as it is");
+
+    // Every other one begins with "build", and the Coordinator can't come there.
+    app.go(Place::New("/work".into()), &mut Tx::default());
+    let other = app.here().to_owned();
+    assert!(other != main && app.name(&other) == "New channel");
+    app.writing_mut().pick.agent = some("coordinator");
+    assert_eq!(text_box::choice(&app, &other).agent, some("build"));
+    let (rows, mut app) = can_pick(app, &other);
+    assert_eq!(rows, ["build", "plan"]);
+    say(&mut app, "Read the plan.");
+    assert_eq!(went(&app), (None, some("build")));
+    knows(&mut app, talk(&other, "Plan", "build", now + 1));
+    app.writing_mut().pick.agent = some("plan");
+    say(&mut app, "Go on.");
+    assert_eq!(went(&app), (None, some("plan")));
+
+    // Once the main one is gone, the next new one is it, and one that is there can become it.
+    delete(&mut app, &main);
+    app.open(&other, &mut Tx::default());
+    let (rows, mut app) = can_pick(app, &other);
+    assert_eq!(rows, ["coordinator", "build", "plan"]);
+    // The messages that nobody read moved into a new one, and that is it. The next is one of the others.
+    let next = ::projects::conversations(&app, "/work").0.expect("the words are there");
+    assert!(next != other && next != main);
+    assert_eq!((&*app.name(&next), text_box::choice(&app, &next).agent), ("general", some("coordinator")));
+    app.go(Place::New("/work".into()), &mut Tx::default());
+    let here = app.here().to_owned();
+    assert_eq!((&*app.name(&here), text_box::choice(&app, &here).agent), ("New channel", some("build")));
+}
+
+#[test]
+fn nothing_is_locked_without_the_role_and_an_older_coordinator_keeps_it() {
+    let mut app = app();
+    arrive(&mut app, vec![talk(ROOT, "Lamps", "build", 1)]);
+    offers(&mut app, &["build", "plan"]);
+    app.go(Place::New("/work".into()), &mut Tx::default());
+    let new = app.here().to_owned();
+    assert_eq!((text_box::choice(&app, &new).agent, &*app.name(&new)), (None, "New channel"));
+    app.writing_mut().pick.agent = some("plan");
+    say(&mut app, "Read it.");
+    assert_eq!(went(&app), (None, some("plan")));
+
+    let mut app = self::app();
+    let now = app.now();
+    let old = |agent: &str| talk("ses_old", "Before", agent, now - 1);
+    arrive(&mut app, vec![talk(ROOT, "The harbor", "coordinator", now), old("coordinator")]);
+    offers(&mut app, &["build", "coordinator", "plan"]);
+    app.open(ROOT, &mut Tx::default());
+    let (rows, mut app) = can_pick(app, ROOT);
+    assert_eq!(rows, [""; 0], "whatever it is called");
+    app.open("ses_old", &mut Tx::default());
+    let (rows, mut app) = can_pick(app, "ses_old");
+    assert_eq!(rows, ["coordinator", "build", "plan"]);
+    knows(&mut app, old("plan"));
+    let (rows, _) = can_pick(app, "ses_old");
+    assert_eq!(rows, ["build", "plan"]);
+}
+
+/// The Coordinator of a project is looked for in the project's own folder.
+#[test]
+fn a_conversation_in_a_folder_of_the_project_never_becomes_its_main_channel() {
+    let mut app = app();
+    arrive(&mut app, vec![]);
+    app.store.apply(Update::Projects(vec![types::Project { directory: "/work".into(), ..Default::default() }]));
+    let agents =
+        ["build", "coordinator"].map(|id| types::Agent { id: id.into(), for_people: true, ..Default::default() });
+    let catalog = types::Catalog { agents: agents.into(), ..Default::default() };
+    app.store.apply(Update::Catalog { directory: "/work/docs".into(), catalog: Ok(catalog) });
+    let docs = app.start_draft("/work/docs".into());
+    assert_eq!((app.starts_as(&docs), text_box::choice(&app, &docs).agent), (None, some("build")));
+}
+
+/// In the first seconds after a server started, its lists are short: first nothing, then agents without those of the settings.
+#[test]
+fn a_list_of_agents_without_any_models_does_not_say_that_there_is_no_coordinator() {
+    for agents in [&[][..], &["build", "plan"]] {
+        let mut app = app();
+        let now = app.now();
+        arrive(&mut app, vec![talk(ROOT, "general", "coordinator", now)]);
+        let agent = |id: &&str| types::Agent { id: (*id).into(), for_people: true, ..Default::default() };
+        let catalog = types::Catalog { agents: agents.iter().map(agent).collect(), ..Default::default() };
+        app.store.apply(Update::Catalog { directory: "/work".into(), catalog: Ok(catalog) });
+        app.open(ROOT, &mut Tx::default());
+        app.store.apply(Update::Threads { session: ROOT.into(), note: None });
+        ::projects::ProjectsHost::run_command(&mut app, ROOT, "own clear", &mut Tx::default());
+        let new = app.here().to_owned();
+        let begins = (text_box::leads(&app, &new), text_box::choice(&app, &new).agent, app.name(&new));
+        assert_eq!(begins, (Some(true), some("coordinator"), "general".to_owned()), "{agents:?}");
+    }
+}
+
+#[test]
+fn before_the_list_is_here_no_new_conversation_takes_over_from_the_coordinator() {
+    let mut app = app();
+    offers(&mut app, &["build", "coordinator"]);
+    let here = app.here().to_owned();
+    assert_eq!(text_box::choice(&app, &here).agent, some("build"));
+    arrive(&mut app, vec![]);
+    assert_eq!(text_box::choice(&app, &here).agent, some("coordinator"));
+}
+
+#[test]
+fn a_command_of_the_settings_does_not_give_the_main_channel_to_its_own_agent() {
+    let mut app = app();
+    arrive(&mut app, vec![talk(ROOT, "general", "coordinator", 1), talk("ses_other", "Lamps", "build", 2)]);
+    let shortcut = types::Shortcut {
+        id: "command:ship".into(),
+        name: "ship".into(),
+        description: String::new(),
+        kind: types::ShortcutKind::Command,
+        from: types::ShortcutFrom::User,
+    };
+    let agent = |id: &str| types::Agent { id: id.into(), for_people: true, ..Default::default() };
+    let agents = vec![agent("build"), agent("coordinator")];
+    let model = types::Model { provider: "p".into(), id: "m".into(), name: "M".into(), ..Default::default() };
+    let catalog = types::Catalog { agents, models: vec![model], shortcuts: vec![shortcut], ..Default::default() };
+    app.store.apply(Update::Catalog { directory: "/work".into(), catalog: Ok(catalog) });
+    for (session, wanted) in [(ROOT, some("coordinator")), ("ses_other", None)] {
+        app.open(session, &mut Tx::default());
+        app.writing_mut().edit = TextEdit::new("/ship the lamps");
+        let mut drawn = in_window(app, (1300.0, 900.0));
+        (0..6).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        host::click(&mut drawn, &format!("send-{session}"));
+        app = drawn.state;
+        assert_eq!(went(&app), (None, wanted), "{session}");
+    }
+}
+
+#[test]
+fn the_main_channel_begins_afresh_once_nothing_needs_it() {
+    let mut app = app();
+    let now = app.now();
+    let thread = session(THREAD, Some(ROOT), "/work", now);
+    // One from before that has the same name stays as it is.
+    let early = talk("ses_early", "harbor", "coordinator", now - 5);
+    arrive(&mut app, vec![talk(ROOT, "harbor", "coordinator", now), thread, early]);
+    offers(&mut app, &["build", "coordinator"]);
+    app.store.apply(Update::Threads { session: ROOT.into(), note: None });
+    app.open(ROOT, &mut Tx::default());
+    let clear = |app: &mut App| {
+        let here = app.here().to_owned();
+        ::projects::ProjectsHost::run_command(app, &here, "own clear", &mut Tx::default());
+    };
+    event(&mut app, "session.execution.started", json!({"sessionID": THREAD}));
+    clear(&mut app);
+    assert_eq!(app.here(), ROOT);
+    let mut drawn = in_window(app, (1300.0, 900.0));
+    (0..20).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let words = host::words(&mut drawn);
+    let thread_is = format!("#{THREAD}: working");
+    assert!(words.contains("#harbor can't start afresh yet") && words.contains(&thread_is), "{words}");
+    host::click(&mut drawn, &format!("way-0-afresh-{ROOT}"));
+    let mut app = drawn.state;
+    assert_eq!(app.here(), THREAD);
+
+    app.store.apply(Update::Works { session: THREAD.into(), works: false });
+    app.open(ROOT, &mut Tx::default());
+    // One that isn't listed yet may still be working.
+    app.store.apply(Update::Threads { session: ROOT.into(), note: Some(types::ThreadsNote::Loading) });
+    clear(&mut app);
+    assert!(app.here() == ROOT && app.problem.take().unwrap().contains("still loading"));
+    app.store.apply(Update::Threads { session: ROOT.into(), note: None });
+    clear(&mut app);
+    let new = app.here().to_owned();
+    assert_ne!(new, ROOT);
+    let drawn_as = |app: App| {
+        let mut drawn = in_window(app, (1300.0, 900.0));
+        (0..20).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        (host::words(&mut drawn), drawn)
+    };
+    assert_eq!((&*app.name(&new), text_box::choice(&app, &new).agent), ("harbor", some("coordinator")));
+    let (words, drawn) = drawn_as(app);
+    assert!(words.lines().any(|line| line.starts_with("harbor, until ")), "{words}");
+    let mut app = drawn.state;
+    assert_eq!(
+        ::projects::conversations(&app, "/work"),
+        (Some(new.clone()), [ROOT, THREAD, "ses_early"].map(str::to_owned).into())
+    );
+
+    // Whoever thinks better of it still has the old one, and the other new ones aren't it.
+    app.open(ROOT, &mut Tx::default());
+    assert_eq!(::projects::conversations(&app, "/work").0.as_deref(), Some(ROOT));
+    let (words, drawn) = drawn_as(app);
+    assert!(!words.contains(", until "), "{words}");
+    let mut app = drawn.state;
+    app.go(Place::New("/work".into()), &mut Tx::default());
+    let other = app.here().to_owned();
+    assert!(other != new && text_box::choice(&app, &other).agent == some("build"));
+
+    app.go(Place::Afresh("/work".into()), &mut Tx::default());
+    assert_eq!(app.here(), new, "the one that nothing was sent from");
+    // The old one was given work meanwhile. What was written stays until that is done.
+    app.store.apply(Update::Works { session: ROOT.into(), works: true });
+    app.writing_mut().edit = TextEdit::new("Something else now.");
+    app.asked.clear();
+    let mut drawn = drawn_as(app).1;
+    host::click(&mut drawn, &format!("send-{new}"));
+    (0..20).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let words = host::words(&mut drawn);
+    let mut app = drawn.state;
+    assert!(words.contains("#harbor can't start afresh yet") && words.contains("#harbor: working"), "{words}");
+    assert!(text_box::send(&mut app, &new, When::Now, &mut Tx::default()).is_none());
+    assert!(!app.asked.iter().any(|(_, command)| matches!(command, Command::Start(_))));
+    assert_eq!((app.here(), &*app.writing().edit.text), (&*new, "Something else now."));
+    app.store.apply(Update::Works { session: ROOT.into(), works: false });
+    say(&mut app, "Something else now.");
+    assert_eq!(went(&app), (some("harbor"), some("coordinator")));
+    app.asked.clear();
+    let begun = talk(&new, "harbor", "coordinator", now + 1);
+    knows(&mut app, begun.clone());
+    app.poll(0.0, &mut Tx::default());
+    let renamed = |app: &App| {
+        let renamed = app.asked.iter().filter_map(|(_, command)| match command {
+            Command::Rename { session, title } => Some((session.clone(), title.starts_with("harbor, until "))),
+            _ => None,
+        });
+        renamed.collect::<Vec<_>>()
+    };
+    assert_eq!(renamed(&app), [(ROOT.to_owned(), true)]);
+    assert_eq!(
+        ::projects::conversations(&app, "/work"),
+        (Some(new.clone()), vec!["ses_early".to_owned()]),
+        "the old one is in the archive"
+    );
+    assert_eq!(app.store.root(THREAD), ROOT, "with its threads");
+    // Whoever restores it isn't overruled by the next thing that is heard.
+    let (_, mut drawn) = drawn_as(app);
+    host::click(&mut drawn, "section-away");
+    (0..20).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    host::click(&mut drawn, &format!("put-{ROOT}"));
+    let mut app = drawn.state;
+    knows(&mut app, talk(ROOT, "harbor, until May 1", "coordinator", now));
+    knows(&mut app, begun);
+    assert_eq!(renamed(&app).len(), 1);
+    assert_eq!(
+        ::projects::conversations(&app, "/work"),
+        (Some(new), [ROOT, THREAD, "ses_early"].map(str::to_owned).into())
+    );
+}
+
+/// The server hears of the first message, and nobody hears of its answer.
+#[test]
+fn the_next_window_archives_the_old_main_channel_when_the_one_that_began_the_new_one_closed() {
+    let mut app = app();
+    let now = app.now();
+    arrive(&mut app, vec![talk(ROOT, "general", "coordinator", now)]);
+    offers(&mut app, &["build", "coordinator"]);
+    app.poll(0.0, &mut Tx::default());
+    app.store.apply(Update::Threads { session: ROOT.into(), note: None });
+    app.go(Place::Afresh("/work".into()), &mut Tx::default());
+    let new = app.here().to_owned();
+    assert_ne!(new, ROOT);
+    say(&mut app, "Something else now.");
+    text_box::save(&mut app);
+    let mut next = window_with(Conversation::New("ses_next".into()), as_if_it_crashed(app));
+    arrive(&mut next, vec![talk(ROOT, "general", "coordinator", now), talk(&new, "general", "coordinator", now + 1)]);
+    let renamed = |app: &App| {
+        let renamed = app
+            .asked
+            .iter()
+            .filter(|(_, command)| matches!(command, Command::Rename { session, .. } if session == ROOT));
+        renamed.count()
+    };
+    for _ in 0..3 {
+        next.poll(0.0, &mut Tx::default());
+        assert_eq!(renamed(&next), 1);
+    }
+    // What is open in the next window stands there too.
+    assert_eq!(::projects::conversations(&next, "/work"), (Some(new), vec!["ses_next".to_owned()]));
 }
 
 #[test]
@@ -4957,6 +5676,31 @@ fn a_new_name_is_written_in_its_field_and_nowhere_else() {
             frames(&mut drawn, 60);
         }
     }
+    // While somebody writes in the list, the window gets too narrow for it, and wide again. It folds once the name is done.
+    for (chat, letter) in [(ROOT, "p"), ("ses_other", "q")] {
+        for width in [640.0, 1000.0] {
+            drawn.set_viewport((1300.0, 900.0), 1.0);
+            frames(&mut drawn, 60);
+            drawn.state.asked.clear();
+            for _ in 0..2 {
+                host::click(&mut drawn, &format!("channel-{chat}"));
+                frames(&mut drawn, 1);
+            }
+            for size in [1300.0, width, 1300.0, width] {
+                drawn.set_viewport((size, 900.0), 1.0);
+                press(&mut drawn, rune::Key::Text(letter.into()));
+                frames(&mut drawn, 20);
+                assert!(has(&drawn, &format!("rename-{chat}")), "{chat} {width} {size}");
+            }
+            press(&mut drawn, rune::Key::Text(format!("{width}")));
+            assert!(renamed(&drawn).is_empty(), "no half of it goes out");
+            press(&mut drawn, rune::Key::Enter);
+            frames(&mut drawn, 20);
+            assert_eq!(renamed(&drawn), [(chat.to_owned(), format!("{}{width}", letter.repeat(4)))]);
+            assert_eq!(texts(&drawn), ["half a thought", "the other one"], "{chat} {width}");
+            assert!(drawn.find(&format!("channel-{chat}")).is_none(), "the list folds now");
+        }
+    }
     // Without room for the channels they close with the first click, over the messages or over the text box.
     for (height, letter) in [(900.0, "a"), (400.0, "b"), (300.0, "c")] {
         for chat in [ROOT, "ses_other"] {
@@ -4995,4 +5739,17 @@ fn a_new_name_is_written_in_its_field_and_nowhere_else() {
     let here = drawn.state.writing().edit.text.clone();
     assert!(here.starts_with("the other one") && here.ends_with('q') && !here.contains('Z'), "{here}");
     assert!(!drawn.state.problem.as_ref().is_some_and(|problem| problem.contains("rename")));
+}
+
+/// Whoever looks for a service on the settings page finds the page that connects it.
+#[test]
+fn the_settings_find_what_is_on_the_pages_behind_them() {
+    use ::projects::ProjectsHost;
+    let app = app();
+    let on = |place: Place| app.stands_on(&place).to_lowercase();
+    assert!(on(Place::Accounts(None)).contains("openrouter"));
+    assert!(on(Place::Setup(None)).contains("secrets"));
+    let more = app.more_settings();
+    let computer = more.iter().find(|more| more.key == "computer").expect("it has a section");
+    assert!(computer.words.contains("email"), "{}", computer.words);
 }

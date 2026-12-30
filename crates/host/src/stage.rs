@@ -26,6 +26,7 @@ pub struct Stage<T> {
     pub now: Time,
     /// What was asked for, in order.
     pub done: Vec<Done>,
+    pub pages: look::Pages,
 }
 
 /// Something that a part asked of the window.
@@ -36,6 +37,7 @@ pub enum Done {
     Went(Place),
     Showed(Item, Beside),
     Inserted(String, Insert),
+    TookOut(String, Insert),
     /// The link, and whether the other place was asked for.
     Followed(String, bool),
     Said(String),
@@ -56,6 +58,7 @@ impl<T> Stage<T> {
             clock: 0.0,
             now,
             done: Vec::new(),
+            pages: look::Pages::default(),
         }
     }
 
@@ -76,6 +79,9 @@ impl<T> Stage<T> {
 impl<T: 'static> Host for Stage<T> {
     fn look(&self) -> &Look {
         &self.look
+    }
+    fn pages(&self) -> &look::Pages {
+        &self.pages
     }
     fn store(&self) -> &Store {
         &self.store
@@ -123,6 +129,9 @@ impl<T: 'static> Host for Stage<T> {
     fn insert(&mut self, session: &str, insert: Insert, _: &mut Tx) {
         self.did(Done::Inserted(session.to_owned(), insert));
     }
+    fn take_out(&mut self, session: &str, inserted: &Insert) {
+        self.did(Done::TookOut(session.to_owned(), inserted.clone()));
+    }
     fn follow(&mut self, _: &str, link: &str, _: Option<&str>, other: bool, _: &mut Tx) {
         self.did(Done::Followed(link.to_owned(), other));
     }
@@ -152,6 +161,8 @@ pub trait Drawn {
     /// The next frame takes it in.
     fn key(&mut self, event: KeyEvent);
     fn frame(&mut self, seconds: f64);
+    /// Every word on the screen and every one that a screen reader says, line by line.
+    fn words(&mut self) -> String;
 }
 
 impl<S: 'static> Drawn for Runtime<S> {
@@ -159,6 +170,9 @@ impl<S: 'static> Drawn for Runtime<S> {
         let middle = |[x, y, wide, high]: [f32; 4]| (x + wide / 2.0, y + high / 2.0);
         let place = |(key, (x, y))| (x, y, key);
         self.elements().into_iter().filter_map(|one| Some(place((one.key?, middle(one.rect))))).collect()
+    }
+    fn words(&mut self) -> String {
+        words(self)
     }
     fn press(&mut self, x: f32, y: f32) {
         self.pointer_down(x, y);
