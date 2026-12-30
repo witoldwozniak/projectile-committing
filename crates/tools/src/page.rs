@@ -141,7 +141,7 @@ impl<H: ToolsHost> Page<'_, H> {
     fn heading(&self) -> El {
         let look = self.look;
         let title = match &self.home {
-            None => "Environment".to_owned(),
+            None => "Environment of all projects".to_owned(),
             Some(home) => format!("Environment of {}", self.s.store().projects.name(home)),
         };
         let mut line = row().w_full().h(size::HEADING).shrink_by(0.0).items_center().gap(space::S).px(space::XL);

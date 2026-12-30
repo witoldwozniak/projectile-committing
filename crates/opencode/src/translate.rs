@@ -111,6 +111,7 @@ pub fn session(info: &theirs::SessionInfo, viewed: Option<i64>) -> Session {
         model: info.model.as_deref().and_then(choice),
         cost: info.cost,
         created: info.created,
+        began: info.busy.get(),
         idle: info.idle.get(),
         viewed: info.viewed.get().max(viewed),
         archived: info.archived().get(),

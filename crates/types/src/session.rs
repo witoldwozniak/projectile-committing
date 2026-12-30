@@ -30,6 +30,9 @@ pub struct Session {
     /// In US dollars. A subscription shows as 0.
     pub cost: f64,
     pub created: Time,
+    /// When the last run began, which may still go on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub began: Option<Time>,
     /// When the last run ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle: Option<Time>,
