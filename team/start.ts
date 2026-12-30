@@ -1,14 +1,14 @@
 // Starts the team: an OpenCode server of its own, with the roles and tools in ./config, and the window on it.
 // How to set it up and use it is in README.md.
 
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs"
 import { connect as reach, createServer } from "node:net"
 import { join } from "node:path"
 import { given as forTests, setApart } from "./apart.ts"
 import { withFloor } from "./config/setups/floor.ts"
 import { marked, PLAIN, temporary } from "./config/setups/ours.ts"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
-import { busy, claim, ended, place, send, works, type Request, type Work } from "./control.ts"
+import { asksFor, busy, claim, ended, place, send, works, type Request, type Work } from "./control.ts"
 import { inFront, started } from "./front/front.ts"
 import { HOME as home, moveOldHome, narrow, OLD_HOME, ownTemporary } from "./home.ts"
 import { endCommands } from "./left.ts"
@@ -92,6 +92,10 @@ const ANSWER_MS = 10_000
 const END_MS = 8000
 /** How long the server waits for the tracker. The tests don't wait as long. */
 const TRACKER_MS = Number(process.env.PROJECTILE_COMMITTING_TRACKER_MS ?? 5000)
+/** Where a window hears that it is asked to close: the number of the file that it reads that from (`crates/app/src/team.rs`). */
+const ASKS = 3
+/** After this long, the user hears that a window still asks before it closes. */
+const ASKS_MS = 1500
 /** How many windows' logs are kept, that of the newest among them. */
 const WINDOW_LOGS = 5
 /** How much of a program's error output a message holds. */
@@ -119,9 +123,12 @@ async function main(args: string[]) {
 	if (rest.length > 0 || (command !== undefined && !["--new", "stop", "connect"].includes(command))) throw new Problem(USAGE)
 	if (command === "stop") {
 		// The second is a team from before the program got its name.
-		// In a terminal, somebody types the word themselves, and it always stops the team at once.
+		// In a terminal, somebody types the word themselves, and nobody asks them whether they mean it.
 		const asked = { kind: "stop", asks: desktop, token: process.env.XDG_ACTIVATION_TOKEN } as const
-		if ((await send(control, asked)) || (await send(join(OLD_HOME, "control.sock"), { kind: "stop" }))) return
+		if ((await send(control, asked)) || (await send(join(OLD_HOME, "control.sock"), { kind: "stop" }))) {
+			if (!desktop && (await asksFor(control, ASKS_MS))) console.log("A window asks before it closes. `bun start stop` again stops the team at once.")
+			return
+		}
 		throw new Problem((await busy(control)) ? "The team is already stopping." : "The team isn't running.")
 	}
 	await moveOldHome()
@@ -253,8 +260,9 @@ async function team(request: Request) {
 	need("projectile-committing", "Install it with `cargo install --path . --locked` in the folder above.")
 	need("projectile-committing-delivery", "Install it with `cargo install --path crates/delivery --locked` in the folder above.")
 	const running = new Team()
-	const stop = () => running.stop()
-	const claimed = await claim(control, request, (request) => running.take(request), () => running.works(), (window) => running.endsWith(window))
+	/** Ctrl+C is the user's. The others come when the system ends the session or closes the terminal, and there is no time to ask. */
+	const stop = (signal: NodeJS.Signals) => (signal === "SIGINT" ? running.leave() : running.stop())
+	const claimed = await claim(control, request, (request) => running.take(request), () => running.works(), (window) => running.endsWith(window), () => running.waits())
 	if (!claimed) {
 		console.log("The team runs already. Its window opens.")
 		return
@@ -358,18 +366,79 @@ class Team {
 	#stopsUntil = 0
 	/** Nobody can type Enter anymore. */
 	#inputEnded = false
+	/** The windows were asked to close, because the team stops then. `terminals`: the user was asked about what runs in terminals,
+	 * or a window does that. */
+	#leaves: { terminals: boolean } | undefined
+	/** Nothing calls the stop off any more. */
+	#stopped = false
 
+	/** The window that asked for it, and is still open. */
+	#restarter: Bun.Subprocess | undefined
 	/** A window asked for the app to start again. */
 	restarts = false
 
+	/** At once. The windows end without a question. */
 	stop() {
+		this.#stopped = true
 		this.#end.resolve()
 	}
 
+	/** Stops the team once each window has closed, as if the user had closed it: it asks before something is lost. When they keep
+	 * one open, the team goes on. The second time, it stops at once. */
+	leave(terminals = false) {
+		if (this.#leaves || this.#windows.size === 0) return this.stop()
+		const leaves = (this.#leaves = { terminals })
+		for (const window of this.#windows) this.#tells(window, "close")
+		const says = setTimeout(() => {
+			if (this.#stopped || this.#leaves !== leaves) return
+			if (desktop) void notify("The app waits for your answer", `A window asks before it closes. To end it without an answer, choose "Stop the team" again.`)
+			else console.log("A window asks before it closes. Ctrl+C again stops the team at once.")
+		}, ASKS_MS)
+		says.unref()
+	}
+
+	#tells(window: Bun.Subprocess, what: "close" | "goes on") {
+		// Bun closes its end by itself, some time after the window has ended, and the number can mean another file then.
+		if (window.exitCode !== null || window.signalCode !== null) return
+		try {
+			writeSync(window.stdio[ASKS] as unknown as number, `${what}\n`)
+		} catch (problem) {
+			// It is just ending.
+			if ((problem as NodeJS.ErrnoException).code !== "EPIPE") throw problem
+		}
+	}
+
+	/** Whether the team is stopping, and perhaps waits for its windows. */
+	waits() {
+		return this.#stopped || this.#leaves !== undefined
+	}
+
+	/** The user wants a window. */
+	#goesOn() {
+		if (!this.#leaves) return
+		this.#leaves = undefined
+		if (this.restarts) console.error("The app doesn't start again, because a window stayed open.")
+		this.restarts = false
+		if (this.#restarter && this.#windows.has(this.#restarter)) this.#tells(this.#restarter, "goes on")
+		this.#restarter = undefined
+		if (!desktop) console.log("The team goes on.")
+	}
+
 	take(request: Request) {
+		if (request.kind === "open") this.#goesOn()
 		if (request.kind === "stop") {
 			if (request.asks) void this.#asksToStop(request.token)
-			else this.stop()
+			else this.leave()
+		}
+		else if (request.kind === "stays" || request.kind === "restart") {
+			const window = [...this.#windows].find(({ pid }) => pid === request.window)
+			if (window && request.kind === "stays") this.#goesOn()
+			// One that is stopped already stays so.
+			else if (window && !this.waits()) {
+				this.restarts = true
+				this.#restarter = window
+				this.leave(true)
+			}
 		}
 		// Nobody needs an answer once the server is there.
 		else if (request.kind !== "open") request.kind === "again" ? this.#gaveUp?.again() : this.#gaveUp?.show()
@@ -596,6 +665,7 @@ class Team {
 						PROJECTILE_COMMITTING_TEAM: String(process.pid),
 					},
 					stdio: ["pipe", output, output],
+					detached: true,
 				})
 				tellPassword(program, password)
 			} catch (problem) {
@@ -635,6 +705,7 @@ class Team {
 			await tell(`A window can't be opened.\n\n${(problem as Error).message}`)
 		}
 		if (this.#ending || this.#windows.size > 0) return
+		if (this.#leaves) return this.stop()
 		if (desktop) return this.#untilQuiet()
 		await costs(password).catch((problem) => console.error(`What the conversations cost can't be read: ${problem.message}`))
 		if (this.#inputEnded) return this.stop()
@@ -666,10 +737,13 @@ class Team {
 					PROJECTILE_COMMITTING_SAYS: says,
 					PROJECTILE_COMMITTING_NO_GITHUB: this.#noGitHub,
 					PROJECTILE_COMMITTING_SETUP: setup,
+					PROJECTILE_COMMITTING_ASKS: String(ASKS),
 					PROJECTILE_COMMITTING_UPDATE: update,
 				},
 				// Not a pipe: that ends with this process, and a window that can't write then would end too, with what was written in it.
-				stdio: ["pipe", output, output],
+				// The last is one: the team asks the window to close there.
+				stdio: ["pipe", output, output, "pipe"],
+				detached: true,
 			})
 			tellPassword(child, password)
 			this.#says = undefined
@@ -687,8 +761,10 @@ class Team {
 		// Closed by `run`, because the team ends.
 		if (!this.#windows.delete(child)) return false
 		if (code === RESTARTS) {
-			this.restarts = true
-			this.stop()
+			// Who stopped the team meanwhile doesn't want it back.
+			if (!this.waits()) this.restarts = true
+			// It asked about terminals itself. The others may be asked already.
+			if (!this.#leaves || this.#windows.size === 0) this.leave(true)
 			return false
 		}
 		// A window that crashed doesn't end the work of the agents. Signing out ends a window too, maybe before this process.
@@ -746,9 +822,11 @@ class Team {
 
 	/** Stops the team, unless something is at work and the user wants it to go on. */
 	async #asksToStop(token?: string) {
+		// The second time.
+		if (this.waits()) return this.stop()
 		const password = this.#password
 		// The server isn't ready, so nobody can have begun.
-		if (password === undefined || this.#gaveUp || Date.now() < this.#stopsUntil) return this.stop()
+		if (password === undefined || this.#gaveUp || Date.now() < this.#stopsUntil) return this.leave()
 		let works: string[]
 		try {
 			works = await atWork(password)
@@ -756,7 +834,7 @@ class Team {
 			console.error(`What is at work can't be read: ${(problem as Error).message}`)
 			works = ["Something may be at work, but the server doesn't say what"]
 		}
-		if (works.length === 0) return this.stop()
+		if (works.length === 0) return this.leave()
 		// One that is open already may be behind other windows.
 		this.#question?.kill()
 		let question: Bun.Subprocess
@@ -771,10 +849,12 @@ class Team {
 			// Another one asks now, or the team ends.
 			if (this.#question !== question || this.#ending) return
 			this.#question = undefined
+			// Ctrl+C ended it.
+			if (this.waits()) return
 		} catch (problem) {
 			code = (problem as Error).message
 		}
-		if (code === STOPS) return this.stop()
+		if (code === STOPS) return this.leave(true)
 		if (code === 0) return
 		console.error(`The question whether to stop ended with ${code}.`)
 		this.#stopsUntil = Date.now() + SURE_MS
@@ -784,6 +864,12 @@ class Team {
 	/** Whether the team ends some time after the window with the process `asks` is closed. When it doesn't, that window closes
 	 * now. Another one that is closed at the same moment is the last one then, although the first is still there. */
 	endsWith(asks: number) {
+		if (this.#leaves) {
+			// One window asks about what runs in terminals, not each of them.
+			const asked = this.#leaves.terminals
+			this.#leaves.terminals = true
+			return !asked
+		}
 		if (!desktop && !this.#inputEnded) return false
 		const stays = (window: Bun.Subprocess) => window.pid !== asks && Date.now() - (this.#leaving.get(window) ?? 0) >= LEAVES_MS
 		if (![...this.#windows].some(stays)) return true
@@ -1097,6 +1183,7 @@ function serve(env: Env, again: boolean) {
 		stdin: "ignore",
 		stdout: output,
 		stderr: output,
+		detached: true,
 	})
 }
 

@@ -334,6 +334,7 @@ fn a_new_connection_reads_everything_that_may_have_changed() {
     asked.take(&code);
     code.hear(Incoming::Reconnected);
     let all = [
+        "background",
         "conversations",
         "details",
         "page ses_root",

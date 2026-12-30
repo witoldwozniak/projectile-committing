@@ -159,9 +159,11 @@ pub struct Shared {
     looks: AtomicU64,
     /// The folders in which the server found a repository, so that an empty list of changes means that there are none.
     pub repositories: Mutex<HashSet<String>>,
+    /// The folder in which each command in the background was found, by its id. Its conversation can move to another one.
+    pub shells: Mutex<HashMap<String, String>>,
 }
 
-fn hold<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn hold<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().expect("nobody panics while holding it")
 }
 
