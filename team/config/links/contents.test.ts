@@ -21,8 +21,8 @@ const secrets = [".env", ".env.local", "deep/app.env", "settings"]
 
 test("a file counts under the name it has and under the one it really is", () => {
 	for (const path of secrets) for (const one of [path, join(folder, path)]) expect([one, reading(one, place)]).toEqual([one, "ask"])
-	// It can set secrets, too. `direnv` asks about each change itself, so that is free.
-	expect([reading(".envrc", place), judged("edit", ".envrc", place).effect]).toEqual(["ask", "allow"])
+	// It can set secrets, too.
+	for (const action of ["read", "edit"]) expect([action, judged(action, ".envrc", place)]).toEqual([action, { effect: "ask", named: true }])
 	for (const path of [".env.example", "notes", join(folder, "notes")]) expect([path, reading(path, place)]).toEqual([path, "allow"])
 	for (const path of secrets) expect(reading(path, { ...place, rules: rules("full_access", []) })).toBe("allow")
 	expect(reading("notes", { ...place, rules: rules("full_access", [{ action: "read", resource: "notes", effect: "deny" }]) })).toBe("deny")

@@ -76,6 +76,7 @@ const ACCEPT_EDITS: Rules = &[
     ("edit", "*.env", "ask"),
     ("edit", "*.env.*", "ask"),
     ("edit", "*.env.example", "allow"),
+    ("edit", "*.envrc", "ask"),
     ("edit", "*.git", "ask"),
     ("edit", "*.git/*", "ask"),
     ("edit", "*.opencode/*", "ask"),

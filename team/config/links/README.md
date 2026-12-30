@@ -51,8 +51,7 @@ them is free. It holds in a conversation without a mode too: only full access le
 - What a command does itself isn't looked at. In "accept edits" and "ask first" the user is asked about it, until they allow commands that
   begin like it for good.
 - `package.json`, a `justfile`, `.husky`, `.vscode/tasks.json` and `.mcp.json` can run something too, once somebody uses them, and
-  `AGENTS.md` and `CLAUDE.md` tell agents what to do. "Accept edits" lets an agent change these. An `.envrc` it may change, too,
-  because `direnv` loads the new one only once the user has allowed it. To read it is asked about, like an `.env`.
+  `AGENTS.md` and `CLAUDE.md` tell agents what to do. "Accept edits" lets an agent change these.
 - A hard link is the same file under two names, and nothing tells which of them is meant.
 - OpenCode's experimental switch for several computers, which the team's settings leave off, brings folders that this doesn't know.
 - A server without the team's plugins goes by the written path.

@@ -52,6 +52,7 @@ export const OWN: Record<Mode, Rule[]> = {
 		rule("edit", "*.env", "ask"),
 		rule("edit", "*.env.*", "ask"),
 		rule("edit", "*.env.example", "allow"),
+		rule("edit", "*.envrc", "ask"),
 		rule("edit", "*.git", "ask"),
 		rule("edit", "*.git/*", "ask"),
 		rule("edit", "*.opencode/*", "ask"),
