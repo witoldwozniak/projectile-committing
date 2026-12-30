@@ -367,7 +367,9 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
             let called = called.find(|(one, _)| found.is_some_and(|found| found.id == one.id));
             called.map_or_else(|| look::unseen::spelled(name), |(_, called)| called)
         }
-        Item::Chat { session } => format!("# {}", s.name(session)),
+        // The chat's name is the agent's or the user's words, so letters that nobody sees are spelled out, as they are
+        // under "+" (offers.rs) and for a terminal's name above.
+        Item::Chat { session } => format!("# {}", look::unseen::spelled(&s.name(session))),
         Item::Duel { duel } => {
             let records = &s.store().records;
             let given = |record: &Record| match &record.content {
