@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs"
-import { connect, createServer } from "node:net"
+import { connect, createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { claim, send, works, type Request, type Work } from "./control.ts"
+import { asksFor, claim, ended, hold, send, teamName, works, type Request, type Work } from "./control.ts"
 
 let folder: string
 let path: string
@@ -145,3 +145,24 @@ test("a start while the team stops waits for its end and then runs", async () =>
 	expect(first.child.exitCode).toBe(0)
 	await send(path, { kind: "stop" })
 })
+
+test("a team that took the stop and says nothing more just ends, however it falls silent", async () => {
+	// It is reached until it has ended, but nobody listens there any more.
+	const silent: Socket[] = []
+	const falls = { quiet: (socket: Socket) => void silent.push(socket), away: (socket: Socket) => void socket.resetAndDestroy() }
+	for (const [name, does] of Object.entries(falls)) {
+		const place = `${path}-${name}`
+		const team = createServer(does)
+		await new Promise<void>((ready) => team.listen(place, ready))
+		const held = await hold(teamName(place))
+		const asked = Date.now()
+		expect([name, await asksFor(place, 1500)]).toEqual([name, false])
+		expect(Date.now() - asked).toBeLessThan(3000)
+		const ends = ended(place)
+		await Bun.sleep(1500)
+		held!.close()
+		await ends
+		for (const socket of silent.splice(0)) socket.destroy()
+		team.close()
+	}
+}, 20_000)

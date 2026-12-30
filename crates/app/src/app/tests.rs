@@ -1765,6 +1765,9 @@ impl opencode::Computer for Here {
     fn keep(&self, _: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
+    fn checkout_of(&self, _: &str) -> Option<String> {
+        None
+    }
     fn started(&self, _: u32, _: &str) -> Option<types::Time> {
         None
     }
@@ -1876,6 +1879,207 @@ fn a_project_that_was_taken_off_the_list_comes_back_only_for_who_asks_for_it() {
     let mut order = app.store.projects.order().to_vec();
     order.sort_unstable();
     assert_eq!(order, ["/lamp", "/new", "/work"]);
+}
+
+/// An agent or a terminal can start Git too, and then nobody is asked to start it.
+#[test]
+fn git_that_somebody_else_started_is_noticed() {
+    use ::projects::{OnDisk, ProjectsHost as _};
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let home = folder.to_str().unwrap().to_owned();
+    let (mut app, _) = asking_in(&home, false);
+    let waker: rune::Waker = std::sync::Arc::new(|| {});
+    app.projects.look_after_folders(&waker);
+    arrive(&mut app, vec![session("ses_a", None, &home, 1)]);
+    let until = |app: &mut App, clock: f64, git: bool| {
+        for _ in 0..200 {
+            app.poll(clock, &mut Tx::default());
+            if app.folder_is(&home) == (OnDisk::There { git }) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("waited too long for the folder with Git {git}");
+    };
+    until(&mut app, 0.0, false);
+    std::fs::create_dir(folder.join(".git")).unwrap();
+    until(&mut app, 10.0, true);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Its folder was renamed, and the user showed where it is now.
+#[test]
+fn a_moved_project_leaves_nothing_in_the_old_folder() {
+    use ::projects::ProjectsHost as _;
+    // The window was started in it.
+    let (mut app, asked) = asking_in("/old", false);
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session("ses_a", None, "/old", 1)]);
+    app.open("ses_a", &mut Tx::default());
+    app.go(Place::New("/old".into()), &mut Tx::default());
+    let new = app.here().to_owned();
+    app.writing_mut().edit = TextEdit::new("not sent yet");
+    let project = types::tracker::Project {
+        name: "old".into(),
+        directory: "/old".into(),
+        state: types::tracker::ProjectState::Active,
+    };
+    let content = types::tracker::Content::Project(project.clone());
+    let record = types::tracker::sample("project_1", types::tracker::Author::User, 1, content);
+    told.borrow_mut().news.push(types::tracker::Update::All(vec![record]));
+    (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+    told.borrow_mut().sent.clear();
+    asked.take(&app.agents);
+
+    app.folder_moved("/old", "/new", false);
+    knows(&mut app, session("ses_a", None, "/new", 1));
+    ::projects::add_project(&mut app, "/new");
+    (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+    assert!(!app.store.projects.order().contains(&"/old".to_owned()), "{:?}", app.store.projects.order());
+    assert_eq!(app.directory_of(&new), Some("/new"));
+    // What isn't sent yet comes back from another project too.
+    app.folder_moved("/new", "/garden", true);
+    assert_eq!(app.directory_of(&new), Some("/garden"));
+    app.folder_moved("/new", "/new", false);
+    assert_eq!(app.directory_of(&new), Some("/new"));
+    app.folder_moved("/new", "/garden", true);
+    app.folder_moved("/new", "/further", false);
+    assert_eq!(app.directory_of(&new), Some("/further"));
+    app.folder_moved("/further", "/new", false);
+    assert_eq!(app.directory_of("ses_a"), Some("/new"), "files that go with a message are named from there");
+    // Tasks, reports and rules belong to the record, so it goes along, and there is no second one.
+    let sent = std::mem::take(&mut told.borrow_mut().sent);
+    let of_project = |change: &&types::tracker::Change| match change {
+        types::tracker::Change::Save { content: types::tracker::Content::Project(one), .. } => one.directory != "/work",
+        _ => false,
+    };
+    let sent: Vec<_> = sent.iter().filter(of_project).collect();
+    let goes = types::tracker::Project { directory: "/new".into(), ..project };
+    let types::tracker::Change::Save { id, content, .. } = sent[0] else { panic!("{sent:?}") };
+    assert_eq!((&**id, content), ("project_1", &types::tracker::Content::Project(goes)));
+    assert_eq!(sent.len(), 1, "{sent:?}");
+}
+
+/// The user opened the renamed folder first, and showed the project the way afterwards. Two records for one folder would hide
+/// the tasks of one of them.
+#[test]
+fn a_project_that_moves_into_an_opened_folder_brings_its_record() {
+    use ::projects::ProjectsHost as _;
+    let (mut app, _) = asking_in("/a", false);
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    let record = |id: &str, directory: &str, revision| {
+        let content = types::tracker::Content::Project(types::tracker::Project {
+            name: "a".into(),
+            directory: directory.into(),
+            state: types::tracker::ProjectState::Active,
+        });
+        types::tracker::sample(id, types::tracker::Author::User, revision, content)
+    };
+    told.borrow_mut()
+        .news
+        .push(types::tracker::Update::All(vec![record("project_1", "/a", 1), record("project_2", "/b", 1)]));
+    app.poll(0.0, &mut Tx::default());
+    told.borrow_mut().sent.clear();
+    app.folder_moved("/a", "/b", false);
+    let sent = std::mem::take(&mut told.borrow_mut().sent);
+    let removes = types::tracker::Change::Remove { id: "project_2".into(), revision: 1 };
+    assert!(sent[0] == removes && sent.len() == 2, "{sent:?}");
+    assert!(matches!(&sent[1], types::tracker::Change::Save { id, .. } if id == "project_1"));
+
+    // One with a report isn't empty, and neither goes.
+    let report = types::tracker::Report {
+        project: "project_3".into(),
+        now: "It is lit.".into(),
+        waits: String::new(),
+        next: String::new(),
+    };
+    let report = types::tracker::Content::Report(report);
+    let report = types::tracker::sample("report_1", types::tracker::Author::User, 1, report);
+    let all = vec![record("project_1", "/b", 1), record("project_3", "/c", 1), report];
+    told.borrow_mut().news.push(types::tracker::Update::All(all));
+    app.poll(0.0, &mut Tx::default());
+    told.borrow_mut().sent.clear();
+    app.folder_moved("/b", "/c", false);
+    assert!(told.borrow().sent.is_empty(), "{:?}", told.borrow().sent);
+}
+
+/// The server can refuse to move one. Its old folder is a project again then, and needs a record for its tasks.
+#[test]
+fn a_folder_that_keeps_a_conversation_gets_a_record_again() {
+    use ::projects::ProjectsHost as _;
+    let (mut app, _) = asking_in("/a", false);
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session("ses_a", None, "/a", 1)]);
+    let record = |directory: &str| {
+        let content = types::tracker::Content::Project(types::tracker::Project {
+            name: "a".into(),
+            directory: directory.into(),
+            state: types::tracker::ProjectState::Active,
+        });
+        types::tracker::Update::All(vec![types::tracker::sample("project_1", types::tracker::Author::User, 1, content)])
+    };
+    told.borrow_mut().news.push(record("/a"));
+    app.poll(0.0, &mut Tx::default());
+    app.folder_moved("/a", "/b", false);
+    told.borrow_mut().news.push(record("/b"));
+    let made = |app: &mut App, at: f64| {
+        told.borrow_mut().sent.clear();
+        (0..2).for_each(|_| _ = app.poll(at, &mut Tx::default()));
+        let is = |change: &types::tracker::Change| matches!(change, types::tracker::Change::Save { content: types::tracker::Content::Project(one), .. } if one.directory == "/a");
+        told.borrow().sent.iter().any(is)
+    };
+    assert!(!made(&mut app, 1.0), "it may still be on its way");
+    assert!(made(&mut app, 60.0));
+}
+
+/// What was saved for the first folder isn't in the way later, so only the second move would show it.
+#[test]
+fn a_project_that_moves_twice_keeps_its_one_record() {
+    use ::projects::ProjectsHost as _;
+    let (mut app, _) = asking_in("/a", false);
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session("ses_a", None, "/a", 1)]);
+    let record = |directory: &str, revision| {
+        let content = types::tracker::Content::Project(types::tracker::Project {
+            name: "a".into(),
+            directory: directory.into(),
+            state: types::tracker::ProjectState::Active,
+        });
+        types::tracker::sample("project_1", types::tracker::Author::User, revision, content)
+    };
+    let says = |app: &mut App, records| {
+        told.borrow_mut().news.push(types::tracker::Update::All(records));
+        (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+    };
+    says(&mut app, vec![record("/a", 1)]);
+    told.borrow_mut().sent.clear();
+    for (at, [old, new]) in [["/a", "/b"], ["/b", "/c"], ["/c", "/d"]].into_iter().enumerate() {
+        app.folder_moved(old, new, false);
+        ::projects::add_project(&mut app, new);
+        // The tracker is quicker than the server, so the conversation is in the old folder for a while.
+        (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+        says(&mut app, vec![record(new, at as i64 + 2)]);
+        knows(&mut app, session("ses_a", None, new, 1));
+        (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+        let sent = std::mem::take(&mut told.borrow_mut().sent);
+        let ids: Vec<&str> = sent
+            .iter()
+            .filter_map(|change| match change {
+                types::tracker::Change::Save { id, content: types::tracker::Content::Project(one), .. }
+                    if one.directory != "/work" =>
+                {
+                    Some(&**id)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, ["project_1"], "{old} to {new}: {sent:?}");
+    }
 }
 
 #[test]
@@ -3708,6 +3912,108 @@ fn a_setup_is_stored_by_the_plugin_and_a_change_from_elsewhere_is_said() {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+/// In the new folder its agents could do what the user forbade them, so they work there only once that is stored.
+#[test]
+fn a_project_moves_only_once_its_permissions_hold_in_the_new_folder() {
+    use ::projects::ProjectsHost as _;
+    let plan = |home: &str, to: &str, wrong: Option<&str>, joins| {
+        let part = ::projects::Part { home: home.into(), rest: String::new(), took: None, away: false };
+        let goes = ::projects::Goes { session: "ses_a".into(), from: home.into(), to: to.into() };
+        let step = ::projects::Step { part: part.clone(), to: to.into(), joins, goes: vec![goes] };
+        let what = ::projects::Move { from: home.into(), wrong: wrong.map(str::to_owned), parts: vec![part] };
+        ::projects::Plan { what, to: to.into(), steps: vec![step] }
+    };
+    let (mut app, _, folder) = on_setup();
+    let own =
+        |home: &str| json!({"general": {"tools": {"gh": "freely"}}, "projects": {home: {"tools": {"gh": "never"}}}});
+    let put = |setups: &serde_json::Value| std::fs::write(folder.join("setups.json"), setups.to_string()).unwrap();
+    put(&own("/old"));
+    app.tools = crate::parts::tools::Part::new(&folder);
+    arrive(&mut app, vec![session("ses_a", None, "/old", 1)]);
+    let goes = |app: &App| {
+        app.asked.iter().any(|(_, command)| matches!(command, Command::WorkIn { directory, .. } if directory == "/new"))
+    };
+    let asked = |app: &App| {
+        let last = app.asked.iter().rev().find_map(|(ticket, command)| match command {
+            Command::Setups { method, input, directory } if method == "take_setups" => {
+                Some((*ticket, input["setups"].clone(), directory.clone()))
+            }
+            _ => None,
+        });
+        last.expect("the plugin was asked")
+    };
+    let answers = |app: &mut App, ticket, answer| {
+        let update = Update::Setups { ticket: Some(ticket), directory: "/new".into(), answer };
+        crate::parts::tools::hear(app, &update, &mut Tx::default());
+    };
+    let tx = &mut Tx::default();
+    assert_eq!(app.permissions_move(&plan("/old", "/new", None, false)), Ok(false));
+    let (first, _, _) = asked(&app);
+    assert!(app.permissions_move(&plan("/old", "/new", None, false)).unwrap_err().contains("still being saved"));
+    answers(&mut app, first, Err(types::agents::DisplayRefusal::Refused("The disk is full.".into())));
+    assert_eq!(app.problem.take().unwrap(), "Nothing was moved. The disk is full.");
+    assert!(!goes(&app));
+
+    assert_eq!(app.permissions_move(&plan("/old", "/new", None, false)), Ok(false));
+    let (second, sent, directory) = asked(&app);
+    assert_eq!(directory, "/new", "nothing answers from a folder that is gone");
+    let same = |one: &serde_json::Value| serde_json::from_value::<types::Setups>(one.clone()).unwrap();
+    assert_eq!(same(&sent), same(&own("/new")));
+    assert!(!goes(&app));
+    put(&own("/new"));
+    answers(&mut app, second, Ok(json!({})));
+    assert!(goes(&app));
+    // One that joins another by mistake makes that one stricter, and takes it along again.
+    let two = |other: serde_json::Value, home: &str| {
+        let mut all = own(home);
+        all["projects"]["/garden"] = other;
+        all
+    };
+    let garden = json!({"variables": {"LAMP": "on"}});
+    put(&two(garden.clone(), "/new"));
+    assert_eq!(app.permissions_move(&plan("/new", "/garden", None, true)), Ok(false));
+    let (joins, sent, _) = asked(&app);
+    let strict = json!({"variables": {"LAMP": "on"}, "tools": {"gh": "never"}});
+    assert_eq!(same(&sent), same(&two(strict.clone(), "/new")));
+    put(&two(strict, "/new"));
+    answers(&mut app, joins, Ok(json!({})));
+    assert_eq!(app.permissions_move(&plan("/new", "/right", Some("/garden"), false)), Ok(false));
+    let (undone, sent, _) = asked(&app);
+    assert_eq!(same(&sent), same(&two(garden, "/right")));
+    answers(&mut app, undone, Ok(json!({})));
+    // Its own folder can be there again, and then only the other one changes.
+    let garden = json!({"variables": {"LAMP": "on"}});
+    put(&two(garden.clone(), "/new"));
+    app.permissions_move(&plan("/new", "/garden", None, true)).unwrap();
+    let (joins, sent, _) = asked(&app);
+    put(&sent);
+    answers(&mut app, joins, Ok(json!({})));
+    assert_eq!(app.permissions_move(&plan("/new", "/new", Some("/garden"), false)), Ok(false));
+    let (undone, sent, _) = asked(&app);
+    assert_eq!(same(&sent), same(&two(garden, "/new")));
+    answers(&mut app, undone, Ok(json!({})));
+    // What the user set in the other project since then stays.
+    put(&two(json!({"variables": {"LAMP": "on"}}), "/new"));
+    app.permissions_move(&plan("/new", "/garden", None, true)).unwrap();
+    let (joins, ..) = asked(&app);
+    let changed = json!({"variables": {"LAMP": "off"}, "tools": {"gh": "never"}});
+    put(&two(changed.clone(), "/new"));
+    answers(&mut app, joins, Ok(json!({})));
+    app.permissions_move(&plan("/new", "/right", Some("/garden"), false)).unwrap();
+    let (undone, sent, _) = asked(&app);
+    assert_eq!(same(&sent), same(&two(changed, "/right")));
+    answers(&mut app, undone, Ok(json!({})));
+    // While a change from outside waits for the user, nobody knows which rules hold.
+    std::fs::write(folder.join("setups.outside.json"), own("/else").to_string()).unwrap();
+    let why = app.permissions_move(&plan("/new", "/right", None, false)).unwrap_err();
+    assert!(why.contains("on the page \"Environment\""), "{why}");
+    std::fs::remove_file(folder.join("setups.outside.json")).unwrap();
+    // One without anything of its own needs no answer.
+    assert_eq!(app.permissions_move(&plan("/other", "/further", None, false)), Ok(true));
+    crate::parts::tools::hear(&mut app, &Update::PluginsChanged, tx);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 #[test]
 fn a_block_goes_into_a_file_that_is_there_and_into_a_new_one() {
     use ::tools::{Block, ToolsHost as _};
@@ -5126,6 +5432,38 @@ fn pasted_pictures_are_there_in_the_next_window_however_large_they_are() {
     assert!(last.problem.take().is_some_and(|said| said.contains("A.png")));
 }
 
+/// The words come back in any case, and the picture as soon as it can be read.
+#[test]
+fn a_window_that_opens_keeps_a_picture_that_can_not_be_read_yet() {
+    let mut app = app();
+    exists(&mut app);
+    let data = Some("A".repeat(5 << 20));
+    let picture = types::Attachment { name: "A.png".into(), mime: "image/png".into(), data };
+    app.writing_mut().edit = TextEdit::new("See this.");
+    text_box::insert(&mut app, ROOT, host::Insert::Attachment(picture.clone()), &mut Tx::default());
+    text_box::save(&mut app);
+    let kept = std::fs::read_dir(app.kept.folder()).unwrap().map(|file| file.unwrap());
+    let file = { kept }.find(|file| file.file_name().to_string_lossy().starts_with("draft-")).unwrap().path();
+    let away = file.with_extension("away");
+    std::fs::rename(&file, &away).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    app.quit();
+    // Twice, because the first of them keeps it anew.
+    let next = window_with(Conversation::New(ROOT.into()), as_if_it_crashed(app));
+    let next = window_with(Conversation::New(ROOT.into()), as_if_it_crashed(next));
+    let content = |app: &App| {
+        let draft = app.text_box.state.draft(ROOT).unwrap();
+        assert_eq!((draft.edit.text.as_str(), draft.files.len()), ("See this.", 1));
+        draft.files[0].data.clone()
+    };
+    assert_eq!((content(&next), next.problem.clone()), (None, None));
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&away, &file).unwrap();
+    let mut next = next;
+    [1.0, 20.0].into_iter().for_each(|now| _ = next.poll(now, &mut Tx::default()));
+    assert!(content(&next) == picture.data);
+}
+
 /// Ctrl+S, and again in the empty text box.
 #[test]
 fn a_draft_with_large_pictures_can_be_saved_for_later() {
@@ -5180,13 +5518,26 @@ fn a_draft_with_large_pictures_can_be_saved_for_later() {
         std::fs::rename(&file, &away).unwrap();
         std::fs::create_dir(&file).unwrap();
         press(&mut drawn);
-        assert!(drawn.state.text_box.state.draft(ROOT).unwrap().is_empty());
-        let said = drawn.state.problem.take().expect("it says so");
-        assert!(said.starts_with("This draft can't be brought back now, and stays saved: "), "{said}");
+        let content = |drawn: &rune::Runtime<App>| {
+            let draft = drawn.state.text_box.state.draft(ROOT).unwrap();
+            assert_eq!((draft.edit.text.as_str(), draft.files.len()), ("See this.", 1));
+            draft.files[0].data.clone()
+        };
+        assert_eq!(content(&drawn), None);
+        assert!(host::words(&mut drawn).contains("can't be read now"));
+        let kept = drawn.state.kept.part("text-box").unwrap();
+        assert_eq!(kept["aside"].as_object().map_or(0, |aside| aside.len()), 0, "it is there once");
+        assert!(kept.to_string().contains(file.file_name().unwrap().to_str().unwrap()), "or its file would go");
+        // It doesn't go out without the picture.
+        drawn.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE });
+        drawn.frame(1.0);
+        assert_eq!(content(&drawn), None);
+        assert!(drawn.state.problem.take().is_some_and(|said| said.starts_with("A.png can't be read now.")));
         std::fs::remove_dir(&file).unwrap();
         std::fs::rename(&away, &file).unwrap();
-        press(&mut drawn);
-        assert_eq!(drawn.state.text_box.state.draft(ROOT).unwrap().files.len(), 1);
+        let later = if broken { 200.0 } else { 100.0 };
+        [later, later + 20.0].into_iter().for_each(|now| drawn.update(|s, tx| _ = s.poll(now, tx)));
+        assert!(content(&drawn) == picture.data, "it is read as soon as it can be");
         press(&mut drawn);
 
         if broken {
@@ -6045,4 +6396,32 @@ fn the_settings_find_what_is_on_the_pages_behind_them() {
     let more = app.more_settings();
     let computer = more.iter().find(|more| more.key == "computer").expect("it has a section");
     assert!(computer.words.contains("email"), "{}", computer.words);
+}
+
+#[test]
+fn a_click_and_a_letter_take_the_marks_of_the_search_away() {
+    let on = types::tracker::MessageRef { session: ROOT.into(), message: "msg_1".into() };
+    let marks = |drawn: &rune::Runtime<App>| drawn.elements().iter().filter(|element| element.role == "mark").count();
+    for clicks in [true, false] {
+        let mut app = app();
+        exists(&mut app);
+        let says = types::UserMessage { id: "msg_1".into(), text: "The lamp is out.".into(), ..Default::default() };
+        let messages = vec![types::Message::User(says)];
+        app.store.apply(Update::Messages { session: ROOT.into(), messages, older: false });
+        let mut drawn = in_window(app, (1200.0, 900.0));
+        drawn.update(|s, tx| {
+            ::projects::ProjectsHost::marks(s, "lamp");
+            s.go(Place::Message(on.clone()), tx);
+        });
+        (0..30).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        assert_eq!(marks(&drawn), 1);
+        if clicks {
+            drawn.pointer_down(700.0, 400.0);
+            drawn.pointer_up(700.0, 400.0);
+        } else {
+            drawn.key(rune::KeyEvent { key: rune::Key::Text("a".into()), mods: rune::Mods::NONE });
+        }
+        (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        assert_eq!(marks(&drawn), 0, "clicks: {clicks}");
+    }
 }

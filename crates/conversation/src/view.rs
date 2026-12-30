@@ -6,7 +6,7 @@ use std::sync::Arc;
 use host::{Beside, Place};
 use look::{Look, Mark, Ringed, corner, motion, size, space, text};
 use rune::{El, GrowthSpec, KeyEvent, PopupItem, ScrollSpec, SelectionChange, Tx, col, el, icon, row};
-use rune_kit::markdown::CodeFrame;
+use rune_kit::markdown::{CodeFrame, Highlight};
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextArea};
 use rune_theme_opencode::icons as shared;
 use types::tracker::{Author, Content, MessageRef};
@@ -51,12 +51,19 @@ pub(crate) struct Drawing {
     page: Page,
     offset: i32,
     /// The agent's name, when a message doesn't say it.
-    agent: String,
+    pub agent: String,
     /// From [`host::Host::focused_link`].
     link: Option<(String, String)>,
     /// The key of the button that code was copied with just now.
     copied: Option<String>,
+    /// The message in which words are marked, and those words.
+    marked: Option<(String, Vec<String>)>,
     files: Rc<Files>,
+}
+
+/// The key of the first word that is marked in the message `id`.
+pub(crate) fn first_mark(id: &str) -> String {
+    format!("mark-{id}")
 }
 
 /// How Markdown looks in a message. Under the pointer the whole message gets lighter, about as light as the ground that code
@@ -102,6 +109,12 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         agent: agent.unwrap_or_else(|| "agent".into()),
         files: s.conversation().files(s.store(), session, &directory),
         copied: room.copied.as_ref().map(|(key, _)| key.clone()),
+        marked: s
+            .conversation()
+            .marked
+            .as_ref()
+            .filter(|marked| marked.on.session == session)
+            .map(|marked| (marked.on.message.clone(), marked.words.clone())),
         link: s.focused_link().map(|(path, to)| (path.to_owned(), to.to_owned())),
     });
     let (keys, rows, count) = (Rc::clone(&d), Rc::clone(&d), d.page.rows.len());
@@ -716,9 +729,17 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
     let careful: Vec<String> = links::disguised(words).into_iter().map(|(_, leads)| leads).collect();
     let key = format!("text-{id}");
     let link = d.link.as_ref().filter(|(path, _)| path.split('/').any(|part| part == key));
+    let marked = d.marked.as_ref().filter(|(message, _)| message == id);
+    let marks = marked.map(|(_, sought)| state::found_in(words, sought)).unwrap_or_default();
+    let marks = marks.into_iter().enumerate().map(|(at, place)| {
+        let mark = Highlight::new().bg(look.waits.alpha(0.35)).radius(2.0);
+        (place, if at == 0 { mark.key(first_mark(id)) } else { mark })
+    });
+    let marks: Vec<_> = marks.collect();
     let words = &*bounds::within(words.trim());
     look::ringed_link(Markdown::new(words), &d.look, link.map(|(_, to)| &**to))
         .key(key)
+        .highlights(marks)
         .selectable(true)
         .hard_breaks(true)
         .html_as_text(true)
@@ -1282,6 +1303,7 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
     let draws = open || room.draws(&one.key);
     let work = draws.then(|| work(s, d, talk, one, turn, doing)).flatten();
     inside.push(fold(format!("work-{}", one.key), open, work));
+    inside.extend(steps::answers(look, turn.replies(talk).flat_map(Reply::steps)));
     if let Some(answer) = answer {
         let writes = turn.live && answer.completed.is_none();
         inside.extend(words(s, d, &answer.id, &answer.text(), writes));
@@ -1426,7 +1448,7 @@ fn work<H: ConversationHost>(
     let newest = turn.replies(talk).next_back().map(|reply| reply.id.as_str());
     let parts = parts.into_iter().skip(left).map(|(reply, at, part)| match part {
         None => reply.failure.as_ref().map_or_else(el, |failure| reason(look, failure)),
-        Some(Part::Step(one)) => step(s, d, &reply.id, one, turn.goes(talk, reply, one)),
+        Some(Part::Step(one)) => step(s, d, reply, one, turn.goes(talk, reply, one)),
         Some(Part::Reasoning { text, started, completed }) => {
             let label = match completed {
                 Some(end) => format!("Thought for {}", crate::when::took(end - started)),

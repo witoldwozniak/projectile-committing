@@ -268,6 +268,12 @@ pub enum Command {
     Delete {
         session: String,
     },
+    /// From now on it works in the folder `directory`, and so do its threads that worked beside it. This also gets a
+    /// conversation going again whose folder was moved.
+    WorkIn {
+        session: String,
+        directory: String,
+    },
     /// A person has read it up to `until` ([`Session::idle`]).
     Viewed {
         session: String,
