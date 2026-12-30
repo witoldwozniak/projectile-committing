@@ -32,6 +32,7 @@ mod scenes;
 mod shared;
 mod shortcuts;
 mod shown;
+mod tabs;
 #[cfg(not(target_arch = "wasm32"))]
 mod term;
 mod terminals;
@@ -81,6 +82,8 @@ pub struct State {
     /// The terminal that the user typed into last, by its id, in each session.
     used: HashMap<String, String>,
     before: shortcuts::Before,
+    /// What the user closed, by its session, the last one at the end.
+    closed: Vec<(String, Item)>,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
     comments: comment::Comments,

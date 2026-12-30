@@ -3215,6 +3215,94 @@ fn what_an_agent_shows_behind_another_tab_is_marked_until_it_is_seen() {
     assert_eq!(tabs(&mut drawn).len(), 1);
 }
 
+/// The menu of the other mouse button on a tab. `pick` picks in it.
+fn in_menu_of(drawn: &mut Runtime<Window>, tab: &str, pick: fn(&mut Window, rune::PopupMenuRequest, &mut Tx)) {
+    drawn.state.done.clear();
+    drawn.set_on_popup_menu(Some(pick));
+    let (x, y) = drawn.find(tab).expect("the tab is there");
+    drawn.pointer_move(x, y);
+    drawn.secondary_down(x, y);
+    drawn.secondary_up(x, y);
+    (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+}
+
+#[test]
+fn a_tab_has_a_menu_and_closes_with_the_middle_button() {
+    let files = &[&[(a("docs/guide.md"), true), (a("src/lamp.rs"), false), (changes(), false)][..]];
+    let mut drawn = drawn(shows(Look::dark(), files), LONE);
+    let tab = |drawn: &Runtime<Window>, at: usize| {
+        let id = drawn.state.part.canvases.get(ROOT).unwrap().sides[0].tabs[at].id.clone();
+        (format!("tab-{id}"), id)
+    };
+    let ((guide, first), (lamp, second), (_, third)) = (tab(&drawn, 0), tab(&drawn, 1), tab(&drawn, 2));
+    let closed = |drawn: &Runtime<Window>| -> Vec<String> {
+        let closes = asked(&drawn.state).into_iter().filter(|(method, _)| method == "close");
+        closes.map(|(_, input)| input["tab"].as_str().unwrap().to_owned()).collect()
+    };
+    in_menu_of(&mut drawn, &lamp, |_, _, tx| tx.resolve_popup_menu(Some("copy")));
+    assert_eq!(drawn.take_copy_request().expect("the path").to_string(), "src/lamp.rs");
+    in_menu_of(&mut drawn, &lamp, |_, _, tx| tx.resolve_popup_menu(Some("close")));
+    assert_eq!(closed(&drawn), [second.clone()]);
+    in_menu_of(&mut drawn, &guide, |_, _, tx| tx.resolve_popup_menu(Some("others")));
+    assert_eq!(closed(&drawn), [second.clone(), third]);
+    in_menu_of(&mut drawn, &lamp, |_, _, tx| tx.resolve_popup_menu(Some("beside")));
+    let (method, input) = asked(&drawn.state).pop().unwrap();
+    assert_eq!((&*method, &input["beside"], &input["item"]["path"]), ("show", &json!(true), &json!("src/lamp.rs")));
+    // The wheel closes it, and goes nowhere first.
+    drawn.state.done.clear();
+    let (x, y) = drawn.find(&guide).unwrap();
+    drawn.pointer_move(x, y);
+    drawn.button_down(x, y, rune::PointerButton::Middle);
+    drawn.button_up(x, y, rune::PointerButton::Middle);
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(closed(&drawn), [first]);
+    assert!(asked(&drawn.state).iter().all(|(method, _)| method != "open"));
+}
+
+/// The last one first, and none that is open by now.
+#[test]
+fn closed_tabs_open_again() {
+    let mut stage =
+        shows(Look::dark(), &[&[(a("docs/guide.md"), true), (a("src/lamp.rs"), false), (changes(), false)]]);
+    let tabs: Vec<Tab> = stage.part.canvases.get(ROOT).unwrap().tabs().cloned().collect();
+    tabs.iter().for_each(|tab| shortcuts::close(&mut stage, ROOT, &tab.id, &tab.item));
+    // Only the first is still there.
+    let first = json!({"id": tabs[0].id, "item": tabs[0].item, "by": "user", "shown": 1});
+    let sides = json!([{"open": tabs[0].id, "tabs": [first]}]);
+    let canvas = json!({"revision": 90, "next": 91, "front": 0, "ratio": 0.5, "sides": sides});
+    hear(&mut stage, &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) }, &mut Tx::default());
+    let mut reopens = || {
+        stage.done.clear();
+        assert_eq!(shortcut(&mut stage, keys::REOPEN, None, &mut Tx::default()), Pressed::Done);
+        asked(&stage).pop().map(|(_, input)| input["item"].clone())
+    };
+    assert_eq!(reopens(), Some(serde_json::to_value(changes()).unwrap()));
+    assert_eq!(reopens(), Some(serde_json::to_value(a("src/lamp.rs")).unwrap()));
+    assert_eq!(reopens(), None);
+}
+
+#[test]
+fn a_row_without_room_has_a_list_of_all_tabs() {
+    let files = ["docs/guide.md", "src/lamp.rs", "docs/rooms.csv", "docs/map.svg", "plan.md", "notes.md"];
+    let tabs: Vec<(Item, bool)> = files.iter().enumerate().map(|(at, path)| (a(path), at == 0)).collect();
+    let mut wide = drawn(shows(Look::dark(), &[&tabs]), (1400.0, 800.0));
+    let mut narrow = drawn(shows(Look::dark(), &[&tabs]), (420.0, 800.0));
+    for drawn in [&mut wide, &mut narrow] {
+        (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    }
+    assert!(wide.find("all-tabs-0").is_none());
+    let last = narrow.state.part.canvases.get(ROOT).unwrap().sides[0].tabs[5].id.clone();
+    narrow.set_on_popup_menu(Some(|_, menu, tx| {
+        assert_eq!(menu.menu().entries().len(), 6);
+        tx.resolve_popup_menu(Some("5"));
+    }));
+    narrow.state.done.clear();
+    click(&mut narrow, "all-tabs-0");
+    (0..5).for_each(|_| _ = narrow.frame(1.0 / 60.0));
+    assert_eq!(last, "5", "the scenes number them from 0");
+    assert_eq!(narrow.state.part.canvases.get(ROOT).unwrap().sides[0].open, last);
+}
+
 #[test]
 fn new_tabs_that_are_out_of_sight_are_counted_and_lead_there() {
     let mut stage = waiting(Look::dark());
