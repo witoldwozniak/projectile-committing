@@ -374,7 +374,7 @@ as they were shown, and refuses when one is another by now. `pass` is the agents
 page "Set up". The method
 `check_sign_in` takes the token that the user has saved by now, and answers like `pass`, or refuses with what is wrong.
 `problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is refused with its
-reason. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
+reason. `repository` (`setups/repository.json`) says why Git can't look at the folder. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
 answered with `rpc.unavailable` while the plugin starts there.
 
 ## Setting up

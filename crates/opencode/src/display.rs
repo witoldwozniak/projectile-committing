@@ -101,15 +101,19 @@ fn lane_of(rpc: &'static str, server: Server, answers: Sender<Answer>, waker: Wa
 }
 
 async fn put(rpc: &str, server: &Server, question: &Question) -> Result<Value, WireError> {
-    let path = format!("/api/rpc/{rpc}/{}{}", question.method, location_query(Some(&question.directory)));
     let mut patience = Patience::default();
-    let mut answer = loop {
-        match server.write("POST", &path, Some(json!({ "input": question.input }))).await {
+    loop {
+        match ask(rpc, server, &question.directory, &question.method, &question.input).await {
             Err(error) if is_unavailable(&error) && patience.wait(server, &question.directory).await => {}
-            answer => break answer?,
+            answer => break answer,
         }
-    };
-    Ok(answer["output"].take())
+    }
+}
+
+/// What the plugin `rpc` answers in `directory` now, also while it still starts there.
+pub async fn ask(rpc: &str, server: &Server, directory: &str, method: &str, input: &Value) -> Result<Value, WireError> {
+    let path = format!("/api/rpc/{rpc}/{method}{}", location_query(Some(directory)));
+    server.write("POST", &path, Some(json!({ "input": input }))).await.map(|mut answer| answer["output"].take())
 }
 
 /// Whether nobody in the folder knows the plugin. The question loads the folder's plugins when they weren't, and the
