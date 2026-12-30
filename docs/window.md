@@ -110,10 +110,11 @@ They are those of VS Code where it has one for the same. The app has them in one
 | `Ctrl+Shift+B` | Opens a web page: type its address |
 | ``Ctrl+` `` | Shows the terminal that you used last, or starts the first. Again, it leads back to where you were |
 | ``Ctrl+Shift+` `` | Starts a new terminal |
+| `Ctrl+Shift+T` | Opens the tab again that you closed last |
 | `Ctrl+Shift+P`, `Ctrl+K`, `F1` | Opens the command palette |
 | `Ctrl+P`, `Ctrl+F` | Searches |
 | `Ctrl+B` | Hides the list of channels, or shows it again |
-| `Ctrl+W` | Closes the tab in front on the display, and never the window |
+| `Ctrl+W` | Closes the tab in front on the display while that is on screen, and never the window |
 | `Ctrl+\` | Swaps the chat and the display |
 | `Ctrl+,` | Opens the settings |
 | `Ctrl+Shift+D` | In the text box: dictates |
@@ -122,6 +123,6 @@ They are those of VS Code where it has one for the same. The app has them in one
 | `Ctrl+Shift+A` | In the text box: what the agent may do without asking |
 | `Ctrl+S` | In the text box: puts the message aside |
 
-The first six rows, but for `Ctrl+K` and `F1`, also work in a terminal and on a web page. The other keys go to the program or the
+The first seven rows, but for `Ctrl+K` and `F1`, also work in a terminal and on a web page. The other keys go to the program or the
 page that has the keyboard, and to a text or an editor in which they mean something, such as `Ctrl+B` for bold in a
 document. The key of the terminal is the one left of 1, whatever is printed on it.

@@ -7,9 +7,12 @@ use crate::scenes;
 const DOCUMENT: &str = include_str!("../../../docs/words.md");
 
 /// Where one of the words is right. The first is the beginning of the scenes' names, the second what stands in the line.
-const RIGHT: [(&str, &str); 4] = [
+const RIGHT: [(&str, &str); 6] = [
     ("", "OpenCode's default"),
     ("", "(Git worktree)"),
+    // The web server of the project's own, which an agent starts.
+    ("display/project-page", "A local server gives it both."),
+    ("display/project-page", "Ask for a server"),
     // The page that counts them.
     ("projects/usage", "okens"),
     ("projects/old-limits", "okens"),
@@ -17,13 +20,10 @@ const RIGHT: [(&str, &str); 4] = [
 
 /// What is still to be mended: the beginning of the scenes' names, and the word. It goes from here with its text, because one
 /// that is in none of these scenes any more fails the test. Nothing is added here.
-const TO_MEND: [(&str, &str); 17] = [
+const TO_MEND: [(&str, &str); 14] = [
     ("accounts/", "opencode"),
     ("accounts/", "server"),
     ("accounts/", "token"),
-    ("display/", "opencode"),
-    ("display/", "plugin"),
-    ("display/", "server"),
     ("projects/", "worktree"),
     ("projects/old-limits", "opencode"),
     ("projects/settings", "harness"),
