@@ -285,6 +285,7 @@ impl Live {
             | Update::Written { ticket: about, .. }
             | Update::Changes { ticket: about, .. }
             | Update::Accounts { ticket: about, .. }
+            | Update::BackgroundOutput { ticket: about, .. }
             | Update::Running { ticket: about, .. } => *about == ticket,
             _ => false,
         };

@@ -210,6 +210,7 @@ fn chat(s: &App) -> El {
         .child(conversation::view(s, session))
         .children(trouble.map(|(at, words)| alert(s, &format!("chat-trouble-{at}"), words)))
         .children(approvals::threads(s, session, &directory))
+        .children(projects::still_running(s, session))
         .child(foot)
 }
 

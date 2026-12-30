@@ -235,6 +235,38 @@ fn pasting_reaches_the_terminal_and_several_lines_ask_first() {
 }
 
 #[test]
+fn a_paste_too_big_for_a_terminal_is_refused_with_a_word_not_lost() {
+    // OpenCode's terminal sends a paste as one message and drops it whole over 1 MiB, and the pieces can't be split from
+    // here without risking a silent loss. So a paste over the limit is refused with a word, never lost without one.
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
+    poll(&mut stage, &mut Tx::default());
+    let mut drawn = drawn(stage, LONE);
+    click(&mut drawn, "terminal-pty_1");
+    drawn.key(KeyEvent {
+        key: rune::Key::Command('v'),
+        mods: rune::Mods { ctrl: true, shift: true, ..rune::Mods::NONE },
+    });
+    drawn.frame(1.0 / 60.0);
+    let asked = drawn.take_clipboard_read_requests();
+    assert_eq!(asked.len(), 1, "it asks for what was copied");
+    // One byte over the terminal's 1 MiB limit: the whole paste would vanish on the wire.
+    let big = "a".repeat((1 << 20) + 1);
+    drawn.complete_clipboard_read(asked[0].id, rune::ClipboardContent::new(big.as_str()));
+    drawn.frame(1.0 / 60.0);
+    // No confirmation dialog, and the person is told it won't fit, with its size — nothing is pasted in silence.
+    assert!(drawn.find("terminal-paste").is_none());
+    assert!(
+        drawn
+            .state
+            .done
+            .iter()
+            .any(|done| matches!(done, Done::Said(w) if w.contains("too large for a terminal") && w.contains("MB"))),
+        "{:?}",
+        drawn.state.done
+    );
+}
+
+#[test]
 fn the_terminals_are_asked_for_again_after_the_connection_was_lost() {
     let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
     poll(&mut stage, &mut Tx::default());

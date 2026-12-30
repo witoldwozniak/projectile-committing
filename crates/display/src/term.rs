@@ -20,6 +20,18 @@ use crate::{DisplayHost, Focus, Seen, frame, terminals};
 /// How many lines above the screen can be scrolled back to.
 const BACK: usize = 10_000;
 
+/// The most one message to a terminal may carry. OpenCode's `terminal` crate sends a paste as one message and drops it
+/// whole — not a byte reaches the program — when the message is over 1 MiB (`1 << 20` bytes). The pieces of a larger
+/// paste are put back together before this limit (one worker step drains them into a single message), so it can't be
+/// split from here without risking a silent loss. Rather than lose it without a word, a larger paste is refused with a
+/// message and nothing is sent; splitting it for real would have to happen in the package, which this app only drives.
+const PASTE_CAP: usize = 1 << 20;
+
+/// The bytes the package wraps a paste in before it counts against `PASTE_CAP`, when the program can tell a paste from
+/// keys ("bracketed paste"): `ESC[200~` before and `ESC[201~` after, six bytes each. So the text that still fits is
+/// twelve bytes less than the limit, and a paste that ignores this overhead is dropped whole on the wire without a word.
+const PASTE_FRAME: usize = 12;
+
 #[derive(Default)]
 pub struct Terminals {
     /// Those that were looked at, by the harness's id.
@@ -356,7 +368,8 @@ fn pastes(ev: &KeyEvent) -> bool {
 pub fn paste<H: DisplayHost>(s: &mut H, id: &str, words: &str) {
     let Some(framed) = with(s, id, |open| open.session.snapshot().bracketed_paste) else { return };
     match judge(words, framed) {
-        Some(words) => drop(with(s, id, |open| open.session.paste(words))),
+        Some(text) if too_large(text, framed) => too_large_note(s, text.len()),
+        Some(text) => drop(with(s, id, |open| open.session.paste(text))),
         None => s.display_mut().terminals.pasting = Some((id.to_owned(), words.to_owned())),
     }
 }
@@ -379,6 +392,20 @@ fn judge(words: &str, framed: bool) -> Option<&str> {
 /// `words` without the end of the last line.
 fn one_line(words: &str) -> &str {
     words.strip_suffix("\r\n").or_else(|| words.strip_suffix(['\n', '\r'])).unwrap_or(words)
+}
+
+/// Whether a paste's text is too large to reach the program in one message (`PASTE_CAP`), so it would be dropped whole.
+/// `framed`: the program can tell a paste from keys, so the package wraps the text in the bracketed-paste frame, and it
+/// is the framed length that must fit, which leaves `PASTE_FRAME` fewer bytes for the text itself.
+fn too_large(text: &str, framed: bool) -> bool {
+    text.len() + if framed { PASTE_FRAME } else { 0 } > PASTE_CAP
+}
+
+/// Tells the person, above the text box, that a paste won't fit in a terminal and nothing was sent, with its size, so a
+/// large paste is never lost without a word.
+fn too_large_note<H: DisplayHost>(s: &mut H, bytes: usize) {
+    let mb = bytes as f64 / 1_000_000.0;
+    s.say(format!("This paste is too large for a terminal ({mb:.1} MB). Nothing was pasted."));
 }
 
 /// What a paste shows in the question: every character that nobody sees spelled out as its name (`⟨U+202E⟩`), so that a
@@ -407,7 +434,13 @@ fn question<H: DisplayHost>(s: &H, id: &str) -> Option<El> {
         .child(no.on_press(|s: &mut H, _: &mut Tx| s.display_mut().terminals.pasting = None))
         .child(yes.on_press(|s: &mut H, _: &mut Tx| {
             let Some((id, words)) = s.display_mut().terminals.pasting.take() else { return };
-            with(s, &id, |open| open.session.paste(one_line(&words).replace("\u{1b}[201~", "")));
+            let text = one_line(&words).replace("\u{1b}[201~", "");
+            let framed = with(s, &id, |open| open.session.snapshot().bracketed_paste).unwrap_or(false);
+            if too_large(&text, framed) {
+                too_large_note(s, text.len());
+            } else {
+                with(s, &id, |open| open.session.paste(&text));
+            }
         }));
     Some(col().w_full().shrink_by(0.0).fill(look.raised).child(bar).child(words))
 }
@@ -634,6 +667,20 @@ mod tests {
         for runs in ["ls\ncat a", "ls\rcat a", "ls\n\n", "ls\u{3}", "ls\u{1b}[201~"] {
             assert_eq!(judge(runs, false), None, "{runs:?}");
         }
+    }
+
+    #[test]
+    fn a_paste_too_big_for_a_terminal_is_told_apart_so_it_is_refused_not_lost() {
+        // When the program can tell a paste from keys, the message carries the text plus the bracketed-paste frame, so
+        // the largest text that still fits is `PASTE_FRAME` bytes under the limit; a single byte more is dropped whole on
+        // the wire, so it counts as too large and is refused with a word instead.
+        assert!(!too_large(&"a".repeat(PASTE_CAP - PASTE_FRAME), true));
+        assert!(too_large(&"a".repeat(PASTE_CAP - PASTE_FRAME + 1), true));
+        // Without the frame there is no overhead, so the text itself may reach the limit before it is too large.
+        assert!(!too_large(&"a".repeat(PASTE_CAP), false));
+        assert!(too_large(&"a".repeat(PASTE_CAP + 1), false));
+        // Measured in bytes, not characters: with the frame, text of the whole limit in multibyte letters is too large.
+        assert!(too_large(&"🦀".repeat(PASTE_CAP / 4), true));
     }
 
     #[test]

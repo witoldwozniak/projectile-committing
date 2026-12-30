@@ -44,6 +44,8 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 ## The display
 
 - A PDF that needs a password isn't opened, and the text of a scan isn't recognized.
+- At most 32 MiB of a PDF's text are copied at once, which is about 15,000 full pages. The clipboard would hand over nothing of
+  a longer text, so the app copies none of it and says so.
 - Each PDF is read in a process of its own. Only on Linux is that process limited in its memory and shut in, without
   files, network or other programs. Linux needs Landlock for that (kernel 6.2 or newer), and without it no PDF is read
   here, and the display offers to open it in another program. The process finds fonts in the folders of the system and in
@@ -61,8 +63,9 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   is left out of it.
 - Web pages are asked for unsaved changes when their tab or the window is closed: with the "×", with Alt+F4, and when you log out
   or shut down in KDE Plasma 6, which closes the windows first. A page that doesn't answer in two seconds is closed without a
-  question. An update asks too, in the window where you click "Restart", and not in others that are open. Nobody asks when the
-  team is stopped from the app menu or a terminal, nor when the system ends the app without closing its window.
+  question. An update asks too, first in the window where you click "Restart", then in the others that are open, and so does
+  stopping the team from the app menu or a terminal. Nobody asks when you stop it a second time, nor when the system ends the app
+  without closing its window.
 - While such a question is open, the app doesn't hold on to the computer: Plasma says after 10 seconds which app is still open, and
   logs out after two more minutes at the latest.
 - A page that another one opened can't answer it: the engine hands over only its address. Where a site signs you in with such a
