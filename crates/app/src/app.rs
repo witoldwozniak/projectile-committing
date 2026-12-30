@@ -127,6 +127,8 @@ pub struct App {
     pub problem: Option<String>,
     /// Something was said that may not be drawn yet.
     said: bool,
+    /// The title that the window has.
+    titled: String,
     pub missing: crate::missing::Part,
     /// Why agents can't push or merge yet.
     pub no_github: Option<String>,
@@ -217,6 +219,7 @@ impl App {
             opened: Vec::new(),
             problem,
             said: false,
+            titled: String::new(),
             focused: false,
             lists: (false, false),
             gone: Vec::new(),
@@ -393,7 +396,11 @@ impl App {
         // Last, because each of them can give the keyboard to something.
         changed |= keyboard::poll(self, &swapped, tx) | keyboard::link(self, tx);
         // No part has to remember that it said something.
-        changed | std::mem::take(&mut self.said)
+        changed |= std::mem::take(&mut self.said);
+        if changed {
+            self.entitle(tx);
+        }
+        changed
     }
 
     /// A key that nothing with the focus took, and no menu. What isn't on screen doesn't get it.
@@ -995,17 +1002,29 @@ impl App {
             tx.blur();
         }
         tx.instant();
-        tx.set_title(self.title());
+        self.entitle(tx);
     }
 
-    /// The window's title.
+    fn entitle(&mut self, tx: &mut Tx) {
+        let title = self.title();
+        if self.titled != title {
+            tx.set_title(title.clone());
+            self.titled = title;
+        }
+    }
+
+    /// The window's title. The number in front is how much waits for the user, for whoever sees it in a list of windows.
     pub fn title(&self) -> String {
-        match self.page {
+        let page = match self.page {
             Page::Start => NAME.to_owned(),
             Page::Setup => format!("What agents have to work with - {NAME}"),
             Page::SetUp => format!("Set up - {NAME}"),
             Page::Accounts => format!("Accounts - {NAME}"),
             Page::Talk => format!("{} - {NAME}", self.store.projects.name(self.home())),
+        };
+        match ::projects::waiting(self) {
+            0 => page,
+            waiting => format!("({waiting}) {page}"),
         }
     }
 
