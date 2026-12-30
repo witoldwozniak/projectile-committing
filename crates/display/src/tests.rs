@@ -2482,6 +2482,16 @@ fn a_sign_that_no_text_has_stays_out_of_a_paste_and_shuts_no_file() {
     files::typed(&mut stage, &place, "żół\0w\0 and more");
     let words = |stage: &Window| stage.part.files.page(&place).unwrap().0.to_owned();
     assert_eq!(words(&stage), "żółw and more");
+    // It never was there, so a paste is one step.
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    arrives(&mut stage, "src/lamp.rs", b"first", "2");
+    files::typed(&mut stage, &place, "first typed");
+    files::typed(&mut stage, &place, "first typed a\0b\0c");
+    assert_eq!(words(&stage), "first typed abc");
+    for wanted in ["first typed", "first"] {
+        files::undone(&mut stage, &place);
+        assert_eq!(words(&stage), wanted);
+    }
     // A program has put one into the file. It opens, and what is there already stays until the user takes it out.
     let mut stage = one(Look::dark(), a("src/lamp.rs"));
     arrives(&mut stage, "src/lamp.rs", b"one\0two\n", "2");
@@ -2490,6 +2500,8 @@ fn a_sign_that_no_text_has_stays_out_of_a_paste_and_shuts_no_file() {
     assert_eq!(words(&stage), "one\0two\nthree");
     files::typed(&mut stage, &place, "onetwo\nthree");
     assert_eq!(words(&stage), "onetwo\nthree");
+    files::undone(&mut stage, &place);
+    assert_eq!(words(&stage), "one\0two\nthree", "taking it out can be taken back");
     for (bytes, is_text) in
         [(&b"a\0b"[..], true), (b"\0\x01", false), (b"P\0K\0\0", false), (b"\xff\xfe", false), (b"", true)]
     {

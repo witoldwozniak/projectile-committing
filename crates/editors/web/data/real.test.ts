@@ -203,3 +203,18 @@ for (const where of ["the window", "a browser"]) {
     await it.close()
   })
 }
+
+test("a cell with a line break and a tab is copied and cut as one", async () => {
+  for (const key of ["Control+c", "Control+x"]) {
+    const it = await open("a.csv", 'a,b\n"one\ntwo\tthree",x\n1,2\n3,4\n')
+    const cell = (row: number, column: number) => it.page.locator(`[data-row="${row}"][data-column="${column}"]`)
+    await cell(0, 0).click()
+    await it.page.keyboard.press(key)
+    if (key === "Control+x") await until(() => it.text().includes("\n,x\n"), "the cell is cut")
+    await cell(1, 1).click()
+    await it.page.keyboard.press("Control+v")
+    const first = key === "Control+x" ? "" : '"one\ntwo\tthree"'
+    await until(() => it.text() === `a,b\n${first},x\n1,"one\ntwo\tthree"\n3,4\n`, "only that cell has it")
+    await it.close()
+  }
+})
