@@ -3242,7 +3242,7 @@ fn a_tab_has_a_menu_and_closes_with_the_middle_button() {
     in_menu_of(&mut drawn, &lamp, |_, _, tx| tx.resolve_popup_menu(Some("copy")));
     assert_eq!(drawn.take_copy_request().expect("the path").to_string(), "src/lamp.rs");
     in_menu_of(&mut drawn, &lamp, |_, _, tx| tx.resolve_popup_menu(Some("close")));
-    assert_eq!(closed(&drawn), [second.clone()]);
+    assert_eq!(closed(&drawn), std::slice::from_ref(&second));
     in_menu_of(&mut drawn, &guide, |_, _, tx| tx.resolve_popup_menu(Some("others")));
     assert_eq!(closed(&drawn), [second.clone(), third]);
     in_menu_of(&mut drawn, &lamp, |_, _, tx| tx.resolve_popup_menu(Some("beside")));
