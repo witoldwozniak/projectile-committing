@@ -22,6 +22,7 @@ import { Settings } from "./settings.ts"
 import { first, kept, shells as sharedShells } from "./shells.ts"
 import { refusing, stopping } from "./shims.ts"
 import { look, type Tool } from "./tools.ts"
+import { repository } from "./repository.ts"
 import { refused, type Thread } from "./threads.ts"
 import { Tracker } from "./tracker.ts"
 import { worktrees } from "./worktree.ts"
@@ -64,6 +65,7 @@ const RPC = {
 		take_sign_in: { input: { type: "object", properties: { token: text, agents: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		take_github_token: { input: { type: "object", properties: { token: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
+		repository: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object", properties: { state: text, says: maybe }, required: ["state", "says"], additionalProperties: false } },
 		 look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
 	events: {},
 } as const
@@ -155,6 +157,7 @@ const plugin: Plugin.Plugin = {
 					throw problem instanceof Problem ? error("refused", hidden(problem.message, hiding()), {}) : problem
 				}
 			},
+			repository: async () => (await repository(directory, process.env)) as any,
 			version: async () => ({ version: VERSION, github: gitHub() !== undefined, agents: secrets.told }) as any,
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})
