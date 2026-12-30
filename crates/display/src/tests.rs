@@ -3800,3 +3800,27 @@ fn large_changes_are_read_on_another_thread_and_the_old_lines_stay_until_then() 
     woken.recv_timeout(std::time::Duration::from_secs(60)).expect("the thread ends");
     assert!(!all.take_read(&waker) && all.counts(&id).is_none());
 }
+
+#[test]
+fn a_comment_follows_its_line_when_large_changes_come() {
+    let id = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    let mut page = drawn(one(Look::dark(), Item::Changes { since: Since::LastCommit }), LONE);
+    page.update(|s, tx| comment::begin_on(s, ROOT, "src/lamp.rs", (6, 6), false, tx));
+    let places = |page: &Runtime<Window>| {
+        let state = page.state.part.changes.state(&id);
+        let names = state.annotations().iter().map(|at| (state.files()[at.file].new_path.clone(), at.at.line));
+        names.collect::<Vec<_>>()
+    };
+    let there = [(Some("src/lamp.rs".to_owned()), 6)];
+    assert_eq!(places(&page), there);
+    let lamp = Change { path: "src/lamp.rs".into(), ..long_change(9, "Lamp") };
+    let waker = page.state.waker();
+    page.state.part.changes.arrived(&id, &[long_change(20_000, "Large"), lamp], &waker);
+    let begun = std::time::Instant::now();
+    while !changes::poll(&mut page.state) {
+        assert!(begun.elapsed().as_secs() < 60, "they are read");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(page.state.part.changes.state(&id).files().len(), 2);
+    assert_eq!(places(&page), there, "the other file stands before it now");
+}
