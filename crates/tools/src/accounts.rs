@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 
 use host::{Host as _, Place, Scene};
 use look::{Look, corner, size, space, text};
-use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, spacer};
+use rune::{El, TextEdit, Tx, col, el, row, spacer};
 use rune_kit::TextInput;
 use types::accounts::{Account, Answers, Ask, Asked, From, Goes, Key, Service, SignIn, Told, Way, WayKind};
 use types::{Command, Ticket, Update};
 
-use crate::page::{WIDTH, line, section, small_button, words};
+use crate::page::{line, section, small_button, words};
 use crate::scenes::Window;
 use crate::{Run, ToolsHost};
 
@@ -414,6 +414,14 @@ fn claude() -> Run {
     }
 }
 
+/// The services that the page offers, for a search from elsewhere. Until it was opened once these are the best known.
+pub fn names<H: ToolsHost>(s: &H) -> String {
+    match &s.tools().accounts.services {
+        Some(Ok(all)) => all.iter().map(|service| &*service.name).collect::<Vec<_>>().join(" "),
+        _ => "Anthropic Claude OpenAI ChatGPT Google Gemini GitHub Copilot OpenRouter OpenCode xAI Groq".into(),
+    }
+}
+
 pub fn view<H: ToolsHost>(s: &H) -> El {
     let look = s.look();
     let state = &s.tools().accounts;
@@ -436,32 +444,26 @@ pub fn view<H: ToolsHost>(s: &H) -> El {
             .key("accounts-outdated")
     });
     let body = match &state.services {
-        None => vec![words("Asking OpenCode which services there are…".into(), text::BODY, look.muted)],
+        None => vec![("asking", words("Asking OpenCode which services there are…".into(), text::BODY, look.muted))],
         Some(Err(why)) => {
-            vec![failed(format!("Which services there are can't be told now: {why}"))]
+            vec![("unknown", failed(format!("Which services there are can't be told now: {why}")))]
         }
-        Some(Ok(all)) => vec![signed_in(s, all), others(s, all)],
+        Some(Ok(all)) => vec![("signed-in", signed_in(s, all)), ("others", others(s, all))],
     };
-    let inside = col().w_full().max_w(WIDTH).px(space::XL).pt(space::L).pb(space::XL).gap(space::XL);
-    let inside = inside.children(outdated).children(done).children(to_paste(s)).children(waiting(s)).children(body);
+    let above: Vec<El> = outdated.into_iter().chain(done).chain(to_paste(s)).chain(waiting(s)).collect();
+    let above = (!above.is_empty()).then(|| col().w_full().gap(space::XL).children(above));
+    let parts =
+        body.into_iter().map(|(key, content)| look::Part { key: format!("accounts-{key}"), about: 400.0, content });
+    let parts = parts.collect();
+    let scrolls = look::page(look, s.pages(), H::pages, "accounts-scroll", above, None, parts);
     col()
         .key("accounts-page")
-        .role("main")
         .w_full()
         .h_full()
         .fill(look.chat)
         .child(head)
         .child(look::line_across(look))
-        .child(
-            col()
-                .key("accounts-scroll")
-                .grow(1.0)
-                .min_h(0.0)
-                .w_full()
-                .scroll(ScrollSpec::default())
-                .scroll_margin(look.row)
-                .child(inside),
-        )
+        .child(scrolls.min_h(0.0))
 }
 
 /// What somebody who helps needs to know, to read before it is copied.
@@ -533,7 +535,7 @@ fn signed_in<H: ToolsHost>(s: &H, all: &[Service]) -> El {
     let mut rows: Vec<El> =
         with.flat_map(|one| one.accounts.iter().enumerate().map(|(at, by)| account(s, one, by, at))).collect();
     if rows.is_empty() {
-        let none = "Nobody is signed in anywhere, so no agent can answer yet. Pick one below.";
+        let none = "Nobody is signed in anywhere, so no agent can answer yet. Connect one.";
         rows.push(words(none.into(), text::BODY, look.waits).w_full().wrap());
     }
     let about = "Agents answer with the models of these services. Signing in and out works at any time, also while agents work.";
@@ -970,7 +972,8 @@ fn went_wrong(look: Look) -> Window {
     stage
 }
 
-pub(crate) fn drawn(s: &Window, _: &mut rune::Cx<Window>) -> El {
+pub(crate) fn drawn(s: &Window, cx: &mut rune::Cx<Window>) -> El {
+    s.pages.room(cx.window_size().0);
     view(s)
 }
 

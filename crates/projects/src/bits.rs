@@ -81,20 +81,6 @@ pub fn group(look: &Look, words: impl Into<String>) -> El {
     row().h(look.row).items_center().px(space::S).child(note(look, words))
 }
 
-/// A page that scrolls and keeps its lines readable in a wide window.
-pub fn page(look: &Look, key: &str, content: Vec<El>) -> El {
-    let content = col().w_full().max_w(880.0).padding(space::XL).gap(space::XL).children(content);
-    let within = col().w_full().items_center().child(content);
-    col()
-        .key(key.to_owned())
-        .role("main")
-        .w_full()
-        .h_full()
-        .fill(look.chat)
-        .scroll(rune::ScrollSpec::default())
-        .child(within)
-}
-
 /// Switches something on and off. `says` stands beside it.
 pub fn switch(look: &Look, key: &str, says: &str, on: bool) -> El {
     let knob = el().size(18.0, 18.0).radius(9.0).fill(look.on_fill);

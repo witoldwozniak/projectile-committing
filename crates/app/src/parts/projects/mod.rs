@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use look::space;
-use projects::{Offered, Places, ProjectsHost, Wanted};
+use projects::{MoreSettings, Offered, Places, ProjectsHost, Wanted};
 use rune::{El, KeyEvent, Tx, Waker, col};
 use text_box::commands::{self, Own, What};
 use types::agents::When;
@@ -122,14 +122,33 @@ impl ProjectsHost for App {
         }
         commands::run(self, session, &one.what, tx);
     }
+    fn more_settings(&self) -> Vec<MoreSettings> {
+        let voice = MoreSettings {
+            key: "voice",
+            title: "Voice",
+            words: super::voice::words(self),
+            content: super::voice::settings(self),
+        };
+        let computer = MoreSettings {
+            key: "computer",
+            title: "This computer",
+            words: format!("Set up What the app needs from this computer install missing {}", ::setup::words(self)),
+            content: crate::setting_up::setting(self),
+        };
+        vec![voice, computer]
+    }
+    fn stands_on(&self, place: &host::Place) -> String {
+        match place {
+            host::Place::Accounts(_) => ::tools::accounts::names(self),
+            host::Place::Setup(_) => ::tools::words(self),
+            _ => String::new(),
+        }
+    }
     fn sums_up(&self) -> Option<bool> {
         Some(super::overview::by_itself(self))
     }
     fn sum_up(&mut self, on: bool) {
         super::overview::sum_up_by_itself(self, on);
-    }
-    fn more_settings(&self) -> Vec<(&'static str, El)> {
-        vec![("Voice", super::voice::settings(self)), ("This computer", crate::setting_up::setting(self))]
     }
 }
 

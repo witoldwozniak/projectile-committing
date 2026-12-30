@@ -153,6 +153,7 @@ pub struct App {
     listed: bool,
     pub(crate) look: Look,
     settings: Settings,
+    pages: look::Pages,
     parts: BTreeMap<String, Value>,
     conversation: conversation::State,
     text_box: text_box::State,
@@ -230,6 +231,7 @@ impl App {
             listed: false,
             look: look(&settings),
             settings,
+            pages: look::Pages::default(),
             parts,
             conversation: conversation::State::default(),
             text_box: text_box::State::default().in_window(page.0, page.1),
@@ -1003,6 +1005,9 @@ fn never(command: &Command) -> Option<&'static str> {
 impl Host for App {
     fn look(&self) -> &Look {
         &self.look
+    }
+    fn pages(&self) -> &look::Pages {
+        &self.pages
     }
     fn starts_as(&self, session: &str) -> Option<String> {
         ::projects::starts_as(self, session).filter(|_| !::text_box::begins_another(self, session))

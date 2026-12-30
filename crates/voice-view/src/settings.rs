@@ -7,6 +7,13 @@ use voice_wire::{Ask, Choices, Files, LISTENING, Patience, Voice};
 
 use crate::{Setup, VoiceHost};
 
+/// What the settings say, for a search from elsewhere.
+pub fn words<H: VoiceHost>(s: &H) -> String {
+    let voices = s.voice().setup.iter().flat_map(|setup| &setup.voices);
+    let voices = voices.map(|voice| format!("{} {}", voice.name, name(&voice.language))).collect::<Vec<_>>().join(" ");
+    format!("voices speech speak talk listen listening microphone dictate patience pause push to talk key {voices}")
+}
+
 /// The settings, for the settings page and above the bar.
 pub fn settings<H: VoiceHost>(s: &H) -> El {
     let look = s.look();

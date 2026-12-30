@@ -26,6 +26,14 @@ pub use known::{Known, reach, start};
 pub use page::view;
 pub use write::{Block, put, rules as rules_text, setup as setup_text};
 
+/// What stands on the page, for a search from elsewhere.
+pub fn words<H: ToolsHost>(_: &H) -> String {
+    let tools: Vec<&str> = known::all().iter().map(|known| &*known.name).collect();
+    let sections =
+        "Command-line tools Variables Secrets Own commands New worktrees MCP servers and skills Rules Limits";
+    format!("{sections} {}", tools.join(" "))
+}
+
 pub fn scenes() -> Vec<Scene> {
     scenes::scenes()
 }
@@ -267,7 +275,10 @@ mod tests {
     const SIZE: (f32, f32) = (1100.0, 3600.0);
 
     fn page(view: fn(&Window, &mut rune::Cx<Window>) -> rune::El) -> Runtime<Window> {
-        draw(stage(Look::dark()), SIZE, view)
+        let mut drawn = draw(stage(Look::dark()), SIZE, view);
+        // The columns are even once the height of each section is known.
+        (0..5).for_each(|_| _ = drawn.frame(0.1));
+        drawn
     }
 
     #[test]
@@ -442,6 +453,8 @@ mod tests {
         click(&mut drawn, "reach-gh-never");
         assert_eq!(own(&drawn).tools["gh"], Reach::Never);
         assert_eq!(drawn.state.setups().general, general);
+        // The row gets another line for it, and nobody clicks before that is drawn.
+        drawn.frame(0.1);
         click(&mut drawn, "back-tool-gh");
         assert!(!own(&drawn).tools.contains_key("gh"));
         assert_eq!(reach(&drawn.state.setups().of(HOME), "gh"), Reach::LookOnly);
@@ -514,7 +527,7 @@ mod tests {
     fn a_tool_with_a_token_has_no_sign_in_but_says_what_helps() {
         for (tool, helps, then) in [
             ("gh", "GitHub refuses that", "start the team again"),
-            ("pass-cli", "signing in yourself changes nothing", "The steps are below, under \"Secrets\"."),
+            ("pass-cli", "signing in yourself changes nothing", "The steps are under \"Secrets\"."),
         ] {
             let mut drawn = draw(scenes::refused(Look::dark(), tool), SIZE, project);
             let said = words(&mut drawn);
@@ -522,6 +535,42 @@ mod tests {
             assert_eq!(said.contains("Sign in"), tool != "gh", "{said}");
         }
     }
+
+    /// Beside another column, what runs out of a row lies over that one's words.
+    #[test]
+    fn each_row_keeps_to_its_column() {
+        type View = fn(&Window, &mut rune::Cx<Window>) -> rune::El;
+        for wide in [600.0, 700.0, 1000.0, 1100.0, 1610.0, 1800.0, 2400.0] {
+            let pages: [(Window, View); 3] = [
+                (stage(Look::dark()), general),
+                (stage(Look::dark()), project),
+                (accounts::several(Look::dark()), accounts::drawn),
+            ];
+            for (at, (stage, view)) in pages.into_iter().enumerate() {
+                let drawn = draw(stage, (wide, 3600.0), view);
+                let all = drawn.elements();
+                let columns: Vec<_> = all.iter().filter(|one| one.path.rsplit('/').next() == Some(COLUMN)).collect();
+                assert_eq!(columns.len(), 1, "{at}, {wide}");
+                for column in all.iter().filter(|one| one.key.as_deref().is_some_and(|key| key.starts_with("column-")))
+                {
+                    let ends = column.rect[0] + column.rect[2] + 1.0;
+                    let inside = format!("{}/", column.path);
+                    for one in all.iter().filter(|one| one.path.starts_with(&inside)) {
+                        let [x, _, w, _] = one.rect;
+                        assert!(
+                            x + w <= ends,
+                            "{at}, {wide}: {} {:?} ends at {}, not {ends}",
+                            one.path,
+                            one.text,
+                            x + w
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    const COLUMN: &str = "column-0";
 
     #[test]
     fn a_secret_itself_is_neither_stored_nor_left_on_the_screen() {

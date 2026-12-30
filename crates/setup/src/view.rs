@@ -8,7 +8,6 @@ use crate::{Field, Group, Is, Link, Row, SetupHost, act, check};
 
 /// How high the output of a step gets before it scrolls.
 const OUTPUT: f32 = 180.0;
-const WIDE: f32 = 720.0;
 
 /// What the page is for, in the words under its title.
 fn intro<H: SetupHost>(s: &H) -> &'static str {
@@ -51,28 +50,13 @@ pub fn view<H: SetupHost>(s: &H) -> El {
     let lacks = (s.starts() && !state.is_ready() && !state.is_busy() && state.rows.is_some())
         .then(|| note(s, "It starts once nothing above it is missing.").wrap().shrink().min_w(0.0));
     let foot = row().w_full().flex_wrap().items_center().gap(space::S).children(start).child(again).children(lacks);
-    let content = col()
-        .w_full()
-        .max_w(WIDE)
-        .padding(space::XL)
-        .gap(space::XL)
-        .child(head)
-        .children(broken)
-        .children(looks)
-        .children(group(Group::Start, "Needed for the team to start"))
-        .child(foot)
-        .children(group(Group::Extra, "Good to have"));
-    col()
-        .key("set-up")
-        .role("main")
-        .label("Set up")
-        .w_full()
-        .h_full()
-        .fill(look.chat)
-        .scroll(ScrollSpec::default())
-        // A field that Tab goes to shows whole, not only its line.
-        .scroll_margin(look.row)
-        .child(col().w_full().items_center().child(content))
+    let above = col().w_full().gap(space::L).child(head).children(broken).children(looks);
+    let needed = group(Group::Start, "Needed for the team to start");
+    let needed = col().gap(space::XL).children(needed).child(foot);
+    let part = |key: &str, about, content| look::Part { key: key.to_owned(), about, content };
+    let extra = group(Group::Extra, "Good to have").map(|extra| part("set-up-extra", 500.0, extra));
+    let parts = std::iter::once(part("set-up-needed", 500.0, needed)).chain(extra).collect();
+    look::page(look, s.pages(), H::pages, "set-up", Some(above), None, parts).label("Set up")
 }
 
 /// Without the marks that a terminal or Markdown would take for code.
