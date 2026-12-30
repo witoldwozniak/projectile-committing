@@ -20,7 +20,8 @@ pub use editors::{presented, presenting, shows_itself};
 
 #[derive(Default)]
 pub struct Part {
-    pub state: State,
+    /// Boxed, because it is large and the window's state is moved as one piece.
+    pub state: Box<State>,
     pub editors: editors::Part,
     /// The size of the window's content, when the display was in the last frame.
     pub window: Cell<Option<[f32; 2]>>,
