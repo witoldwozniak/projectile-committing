@@ -4390,6 +4390,27 @@ fn what_was_typed_is_there_after_a_kill() {
     assert_eq!(edited(&mut next, "a.md").text(), "one\nbefore the kill\n");
 }
 
+/// Whoever looks at a list of windows sees that something waits.
+#[test]
+fn the_title_says_how_much_waits_for_the_user() {
+    let mut app = app();
+    arrive(&mut app, vec![session("ses_a", None, "/work", 1)]);
+    app.open("ses_a", &mut Tx::default());
+    let quiet = app.title();
+    assert!(!quiet.starts_with('('), "{quiet}");
+    let asked = |id: &str| types::Request {
+        id: id.into(),
+        session: Some("ses_a".into()),
+        directory: None,
+        ask: types::Ask::Approval(types::Approval { action: "shell".into(), ..Default::default() }),
+    };
+    for (count, id) in [(1, "per_1"), (2, "per_2")] {
+        app.know(Update::Asked(asked(id)));
+        app.poll(0.0, &mut Tx::default());
+        assert_eq!(app.titled, format!("({count}) {quiet}"));
+    }
+}
+
 /// The first message can be on its way for a while, and the server knows of no conversation yet.
 #[test]
 fn only_the_first_conversation_of_a_project_begins_as_general() {
