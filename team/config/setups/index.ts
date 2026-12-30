@@ -5,6 +5,7 @@
 import { existsSync, realpathSync, statSync } from "node:fs"
 import { join, resolve } from "node:path"
 import type { Plugin } from "@opencode/plugin"
+import { withoutFront } from "../../front/front.ts"
 import type { Automation } from "./automations.ts"
 import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
@@ -25,6 +26,7 @@ import { Settings } from "./settings.ts"
 import { first, kept, shells as sharedShells } from "./shells.ts"
 import { refusing, stopping } from "./shims.ts"
 import { look, type Tool } from "./tools.ts"
+import { repository } from "./repository.ts"
 import { refused, type Thread } from "./threads.ts"
 import { Tracker } from "./tracker.ts"
 import { worktrees } from "./worktree.ts"
@@ -68,6 +70,7 @@ const RPC = {
 		take_github_token: { input: { type: "object", properties: { token: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		try_key: { input: { type: "object", properties: { service: text, key: text }, required: ["service", "key"], additionalProperties: false }, output: answer },
 		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
+		repository: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object", properties: { state: text, says: maybe }, required: ["state", "says"], additionalProperties: false } },
 		take_setups: { input: { type: "object", properties: { before: answer, setups: answer }, required: ["before", "setups"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		leave_setups: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		allow_envrc: { input: { type: "object", properties: { file: text, mark: text }, required: ["file", "mark"], additionalProperties: false }, output: answer, errors: { refused: answer } },
@@ -182,6 +185,7 @@ const plugin: Plugin.Plugin = {
 					throw problem instanceof Problem ? error("refused", hidden(problem.message, hiding()), {}) : problem
 				}
 			},
+			repository: async () => (await repository(directory, process.env)) as any,
 			version: async () => ({ version: VERSION, github: gitHub() !== undefined, agents: secrets.told }) as any,
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})
@@ -231,7 +235,8 @@ const plugin: Plugin.Plugin = {
 				for (const name of secret) env[name] = values[name]
 				Object.assign(env, ownPass())
 				const never = [...reaches(all.tools)].filter(([, reach]) => reach === "never").map(([tool]) => tool)
-				env.PATH = `${refusing(shells, never, env.PATH ?? "")}:${env.PATH ?? ""}`
+				const path = withoutFront(env.PATH ?? "")
+				env.PATH = `${refusing(shells, never, path)}:${path}`
 				return { env, secret, envrc }
 			}
 

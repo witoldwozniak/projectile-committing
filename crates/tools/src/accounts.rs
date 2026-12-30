@@ -608,7 +608,7 @@ fn signed_in<H: ToolsHost>(s: &H, all: &[Service]) -> El {
     let mut rows: Vec<El> =
         with.flat_map(|one| one.accounts.iter().enumerate().map(|(at, by)| account(s, one, by, at))).collect();
     if rows.is_empty() {
-        let none = "None is connected, so no agent can answer yet. Pick one below.";
+        let none = "None is connected, so no agent can answer yet. Connect one.";
         rows.push(words(none.into(), text::BODY, look.waits).w_full().wrap());
     }
     let about =
@@ -753,7 +753,7 @@ fn others<H: ToolsHost>(s: &H, all: &[Service]) -> El {
     let mut rows: Vec<El> = found.iter().map(|one| offer(s, one)).collect();
     let note = |says: String| words(says, text::SMALL, look.muted).w_full().wrap();
     if search.is_empty() {
-        rows.push(note(format!("OpenCode knows {} more. Type a name above to find one.", offered.len() - found.len())));
+        rows.push(note(format!("OpenCode knows {} more. Type a name to find one.", offered.len() - found.len())));
     } else if found.is_empty() {
         rows.push(note(format!("OpenCode knows no provider called \"{}\".", state.search.text.trim())));
     } else if more > 0 {

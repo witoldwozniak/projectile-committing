@@ -4395,6 +4395,27 @@ fn what_was_typed_is_there_after_a_kill() {
     assert_eq!(edited(&mut next, "a.md").text(), "one\nbefore the kill\n");
 }
 
+/// Whoever looks at a list of windows sees that something waits.
+#[test]
+fn the_title_says_how_much_waits_for_the_user() {
+    let mut app = app();
+    arrive(&mut app, vec![session("ses_a", None, "/work", 1)]);
+    app.open("ses_a", &mut Tx::default());
+    let quiet = app.title();
+    assert!(!quiet.starts_with('('), "{quiet}");
+    let asked = |id: &str| types::Request {
+        id: id.into(),
+        session: Some("ses_a".into()),
+        directory: None,
+        ask: types::Ask::Approval(types::Approval { action: "shell".into(), ..Default::default() }),
+    };
+    for (count, id) in [(1, "per_1"), (2, "per_2")] {
+        app.know(Update::Asked(asked(id)));
+        app.poll(0.0, &mut Tx::default());
+        assert_eq!(app.titled, format!("({count}) {quiet}"));
+    }
+}
+
 /// The first message can be on its way for a while, and the server knows of no conversation yet.
 #[test]
 fn only_the_first_conversation_of_a_project_begins_as_general() {
@@ -4415,7 +4436,19 @@ fn only_the_first_conversation_of_a_project_begins_as_general() {
     assert_eq!(app.name(&next), "New conversation");
     say(&mut app, "And the pier.");
     assert_eq!(begun_as(&app), None);
+    // Two that hold words which nobody sent.
     app.open_new("/elsewhere".into(), &mut Tx::default());
+    app.writing_mut().edit = TextEdit::new("A boat");
+    let written = app.here().to_owned();
+    let later = app.start_draft("/elsewhere".into());
+    for words in ["", "A pier"] {
+        app.text_box.state.draft_mut(&later).unwrap().edit = TextEdit::new(words);
+        assert_eq!((app.starts_as(&written).as_deref(), app.starts_as(&later)), (Some("general"), None), "{words}");
+    }
+    // The first one is empty now, so the one with words is the first that goes out.
+    app.text_box.state.draft_mut(&written).unwrap().edit = TextEdit::new("");
+    assert_eq!((app.starts_as(&written), app.starts_as(&later).as_deref()), (None, Some("general")));
+    app.text_box.state.draft_mut(&written).unwrap().edit = TextEdit::new("A boat");
     say(&mut app, "Something else.");
     assert_eq!(begun_as(&app).as_deref(), Some("general"));
 }
@@ -4499,6 +4532,31 @@ fn a_new_name_is_written_in_its_field_and_nowhere_else() {
             assert!(has(&drawn, &format!("text-box-{chat}")) && renamed(&drawn).is_empty(), "{chat} {between}");
             // So that the next click is a first one again.
             frames(&mut drawn, 60);
+        }
+    }
+    // Without room for the channels they close with the first click, over the messages or over the text box.
+    for (height, letter) in [(900.0, "a"), (400.0, "b"), (300.0, "c")] {
+        for chat in [ROOT, "ses_other"] {
+            drawn.set_viewport((640.0, height), 1.0);
+            frames(&mut drawn, 60);
+            host::click(&mut drawn, "show-channels");
+            frames(&mut drawn, 60);
+            let (x, y) = drawn.find(&format!("channel-{chat}")).unwrap();
+            drawn.state.asked.clear();
+            for _ in 0..2 {
+                drawn.pointer_down(x, y);
+                drawn.pointer_up(x, y);
+                frames(&mut drawn, 3);
+            }
+            press(&mut drawn, rune::Key::Text("N".into()));
+            // Now there is room.
+            drawn.set_viewport((1300.0, 900.0), 1.0);
+            frames(&mut drawn, 30);
+            press(&mut drawn, rune::Key::Text(letter.into()));
+            assert!(has(&drawn, &format!("rename-heading-{chat}")), "{chat} {height}");
+            press(&mut drawn, rune::Key::Enter);
+            assert_eq!(renamed(&drawn), [(chat.to_owned(), format!("N{letter}"))]);
+            assert_eq!(texts(&drawn), ["half a thought", "the other one"], "{chat} {height}");
         }
     }
     assert_eq!(texts(&drawn), ["half a thought", "the other one"]);

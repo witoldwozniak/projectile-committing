@@ -129,8 +129,37 @@ fn is_open<H: ProjectsHost>(s: &H, name: &str) -> bool {
     (name == AWAY) == s.projects().kept().turned.contains(name)
 }
 
+/// Lets clicks through again where the channels were, once no second one belongs to the first any more. Returns whether it did.
+pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let clock = s.clock();
+    let Some((_, until)) = &s.projects().clicked else { return false };
+    if *until > clock {
+        tx.wake_after(std::time::Duration::from_secs_f64(*until - clock));
+        return false;
+    }
+    s.projects_mut().clicked = None;
+    true
+}
+
+/// What takes the second click of two where the channels just closed. Whatever is behind it wasn't meant. The name above the
+/// chat becomes the field then, because the row is gone.
+fn second_click<H: ProjectsHost>(s: &H) -> Option<El> {
+    s.projects().clicked.as_ref().map(|(session, _)| {
+        let session = session.clone();
+        let there =
+            el().key("second-click").pin(Some(0.0), Some(0.0), None, Some(0.0)).w(crate::STRIP + crate::CHANNELS);
+        there.label(format!("Rename #{}", rename::name(s, &session))).on_press(move |s: &mut H, tx: &mut Tx| {
+            s.projects_mut().clicked = None;
+            rename::begin(s, &session, At::Heading, None, tx);
+        })
+    })
+}
+
 /// The channels over the session, in a window without room for them beside it.
 pub fn over<H: ProjectsHost>(s: &H) -> Option<El> {
+    if let Some(there) = second_click(s) {
+        return Some(there);
+    }
     let close = |s: &mut H| s.projects_mut().channels_over = None;
     crate::channels_over(s).then(|| {
         let list = view(s).transition(motion::arrive()).focus_return("show-channels").modal(true, close);
@@ -328,6 +357,10 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
             return rename::begin(s, &session, At::Channels, None, tx);
         }
         // Also when it is the open one: whoever chose it wants to see it.
+        if crate::channels_over(s) && tx.press_clicks() == 1 {
+            let until = s.clock() + tx.double_click_interval();
+            s.projects_mut().clicked = Some((session.clone(), until));
+        }
         s.projects_mut().channels_over = None;
         s.go(Place::Session(session.clone()), tx);
     })

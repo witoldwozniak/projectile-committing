@@ -99,7 +99,9 @@ fn a_problem_goes_once_it_is_solved_in_another_way() {
         hear(s, Tell::Ended { id: "programs".into(), problem: Some("It couldn't install them.".into()) });
     });
     drawn.frame(0.1);
-    assert!(words(&mut drawn).contains("couldn't install") && drawn.find("setup-says-programs").is_some());
+    let said = words(&mut drawn);
+    assert!(said.contains("couldn't install") && said.contains("Try again"), "{said}");
+    assert!(drawn.find("setup-says-programs").is_some());
     drawn.update(|s, _| hear(s, there()));
     drawn.frame(0.1);
     assert!(!words(&mut drawn).contains("couldn't install") && drawn.find("setup-says-programs").is_none());
@@ -314,6 +316,12 @@ fn a_button_does_only_what_was_read() {
     enter(&mut drawn);
     enter(&mut drawn);
     assert_eq!(drawn.state.asked, []);
+    // Whoever goes on pressing it reads nothing.
+    for _ in 0..7 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        enter(&mut drawn);
+        assert_eq!(drawn.state.asked, []);
+    }
     // The same rows again change nothing.
     std::thread::sleep(std::time::Duration::from_millis(600));
     drawn.update(|s, _| hear(s, other()));
