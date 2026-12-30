@@ -1539,6 +1539,42 @@ fn rewinding_asks_about_the_files_and_gives_the_words_back() {
     assert_eq!(drawn.state.done, [rewind("m10", false)]);
 }
 
+/// What is hidden is gone for good with the next message, and so is a picture that was only on it.
+#[test]
+fn rewinding_gives_back_the_files_of_the_message_with_its_words() {
+    let file = |name: &str, data: Option<&str>| types::Attachment {
+        name: name.into(),
+        mime: "image/png".into(),
+        data: data.map(str::to_owned),
+    };
+    let back = |text: &str, files: &[types::Attachment], says: &str| {
+        let mut messages = queued();
+        let Message::User(said) = &mut messages[3] else { panic!() };
+        (said.text, said.files) = (text.to_owned(), files.to_vec());
+        let mut s = with(Look::dark(), messages, Vec::new());
+        crate::actions::open(&mut s, &On::new(ROOM, "m3"), crate::state::Kind::Rewind);
+        let mut drawn = open(s);
+        run(&mut drawn, 60);
+        let shown = words(&mut drawn);
+        assert!(shown.contains(says), "{shown}");
+        click(&mut drawn, "rewind-keep");
+        drawn.state.done.clear();
+        drawn.update(|s, tx| tell(s, Update::Done(Ticket(1)), tx));
+        std::mem::take(&mut drawn.state.done)
+    };
+    let (map, plan) = (file("map.png", Some("TWFw")), file("plan.png", Some("UGxhbg==")));
+    let inserted = |what| Done::Inserted(ROOM.into(), what);
+    let attached = |file: &types::Attachment| inserted(host::Insert::Attachment(file.clone()));
+    assert_eq!(
+        back("See these.", &[map.clone(), plan.clone()], "Its words and files come back"),
+        [inserted(host::Insert::Text("See these.".into())), attached(&map), attached(&plan)]
+    );
+    assert_eq!(back("", std::slice::from_ref(&map), "Its files come back"), [attached(&map)]);
+    // One without its content can't be sent again, so that is said.
+    let done = back("", &[file("lost.png", None)], "Its files come back");
+    assert!(matches!(&done[..], [Done::Said(says)] if says.contains("lost.png")), "{done:?}");
+}
+
 /// Refuses the last command, because it would overwrite files.
 fn overwrites(drawn: &mut Runtime<Window>, files: &[&str], unclear: &[&str]) {
     let own = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
