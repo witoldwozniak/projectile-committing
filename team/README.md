@@ -82,6 +82,30 @@ The app is a copy in `~/.local/share/projectile-committing/app`. After a `git pu
 `~/.local/share/icons/hicolor/scalable/apps`.
 What the installation downloaded for building stays in `~/.blood` and `~/.cache/seer`.
 
+### A new version takes its place
+
+`bun run install-app` puts the new version in place at once when no team runs. While one runs, and always with `--next`, it
+leaves the app in use as it is and puts the new one beside it, in `app.next`. That one takes its place between two starts of
+the app, so a team that runs never reads the files of two versions. An app from before this has to be closed at the end of the
+installation, which waits for that. `built.json` in each says which commit it was built from, in which folder, and whether
+that had changes that are in no commit.
+
+At the first start, the process of the version before watches the new one. It has started once the server ran and a
+window of the team was open for three seconds; the window "Set up", which can come before, doesn't count. When it ends
+with an error before that, or gives no sign of life for a minute, the version before comes back by itself (`app.old`)
+and says why in its window. When you close it before that, the next start is the first one.
+
+A computer that goes off in the middle loses no data, and the next start goes on from there: the two versions change
+places in one step. Only on a disk that can't do that, such as some network folders, there is a moment without an app,
+and after a cut right then the app has to be installed again.
+
+Before that start the databases of the tracker and of OpenCode are copied to `before-first-start`, and stay there until
+the next new version. Without room for them nothing changes. When the version before comes back, it gets back those
+whose tables the new version had changed, because it may not know the new ones, and the window says that what agents did
+in between is gone from their conversations. What was in them by then is in `from-failed-start`, until the next new
+version. The settings need no copy: a version leaves in them what it doesn't know. Once the new version has started,
+nothing goes back by itself.
+
 To run this folder as it is instead, install the window and the program that delivers to agents with
 `cargo install --path ../crates/app --locked` and `cargo install --path ../crates/delivery --locked`, and to talk with
 agents the one for voice with `cargo install --path ../crates/voice --locked`. Build the tracker
@@ -152,6 +176,8 @@ change the tests' workflow file.
 | `control.ts` | How a second start reaches the team that runs |
 | `terminals.ts` | What runs in the terminals on the display |
 | `home.ts` | The data folder, and the move from its old name |
+| `versions.ts` | The version in use, the one before it and the one that waits |
+| `stand-in-repository.ts` | A small repository for the tests of what installs and updates |
 | `install.ts`, `desktop/` | Puts the app, its icon and its menu entry in place |
 
 `bun run check` checks the types and runs the tests, those of the stand-in model in `../dev` too. A change works after the team is started again, in the installed app

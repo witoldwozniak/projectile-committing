@@ -1,0 +1,25 @@
+import { afterEach, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { createServer } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Window } from "./window.ts"
+
+const folder = mkdtempSync(join(tmpdir(), "projectile-committing-window-"))
+afterEach(() => rmSync(folder, { recursive: true, force: true }))
+
+test("a question to a window that is gone already is refused, and doesn't wait forever", async () => {
+	const path = join(folder, "window.sock")
+	const closes = Promise.withResolvers<void>()
+	const server = createServer((socket) => {
+		socket.on("close", () => closes.resolve())
+		socket.destroy()
+	})
+	await new Promise<void>((resolve) => server.listen(path, resolve))
+	const window = await Window.at(path, ":0")
+	await closes.promise
+	await Bun.sleep(50)
+	const said = await Promise.race([window.all({ key: "x" }).catch((problem: Error) => problem.message), Bun.sleep(1000).then(() => "nothing")])
+	server.close()
+	expect(said).toBe("The window is gone.")
+})
