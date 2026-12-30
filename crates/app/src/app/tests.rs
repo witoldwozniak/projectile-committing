@@ -6413,7 +6413,7 @@ fn a_click_and_a_letter_take_the_marks_of_the_search_away() {
             ::projects::ProjectsHost::marks(s, "lamp");
             s.go(Place::Message(on.clone()), tx);
         });
-        (0..30).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
         assert_eq!(marks(&drawn), 1);
         if clicks {
             drawn.pointer_down(700.0, 400.0);

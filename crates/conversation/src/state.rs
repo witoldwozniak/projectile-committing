@@ -583,6 +583,8 @@ fn sweep<H: ConversationHost>(s: &mut H) {
 pub(crate) struct Marked {
     pub on: MessageRef,
     pub words: Vec<String>,
+    /// On the window's clock.
+    since: f64,
 }
 
 /// Has the words of the search `query` marked in the message that [`seek`] goes to next.
@@ -590,15 +592,17 @@ pub fn marks<H: ConversationHost>(s: &mut H, query: &str) {
     s.conversation_mut().looked_for = query.split_whitespace().map(str::to_owned).collect();
 }
 
-/// Takes the marks away: somebody clicked or typed, so they have seen them.
+/// Takes the marks away: somebody clicked or typed, so they have seen them. The second click of a double click on what the
+/// search found doesn't count.
 pub fn unmark<H: ConversationHost>(s: &mut H) {
-    s.conversation_mut().marked = None;
+    let clock = s.clock();
+    s.conversation_mut().marked.take_if(|marked| clock - marked.since > DOUBLE_CLICK);
 }
 
 /// Goes to a message of `session`, and loads older ones until it is there.
 pub fn seek<H: ConversationHost>(s: &mut H, message: &MessageRef) {
-    let words = std::mem::take(&mut s.conversation_mut().looked_for);
-    s.conversation_mut().marked = (!words.is_empty()).then(|| Marked { on: message.clone(), words });
+    let (words, since) = (std::mem::take(&mut s.conversation_mut().looked_for), s.clock());
+    s.conversation_mut().marked = (!words.is_empty()).then(|| Marked { on: message.clone(), words, since });
     s.conversation_mut().room_mut(&message.session).seek = Some(message.message.clone());
 }
 

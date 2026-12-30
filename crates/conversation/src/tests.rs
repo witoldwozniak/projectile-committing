@@ -3484,8 +3484,15 @@ fn goes_to(drawn: &mut Runtime<Window>, looked_for: Option<&str>, message: &str)
         looked_for.into_iter().for_each(|words| crate::marks(s, words));
         crate::seek(s, &on);
     });
+    goes_on(drawn);
+}
+
+fn goes_on(drawn: &mut Runtime<Window>) {
     (0..90).for_each(|_| {
-        drawn.update(|s, tx| _ = poll(s, tx));
+        drawn.update(|s, tx| {
+            s.clock += FRAME;
+            poll(s, tx);
+        });
         drawn.frame(FRAME);
     });
 }
@@ -3505,6 +3512,13 @@ fn what_was_looked_for_is_marked_until_somebody_clicks_or_types() {
     let mut drawn = open(with(Look::dark(), messages, Vec::new()));
     run(&mut drawn, 60);
     goes_to(&mut drawn, Some("lamp"), "long");
+    // A double click on what was found.
+    drawn.update(|s, _| {
+        crate::marks(s, "lamp");
+        crate::seek(s, &MessageRef { session: ROOM.into(), message: "long".into() });
+        crate::unmark(s);
+    });
+    goes_on(&mut drawn);
     let places = marked(&drawn);
     assert!(places.len() >= 2 && places.iter().all(|at| (100.0..800.0).contains(at)), "{places:?}");
     drawn.update(|s, _| crate::unmark(s));
