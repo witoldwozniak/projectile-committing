@@ -5,7 +5,7 @@ use look::Look;
 use rune::{Key, KeyEvent, Mods, Runtime, TouchPhase, Tx};
 use serde_json::{Value, json};
 use types::agents::When;
-use types::tracker::{self, Author, Change, Content, Record};
+use types::tracker::{self, Author, Change, Content, MessageRef, Record};
 use types::{Command, Item, Message, Part, Refusal, Step, StepState, Store, Ticket, Update};
 
 use crate::actions::On;
@@ -308,6 +308,83 @@ fn each_kind_of_step_says_what_it_did() {
         steps::words(&Store::default(), &step("c", "read", "a.md", StepState::Running), Goes::Runs),
         "Reading a.md"
     );
+}
+
+#[test]
+fn what_was_refused_is_no_failure_and_an_answer_stands_there_without_a_click() {
+    let mut drawn = scene("conversation/refused");
+    let shown = words(&mut drawn);
+    for wanted in [
+        "You rejected this: Delete the old plan",
+        "“Read the plan first.”",
+        "You rejected this: Light the lamp",
+        "Not allowed: Measure the wind",
+        "Warm white · Pier",
+    ] {
+        assert!(shown.contains(wanted), "{wanted} isn't in:\n{shown}");
+    }
+    assert!(!shown.contains("failed") && !shown.contains("Failed") && !shown.contains("Permission denied"), "{shown}");
+    click(&mut drawn, "worked-turn-m01");
+    drawn.state.clock = 10.0;
+    drawn.update(|s, tx| {
+        poll(s, tx);
+    });
+    run(&mut drawn, 60);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Warm white · Pier") && !shown.contains("You rejected this"), "{shown}");
+}
+
+/// The app tells the agent in their place that a file was changed. Only what they wrote themselves stands there as their words.
+#[test]
+fn what_the_app_said_in_a_refusal_is_not_quoted_as_the_users() {
+    for (own, quote) in [("", None), ("\nKeep line 3.", Some("“Keep line 3.”"))] {
+        let said = types::redo("docs/guide.md") + own;
+        let steps = vec![types::Step { said: Some(said), ..step("c1", "edit", "docs/guide.md", StepState::Refused) }];
+        let messages = vec![
+            user("m01", 1, "Go."),
+            reply("m02", 2, 5, steps.into_iter().map(|step| Part::Step(Box::new(step))).collect()),
+        ];
+        let mut s = with(Look::dark(), messages, Vec::new());
+        s.part.room_mut(ROOM).open.insert("turn-m01".to_owned());
+        let shown = words(&mut open(s));
+        assert!(shown.contains("You asked the agent to redo this: docs/guide.md"), "{shown}");
+        assert!(!shown.contains("Read it again") && !shown.contains("You rejected"), "{shown}");
+        assert_eq!(quote.is_some(), shown.contains('“'), "{shown}");
+        assert!(quote.is_none_or(|quote| shown.contains(quote)), "{shown}");
+    }
+}
+
+/// Nobody picks another agent in a thread.
+#[test]
+fn what_is_not_allowed_in_a_thread_gives_no_advice_that_does_not_fit() {
+    let mut s = crate::scenes::refused(Look::dark());
+    let mut session = s.store.session(ROOM).unwrap().clone();
+    let mut reply = s.store.talk(ROOM).unwrap().messages.clone();
+    for message in &mut reply {
+        if let Message::Reply(reply) = message {
+            reply.agent = Some("reviewer".into());
+        }
+    }
+    s.hear(Update::Messages { session: ROOM.into(), messages: reply, older: Default::default() });
+    assert!(
+        words(&mut open(s)).contains("The agent Reviewer may not run this command. In a channel you can pick another")
+    );
+    let mut s = crate::scenes::refused(Look::dark());
+    session.parent = Some("ses_up".into());
+    s.hear(Update::Session(Box::new(session)));
+    let shown = words(&mut open(s));
+    assert!(!shown.contains("In a channel you can"), "{shown}");
+}
+
+/// Another agent answers in this conversation now. What the first one may not do says nothing about it.
+#[test]
+fn what_was_not_allowed_names_the_agent_that_tried_it() {
+    let mut s = crate::scenes::refused(Look::dark());
+    let mut session = s.store.session(ROOM).unwrap().clone();
+    session.agent = Some("build".into());
+    s.hear(Update::Session(Box::new(session)));
+    let shown = words(&mut open(s));
+    assert!(shown.contains("The Coordinator gives work to Workers and may not run this command itself."), "{shown}");
 }
 
 #[test]
@@ -893,7 +970,12 @@ fn a_file_that_the_agent_can_not_have_changed_is_not_said_to_be_its_work() {
         patch: None,
     };
     let edit = types::Step { changes: vec![change], ..step("b", "edit", "guide.md", StepState::Done) };
-    let unnamed = step("b", "edit", "guide.md", StepState::Failed);
+    let failed = |tool: &str, error: &str| types::Step {
+        error: Some(error.into()),
+        ..step("b", tool, "guide.md", StepState::Failed)
+    };
+    let half = failed("patch", "Failed to write b.md: No space. Completed before failure: M guide.md");
+    let unnamed = step("b", "edit", "guide.md", StepState::Done);
     let shown = |steps: Vec<types::Step>| {
         let parts = steps.into_iter().map(|step| Part::Step(Box::new(step))).chain([text("Done.")]).collect();
         let mut answer = reply("m2", 1, 1, parts);
@@ -904,11 +986,16 @@ fn a_file_that_the_agent_can_not_have_changed_is_not_said_to_be_its_work() {
     let read = || step("a", "read", "guide.md", StepState::Done);
     let nothing = shown(vec![read()]);
     assert!(!nothing.contains("changed") && !nothing.contains("mine.md"), "{nothing}");
+    // One that was refused, or failed, did nothing.
+    for tool in ["edit", "write", "patch"] {
+        let nothing = shown(vec![read(), failed(tool, "The user refused it.")]);
+        assert!(!nothing.contains("changed") && !nothing.contains("mine.md"), "{tool}: {nothing}");
+    }
     let one = shown(vec![read(), edit.clone()]);
     assert!(one.contains("1 file changed") && !one.contains("mine.md"), "{one}");
     // Nobody knows what these did.
     for unclear in
-        [step("c", "shell", "Tidy up", StepState::Done), step("c", "lamps_light", "", StepState::Done), unnamed]
+        [step("c", "shell", "Tidy up", StepState::Done), step("c", "lamps_light", "", StepState::Done), unnamed, half]
     {
         let both = shown(vec![edit.clone(), unclear]);
         assert!(both.contains("2 files changed") && both.contains("mine.md"), "{both}");
@@ -3383,4 +3470,51 @@ fn thinking_is_said_once_and_then_how_long_it_took() {
     // The end of the thought is known only at the end of the reply.
     let (_, thinking) = to_its_end(1, |_| vec![think(false)]);
     assert_eq!(thinking, [1, 1, 1, 0, 0, 0, 0]);
+}
+
+/// Where the marked words stand, from the top of the window.
+fn marked(drawn: &Runtime<Window>) -> Vec<f32> {
+    let marks = drawn.elements().into_iter().filter(|element| element.role == "mark" && !element.exiting);
+    marks.map(|mark| mark.rect[1]).collect()
+}
+
+fn goes_to(drawn: &mut Runtime<Window>, looked_for: Option<&str>, message: &str) {
+    let on = MessageRef { session: ROOM.into(), message: message.into() };
+    drawn.update(|s, _| {
+        looked_for.into_iter().for_each(|words| crate::marks(s, words));
+        crate::seek(s, &on);
+    });
+    (0..90).for_each(|_| {
+        drawn.update(|s, tx| _ = poll(s, tx));
+        drawn.frame(FRAME);
+    });
+}
+
+#[test]
+fn what_was_looked_for_is_marked_until_somebody_clicks_or_types() {
+    let earlier =
+        |n: i64| [user(&format!("m{n:02}"), n, "Light?"), reply(&format!("r{n:02}"), n, 1, vec![text("Yes.")])];
+    let mut messages: Vec<Message> = (0..20).flat_map(earlier).collect();
+    // The word stands far down in a long answer, and inside of a link's address, which nobody sees.
+    let long = format!(
+        "{}The **La**mp, the lámp and [this](https://x.example/lamp).\n\n{}",
+        "A line.\n\n".repeat(80),
+        "More.\n\n".repeat(80)
+    );
+    messages.insert(10, reply("long", 4, 60, vec![text(&long)]));
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    goes_to(&mut drawn, Some("lamp"), "long");
+    let places = marked(&drawn);
+    assert!(places.len() >= 2 && places.iter().all(|at| (100.0..800.0).contains(at)), "{places:?}");
+    drawn.update(|s, _| crate::unmark(s));
+    run(&mut drawn, 2);
+    assert!(marked(&drawn).is_empty());
+    // A link to the message marks nothing, also when another search was before it.
+    goes_to(&mut drawn, Some("lamp"), "long");
+    goes_to(&mut drawn, None, "long");
+    assert!(marked(&drawn).is_empty());
+    // Words that nobody can see there lead to the message all the same.
+    goes_to(&mut drawn, Some("nowhere"), "m15");
+    assert!(marked(&drawn).is_empty() && has(&drawn, "message-m15"));
 }

@@ -591,6 +591,7 @@ impl Opencode {
             Command::Rename { session, title } => self.update(ticket, session, json!({"title": title})),
             Command::Archive { session, archived } => self.update(ticket, session, json!({"archived": archived})),
             Command::Delete { session } => self.call(Some(ticket), What::Delete { session }),
+            Command::WorkIn { session, directory } => self.call(Some(ticket), What::WorkIn { session, directory }),
             Command::Viewed { session, until } => {
                 self.viewed.insert(session.clone(), until);
                 self.tell_session(&session);
@@ -1455,10 +1456,11 @@ impl Opencode {
                 self.guard_more();
             }
             Heard::NotSent { session, id, why } => self.not_sent(&session, id, why),
-            Heard::Page { session, asked, messages: Messages { list, authors, about, older } } => {
+            Heard::Page { session, asked, messages: Messages { list, authors, about, kinds, older } } => {
                 let mut again = false;
                 if let Some(talk) = self.talks.get_mut(&session) {
                     talk.learn_authors(authors, about);
+                    talk.learn_kinds(kinds);
                     again = talk.messages(list, older, asked);
                     self.touch(&session);
                 }
@@ -1548,6 +1550,7 @@ impl Opencode {
         let parent = self.parent(&session);
         let talk = self.talks.get_mut(&session).expect("found above");
         talk.learn_authors(messages.authors, messages.about);
+        talk.learn_kinds(messages.kinds);
         let new = talk.earlier(messages.list, messages.older);
         let messages: Vec<Message> = new.iter().map(|message| talk.told(message, parent.as_deref())).collect();
         let older = talk.older.is_some();
@@ -1965,6 +1968,10 @@ impl Opencode {
             let id = info.id.to_string();
             if self.sessions.get(&id).is_none() {
                 new.insert(id.clone());
+            }
+            if let Some(talk) = self.talks.get_mut(&id) {
+                // It can be moved to another folder, and files that go with a message are named from there.
+                talk.directory = info.directory.to_string();
             }
             self.sessions.arrived(info);
             named.push(id);

@@ -11,7 +11,9 @@ use types::{Message, State as Doing, Time, Waits};
 use crate::asks::Stops;
 use crate::bits;
 use crate::doing::{Goings, Sum, goings, pressing, sums, words};
-use crate::{Places, ProjectsHost, asks, finder, first, icons, menu, settled, steady, task, timeline, waits, work};
+use crate::{
+    OnDisk, Places, ProjectsHost, asks, finder, first, icons, menu, settled, steady, task, timeline, waits, work,
+};
 
 /// The narrowest that a project's card gets before they stand in fewer columns, and the most columns that the page has.
 const CARD: f32 = 300.0;
@@ -138,9 +140,11 @@ fn cards<H: ProjectsHost>(s: &H) -> Vec<El> {
 fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<'a>) -> El {
     let look = s.look();
     let name = s.store().projects.name(home).to_owned();
-    let color = if sum.waits > 0 { look.waits } else { look.muted };
+    let gone = s.folder_is(home) == OnDisk::Gone;
+    let color = if sum.waits > 0 || gone { look.waits } else { look.muted };
     let folder = home.to_owned();
-    let head = bits::pressable(look, format!("open-{home}"), format!("Open {name}, {}", sum.words()))
+    let says = if gone { "Its folder can't be found".to_owned() } else { sum.words() };
+    let head = bits::pressable(look, format!("open-{home}"), format!("Open {name}, {says}"))
         .help(home.to_owned())
         .w_full()
         .gap(space::S)
@@ -151,7 +155,7 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
                 .grow(1.0)
                 .min_w(0.0)
                 .child(rune::text(name).font(text::NAME).color(look.text).truncate())
-                .child(rune::text(sum.words()).font(text::SMALL).color(color).truncate()),
+                .child(rune::text(says).font(text::SMALL).color(color).truncate()),
         )
         .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Project(folder.clone()), tx));
     // What is heard in the first seconds can still move the cards of a new user.

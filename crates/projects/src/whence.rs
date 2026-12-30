@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use look::{Look, corner, size, space};
 use rune::{El, Tx, el, row};
+use types::tracker::Record;
 
 use crate::{ProjectsHost, asks, bits, doing, waits};
 
@@ -52,6 +53,14 @@ pub fn session<'a, H: ProjectsHost>(s: &'a H, session: &str) -> Whence<'a> {
         None => lists_come(s) && home.is_none_or(|home| !is_final(s, home)),
     };
     if is_early { Whence::Loading } else { Whence::From(home, name) }
+}
+
+/// The same for a task whose agent works in `session`. The task itself says its project.
+pub fn task<'a, H: ProjectsHost>(s: &'a H, record: &Record, session: &str) -> Whence<'a> {
+    match self::session(s, session) {
+        Whence::From(None, name) => Whence::From(asks::home_of(s, record), name),
+        whence => whence,
+    }
 }
 
 /// The same for something that belongs to no conversation. `home`: the project's folder.

@@ -89,6 +89,7 @@ pub fn submit<H: TextBoxHost>(s: &mut H, session: &str, other: bool, tx: &mut Tx
     if menu::pick_shown(s, session, tx) {
         return;
     }
+    keep::read_again(s, session);
     let draft = s.text_box().draft(session).expect("checked above");
     match means(s, session, &draft.written()) {
         Means::Own(own, rest) => commands::typed(s, session, own, &rest, tx),
@@ -96,6 +97,9 @@ pub fn submit<H: TextBoxHost>(s: &mut H, session: &str, other: bool, tx: &mut Tx
         Means::Message(message) => {
             if s.text_box().reading.of(session) > 0 {
                 return s.say("A file is still being read. Send the message in a moment.".into());
+            }
+            if let Some(why) = keep::unread(&draft.files) {
+                return s.say(why);
             }
             if draft.box_is_empty() {
                 return;
@@ -239,6 +243,11 @@ pub(crate) fn go_on<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) {
 
 /// Sends what is in the text box of `session`. Returns the message's id, or `None` when there was nothing to send.
 pub fn send<H: TextBoxHost>(s: &mut H, session: &str, when: When, tx: &mut Tx) -> Option<String> {
+    keep::read_again(s, session);
+    if let Some(why) = keep::unread(&s.text_box().draft(session)?.files) {
+        s.say(why);
+        return None;
+    }
     if s.text_box().draft(session)?.box_is_empty() || !may_begin(s, session, tx) {
         return None;
     }
@@ -260,6 +269,12 @@ pub(crate) fn send_again<H: TextBoxHost>(s: &mut H, session: &str, id: u64, tx: 
         Stands::Thrown(_) => return,
         Stands::Waits if unsent.maybe.is_some() => return draft.stand(id, Stands::Asks),
         Stands::Waits | Stands::Asks => {}
+    }
+    keep::read_again(s, session);
+    let listed = s.text_box().draft(session).expect("it is drawn").listed();
+    let unsent = listed.iter().find(|unsent| unsent.id == id).expect("found above");
+    if let Some(why) = keep::unread(&unsent.written.files) {
+        return s.say(why);
     }
     let (written, pick) = (unsent.written.clone(), unsent.pick.clone());
     let Means::Message(message) = means(s, session, &written) else {

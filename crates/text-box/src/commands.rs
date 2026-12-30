@@ -239,11 +239,7 @@ fn run_own<H: TextBoxHost>(s: &mut H, session: &str, own: Own, tx: &mut Tx) {
         Own::Usage => s.go(Place::Usage, tx),
         Own::Compact => _ = s.send(Ask::Compact { session: here }),
         Own::Clear => {
-            let directory = directory(s, session);
-            let home = match s.store().session(session) {
-                Some(session) => s.store().projects.home(session).to_owned(),
-                None => s.store().projects.around(&directory).to_owned(),
-            };
+            let Some(home) = home(s, session) else { return s.say(NOT_PLACED.into()) };
             // One that nothing was sent from is as fresh as can be.
             let afresh = has_begun(s, session) && choice::leads(s, session) == Some(true);
             s.go(if afresh { Place::Afresh(home) } else { Place::New(home) }, tx);
@@ -323,12 +319,23 @@ pub(crate) fn fits_files<H: TextBoxHost>(s: &mut H, session: &str, does: &Does) 
     fits
 }
 
+const NOT_PLACED: &str =
+    "The app is still finding out which project this conversation belongs to. Try again in a moment.";
+
+/// The folder of the project that `session` belongs to. `None` while the harness hasn't said in which clone of a repository
+/// it works: what begins in the wrong one would change files that the user doesn't look at.
+fn home<H: TextBoxHost>(s: &H, session: &str) -> Option<String> {
+    let projects = &s.store().projects;
+    match s.store().session(session) {
+        Some(info) => projects.is_placed(info).then(|| projects.home(info).to_owned()),
+        None => Some(projects.around(&directory(s, session)).to_owned()),
+    }
+}
+
 /// Adds a task that says `goal`, for whoever hands out the work.
 pub(crate) fn task<H: TextBoxHost>(s: &mut H, session: &str, goal: &str) {
-    let directory = directory(s, session);
-    let home = match s.store().session(session) {
-        Some(session) => s.store().projects.home(session).to_owned(),
-        None => s.store().projects.around(&directory).to_owned(),
+    let Some(home) = home(s, session) else {
+        return put_back(s, session, Written::plain(&format!("/task {goal}")), NOT_PLACED);
     };
     let records = &s.store().records;
     let Some(project) = records.project_at(&home).map(|project| project.id.clone()) else {

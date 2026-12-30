@@ -28,6 +28,9 @@ export interface Query {
  * a slow computer it draws that late. Nothing in the window says when that is over. */
 const READS_MS = 1200
 
+/** So long something is at one place before it counts as still. Two looks can both be before it begins to move. */
+const STILL_MS = 250
+
 /** When to give up on something, so that the end says what was missing. Nothing takes nearly as long. */
 export const PATIENCE_MS = 120_000
 
@@ -142,12 +145,12 @@ export class Window {
 
 	async #still(query: Query, limit?: number): Promise<Found> {
 		let before = ""
+		let since = Date.now()
 		return until(`${JSON.stringify(query)} to stand still`, async () => {
 			const [found] = await this.all(query)
 			const now = JSON.stringify(found?.rect)
-			const still = found !== undefined && now === before
-			before = now
-			return still ? found : undefined
+			if (now !== before) [before, since] = [now, Date.now()]
+			return found !== undefined && Date.now() - since >= STILL_MS ? found : undefined
 		}, limit)
 	}
 
