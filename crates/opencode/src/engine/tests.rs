@@ -1942,6 +1942,32 @@ fn a_used_up_limit_waits_for_the_person_and_goes_on_when_its_time_has_come() {
     assert_eq!(asked.take(&code), ["stop ses_root everywhere"], "that one is over, but another window may have one");
 }
 
+/// Its limit renews, but whoever archived it is done with it. Once it comes back, it goes on.
+#[test]
+fn an_archived_conversation_does_not_go_on_when_its_time_has_come() {
+    let (mut code, asked) = asking();
+    let at = now();
+    let row = |archived: bool| {
+        let mut row = ran(ROOT, at - 9000, Some(at - 8000), json!({}));
+        row["time"]["archived"] = if archived { json!(at - 500) } else { Value::Null };
+        theirs::parse_session(&row)
+    };
+    code.hear_info(row(true));
+    let mut info = ran(ROOT, at - 9000, Some(at - 8000), json!({}));
+    let limit = json!({"provider": "p", "renews": at - 100});
+    let later = json!({"at": at - 100, "id": "msg_later"});
+    info["metadata"][crate::halts::NOTE] = json!({"session": ROOT, "made": at - 7000, "limit": limit, "later": later});
+    code.hear_call(Heard::Details { session: ROOT.into(), look: 1, details: crate::halts::Details::of(&info) });
+    let goes = |code: &mut Opencode| {
+        code.halts.forget_clock();
+        code.poll();
+        asked.take(code).iter().any(|asked| asked.starts_with("go on"))
+    };
+    assert!(!goes(&mut code));
+    code.hear_info(row(false));
+    assert!(goes(&mut code));
+}
+
 /// A model can be gone for good.
 #[test]
 fn what_never_gets_through_is_tried_less_often_and_then_waits_for_the_person() {
