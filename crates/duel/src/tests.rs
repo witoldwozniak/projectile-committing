@@ -1137,6 +1137,73 @@ fn what_is_written_is_there_in_the_next_window() {
     assert!(take_field(&mut next.state.part.state, Field::new(&["goal"], "x").unwrap()).is_err());
 }
 
+/// Models, permissions and the kind of work are the user's wish as much as the texts are.
+#[test]
+fn what_was_picked_is_picked_in_the_next_window() {
+    let picked = |s: &Window| {
+        let form = s.part.state.start.as_ref().unwrap();
+        let models: Vec<_> = form.models.iter().map(|model| (&*model.id, model.effort.as_deref())).collect();
+        format!("{} | {models:?} | {:?}", form.kind_of_work(), form.permissions)
+    };
+    let model = |id: &str, effort: Option<&str>| types::ModelChoice {
+        provider: "p".into(),
+        id: id.into(),
+        effort: effort.map(str::to_owned),
+    };
+    type Opens = fn(&mut Window, &mut rune::Tx);
+    let ways: [Opens; 2] = [start::open, |s, _| start::from_suggestion(s, "duel_bell")];
+    for opens in ways {
+        let mut before = draw(home(Look::dark()), SIZE, page);
+        before.update(opens);
+        let first = picked(&before.state);
+        let nothing = fields(&before.state.part.state);
+        assert!(nothing.iter().all(|field| field.of[0] != "picks"), "nobody picked anything: {nothing:?}");
+        look(&mut before);
+        click(&mut before, "duel-kind-tests");
+        click(&mut before, "duel-mode-1");
+        before.state.part.state.start.as_mut().unwrap().models = vec![model("a", Some("high")), model("b", None)];
+        let left = fields(&before.state.part.state);
+        let wanted = r#"tests | [("a", Some("high")), ("b", None)] | Some(AskFirst)"#;
+        assert_eq!(picked(&before.state), wanted);
+
+        // Whether the dialog opens before that comes, after it or both.
+        for (early, again) in [(false, false), (true, false), (false, true)] {
+            let mut next = draw(home(Look::dark()), SIZE, page);
+            if early {
+                next.update(opens);
+            }
+            next.update(|s, _| left.iter().for_each(|field| take_field(&mut s.part.state, field.clone()).unwrap()));
+            if again {
+                assert_eq!(fields(&next.state.part.state), left, "nobody opened it, and the window closes");
+            }
+            if !early {
+                next.update(opens);
+            }
+            assert_eq!(picked(&next.state), wanted, "early: {early}");
+            assert_eq!(fields(&next.state.part.state).last(), left.last());
+        }
+
+        // What was picked here since then counts, and what wasn't comes back.
+        let mut next = draw(home(Look::dark()), SIZE, page);
+        next.update(opens);
+        next.state.part.state.start.as_mut().unwrap().models = vec![model("c", None)];
+        next.update(|s, _| left.iter().for_each(|field| take_field(&mut s.part.state, field.clone()).unwrap()));
+        assert_eq!(picked(&next.state), r#"tests | [("c", None)] | Some(AskFirst)"#);
+
+        // Of two windows the one that was opened last counts.
+        let mut next = draw(home(Look::dark()), SIZE, page);
+        let older = Field { words: r#"{"kind":"bug","permissions":null,"models":[]}"#.into(), ..left.last().unwrap().clone() };
+        next.update(|s, tx| {
+            left.iter().chain([&older]).for_each(|field| take_field(&mut s.part.state, field.clone()).unwrap());
+            opens(s, tx);
+        });
+        assert_eq!(picked(&next.state), wanted);
+        assert_ne!(first, wanted);
+        let broken = Field { words: "{".into(), ..older };
+        assert!(take_field(&mut next.state.part.state, broken).is_err());
+    }
+}
+
 /// Nothing of what two windows left, or of what is typed before the older words are back, takes the place of the other.
 #[test]
 fn two_texts_for_the_dialog_are_both_there() {
