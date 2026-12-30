@@ -10,7 +10,7 @@ use types::tracker::{
 };
 use types::{Command, Refusal, ShortcutKind, Ticket, Time, Update};
 
-use crate::{ProjectsHost, bits, home, keep, settled, steady, waits};
+use crate::{ProjectsHost, bits, home, keep, settled, steady, task, waits};
 
 /// How long a report is waited for. An agent has to write it, after what it does now.
 const WAITS: Time = 10 * bits::MINUTE;
@@ -63,7 +63,9 @@ pub struct Asks {
     pub all_reports: bool,
     /// Whether the end of what scrolls in a thread is in sight, for each that didn't fit.
     ends: HashMap<String, bool>,
-    /// The tasks on whose card all is shown that an agent says about it.
+    /// Those whose end was in sight at least once.
+    ended: HashSet<String>,
+    /// The tasks on whose card all is shown that an agent says about it, and the heads of threads that show all.
     unfolded: HashSet<String>,
     /// The conversations that waiting tasks name and the window didn't know, which the server was asked for.
     looked_up: HashSet<String>,
@@ -107,6 +109,24 @@ struct Asked {
 pub struct Wanted {
     pub home: String,
     pub session: String,
+}
+
+impl Asks {
+    /// Whether all of `what` is shown, a task or the head of its thread.
+    pub fn is_unfolded(&self, what: &str) -> bool {
+        self.unfolded.contains(what)
+    }
+
+    /// Whether all of what scrolls as `key` was in sight, down to its end. What fits is that from the start.
+    pub fn is_read(&self, key: &str) -> bool {
+        !self.ends.contains_key(key) || self.ended.contains(key)
+    }
+
+    pub fn turn(&mut self, what: &str) {
+        if !self.unfolded.remove(what) {
+            self.unfolded.insert(what.to_owned());
+        }
+    }
 }
 
 pub fn wanted<H: ProjectsHost>(s: &mut H) -> Vec<Wanted> {
@@ -304,11 +324,12 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
 /// Why Home can't be sure that no task waits.
 pub fn unsure<H: ProjectsHost>(s: &H) -> Option<String> {
     let records = &s.store().records;
-    if let Some(why) = &records.offline {
-        return Some(format!("A task may wait for you, but the work tracker doesn't say. {why}"));
+    // Why stands above the page, once it lasts.
+    if records.offline.is_some() {
+        return Some("A task may need you, but the tasks can't be read right now.".to_owned());
     }
     let heard = s.projects().asks.heard || records.iter().next().is_some();
-    (!heard).then(|| "Looking for tasks that wait for you.".to_owned())
+    (!heard).then(|| "Looking for tasks that need you.".to_owned())
 }
 
 /// The conversations in which a Worker waits for the user's answer.
@@ -344,7 +365,7 @@ pub fn without_record<H: ProjectsHost>(s: &H) -> Option<String> {
     let removed = s.projects().asks.removed.iter().filter(|home| store.records.project_at(home).is_none());
     let names: Vec<&str> = removed.map(|home| store.projects.name(home)).collect();
     let names = names.join(", ");
-    (!names.is_empty()).then(|| format!("Removed from the work tracker, so without tasks and reports: {names}."))
+    (!names.is_empty()).then(|| format!("No tasks or reports for: {names}."))
 }
 
 /// The folder of the project that a record belongs to.
@@ -381,7 +402,7 @@ fn ask<H: ProjectsHost>(s: &mut H, home: &str) {
         return s.say(why);
     }
     let Some(session) = coordinator(s, home).map(str::to_owned) else {
-        return s.say("This project has no conversation with a coordinator any more.".into());
+        return s.say("This project has no channel with a Coordinator any more.".into());
     };
     let asked = Asked { at: s.now(), message: None, problem: None };
     let asks = &mut s.projects_mut().asks;
@@ -412,8 +433,10 @@ pub fn ask_for_a_report<H: ProjectsHost>(s: &H, home: &str) -> El {
         .child(button)
 }
 
-fn small(look: &Look, key: &str, words: &str) -> El {
-    look::button(look, key, words).h(bits::low(look, size::LOW)).fill(look.selected).shrink_by(0.0)
+pub fn small(look: &Look, key: &str, words: &str) -> El {
+    let button = look::button(look, key, words).h(bits::low(look, size::LOW)).fill(look.selected).shrink_by(0.0);
+    // A click that came too soon does nothing, and the next space mustn't press it either.
+    button.preserve_focus_on_press(true)
 }
 
 /// Whether the user started the task `record` and the tracker hasn't answered yet.
@@ -435,9 +458,9 @@ pub fn need_catalogs<H: ProjectsHost>(s: &H) -> BTreeSet<String> {
 
 /// Why nobody would do now what is asked of the project in the folder `home`: `what`, such as "start tasks".
 fn nobody_would<H: ProjectsHost>(s: &H, home: &str, what: &str) -> Option<String> {
-    let unknown = || Some(format!("The window doesn't know yet whether the server can {what}. Try again in a moment."));
+    let unknown = || Some(format!("The app is still finding out whether it can {what}. Try again in a moment."));
     if s.store().offline.is_some() {
-        return Some(format!("The server can't be reached, so nobody would {what}."));
+        return Some(format!("The agents can't be reached, so the app can't {what} right now."));
     }
     // It may be another server, or the same one without the plugin.
     if s.projects().asks.read_again.as_ref().is_some_and(|read| !read.contains(home)) {
@@ -445,10 +468,10 @@ fn nobody_would<H: ProjectsHost>(s: &H, home: &str, what: &str) -> Option<String
     }
     match s.store().catalog(home) {
         None => unknown(),
-        Some(Err(why)) => Some(format!("Whether the server can {what} couldn't be read: {why}")),
+        Some(Err(why)) => Some(format!("The app couldn't find out whether it can {what}: {why}")),
         Some(Ok(catalog)) => {
             let has = |one: &types::Shortcut| one.kind == ShortcutKind::Command && one.name == REPORT;
-            let words = format!("The server can't {what}, because the team's plugin for tasks isn't there.");
+            let words = format!("The app can't {what}, because a part of it is missing.");
             (!catalog.shortcuts.iter().any(has)).then_some(words)
         }
     }
@@ -458,7 +481,7 @@ fn nobody_would<H: ProjectsHost>(s: &H, home: &str, what: &str) -> Option<String
 fn nobody_for<H: ProjectsHost>(s: &H, record: &Record, what: &str) -> Option<String> {
     match home_of(s, record) {
         Some(home) => nobody_would(s, home, what),
-        None => Some("The work tracker doesn't know the project of this task.".into()),
+        None => Some("The project of this task isn't in the list of projects with tasks.".into()),
     }
 }
 
@@ -548,7 +571,7 @@ pub fn can_start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
 
 /// The task belongs to a duel, which stands under "Duels" with all that it needs. That goes for the losers after the choice too. A duel that an agent
 /// wrote takes in nobody else's task.
-fn in_duel<H: ProjectsHost>(s: &H, record: &Record) -> bool {
+pub fn in_duel<H: ProjectsHost>(s: &H, record: &Record) -> bool {
     types::blind::parts(&s.store().records).contains_key(&*record.id)
 }
 
@@ -585,22 +608,48 @@ pub fn stopping<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     stops(s, record, task) == Some(Stops::Soon)
 }
 
-/// What came out of a task that is done, as its Worker said it.
+/// What came out of a task that is done, as its Worker said it, in one line.
 pub fn result<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
+    let last = last_word(s, record, task, Happened::Finished)?;
+    Some(without_goal(&last.text, &task.goal))
+}
+
+/// Why a task failed, in the same way.
+pub fn reason<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
+    let last = last_word(s, record, task, Happened::Failed)?;
+    let words = [Some(without_goal(&last.text, &task.goal)), last.why.as_deref().map(bits::flat)];
+    Some(words.into_iter().flatten().filter(|words| !words.is_empty()).collect::<Vec<_>>().join(" "))
+}
+
+/// The whole result, or the whole reason, as it was written.
+pub fn came_out<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
+    let last = end(s, record, task)?;
+    Some([Some(last.text.as_str()), last.why.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n\n"))
+}
+
+/// What was written down when the task ended the way it stands now.
+pub fn end<'a, H: ProjectsHost>(s: &'a H, record: &Record, task: &Task) -> Option<&'a Event> {
+    match task.state {
+        TaskState::Done => last_word(s, record, task, Happened::Finished),
+        TaskState::Failed => last_word(s, record, task, Happened::Failed),
+        TaskState::Next | TaskState::Working | TaskState::NeedsUser => None,
+    }
+}
+
+/// The last event with which the task ended like that. Any other agent can write such an event, too.
+fn last_word<'a, H: ProjectsHost>(s: &'a H, record: &Record, task: &Task, what: Happened) -> Option<&'a Event> {
     let events = s.store().records.iter().filter_map(|other| match &other.content {
-        // Any other agent can write that it is done, too.
         Content::Event(event) if event.task.as_ref() == Some(&record.id) => match &other.made.by {
             Author::Agent(session) if task.session.as_ref() != Some(session) => None,
             _ => Some(event),
         },
         _ => None,
     });
-    let last = events.filter(|event| event.what == Happened::Finished).last()?;
-    Some(without_goal(&last.text, &task.goal))
+    events.filter(|event| event.what == what).last()
 }
 
 /// `text` without the goal of its task at its beginning, where the plugin for tasks writes it, cut when it is long.
-fn without_goal(text: &str, goal: &str) -> String {
+pub fn without_goal(text: &str, goal: &str) -> String {
     let (text, goal) = (bits::flat(text), bits::flat(goal));
     let rest = text.strip_prefix(&goal).or_else(|| {
         let (before, rest) = text.split_once('…')?;
@@ -613,7 +662,9 @@ fn without_goal(text: &str, goal: &str) -> String {
 pub fn leaves<H: ProjectsHost>(s: &H, task: &Task) -> Option<String> {
     let folder = &s.store().session(task.session.as_ref()?)?.directory;
     Some(match task.place {
-        Place::NewWorktree { .. } => format!("Its worktree stays, with what isn't committed: {folder}"),
+        Place::NewWorktree { .. } => {
+            format!("Its separate copy of the project stays, with what isn't committed: {folder}")
+        }
         Place::Folder(_) => format!("What it changed and didn't commit stays in {folder}"),
     })
 }
@@ -624,13 +675,20 @@ pub fn gives_line<H: ProjectsHost>(s: &H, task: &Task) -> El {
     let free = task.permissions == Some(PermissionMode::FullAccess);
     let mut parts =
         gives(task).into_iter().filter(|(name, _)| ["Permissions", "Role", "Model", "Place", "Check"].contains(name));
-    let (_, mode) = parts.next().expect("the permissions come first");
-    let others: Vec<String> = parts.map(|(name, words)| format!("{name}: {words}")).collect();
+    let (name, mode) = parts.next().expect("the permissions come first");
+    let others: Vec<String> =
+        parts.map(|(name, words)| format!("{}: {}", told_name(name), told(name, &words))).collect();
     row()
         .w_full()
         .flex_wrap()
         .gap(space::S)
-        .child(bits::note(look, mode).color(if free { look.waits } else { look.muted }))
+        .child(
+            bits::note(look, told(name, &mode))
+                .color(if free { look.waits } else { look.muted })
+                .wrap()
+                .shrink()
+                .min_w(0.0),
+        )
         .child(bits::note(look, others.join("  ")).wrap_anywhere().shrink().min_w(0.0))
 }
 
@@ -666,7 +724,7 @@ pub fn can_stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
 
 /// The button that stops the task `record`.
 pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
-    let (record, task) = (record.clone(), task.clone());
+    let (record, task, of) = (record.clone(), task.clone(), record.id.clone());
     let key = format!("stop-{}", record.id);
     let button = small(s.look(), &key, "Stop").label(format!("Stop this task: {}", task.goal));
     let pressed = key.clone();
@@ -678,22 +736,35 @@ pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
         if !settled::settled(s, &pressed) {
             return settled::miss(s, &record.id, &pressed);
         }
-        // Its agent would go on, and the task stand there as stopped.
-        if s.store().offline.is_some() {
-            return s.say("The server can't be reached, so nobody can stop the task.".into());
-        }
-        // Without the plugin the window ends its run, as the button in its conversation does. "is being stopped" stands
-        // there until it has ended.
-        if nobody_for(s, &record, "stop tasks").is_some()
-            && let Some(session) = task.session.clone()
-        {
-            s.send(Command::Stop { session });
-        }
-        let word = word(s, &record.id, &task, Happened::Failed, "Stopped it.");
-        save_stopped(s, &record, &task, word);
+        stop_now(s, &record, &task);
     });
-    settled::follow::<H>(button, key)
+    settled::follow_as::<H>(button, key, &of)
 }
+
+/// Stops the task `record`.
+pub fn stop_now<H: ProjectsHost>(s: &mut H, record: &Record, task: &Task) {
+    if stopping(s, record, task) {
+        return;
+    }
+    // Its agent would go on, and the task stand there as stopped.
+    if s.store().offline.is_some() {
+        return s.say("The agents can't be reached, so the task can't be stopped right now.".into());
+    }
+    // Without the plugin the window ends its run, as the button in its conversation does. "stopping…" stands
+    // there until it has ended.
+    if nobody_for(s, record, "stop tasks").is_some()
+        && let Some(session) = task.session.clone()
+    {
+        s.send(Command::Stop { session });
+    }
+    let word = word(s, &record.id, task, Happened::Failed, "Stopped it.");
+    save_stopped(s, record, task, word);
+}
+
+/// What is kept of what the user agreed to has these words. [`told`] says them so that they are understood.
+const SETTINGS: &str = "What the settings allow";
+const WORKTREE: &str = "A new worktree of ";
+const BRANCH: &str = ", on the branch ";
 
 /// What the task gives its agent, as its record says it, each with its name. Any agent can write an event about a task, so
 /// what one says about it can't stand in for this.
@@ -704,7 +775,7 @@ fn gives(task: &Task) -> Vec<(&'static str, String)> {
             "It changes files by itself, except secrets such as .env, and asks before other things"
         }
         Some(PermissionMode::AskFirst) => "It asks before commands and changes",
-        None => "What the settings allow",
+        None => SETTINGS,
     };
     let model = task.model.as_ref().map(|model| {
         let effort = model.effort.as_ref().map(|effort| format!(", {effort}")).unwrap_or_default();
@@ -712,8 +783,8 @@ fn gives(task: &Task) -> Vec<(&'static str, String)> {
     });
     let place = match &task.place {
         Place::Folder(folder) => folder.clone(),
-        Place::NewWorktree { of, branch: Some(branch) } => format!("A new worktree of {of}, on the branch {branch}"),
-        Place::NewWorktree { of, branch: None } => format!("A new worktree of {of}"),
+        Place::NewWorktree { of, branch: Some(branch) } => format!("{WORKTREE}{of}{BRANCH}{branch}"),
+        Place::NewWorktree { of, branch: None } => format!("{WORKTREE}{of}"),
     };
     let all = [
         ("Permissions", Some(mode.to_owned())),
@@ -724,6 +795,32 @@ fn gives(task: &Task) -> Vec<(&'static str, String)> {
         ("Issue", task.issue.clone()),
     ];
     all.into_iter().filter_map(|(name, words)| Some((name, words?))).collect()
+}
+
+/// The name of a part of what a task gives, as the user reads it. What they agreed to is kept under the other one, which
+/// therefore never changes.
+fn told_name(part: &str) -> &str {
+    match part {
+        "Place" => "Works in",
+        "Check" => "Done when",
+        _ => part,
+    }
+}
+
+/// What a part says, as the user reads it. As above, it is kept with other words.
+fn told(part: &str, words: &str) -> String {
+    match part {
+        "Permissions" if words == SETTINGS => "Default permissions".to_owned(),
+        "Place" => match words.strip_prefix(WORKTREE) {
+            // Only what a program puts in names a branch, and always after the folder.
+            Some(of) => match of.rsplit_once(BRANCH) {
+                Some((of, branch)) => format!("A separate copy of {of} (Git worktree), on the branch {branch}"),
+                None => format!("A separate copy of {of} (Git worktree)"),
+            },
+            None => words.to_owned(),
+        },
+        _ => words.to_owned(),
+    }
 }
 
 /// All that a task says about what its agent does and may do, by the name of each part.
@@ -857,11 +954,12 @@ pub fn changed_since<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Op
     type By<'a> = (&'static str, Option<&'a (Author, Time)>);
     let mut said: Vec<(By, Vec<String>)> = Vec::new();
     for name in differing(before, &now).into_iter().filter(|name| !fills_in(s, record, before, &now, name)) {
-        let words = |parts: &'_ BTreeMap<String, String>| parts.get(name).cloned();
+        let words = |parts: &'_ BTreeMap<String, String>| parts.get(name).map(|words| told(name, words));
         let now = words(&now).unwrap_or_else(|| "nothing".into());
+        let part = told_name(name);
         let (did, part) = match words(before) {
-            Some(was) => ("changed", format!("{name}: {now} (before: {was})")),
-            None => ("added", format!("{name}: {now}")),
+            Some(was) => ("changed", format!("{part}: {now} (before: {was})")),
+            None => ("added", format!("{part}: {now}")),
         };
         let by = (did, who.and_then(|who| who.get(name)));
         match said.iter_mut().find(|(other, _)| *other == by) {
@@ -948,6 +1046,11 @@ pub fn goes_on<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     })
 }
 
+/// The goals that stand in the row of many proposals.
+const GOALS: usize = 3;
+/// The width that its words need beside the buttons.
+const ROOM: f32 = 260.0;
+
 /// How the words of an approval begin that is only asked for because of the hold: `format/held.json`.
 pub const MISSED: &str = "A change of this task was missed, so it isn't known whether you took something away from it.";
 
@@ -978,7 +1081,7 @@ pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     }
     let (who, words) = match newest(s, record, task) {
         Some((asked, event)) => (name_of(s, &asked.made.by), asked_in(task, event)),
-        None => (format!("#{}", s.name(session)), "It waits for you, and didn't say why.".to_owned()),
+        None => (format!("#{}", s.name(session)), "It needs you, and didn't say why.".to_owned()),
     };
     let words = rune::text(words).selectable(true).font(text::BODY).color(look.text).wrap_anywhere();
     let about = bits::note(look, format!("{who} asks, for the task \u{201c}{}\u{201d}", task.goal));
@@ -1026,14 +1129,14 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
         row().w_full().gap(space::S).items_baseline().child(name).child(words)
     };
     let free = task.permissions == Some(PermissionMode::FullAccess);
-    let mut gives = gives(task)
-        .into_iter()
-        .map(|(name, words)| line(name, words, if free && name == "Permissions" { look.waits } else { look.text }));
+    let mut gives = gives(task).into_iter().map(|(name, words)| (name, told(name, &words))).map(|(name, words)| {
+        line(told_name(name), words, if free && name == "Permissions" { look.waits } else { look.text })
+    });
     let rights = gives.next();
     let missed = settled::missed(s, &record.id);
     let missed = missed.map(|words| bits::note(look, words).color(look.waits).wrap_anywhere());
     let goes_on = goes_on(s, record, task);
-    let asks = if goes_on { "Go on like that?" } else { "Start it like that?" };
+    let asks = if goes_on { "Continue anyway?" } else { "Start this task?" };
     let title = rune::text(asks).font(text::NAME).color(look.text).nowrap().shrink_by(0.0).key("asks");
     // On a phone the buttons have no room beside it, and it must be read before they are touched.
     let group = || row().flex_wrap().max_w_full().items_center().gap(space::S);
@@ -1050,7 +1153,7 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
     let first = rights.into_iter().chain(changed).chain([goal]);
     let said = asked(s, record, task).map(|words| said(s, &record.id, words));
     let all = col().w_full().shrink_by(0.0).gap(space::XS).children(first).children(gives).children(said);
-    let all = if in_thread { scrolls(s, format!("gives-{}", record.id), all) } else { all };
+    let all = if in_thread { scrolls(s, format!("gives-{}", record.id), QUESTION, all) } else { all };
     col()
         .key(format!("waits-{}", record.id))
         .role("group")
@@ -1074,10 +1177,92 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
         .child(all)
 }
 
+/// Many tasks that `agent` proposes, in one row. It opens to a card for each.
+pub fn proposals<H: ProjectsHost>(s: &H, agent: &str, tasks: &[(&Record, &Task)]) -> El {
+    let look = s.look();
+    let key = format!("proposals-{agent}-{}", tasks[0].1.project);
+    let open = s.projects().asks.unfolded.contains(&key);
+    let title = format!("#{} proposes {} tasks", s.name(agent), tasks.len());
+    let goals: Vec<String> = tasks.iter().take(GOALS).map(|(_, task)| bits::flat(&task.goal)).collect();
+    let goals = goals.join(" · ");
+    let turns = key.clone();
+    let head = bits::pressable(look, key.clone(), format!("{title}: {goals}"))
+        .expanded(open)
+        .grow(1.0)
+        .flex_basis(ROOM)
+        .min_w(0.0)
+        .min_h(look.row)
+        .gap(space::S)
+        .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, 14.0))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(rune::text(title.clone()).font(text::NAME).color(look.text).max_lines(2).wrap_anywhere())
+                .child(bits::note(look, goals).truncate()),
+        )
+        .on_press(move |s: &mut H, _: &mut Tx| {
+            let unfolded = &mut s.projects_mut().asks.unfolded;
+            if !unfolded.remove(&turns) {
+                unfolded.insert(turns.clone());
+            }
+        });
+    let missed = settled::missed(s, &key).map(|words| bits::note(look, words).color(look.waits).wrap_anywhere());
+    let cards = open.then(|| tasks.iter().map(|(record, task)| card(s, record, task, false)));
+    col()
+        .key(format!("waits-{key}"))
+        .role("group")
+        .label(title)
+        .w_full()
+        .padding(space::M)
+        .gap(space::S)
+        .radius(corner::ROW)
+        .fill(look.raised)
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .gap(space::S)
+                .child(head)
+                .child(look::badge(look, home::project_of(s, tasks[0].0)))
+                .child(reject_all(s, key, tasks)),
+        )
+        .children(missed)
+        .children(cards.into_iter().flatten())
+}
+
+/// Rejects all of them but those that have just come or changed: they stay, and it is said. For a day the others are among
+/// the tasks, with "Start again".
+fn reject_all<H: ProjectsHost>(s: &H, of: String, tasks: &[(&Record, &Task)]) -> El {
+    let shown: Vec<(Record, Task)> = tasks.iter().map(|(record, task)| ((*record).clone(), (*task).clone())).collect();
+    let key = format!("reject-{of}");
+    let pressed = key.clone();
+    let button = small(s.look(), &key, "Reject all").on_press(move |s: &mut H, _: &mut Tx| {
+        if !settled::settled(s, &pressed) {
+            return settled::miss(s, &of, &pressed);
+        }
+        // One that has just come or changed is in `shown` too, and nobody has read it yet.
+        let (read, new): (Vec<_>, Vec<_>) = shown.iter().partition(|(record, _)| settled::read(s, &record.id));
+        if !new.is_empty() {
+            settled::miss(s, &of, &pressed);
+        }
+        for (record, task) in read {
+            // Somebody may have been faster with this one, and deleted it.
+            let same = s.store().records.get(&record.id).is_some_and(|now| now.revision == record.revision);
+            if same && can_stop(s, record, task) {
+                let word = word(s, &record.id, task, Happened::Failed, "Rejected it.");
+                save_stopped(s, record, task, word);
+            }
+        }
+    });
+    settled::follow::<H>(button, key)
+}
+
 /// What an agent says about it, folded to one line: most of it says again what the rows above say for sure.
 fn said<H: ProjectsHost>(s: &H, id: &str, words: String) -> El {
     let look = s.look();
-    let open = s.projects().asks.unfolded.contains(id);
+    let open = s.projects().asks.is_unfolded(id);
     let name = bits::note(look, "An agent says").w(98.0).shrink_by(0.0);
     let text = rune::text(if open { words.clone() } else { bits::flat(&words) });
     let text = text.font(text::SMALL).color(look.muted).grow(1.0).min_w(0.0);
@@ -1095,26 +1280,26 @@ fn said<H: ProjectsHost>(s: &H, id: &str, words: String) -> El {
         .child(text)
         .child(bits::note(look, if open { "Less" } else { "More" }).shrink_by(0.0))
         .on_press(move |s: &mut H, _: &mut Tx| {
-            let unfolded = &mut s.projects_mut().asks.unfolded;
-            if !unfolded.remove(&turns) {
-                unfolded.insert(turns.clone());
-            }
+            s.projects_mut().asks.turn(&turns);
         })
 }
 
 /// `what` with a line under it that says so while not all of it is in sight.
-fn scrolls<H: ProjectsHost>(s: &H, key: String, what: El) -> El {
+pub fn scrolls<H: ProjectsHost>(s: &H, key: String, most: f32, what: El) -> El {
     let look = s.look();
     let more = s.projects().asks.ends.get(&key).map(|end| match end {
         true => bits::note(look, "The end"),
         false => bits::note(look, "More below, scroll to read it").color(look.waits),
     });
-    let area = col().key(key.clone()).w_full().max_h(QUESTION).min_h(0.0).shrink().scroll(rune::ScrollSpec::default());
+    let area = col().key(key.clone()).w_full().max_h(most).min_h(0.0).shrink().scroll(rune::ScrollSpec::default());
     let area = area.on_at_bottom(move |s: &mut H, end| {
-        let ends = &mut s.projects_mut().asks.ends;
+        let asks = &mut s.projects_mut().asks;
         // What fits is at its end from the start, and has no line under it.
-        if !end || ends.contains_key(&key) {
-            ends.insert(key.clone(), end);
+        if !end || asks.ends.contains_key(&key) {
+            asks.ends.insert(key.clone(), end);
+            if end {
+                asks.ended.insert(key.clone());
+            }
         }
     });
     let more = more.map(|line| line.shrink_by(0.0));
@@ -1127,35 +1312,80 @@ const UNKNOWN: &str =
 
 /// The button that starts the task `record`.
 pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
-    let look = s.look();
-    let name = match task.state {
-        TaskState::Failed => "Start again",
-        TaskState::NeedsUser if task.session.is_some() => "Go on like that",
-        _ => "Start",
-    };
-    // The plugin for tasks gives it to an agent, and puts the session in. One that ended goes on where it was.
-    let session = task.session.clone().filter(|_| matches!(task.state, TaskState::Failed | TaskState::NeedsUser));
-    let content = Content::Task(Box::new(Task { state: TaskState::Working, session, ..task.clone() }));
-    let (id, revision, this) = (record.id.clone(), record.revision, record.clone());
+    let name = starts_as(task);
+    let (this, task, id) = (record.clone(), task.clone(), record.id.clone());
     let key = format!("start-{id}");
     let pressed = key.clone();
-    let button = small(look, &key, name).label(format!("{name}: {}", task.goal));
+    let button = small(s.look(), &key, name).label(format!("{name}: {}", task.goal));
     let button = button.help("Gives this task to an agent").on_press(move |s: &mut H, _: &mut Tx| {
         // The second of two clicks can come before the button is gone.
         if starting(s, &this) {
             return;
         }
-        let Content::Task(task) = &content else { unreachable!("it was made of one") };
-        if !settled::settled(s, &pressed) || !settled::read(s, &id) || steady::hides(s, &id, &parts(task)) {
-            return settled::miss(s, &id, &pressed);
+        let id = &this.id;
+        if !settled::settled(s, &pressed) || !settled::read(s, id) || steady::hides(s, id, &parts(&task)) {
+            return settled::miss(s, id, &pressed);
         }
-        // Without anybody to start it, it would stand there as one that is worked on.
-        if let Some(why) = nobody_for(s, &this, "start tasks") {
-            return s.say(why);
-        }
-        let word = word(s, &id, task, Happened::Started, "Started it.");
-        let ticket = s.save(Change::Save { id: id.clone(), content: content.clone(), revision });
-        s.projects_mut().asks.starting.insert(ticket, Starting { task: id.clone(), word });
+        start_now(s, &this, &task);
     });
-    settled::follow::<H>(button, key)
+    settled::follow_as::<H>(button, key, &id)
+}
+
+/// What the button that starts the task says.
+pub fn starts_as(task: &Task) -> &'static str {
+    match task.state {
+        TaskState::Failed => "Start again",
+        TaskState::NeedsUser if task.session.is_some() => "Continue",
+        _ => "Start",
+    }
+}
+
+/// The button that starts the task, whose words scroll as `key`. An agent can write them, so the user agrees to them only once
+/// their end was in sight.
+pub fn start_once_read<H: ProjectsHost>(s: &H, record: &Record, task: &Task, key: &str) -> El {
+    if s.projects().asks.is_read(key) {
+        return start(s, record, task);
+    }
+    let name = starts_as(task);
+    small(s.look(), &format!("unread-{}", record.id), name)
+        .label(format!("{name}, after you have read all of it: {}", task.goal))
+        .help("Scroll to the end of the task first")
+        .opacity(0.5)
+        .on_press(|s: &mut H, _: &mut Tx| s.say("Read the task to its end first: there is more below.".into()))
+}
+
+/// Whether the user has seen all that the task gives now: they made it or agreed to it, and nobody changed it since.
+pub fn knows<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
+    s.projects().kept().agreed.get(&record.id) == Some(&parts(task))
+}
+
+/// Shows what the task gives, in place of the button that starts it.
+pub fn look_first<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
+    let name = starts_as(task);
+    let id = record.id.clone();
+    let key = format!("look-{id}");
+    let button = small(s.look(), &key, &format!("{name}…")).label(format!("{name}…: {}", task.goal));
+    let (of, pressed) = (id.clone(), key.clone());
+    let button = button.help("Shows what it gives the agent first").on_press(move |s: &mut H, _: &mut Tx| {
+        if settled::settled(s, &pressed) { task::show_all(s, &of, true) } else { settled::miss(s, &of, &pressed) }
+    });
+    settled::follow_as::<H>(button, key, &id)
+}
+
+/// Gives the task to an agent, in the user's name.
+pub fn start_now<H: ProjectsHost>(s: &mut H, record: &Record, task: &Task) {
+    if starting(s, record) {
+        return;
+    }
+    // Without anybody to start it, it would stand there as one that is worked on.
+    if let Some(why) = nobody_for(s, record, "start tasks") {
+        return s.say(why);
+    }
+    // The plugin for tasks gives it to an agent, and puts the session in. One that ended goes on where it was.
+    let session = task.session.clone().filter(|_| matches!(task.state, TaskState::Failed | TaskState::NeedsUser));
+    let task = Task { state: TaskState::Working, session, ..task.clone() };
+    let word = word(s, &record.id, &task, Happened::Started, "Started it.");
+    let content = Content::Task(Box::new(task));
+    let ticket = s.save(Change::Save { id: record.id.clone(), content, revision: record.revision });
+    s.projects_mut().asks.starting.insert(ticket, Starting { task: record.id.clone(), word });
 }

@@ -17,6 +17,9 @@ impl ProjectsHost for Window {
     fn sum_up(&mut self, on: bool) {
         self.kept.insert("overview".into(), serde_json::json!({ "only_on_click": !on }));
     }
+    fn stands_on(&self, place: &Place) -> String {
+        if matches!(place, Place::Accounts(_)) { "Harbor Garden Orchard".into() } else { String::new() }
+    }
     fn arrange(&mut self) {
         // What a scene opened without a conversation stays, unless it was taken off the list.
         let open = self.store.projects.order().to_vec();
@@ -47,6 +50,12 @@ impl ProjectsHost for Window {
     }
     fn same_folders(&self) -> bool {
         true
+    }
+    fn leads(&self, session: &str) -> Option<bool> {
+        let store = &self.store;
+        let main = doing::home_of(self, session).and_then(|home| store.coordinator(home)).map(|main| &*main.id);
+        let afresh = store.session(session).is_none() && self.draft(session).is_some_and(|draft| draft.afresh);
+        main.map(|main| afresh || main == session)
     }
     fn written_in(&self, home: &str) -> Vec<&str> {
         let ours = |draft: &&types::Draft| {
@@ -124,6 +133,8 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/many", "Home with 13 projects", (1400.0, 1500.0), many, draw),
         Scene::new("projects/one", "Home with one project", (1400.0, 900.0), one, draw),
         Scene::new("projects/answer", "A thread whose Worker asked the user something", (1300.0, 500.0), answer, draw),
+        Scene::new("projects/done", "The thread of a task that is done", (1300.0, 500.0), done, draw),
+        Scene::new("projects/failed", "One that failed, with all about it", (1300.0, 700.0), failed, draw),
         Scene::new("projects/held", "A Worker that is held back after a missed change", (1300.0, 640.0), held, draw),
         Scene::new("projects/held-phone", "The same on Home of a phone", (375.0, 700.0), held_on_home, page),
         Scene::new(
@@ -135,7 +146,21 @@ pub fn scenes() -> Vec<Scene> {
         ),
         Scene::new("projects/renaming", "The name of a thread is written in place", (1300.0, 520.0), renaming, draw),
         Scene::new("projects/channel-menu", "The menu of a thread", (1300.0, 520.0), channel_menu, draw),
+        Scene::new(
+            "projects/afresh",
+            "The main channel can't start afresh while threads need it",
+            (1300.0, 620.0),
+            afresh,
+            draw,
+        ),
+        Scene::new("projects/proposals", "Many tasks that one agent proposes", (1300.0, 620.0), proposals, draw),
         Scene::new("projects/moved", "Words of a conversation that was deleted", (1300.0, 700.0), moved, draw),
+        Scene::new("projects/happened", "What happened in a night", (1000.0, 620.0), morning, happened),
+        Scene::new("projects/earlier", "What happened in a night, and before", (1000.0, 620.0), earlier, happened),
+        Scene::new("projects/next", "What needs the user next, after an answer", (1300.0, 420.0), next_one, draw),
+        Scene::new("projects/new-task", "The dialog for a new task", (1100.0, 720.0), new_task, draw),
+        Scene::new("projects/task", "Tasks that ended, one with all its details", (1300.0, 1100.0), opened, draw),
+        Scene::new("projects/task-phone", "The same on a phone", (390.0, 1100.0), opened, page),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
         Scene::new("projects/away", "Home while the work tracker is away", (1300.0, 700.0), away, draw),
         Scene::new("projects/asked", "A question with its answers, in a note and on Home", WINDOW, asked, draw),
@@ -150,6 +175,9 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/usage-phone", "The same on a phone", (375.0, 1100.0), usage_on_a_phone, page),
         Scene::new("projects/old-limits", "Limits that couldn't be read again", (1300.0, 500.0), old_limits, draw),
         Scene::new("projects/settings", "The settings", (1300.0, 1500.0), settings, draw),
+        Scene::new("projects/settings-wide", "The settings in three columns", (2400.0, 1000.0), settings, draw),
+        Scene::new("projects/settings-narrow", "The settings in one column", (700.0, 1000.0), settings, draw),
+        Scene::new("projects/settings-found", "What fits the words of a search", (1300.0, 500.0), found, draw),
         Scene::new("projects/palette", "The command palette", (1300.0, 800.0), palette, draw),
         Scene::new("projects/waiting", "The palette while a question waits", (1300.0, 600.0), waiting, draw),
         Scene::new("projects/search", "The search", (1300.0, 800.0), search, draw),
@@ -222,7 +250,7 @@ pub(crate) fn project(look: Look) -> Window {
 /// So low that a project and a channel that wait are below the edge.
 pub(crate) fn edges(look: Look) -> Window {
     let mut stage = project(look);
-    for session in ["ses_museum", "ses_stairs"] {
+    for session in ["ses_museum", "ses_land", "ses_night_sky", "ses_player_guide", "ses_stairs"] {
         let request =
             types::Request { id: format!("per_{session}"), session: Some(session.into()), ..recordings::approval() };
         stage.hear(Update::Asked(request));
@@ -269,6 +297,57 @@ fn renaming(look: Look) -> Window {
     stage
 }
 
+fn afresh(look: Look) -> Window {
+    let mut stage = project(look);
+    let tx = &mut Tx::default();
+    stage.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+    assert!(!general::may_begin_afresh(&mut stage, &sample::folder("Lighthouse"), tx));
+    let from = format!("channel-{LIGHTHOUSE_COORDINATOR}");
+    menu::open(&mut stage, menu::Of::Channel(LIGHTHOUSE_COORDINATOR.into()), from, rune::Side::Bottom, tx);
+    stage
+}
+
+/// A Worker proposes `count` tasks for the project "Lighthouse".
+pub(crate) fn proposes(stage: &mut Window, count: usize) {
+    let records = &stage.store.records;
+    let is_ours = |record: &&tracker::Record| matches!(&record.content, tracker::Content::Project(project) if project.directory == sample::folder("Lighthouse"));
+    let project = records.iter().find(is_ours).expect("the tracker knows it").id.clone();
+    let goals = ["Paint the door", "Count the gulls", "Oil the lamp", "Sweep the stairs", "Draw the map again"];
+    for at in 0..count {
+        let task = tracker::Task {
+            project: project.clone(),
+            issue: None,
+            goal: format!("{}, part {}", goals[at % goals.len()], at / goals.len() + 1),
+            agent: Some("builder".into()),
+            model: None,
+            permissions: Some(PermissionMode::AskFirst),
+            place: types::agents::Place::Folder(sample::folder("Lighthouse")),
+            check: "It is done".into(),
+            state: tracker::TaskState::NeedsUser,
+            session: None,
+            commits: Vec::new(),
+            pull_requests: Vec::new(),
+            position: 100.0 + at as f64,
+        };
+        let made = tracker::Mark { at: stage.now, by: tracker::Author::Agent("ses_land".into()) };
+        let record = tracker::Record {
+            id: format!("task_proposed_{at:03}"),
+            revision: 1,
+            changed_from: Some(0),
+            content: tracker::Content::Task(Box::new(task)),
+            changed: made.clone(),
+            made,
+        };
+        stage.hear_tracker(tracker::Update::Record(record.into()));
+    }
+}
+
+fn proposals(look: Look) -> Window {
+    let mut stage = start(look);
+    proposes(&mut stage, 12);
+    stage
+}
+
 fn channel_menu(look: Look) -> Window {
     let mut stage = project(look);
     let of = crate::menu::Of::Channel("ses_player_guide".into());
@@ -285,6 +364,7 @@ pub(crate) fn moved(look: Look) -> Window {
         unsent: false,
         was_in: Some(types::Deleted { name: Some("rose-bed".into()) }),
         replaces: true,
+        afresh: false,
     });
     stage
 }
@@ -352,7 +432,7 @@ fn old_limits(look: Look) -> Window {
     stage.now += 12 * bits::MINUTE;
     poll(&mut stage, tx);
     let ticket = types::Ticket(stage.done.len() as u64);
-    let why = types::Refusal::Failed("The server is busy.".into());
+    let why = types::Refusal::Failed("The agents are busy.".into());
     hear(&mut stage, &Update::Refused { ticket, why }, tx);
     stage
 }
@@ -368,6 +448,12 @@ pub(crate) fn settings(look: Look) -> Window {
     turn_to(&mut stage, Place::Settings);
     stage.place = Place::Settings;
     poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+fn found(look: Look) -> Window {
+    let mut stage = settings(look);
+    settings::look_for(&mut stage, "sound");
     stage
 }
 
@@ -400,18 +486,181 @@ pub(crate) fn question() -> Note {
     Note {
         key: "talk between ses_harbor ses_garden".into(),
         title: "Agents write to each other a lot".into(),
-        words: "\"Harbor\" and \"Garden\" started each other 20 times within an hour, without anything from you."
+        words: "\"Harbor\" and \"Garden\" set each other to work 20 times within an hour, without a word from you."
             .into(),
         mark: look::Mark::Waits,
         opens: Place::Session("ses_harbor".into()),
-        choices: vec![choice("go_on", "Let them go on"), choice("stop", "Stop")],
+        choices: vec![choice("go_on", "Let them continue"), choice("stop", "Stop them")],
     }
 }
 
 /// As the plugin for tasks words it.
-const GIVES: &str = "This task gives everything without asking, in a new worktree, and an agent wrote that or may have \
-    changed it. When it was last known to be your own word, it gave edits without asking, in a new worktree. Start it \
+const GIVES: &str = "This task gives everything without asking, in a separate copy (Git worktree), and an agent wrote that or may have \
+    changed it. When it was last known to be your own word, it gave edits without asking, in a separate copy (Git worktree). Start it \
     again if you want it like that.";
+
+/// A morning with a task that is done, one that failed, and a duel that was decided.
+pub(crate) fn morning(look: Look) -> Window {
+    let mut stage = work(look);
+    let now = stage.now;
+    let mut keep = |id: &str, by: tracker::Author, content: tracker::Content| {
+        let record = Box::new(tracker::sample(id, by, now - bits::MINUTE, content));
+        stage.hear_tracker(tracker::Update::Record(record));
+    };
+    let agent = |id: &str| tracker::Author::Agent(id.into());
+    let task = |goal: &str, session: &str, state, model: Option<&str>| {
+        let model = model.map(|id| types::ModelChoice { provider: "pond".into(), id: id.into(), effort: None });
+        tracker::Content::Task(Box::new(tracker::Task {
+            project: "project_lighthouse".into(),
+            issue: None,
+            goal: goal.into(),
+            agent: Some("builder".into()),
+            model,
+            permissions: None,
+            place: types::agents::Place::Folder("/work/lighthouse".into()),
+            check: "The tests pass.".into(),
+            state,
+            session: Some(session.into()),
+            commits: Vec::new(),
+            pull_requests: Vec::new(),
+            position: 90.0,
+        }))
+    };
+    let event = |task: &str, by: &str, what, text: String, why: Option<&str>, before: i64| {
+        let event = tracker::Event {
+            project: "project_lighthouse".into(),
+            task: Some(task.into()),
+            who: agent(by),
+            what,
+            text,
+            why: why.map(str::to_owned),
+            asks: None,
+            leads_to: None,
+            at: now - before * bits::MINUTE,
+        };
+        tracker::Content::Event(event)
+    };
+    use tracker::{Happened, TaskState};
+    let lamp = "Make the harbor lamp brighter, so that ships see it from the outer buoy";
+    let bell = "Replace the parser for the bell schedule, which fails on leap days";
+    keep("task_lamp", agent("ses_land"), task(lamp, "ses_land", TaskState::Done, None));
+    keep("task_bell", agent("ses_first_room"), task(bell, "ses_first_room", TaskState::Failed, None));
+    let done = format!(
+        "{lamp}: The lamp is twice as bright now. I left the timer as it was, because it belongs to another file."
+    );
+    keep(
+        "event_lamp_1",
+        agent("ses_land"),
+        event("task_lamp", "ses_land", Happened::Started, format!("Started: {lamp}"), None, 50),
+    );
+    keep(
+        "event_lamp_2",
+        agent("ses_land"),
+        event("task_lamp", "ses_land", Happened::Finished, done, Some("I ran the tests: 14 pass."), 4),
+    );
+    let failed = format!("{bell}: The schedule comes from a program that isn't in this repository.");
+    keep(
+        "event_bell",
+        agent("ses_first_room"),
+        event("task_bell", "ses_first_room", Happened::Failed, failed, None, 6),
+    );
+    let goal = "Light the lamp in the tower";
+    let given = task(goal, "", TaskState::Done, None);
+    keep("task_given", tracker::Author::User, given);
+    let attempts = ["heron", "wagtail", "osprey"];
+    for (at, model) in attempts.into_iter().enumerate() {
+        let state = if at == 0 { TaskState::Done } else { TaskState::Failed };
+        let (id, session) = (format!("task_try_{at}"), format!("ses_duel_{at}"));
+        keep(&id, tracker::Author::User, task(goal, &session, state, Some(model)));
+        let what = if at == 0 { Happened::Finished } else { Happened::Failed };
+        let ends = event(&id, &session, what, format!("{goal}: It is lit."), None, 9);
+        keep(&format!("event_try_{at}"), agent("tasks"), ends);
+        let was = format!("Attempt {} was pond/{model}", types::blind::letter(at));
+        let was = event(&id, "ses_land", Happened::Decided, was, Some("It took less than a minute."), 3);
+        keep(&format!("event_was_{at}"), agent("tasks"), was);
+    }
+    let duel = tracker::Duel {
+        project: "project_lighthouse".into(),
+        task: "task_given".into(),
+        attempts: (0..3).map(|at| format!("task_try_{at}")).collect(),
+        kind_of_work: "other".into(),
+        choice: Some(tracker::Verdict::Winner("task_try_0".into())),
+    };
+    keep("duel_lamp", tracker::Author::User, tracker::Content::Duel(duel));
+    stage
+}
+
+/// Something was answered here, and two more wait elsewhere.
+fn next_one(look: Look) -> Window {
+    let mut stage = project(look);
+    for (id, session) in [("per_garden", "ses_garden"), ("per_more", "ses_garden")] {
+        let approval = recordings::approval();
+        stage.hear(Update::Asked(types::Request { id: id.into(), session: Some(session.into()), ..approval }));
+    }
+    stage.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+    let tx = &mut Tx::default();
+    poll(&mut stage, tx);
+    let here = stage.store.requests().iter().filter(|request| request.session.as_deref() != Some("ses_garden"));
+    let here: Vec<String> = here.map(|request| request.id.clone()).collect();
+    here.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+    poll(&mut stage, tx);
+    stage
+}
+
+/// The same, without what stands above it on Home.
+/// The user looked after the first of it, and wants to see that again.
+fn earlier(look: Look) -> Window {
+    let mut stage = morning(look);
+    let (last, line) = (stage.now, stage.now - 5 * bits::MINUTE);
+    keep(&mut stage, |kept| (kept.timeline.last, kept.timeline.line) = (last, line));
+    stage.part.timeline.show_all();
+    stage
+}
+
+fn happened(s: &Window, _: &mut Cx<Window>) -> El {
+    let page = timeline::view(s).expect("something happened");
+    col().w_full().h_full().fill(s.look.chat).padding(look::space::XL).child(page)
+}
+
+/// The dialog for a new task.
+fn new_task(look: Look) -> Window {
+    let mut stage = work(look);
+    task::add(&mut stage, &mut Tx::default());
+    let form = task::form(&mut stage).expect("it was just opened");
+    form.0.insert("Paint the door of the lighthouse, and leave the hinges as they are");
+    stage
+}
+
+/// The rows of tasks that ended, one of them with all its details.
+fn opened(look: Look) -> Window {
+    let mut stage = stopped(look);
+    for (task, session) in [("task_next_1", "ses_land"), ("task_next_3", "ses_first_room")] {
+        let mut record = stage.store.records.get(task).unwrap().clone();
+        let tracker::Content::Task(content) = &mut record.content else { panic!("it is a task") };
+        (content.state, content.session) = (tracker::TaskState::Failed, Some(session.into()));
+        (record.changed.at, record.revision) = (stage.now, record.revision + 1);
+        let why = "The motor of the lamp has no gear for so slow a turn, and the one that is in the drawer belongs to the \
+                   bell. Somebody has to say whether the bell can do without it, or order another one. Until then the lamp \
+                   can turn once every four seconds.";
+        let event = tracker::Event {
+            project: content.project.clone(),
+            task: Some(task.into()),
+            who: tracker::Author::Agent(session.into()),
+            what: tracker::Happened::Failed,
+            text: format!("{}: It turns too fast.", content.goal),
+            why: Some(why.into()),
+            asks: None,
+            leads_to: None,
+            at: stage.now,
+        };
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+        let author = tracker::Author::Agent(session.into());
+        let event = tracker::sample(&format!("event_ends_{task}"), author, stage.now, tracker::Content::Event(event));
+        stage.hear_tracker(tracker::Update::Record(Box::new(event)));
+    }
+    task::show_all(&mut stage, "task_next_3", true);
+    stage
+}
 
 /// Home with a task that the user stopped, one that is being stopped, and one that failed.
 fn stopped(look: Look) -> Window {
@@ -593,10 +842,56 @@ pub(crate) fn answer(look: Look) -> Window {
     let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
     task.session = Some(THREAD.into());
     record.revision += 1;
-    for record in [record, sample::asks("task_next_0", THREAD)] {
+    // A thread has one task, and in the sample many name this one.
+    let others = stage.store.records.iter().filter(|other| other.id != record.id).cloned();
+    let others = others.filter_map(|mut other| {
+        let tracker::Content::Task(task) = &mut other.content else { return None };
+        task.session.take_if(|session| session == THREAD)?;
+        task.session = Some("ses_land".into());
+        other.revision += 1;
+        Some(other)
+    });
+    let others: Vec<_> = others.collect();
+    for record in others.into_iter().chain([record, sample::asks("task_next_0", THREAD)]) {
         stage.hear_tracker(tracker::Update::Record(Box::new(record)));
     }
     stage.place = Place::Session(THREAD.into());
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+fn done(look: Look) -> Window {
+    ended(look, tracker::TaskState::Done)
+}
+
+fn failed(look: Look) -> Window {
+    let mut stage = ended(look, tracker::TaskState::Failed);
+    stage.part.asks.turn("head-task_next_0");
+    stage
+}
+
+/// The Worker of the thread that is open has ended its task.
+pub(crate) fn ended(look: Look, state: tracker::TaskState) -> Window {
+    let mut stage = answer(look);
+    let mut record = stage.store.records.get("task_next_0").expect("it is in the sample").clone();
+    let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+    task.state = state;
+    let goal = task.goal.clone();
+    let (what, came, why) = if state == tracker::TaskState::Done {
+        let came = "The lamp with the brass foot. It fits on the table, and its light reaches the door.";
+        (tracker::Happened::Finished, came, "Put all three lamps into the room and looked at a picture of each.")
+    } else {
+        let came = "No lamp fits. The table is narrower than the foot of every lamp in the catalog.";
+        (tracker::Happened::Failed, came, "Measured the table and the three lamps, twice.")
+    };
+    record.revision += 1;
+    let mut said = sample::asks("task_next_0", "ses_player_guide");
+    said.id = "event_ended".into();
+    let tracker::Content::Event(event) = &mut said.content else { unreachable!("it is an event") };
+    (event.what, event.text, event.why) = (what, format!("{goal}: {came}"), Some(why.into()));
+    for record in [record, said] {
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
     poll(&mut stage, &mut Tx::default());
     stage
 }
@@ -686,8 +981,8 @@ fn notes(look: Look) -> Window {
         let (key, title, words) = (key.to_owned(), title.to_owned(), words.to_owned());
         Note { key, title, words, mark, opens: Place::Session(opens.into()), choices: Vec::new() }
     };
-    let asks = "#first-room\nAsks to use shell: git push origin lamp";
-    show_note(&mut stage, note("request", "Waits for you in Lighthouse", asks, look::Mark::Waits, "ses_first_room"));
+    let asks = "#first-room\nWants to run: git push origin lamp";
+    show_note(&mut stage, note("request", "Needs you in Lighthouse", asks, look::Mark::Waits, "ses_first_room"));
     show_note(
         &mut stage,
         note("done", "Finished in Lighthouse", "#player-guide", look::Mark::Done, "ses_player_guide"),
@@ -700,6 +995,7 @@ fn notes(look: Look) -> Window {
 
 pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
     s.part.less_motion(cx.is_reduced_motion());
+    s.pages.room(cx.window_size().0 - look::size::STRIP - look::size::LINE);
     let room = crate::beside(s, cx.window_size().0);
     let look = &s.look;
     let empty = |words: &str| {
@@ -719,7 +1015,10 @@ pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
             };
             let alone = room < BOTH;
             let to_display = alone.then_some((|_, _| {}) as fn(&mut Window, &mut Tx));
-            let chat = col().child(heading(s, &session, to_display)).child(empty("The chat")).child(foot);
+            let above =
+                col().w_full().child(heading(s, &session, to_display, !alone)).children(crate::head(s, &session));
+            let chat = col().child(above).child(empty("The chat"));
+            let chat = chat.children(next_line(s, &session)).child(foot);
             let chat = chat.h_full();
             if alone { chat } else { columns(s, room, chat, empty("The display")) }
         }

@@ -120,10 +120,10 @@ async fn fetch(server: &Server, directory: &str) -> Result<Answers, String> {
 fn rows(text: &str) -> Result<Value, String> {
     let mut answer: Value = serde_json::from_str(text).map_err(|e| {
         note(&format!("a list can't be read: {e}"));
-        "OpenCode's answer isn't what this app expects. Another version of OpenCode may be needed"
+        "The answer can't be read. This window and the part of the app that runs the agents may be of different versions"
     })?;
     let rows = if answer.is_object() { answer["data"].take() } else { answer };
-    if rows.is_array() { Ok(rows) } else { Err("the server's answer isn't a list".into()) }
+    if rows.is_array() { Ok(rows) } else { Err("the answer isn't a list".into()) }
 }
 
 #[cfg(test)]

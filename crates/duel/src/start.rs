@@ -3,9 +3,11 @@
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use host::Field;
 use look::{Look, Ringed, corner, size, space, text};
 use rune::{El, TextEdit, Tx, col, row};
 use rune_kit::{TextArea, TextInput};
+use serde::{Deserialize, Serialize};
 use types::agents::{PermissionMode, Place};
 use types::tracker::{self, Author, Change, Content, Duel, Event, Happened, Task, TaskState, new_id};
 use types::{Catalog, Command, Model, ModelChoice, Refusal, Ticket};
@@ -21,6 +23,11 @@ const OTHER: &str = "other";
 /// The role that does the work, unless a suggestion names another one.
 const ROLE: &str = "builder";
 const NAME: &str = "duel-start";
+/// The kinds of [`Field`] in the dialog.
+pub(crate) const GOAL: &str = "goal";
+pub(crate) const CHECK: &str = "check";
+pub(crate) const KIND: &str = "kind";
+pub(crate) const PICKS: &str = "picks";
 /// In a window that is lower, a long text would be higher than what is seen of the form.
 const LOW: f32 = 700.0;
 /// So much of the form is always seen. What it uses up scrolls when both don't fit.
@@ -48,6 +55,37 @@ pub struct Form {
     /// The rights that an agent asked for and the project's Coordinator doesn't have. The user can give them.
     too_much: Option<PermissionMode>,
     problem: Option<String>,
+    /// What was picked when it opened, by the agent or by nobody.
+    first: Picks,
+}
+
+/// What is picked in the dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Picks {
+    /// One of [`KINDS`]. `None`: the user wrote a kind of their own, which is a text.
+    kind: Option<String>,
+    permissions: Option<PermissionMode>,
+    models: Vec<ModelChoice>,
+}
+
+/// What the user picked themselves. The next window gets it as the words of a [`Field`]. What an agent suggested isn't in
+/// it: that is looked at anew each time, because the rights of the project's Coordinator can be others by then.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Own {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permissions: Option<Rights>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    models: Option<Vec<ModelChoice>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Rights {
+    AsCoordinator,
+    Own(PermissionMode),
 }
 
 /// A duel that is being written down. The tracker takes its record first, and each id once: when it refuses it, such as
@@ -81,7 +119,8 @@ pub fn open<H: DuelHost>(s: &mut H, _: &mut Tx) {
     if let Some(form) = s.duels_mut().kept.remove(&home) {
         return show(s, form);
     }
-    let form = Form {
+    let left = s.duels_mut().left.remove(&home).unwrap_or_default();
+    let mut form = Form {
         place: Place::NewWorktree { of: home.clone(), branch: None },
         goal: TextEdit::new(""),
         check: TextEdit::new(""),
@@ -96,9 +135,22 @@ pub fn open<H: DuelHost>(s: &mut H, _: &mut Tx) {
         given: Vec::new(),
         is_renewed: false,
         problem: None,
+        first: Picks { kind: Some(OTHER.into()), permissions: None, models: Vec::new() },
         home,
     };
+    left.iter().for_each(|field| form.take(field));
     show(s, form);
+}
+
+/// What is written and picked in `form`. It belongs to the suggestion as the agent has it now, which [`from_suggestion`] looks at.
+pub(crate) fn fields(form: &Form) -> Vec<Field> {
+    let given = form.revisions();
+    let of = form.from.as_ref().unwrap_or(&form.home);
+    let texts = [(GOAL, &form.goal), (CHECK, &form.check), (KIND, &form.kind)];
+    let texts = texts.into_iter().filter_map(|(kind, edit)| Field::new(&[kind, of, &given], &edit.text));
+    let picks = Some(form.own()).filter(|own| *own != Own::default());
+    let picks = picks.map(|picks| serde_json::to_string(&picks).expect("it has nothing that JSON can't say"));
+    texts.chain(picks.and_then(|picks| Field::new(&[PICKS, of, &given], &picks))).collect()
 }
 
 /// Opens it with what an agent suggested, for the user to read and change.
@@ -109,9 +161,9 @@ pub fn from_suggestion<H: DuelHost>(s: &mut H, id: &str) {
     let parts = [&record.id, &duel.task].into_iter().chain(&duel.attempts);
     let revisions = parts.filter_map(|id| s.store().records.get(id)).map(|record| record.revision).collect();
     // An agent can write anything into a suggestion.
-    let fits = given.permissions.is_some_and(|asked| far(asked) <= coordinator(s, &project.directory).map_or(0, far));
+    let fits = given.permissions.is_some_and(|asked| fits(s, &project.directory, asked));
     let picked = KINDS.into_iter().find(|kind| duel.kind_of_work.trim().eq_ignore_ascii_case(kind));
-    let form = Form {
+    let mut form = Form {
         home: project.directory.clone(),
         goal: TextEdit::new(given.goal.clone()),
         check: TextEdit::new(given.check.clone()),
@@ -127,13 +179,25 @@ pub fn from_suggestion<H: DuelHost>(s: &mut H, id: &str) {
         given: revisions,
         is_renewed: false,
         problem: None,
+        first: Picks { kind: None, permissions: None, models: Vec::new() },
     };
+    form.first = form.picks();
     // What they changed in it the last time, unless the agent suggests something else by now.
-    let form = match s.duels_mut().kept.remove(id) {
-        Some(kept) if kept.given == form.given => kept,
+    let left = s.duels_mut().left.remove(id).unwrap_or_default();
+    let mut form = match s.duels_mut().kept.remove(id) {
+        Some(kept) if kept.given == form.given => {
+            // What the agent asked for was looked at anew: the Coordinator can have other rights since.
+            let is_own = kept.permissions != kept.first.permissions;
+            let permissions = if is_own { kept.permissions } else { form.permissions };
+            Form { permissions, too_much: form.too_much, first: form.first, ..kept }
+        }
         Some(_) => Form { is_renewed: true, ..form },
         None => form,
     };
+    // The same for what an earlier window left.
+    for field in left {
+        if field.of[2] == form.revisions() { form.take(&field) } else { form.is_renewed = true }
+    }
     show(s, form);
 }
 
@@ -144,6 +208,11 @@ fn far(mode: PermissionMode) -> u8 {
         PermissionMode::AcceptEdits => 1,
         PermissionMode::FullAccess => 2,
     }
+}
+
+/// Whether an agent may preset the rights `asked`: no more than the project's Coordinator has.
+fn fits<H: DuelHost>(s: &H, home: &str, asked: PermissionMode) -> bool {
+    far(asked) <= coordinator(s, home).map_or(0, far)
 }
 
 /// The rights of the project's Coordinator, when it has some of its own.
@@ -197,13 +266,21 @@ fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
         return;
     }
     let Some(form) = s.duels().start.as_ref().filter(|form| missing(form).is_none()) else { return };
+    // The Coordinator may have fewer rights than when the dialog opened. Then it says so, and the user reads it first.
+    let preset = form.first.permissions.filter(|preset| form.permissions == Some(*preset));
+    if let Some(preset) = preset.filter(|preset| !fits(s, &form.home, *preset)) {
+        change(s, |form| (form.permissions, form.first.permissions, form.too_much) = (None, None, Some(preset)));
+        let now = s.clock();
+        s.duels_mut().since.insert(NAME.to_owned(), now);
+        return;
+    }
     if s.store().records.offline.is_some() {
-        change(s, |form| form.problem = Some("The tracker isn't there, so nothing was started.".into()));
+        change(s, |form| form.problem = Some("The duel couldn't be saved, so nothing was started.".into()));
         return;
     }
     let records = &s.store().records;
     let Some(project) = records.project_at(&form.home).map(|record| record.id.clone()) else {
-        let why = "The tracker doesn't know this project, so nothing was started.";
+        let why = "This project isn't in the list of projects with tasks, so nothing was started.";
         change(s, |form| form.problem = Some(why.into()));
         return;
     };
@@ -266,7 +343,84 @@ fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
     s.duels_mut().begins = Some(Begins { ticket, duel: id, home, rest, from });
 }
 
+/// What is picked in a [`PICKS`]. `Err`: nobody can read it.
+pub(crate) fn picks_in(field: &Field) -> Result<Own, String> {
+    serde_json::from_str(&field.words).map_err(|why| format!("what was picked for a duel: {why}"))
+}
+
 impl Form {
+    /// [`Self::given`] in one word.
+    fn revisions(&self) -> String {
+        self.given.iter().map(u64::to_string).collect::<Vec<_>>().join("-")
+    }
+
+    /// Whether `field` is one of this dialog's.
+    pub(crate) fn has(&self, field: &Field) -> bool {
+        field.of[1] == *self.from.as_ref().unwrap_or(&self.home) && field.of[2] == self.revisions()
+    }
+
+    fn text(&mut self, field: &Field) -> &mut TextEdit {
+        match &*field.of[0] {
+            GOAL => &mut self.goal,
+            CHECK => &mut self.check,
+            _ => &mut self.kind,
+        }
+    }
+
+    /// Puts back what an earlier window left in one of the texts, in place of what the agent wrote there.
+    fn take(&mut self, field: &Field) {
+        if field.of[0] == PICKS {
+            return self.pick(field);
+        }
+        *self.text(field) = TextEdit::new(field.words.clone());
+    }
+
+    /// The same when the user wrote something here since.
+    pub(crate) fn join(&mut self, field: &Field) {
+        if field.of[0] == PICKS {
+            return self.pick(field);
+        }
+        let text = self.text(field);
+        let is_focused = text.focused;
+        *text = TextEdit::new(field.before(&text.text));
+        text.focused = is_focused;
+    }
+
+    fn picks(&self) -> Picks {
+        let kind = self.kind.text.trim().is_empty().then(|| self.picked.to_owned());
+        Picks { kind, permissions: self.permissions, models: self.models.clone() }
+    }
+
+    fn own(&self) -> Own {
+        let (now, first) = (self.picks(), &self.first);
+        Own {
+            kind: now.kind.filter(|kind| first.kind.as_ref() != Some(kind)),
+            permissions: (now.permissions != first.permissions)
+                .then(|| now.permissions.map_or(Rights::AsCoordinator, Rights::Own)),
+            models: (now.models != first.models).then_some(now.models),
+        }
+    }
+
+    /// Puts back what an earlier window left picked. What the user picked here since then stays.
+    fn pick(&mut self, field: &Field) {
+        let now = self.picks();
+        let Ok(before) = picks_in(field) else { return };
+        let known = before.kind.and_then(|before| KINDS.into_iter().find(|kind| *kind == before));
+        if let Some(kind) = known.filter(|_| now.kind == self.first.kind) {
+            (self.picked, self.kind) = (kind, TextEdit::new(""));
+        }
+        if let Some(rights) = before.permissions.filter(|_| now.permissions == self.first.permissions) {
+            self.permissions = match rights {
+                Rights::AsCoordinator => None,
+                Rights::Own(mode) => Some(mode),
+            };
+        }
+        if let Some(models) = before.models.filter(|_| now.models == self.first.models) {
+            self.models = models;
+            self.models.truncate(MOST);
+        }
+    }
+
     pub(crate) fn kind_of_work(&self) -> &str {
         let own = self.kind.text.trim();
         if own.is_empty() { self.picked } else { own }
@@ -285,7 +439,7 @@ impl Form {
 
 /// Closes the dialog, and keeps what stands in it for the next time. A start that is on its way is taken back: its tasks aren't sent
 /// yet, so nothing has begun.
-fn close<H: DuelHost>(s: &mut H, _: &mut Tx) {
+pub(crate) fn close<H: DuelHost>(s: &mut H, _: &mut Tx) {
     let state = s.duels_mut();
     if let Some(form) = state.start.take().filter(|form| !form.is_empty()) {
         let of = form.from.clone().unwrap_or_else(|| form.home.clone());
@@ -332,7 +486,7 @@ pub fn hear<H: DuelHost>(s: &mut H, update: &tracker::Update) {
             let why = if there {
                 "It was started already, maybe in another window. Nothing more was started.".to_owned()
             } else {
-                format!("The tracker didn't take the duel, so nothing was started. {}", why.words())
+                format!("The duel couldn't be saved, so nothing was started. {}", why.words())
             };
             match &mut s.duels_mut().start {
                 Some(form) => form.problem = Some(why),
@@ -349,13 +503,13 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
     let form = s.duels().start.as_ref()?;
     let project = s.store().projects.name(&form.home).to_owned();
     let title = rune::text("A duel").role("heading").font(text::TITLE).color(look.text);
-    let about = "Each model does the same task, in a worktree of its own and without seeing the others. You compare the \
+    let about = "Each model does the same task, in a separate copy of the project and without seeing the others. You compare the \
                  results without knowing whose they are, and the one that you choose goes on to review.";
     let fields = [
         labeled(look, "What to do", goal(s, form)),
         labeled(look, "When it is done", check(s, form)),
         explained(look, "Kind of work", "Home counts which model wins at what", kind(s, form)),
-        labeled(look, "What the agents may do", rights(s, form)),
+        labeled(look, "Permissions", rights(s, form)),
         // The last, because there can be many.
         labeled(look, "Models", models(s, form)),
     ];
@@ -670,10 +824,10 @@ fn may<H: DuelHost>(s: &H, form: &Form) -> El {
             "they change files by themselves, except secrets such as .env, and ask before other things"
         }
         Some(PermissionMode::AskFirst) => "they ask before commands and changes",
-        None => "what the settings allow",
+        None => "the default permissions",
     };
     let whose = if form.permissions.is_none() { "As the project's Coordinator, " } else { "" };
-    let words = format!("Rights: {whose}{does}. Role: {}.", bits::line(&form.role));
+    let words = format!("Permissions: {whose}{does}. Role: {}.", bits::line(&form.role));
     let free = mode == Some(PermissionMode::FullAccess);
     let words = rune::text(words).font(text::BODY).color(if free { look.waits } else { look.text }).wrap();
     let asked = form.too_much.filter(|asked| form.permissions != Some(*asked)).map(|asked| {

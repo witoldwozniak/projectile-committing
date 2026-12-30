@@ -8,18 +8,23 @@
 //! | `pace.rs` | How the words of an answer appear while it is written, however fast it comes |
 //! | `steps.rs` | What an agent did on the way to its answer |
 //! | `links.rs` | Finds links that name another address than the one they lead to |
+//! | `files.rs` | The files that the agent worked with, to open them out of its words |
+//! | `bounds.rs` | Keeps what is too long, too deep or too high from being cut off or covering the rest |
 //! | `actions.rs` | The bar over a message, its menus, and what they store and send |
 //! | `state.rs` | What the view keeps for itself, and how it changes with what the harness says |
 
 use host::{Host, Place};
 use look::Look;
-use rune::{KeyEvent, LocalTime, Tx};
+use rune::{KeyEvent, LocalTime, Tx, Waker};
 use types::Item;
 use types::tracker::MessageRef;
 
 mod actions;
+mod bounds;
+mod files;
 mod icons;
 mod links;
+mod ours;
 mod pace;
 mod page;
 mod scenes;
@@ -30,14 +35,17 @@ mod tests;
 mod view;
 mod when;
 
+pub use actions::went_back;
 pub use scenes::scenes;
-pub use state::{State, hear, hear_tracker, poll, seek, sent, shows_itself};
+pub use state::{State, fields, hear, hear_tracker, poll, seek, sent, shows_itself, take_field};
 pub use view::{view, view_key};
 
 /// The window, as this part sees it.
 pub trait ConversationHost: Host {
     fn conversation(&self) -> &State;
     fn conversation_mut(&mut self) -> &mut State;
+    /// Has the window draw again, once a picture was read beside it.
+    fn waker(&self) -> Waker;
     /// What the tab of `item` on the display is called ([`rune::El::matched`]), so that a card can turn into it.
     fn tab_name(&self, item: &Item) -> String;
     /// Whether `item`, in the chat of `session`, has a tab on the display that is on screen, or won't get one there.

@@ -133,6 +133,8 @@ pub enum Page {
 pub enum Group {
     /// The team can't start without it.
     Start,
+    /// No agent answers without it.
+    Needed,
     Extra,
 }
 
@@ -191,6 +193,21 @@ pub struct State {
     broken: Option<String>,
 }
 
+/// Closes the innermost thing that is open on the page. Returns whether there was one.
+pub fn closes<H: SetupHost>(s: &mut H) -> bool {
+    let State { changes, unfolded, .. } = s.setup_mut();
+    let was = !changes.is_empty() || !unfolded.is_empty();
+    if changes.is_empty() {
+        unfolded.clear();
+    }
+    changes.clear();
+    // Nor does what was typed for that stay somewhere out of sight.
+    if was {
+        s.setup_mut().leave();
+    }
+    was
+}
+
 impl State {
     /// Forgets whatever secret was typed and not sent. Returns whether there was any.
     fn forget(&mut self) -> bool {
@@ -234,9 +251,17 @@ impl State {
     }
 }
 
+/// What stands on the page, for a search from elsewhere. Until this computer was looked at it is what the app always needs.
+pub fn words<H: SetupHost>(s: &H) -> String {
+    let rows = s.setup().rows.iter().flatten().map(|row| format!("{} {}", row.title, row.why));
+    format!("programs git name email address github sound notifications {}", rows.collect::<Vec<_>>().join(" "))
+}
+
 /// A window with the page in it: the main one, or a small one before there is a team.
 pub trait SetupHost: Sized + 'static {
     fn look(&self) -> &Look;
+    /// What is known of the pages that were drawn, for [`look::page()`].
+    fn pages(&self) -> &look::Pages;
     fn setup(&self) -> &State;
     fn setup_mut(&mut self) -> &mut State;
     /// Hands it to the program, and starts that when it doesn't run. What goes wrong comes as [`breaks`].

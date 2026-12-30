@@ -484,11 +484,19 @@ export async function placeOf(what: Locator) {
 
 /** Touches the middle of what has this name, as a finger does. A person waits until it stands still and is in sight. */
 export async function touch(page: Page, role: Parameters<Page["getByRole"]>[0], name: string | RegExp) {
-	const found = page.locator("[data-rune-a11y]").getByRole(role, { name }).first()
+	await tap(page, page.locator("[data-rune-a11y]").getByRole(role, { name }).first(), name, role === "tab")
+}
+
+/** The same for words, such as those of a message that has buttons of its own in it. */
+export async function touchWords(page: Page, words: string | RegExp) {
+	await tap(page, page.locator("[data-rune-a11y]").getByText(words).first(), words, false)
+}
+
+async function tap(page: Page, found: Locator, name: string | RegExp, atBar: boolean) {
 	await found.waitFor({ state: "attached" })
 	const box = await placeOf(found)
 	const { height } = page.viewportSize()!
-	const bar = role === "tab" ? height : height - 56
+	const bar = atBar ? height : height - 56
 	if (box.y + box.height / 2 > bar) throw new Error(`${name} is out of sight, at ${box.y} of ${height}.`)
 	await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
 }

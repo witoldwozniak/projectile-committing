@@ -31,6 +31,8 @@ struct Unread {
     /// The server has it no more: it was taken back, or read while nobody listened. When another window changes it, it
     /// comes back.
     out: bool,
+    /// The first of these is known.
+    taken_back: bool,
 }
 
 /// The person changes what waits. For that the adapter takes messages out of the server's queue and puts them back, so a
@@ -64,7 +66,7 @@ pub struct Talk {
     changing: Option<Changing>,
     /// Those that a change of this window takes out of the queue. The server's word that they are out may come late.
     taken_out: HashSet<String>,
-    /// Messages that were taken back, each with the number of the last list that was asked for before that.
+    /// Messages that were taken back or read, each with the number of the last list that was asked for before that.
     gone: HashMap<String, u64>,
     /// What the person wrote since the last step back, and no page has named yet.
     mine: HashSet<String>,
@@ -87,6 +89,8 @@ pub struct Talk {
     tools: HashMap<String, u64>,
     /// Who wrote the messages like the user's, by id, where anything says so.
     authors: HashMap<String, Author>,
+    /// The sessions that messages of programs are about.
+    about: HashMap<String, String>,
     /// Why the messages didn't load.
     pub load_problem: Option<String>,
     /// A message was sent at this moment of [`Runs`], so a run is expected to start after it.
@@ -104,6 +108,8 @@ pub struct Talk {
     /// Their texts and their thoughts, which count their parts apart.
     texts: Holes,
     thoughts: Holes,
+    /// Replies with a text that only this window has: the server went away before the text was done.
+    kept: HashSet<String>,
 }
 
 impl Talk {
@@ -133,6 +139,7 @@ impl Talk {
             ended: HashMap::new(),
             tools: HashMap::new(),
             authors: HashMap::new(),
+            about: HashMap::new(),
             load_problem: None,
             expected: None,
             unheard: HashSet::new(),
@@ -141,6 +148,7 @@ impl Talk {
             gapped: HashSet::new(),
             texts: Holes::default(),
             thoughts: Holes::default(),
+            kept: HashSet::new(),
         }
     }
 
@@ -162,10 +170,13 @@ impl Talk {
     }
 
     /// The server listed what runs, asked for at the moment `asked`.
-    pub fn runs_listed(&mut self, asked: u64) {
-        if self.outbox.is_empty() && self.expected.is_some_and(|since| since <= asked) {
+    /// Returns whether a run was expected that no event told of.
+    pub fn runs_listed(&mut self, asked: u64) -> bool {
+        let is_over = self.outbox.is_empty() && self.expected.is_some_and(|since| since <= asked);
+        if is_over {
             self.expected = None;
         }
+        is_over
     }
 
     /// The connection dropped or is back: what's being written now may miss a piece.
@@ -233,6 +244,7 @@ impl Talk {
         let mut follow = Vec::new();
         for message in &mut messages {
             let Message::Assistant(reply) = message else { continue };
+            self.keep_text(reply);
             if reply.completed.is_some() || reply.has_error() {
                 continue;
             }
@@ -259,16 +271,27 @@ impl Talk {
     }
 
     /// These are the authors of some messages.
-    pub fn learn_authors(&mut self, authors: HashMap<String, Author>) {
+    pub fn learn_authors(&mut self, authors: HashMap<String, Author>, about: HashMap<String, String>) {
+        self.about.extend(about);
         self.authors.extend(authors);
     }
 
     /// `message` in our types. `parent` is the session that this one reports to.
     pub fn told(&self, message: &Message, parent: Option<&str>) -> types::Message {
+        crate::work::did("translated");
         let mut message = crate::translate::message(message);
         if let types::Message::User(message) = &mut message {
             let named = self.authors.get(&message.id).cloned();
             message.by = named.unwrap_or_else(|| authors::by_text(&message.text, parent));
+        }
+        if let types::Message::Notice(notice) = &mut message {
+            notice.about = self.about.get(&notice.id).cloned();
+        }
+        if let types::Message::Reply(reply) = &mut message
+            && self.kept.contains(&reply.id)
+            && let Some(failure) = reply.failure.as_mut().filter(|failure| failure.stopped)
+        {
+            failure.message = "It was cut off here. The agent itself doesn't have this last text any more.".into();
         }
         message
     }
@@ -279,6 +302,25 @@ impl Talk {
         self.talk.prepend_hot_messages(messages.clone());
         self.older = older;
         messages
+    }
+
+    /// The server writes a text down when it is done. When the server goes away before that, `reply`, its copy from after
+    /// that, has the place of the text and nothing in it. Then it stays as far as it was heard.
+    fn keep_text(&mut self, reply: &mut Assistant) {
+        let known = self.talk.messages.iter().rev().find(|message| message.id() == reply.id);
+        let Some(Message::Assistant(known)) = known else { return };
+        let Some((count, (at, last))) = texts(&reply.parts).enumerate().last() else { return };
+        let Some((_, heard)) = texts(&known.parts).nth(count).filter(|(_, heard)| !heard.is_empty()) else { return };
+        if !last.is_empty() {
+            return;
+        }
+        let heard = heard.into_owned();
+        reply.parts.update(at, |part| {
+            if let Part::Text { text } = part {
+                *text = heard.into();
+            }
+        });
+        self.kept.insert(reply.id.to_string());
     }
 
     /// What is being written of `reply`, a copy from a page, may be ahead of the pieces that were heard. They still come,
@@ -402,10 +444,11 @@ impl Talk {
         }
     }
 
-    /// The server's list of the messages that wait arrived, asked for with the number `asked`.
-    pub fn waits(&mut self, mut waiting: Vec<Waiting>, asked: u64) {
+    /// The server's list of the messages that wait arrived, asked for with the number `asked`. Returns those of this window
+    /// that the server took and may have lost. Only the server can say it, and is to be asked once.
+    pub fn waits(&mut self, mut waiting: Vec<Waiting>, asked: u64) -> Vec<UserMessage> {
         if asked < self.answered {
-            return;
+            return Vec::new();
         }
         self.answered = asked;
         if self.changing.as_ref().is_some_and(|changing| changing.settled.is_some_and(|settled| settled <= asked)) {
@@ -415,6 +458,19 @@ impl Talk {
         waiting.retain(|waiting| !self.gone.contains_key(&waiting.message.id));
         let listed = |posted: &Posted| waiting.iter().any(|known| known.message.id == posted.waiting.message.id);
         self.posted.retain(|posted| !listed(posted) && posted.taken.is_none_or(|taken| asked <= taken));
+        let mut lost = Vec::new();
+        if self.unnamed.0 == asked && self.changing.is_none() {
+            // The page was asked for right after this list, and what it has isn't unread any more. It may stand further up.
+            let is_lost = |unread: &mut Unread| {
+                !unread.is_shortcut
+                    && !unread.taken_back
+                    && unread.taken.is_some_and(|taken| taken < asked)
+                    && !self.delivered.contains(&unread.message.id)
+                    && !waiting.iter().any(|waiting| waiting.message.id == unread.message.id)
+            };
+            lost = self.unread.extract_if(.., is_lost).map(|unread| unread.message).collect();
+            lost.iter().for_each(|message| self.taken_back(&message.id));
+        }
         if self.unnamed.0 == asked {
             // Asked for right after this list. A message that the server took before both and that neither names was taken
             // back while nobody listened.
@@ -436,12 +492,14 @@ impl Talk {
             let listed = waiting.iter().find(may_be);
             let is_known = self.changing.is_none() && unread.taken.is_some_and(|taken| taken < asked);
             unread.out = listed.is_none() && (unread.out || is_known);
+            unread.taken_back &= listed.is_none();
             if let Some(listed) = listed.filter(|_| self.changing.is_none() && !unread.is_shortcut) {
                 // Somebody may have changed it since.
                 unread.message.text.clone_from(&listed.message.text);
             }
         }
         self.waiting = waiting;
+        lost
     }
 
     /// The messages that the agent hasn't read yet, the next one first.
@@ -553,7 +611,14 @@ impl Talk {
             if let (Some(changing), Some(id)) = (&mut self.changing, data["inboxID"].as_str()) {
                 changing.waiting.retain(|waiting| waiting.message.id != id);
             }
-            self.delivered.extend(data["inboxID"].as_str().map(str::to_owned));
+            if let Some(id) = data["inboxID"].as_str() {
+                self.delivered.insert(id.to_owned());
+                // It doesn't wait any more. When the agent reads it as soon as it is sent, no list says so: each was asked for
+                // before the server had said that it took the message.
+                self.posted.retain(|posted| posted.waiting.message.id != id);
+                self.waiting.retain(|waiting| waiting.message.id != id);
+                self.gone.insert(id.to_owned(), self.asked);
+            }
             self.unread.retain(|unread| data["inboxID"] != *unread.message.id);
         }
         let messages = &self.talk.messages;
@@ -635,7 +700,7 @@ impl Talk {
     }
 
     fn goes_out(&mut self, message: UserMessage, is_shortcut: bool) {
-        self.unread.push(Unread { message: message.clone(), is_shortcut, taken: None, out: false });
+        self.unread.push(Unread { message: message.clone(), is_shortcut, taken: None, out: false, taken_back: false });
         self.outbox.insert(message.id.clone(), message);
     }
 
@@ -694,7 +759,10 @@ impl Talk {
     fn taken_back(&mut self, id: &str) {
         self.remove(id);
         self.waiting.retain(|waiting| waiting.message.id != id);
-        self.unread.iter_mut().filter(|unread| unread.message.id == id).for_each(|unread| unread.out = true);
+        self.unread
+            .iter_mut()
+            .filter(|unread| unread.message.id == id)
+            .for_each(|unread| (unread.out, unread.taken_back) = (true, true));
         self.gone.insert(id.to_owned(), self.asked);
     }
 
@@ -734,6 +802,43 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// The server died while an agent wrote. What it says of the reply later has nothing of the text in it.
+    #[test]
+    fn a_text_that_the_server_lost_stays_as_far_as_it_was_heard() {
+        let page = |text: &str, ended: bool| {
+            let mut reply = json!({"id": "msg_2", "type": "assistant", "agent": "build", "time": {"created": 2},
+                "content": [{"type": "text", "text": "First."}, {"type": "text", "text": text}]});
+            if ended {
+                reply["time"]["completed"] = 3.into();
+                reply["error"] = json!({"type": "aborted", "message": "Step interrupted"});
+            }
+            opencode_kit::model::parse_messages(&json!({"data": [reply]}))
+        };
+        let told = |talk: &Talk| {
+            let types::Message::Reply(reply) = talk.told(&talk.talk.messages[0], None) else { panic!() };
+            (reply.text(), reply.failure.map(|failure| failure.message))
+        };
+        let (mut heard, _) = talk();
+        heard.messages(page("Second, up to he", false), None, 1);
+        for (asked, ended) in [(2, false), (3, true), (4, true)] {
+            heard.messages(page("", ended), None, asked);
+            let (text, why) = told(&heard);
+            assert!(text.ends_with("Second, up to he") && text.starts_with("First."), "{text}");
+            assert_eq!(why.is_some_and(|why| why.contains("The agent itself doesn't have")), ended);
+        }
+        // A window that is opened later never had it.
+        let (mut late, _) = talk();
+        late.messages(page("", true), None, 1);
+        let (text, why) = told(&late);
+        assert_eq!(
+            (text.trim_end(), &*why.unwrap()),
+            ("First.", "It was cut off here, and what it was writing is lost.")
+        );
+        // The person's stop writes the text down first.
+        late.messages(page("Second", true), None, 2);
+        assert_eq!(told(&late).1.unwrap(), "It was stopped here.");
+    }
 
     fn talk() -> (Talk, Runs) {
         (Talk::new("ses_root".into(), "/work".into(), false), Runs::default())

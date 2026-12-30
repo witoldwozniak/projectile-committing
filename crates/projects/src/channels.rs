@@ -1,22 +1,23 @@
-//! The channels of the open project: the conversation with its Coordinator on top, one for each Worker's thread below, and
-//! what was put away. At the bottom is the user, with the limit that is closest to running out.
+//! The channels of the open project: the main one with its Coordinator on top and the others, the Workers' threads below, and
+//! the archive. At the bottom is the user, with the limit that is closest to running out.
 
 use std::collections::HashMap;
 
 use host::Place;
 use look::{Mark, corner, motion, size, space, text};
 use rune::{El, Key, ScrollSpec, Side, Tx, col, el, row};
-use types::{COORDINATOR, Session, State as Doing, ThreadsNote};
+use types::{COORDINATOR, Outcome, Session, State as Doing, ThreadsNote};
 
 use crate::bits::Scrolled;
-use crate::doing::{fresh, is_away, rests, runs_tool, state, words, working};
+use crate::doing::{fresh, is_away, rests, runs_tool, state, was_put_away, words, working};
 use crate::kept::Settled;
 use crate::menu::{self, Of};
+use crate::notes::{self, Note, Undo};
 use crate::rename::{self, At};
 use crate::{ProjectsHost, bits, home_open, keep, usage};
 
+const CHANNELS: &str = "channels";
 const WORKERS: &str = "workers";
-const OTHERS: &str = "others";
 const AWAY: &str = "away";
 
 /// The channels of a project, by their sessions.
@@ -48,14 +49,23 @@ pub fn channels<H: ProjectsHost>(s: &H, home: &str) -> Channels {
     }
     let replaces = |id: &String| s.draft(id).is_some_and(|draft| draft.replaces && draft.directory == home);
     let coordinator = store.coordinator(home).map(|info| info.id.clone());
-    // Without one, the one that begins in its place, and then whatever is there.
-    let main = coordinator
+    // One that is about to take its place goes first. Without any, the one that begins in the place of a deleted one, and then
+    // whatever is there.
+    let main = unheard
+        .iter()
+        .find(|id| s.leads(id) == Some(true))
+        .cloned()
+        .or(coordinator)
         .or_else(|| unheard.iter().find(|id| replaces(id)).cloned())
-        .or_else(|| conversations.first().map(|info| info.id.clone()))
+        .or_else(|| conversations.iter().find(|info| !is_archived(s, info)).map(|info| info.id.clone()))
         .or_else(|| unheard.first().cloned());
     unheard.retain(|id| main.as_ref() != Some(id));
     let mut sort = |info: &Session, into: fn(&mut Channels) -> &mut Vec<String>| {
-        let list = if is_away(s, info) { &mut found.away } else { into(&mut found) };
+        // The threads of a channel that the user archived go with it.
+        let channel = store.session(store.root(&info.id)).filter(|root| main.as_ref() != Some(&root.id));
+        let with_channel = channel.is_some_and(|root| is_archived(s, root));
+        let list =
+            if is_away(s, info) || with_channel && rests(s, &info.id) { &mut found.away } else { into(&mut found) };
         list.push(info.id.clone());
     };
     let mut threads = threads(s);
@@ -68,9 +78,36 @@ pub fn channels<H: ProjectsHost>(s: &H, home: &str) -> Channels {
             threads.into_iter().for_each(|thread| sort(thread, |found| &mut found.others));
         }
     }
+    found.workers.sort_by_key(|id| rank(state(s, id)));
     found.main = main;
     found.others.splice(0..0, unheard);
     found
+}
+
+/// Where a thread stands among the others: what needs the user first, then what failed, what is working, and what is done.
+fn rank(state: Doing) -> usize {
+    match state {
+        Doing::Waits => 0,
+        Doing::Unsent => 1,
+        Doing::Failed => 2,
+        Doing::Works => 3,
+        Doing::Later => 4,
+        Doing::NewReply | Doing::Draft | Doing::Idle => 5,
+    }
+}
+
+/// The threads among `threads` that are finished. One that failed or was stopped can still go on.
+fn finished<'a, H: ProjectsHost>(s: &H, threads: &'a [String]) -> Vec<&'a String> {
+    let is_done = |id: &&String| {
+        let ended = s.store().session(id).and_then(|info| s.store().outcome(info));
+        ended == Some(Outcome::Succeeded) && rests(s, id)
+    };
+    threads.iter().filter(is_done).collect()
+}
+
+/// Whether the user archived `info`, and it still rests.
+fn is_archived<H: ProjectsHost>(s: &H, info: &Session) -> bool {
+    was_put_away(s, info) && rests(s, &info.id)
 }
 
 /// The threads of every conversation, by the conversation, the newest first.
@@ -87,17 +124,72 @@ pub fn threads<H: ProjectsHost>(s: &H) -> HashMap<&str, Vec<&Session>> {
     threads
 }
 
+/// Archives `session` because the user said so. A note says it and takes it back.
+pub fn archive<H: ProjectsHost>(s: &mut H, session: &str, tx: &mut Tx) {
+    let title = format!("#{} is in the archive", rename::name(s, session));
+    archive_all(s, &[session.to_owned()], title, "It comes back when something happens in it.", tx);
+}
+
+/// The same for all threads of the main channel that are finished.
+fn archive_finished<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
+    let Some(home) = home_open(s) else { return };
+    let threads = channels(s, &home).workers;
+    let finished: Vec<String> = finished(s, &threads).into_iter().cloned().collect();
+    if finished.is_empty() {
+        return;
+    }
+    let count = bits::count(finished.len(), "finished thread is", "finished threads are");
+    let words = "Each comes back when something happens in it.";
+    archive_all(s, &finished, format!("{count} in the archive"), words, tx);
+}
+
+fn archive_all<H: ProjectsHost>(s: &mut H, sessions: &[String], title: String, words: &str, tx: &mut Tx) {
+    let settled = &s.projects().kept().settled;
+    let before = sessions.iter().map(|id| (id.clone(), settled.get(id).copied())).collect();
+    put_all(s, sessions, true, tx);
+    let note = Note {
+        // Another archiving has a note of its own, so that each can be taken back.
+        key: format!("archived-{}", sessions.join("-")),
+        title,
+        words: words.into(),
+        mark: Mark::Quiet,
+        opens: s.place(),
+        choices: Vec::new(),
+    };
+    notes::show_with_undo(s, note, Undo::Archived(before));
+}
+
+/// Takes an archiving back. `before`: the sessions, each with what the user had done with it.
+pub fn unarchive<H: ProjectsHost>(s: &mut H, before: &[(String, Option<Settled>)]) {
+    keep(s, |kept| {
+        for (session, before) in before {
+            match before {
+                Some(before) => kept.settled.insert(session.clone(), *before),
+                None => kept.settled.remove(session),
+            };
+        }
+    });
+}
+
 /// Puts `session` out of sight, or brings it back.
 pub fn put<H: ProjectsHost>(s: &mut H, session: &str, away: bool, tx: &mut Tx) {
-    let Some(at) = s.store().session(session).map(Session::active) else { return };
-    let root = s.store().root(session).to_owned();
+    put_all(s, &[session.to_owned()], away, tx);
+}
+
+fn put_all<H: ProjectsHost>(s: &mut H, sessions: &[String], away: bool, tx: &mut Tx) {
+    let known = sessions.iter().filter_map(|id| Some((id.clone(), s.store().session(id)?.active())));
+    let known: Vec<_> = known.collect();
     keep(s, |kept| {
-        kept.settled.insert(session.to_owned(), Settled { away, at });
-        // Whoever puts it away has seen how it ended.
-        kept.read.insert(session.to_owned(), at);
+        for (session, at) in &known {
+            kept.settled.insert(session.clone(), Settled { away, at: *at });
+            // Whoever puts it away has seen how it ended.
+            kept.read.insert(session.clone(), *at);
+        }
     });
     // Whoever puts away what is open wants to see something else.
-    if away && root != session && s.place() == Place::Session(session.to_owned()) {
+    let Place::Session(open) = s.place() else { return };
+    let root = s.store().root(&open).to_owned();
+    if away && root != open && known.iter().any(|(session, _)| *session == open) {
         s.go(Place::Session(root), tx);
     }
 }
@@ -115,8 +207,9 @@ fn says<H: ProjectsHost>(s: &H, sessions: &[String]) -> (bool, bool) {
 /// The channels in the order they stand on screen, for the keyboard.
 pub fn in_order<H: ProjectsHost>(s: &H, home: &str) -> Vec<String> {
     let found = channels(s, home);
-    let mut all: Vec<String> = found.main.into_iter().collect();
-    for (name, list) in [(WORKERS, found.workers), (OTHERS, found.others), (AWAY, found.away)] {
+    let mut all: Vec<String> = Vec::new();
+    let channels = found.main.into_iter().chain(found.others).collect();
+    for (name, list) in [(CHANNELS, channels), (WORKERS, found.workers), (AWAY, found.away)] {
         if is_open(s, name) {
             all.extend(list);
         }
@@ -129,10 +222,21 @@ fn is_open<H: ProjectsHost>(s: &H, name: &str) -> bool {
     (name == AWAY) == s.projects().kept().turned.contains(name)
 }
 
+/// A click on the channel `session` of the folded list. Until `until`, on the window's clock, a second one there renames it.
+pub struct Clicked {
+    session: String,
+    until: f64,
+    /// Where it was in the window.
+    at: [f32; 2],
+}
+
+/// How far from the first click the second one of two can be. Rune allows less.
+const NEAR: f32 = 8.0;
+
 /// Lets clicks through again where the channels were, once no second one belongs to the first any more. Returns whether it did.
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let clock = s.clock();
-    let Some((_, until)) = &s.projects().clicked else { return false };
+    let Some(Clicked { until, .. }) = &s.projects().clicked else { return false };
     if *until > clock {
         tx.wake_after(std::time::Duration::from_secs_f64(*until - clock));
         return false;
@@ -142,12 +246,12 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
 }
 
 /// What takes the second click of two where the channels just closed. Whatever is behind it wasn't meant. The name above the
-/// chat becomes the field then, because the row is gone.
+/// chat becomes the field then, because the row is gone. A click elsewhere does what it always does.
 fn second_click<H: ProjectsHost>(s: &H) -> Option<El> {
-    s.projects().clicked.as_ref().map(|(session, _)| {
-        let session = session.clone();
+    s.projects().clicked.as_ref().map(|Clicked { session, at: [x, y], .. }| {
         let there =
-            el().key("second-click").pin(Some(0.0), Some(0.0), None, Some(0.0)).w(crate::STRIP + crate::CHANNELS);
+            el().key("second-click").pin(Some(x - NEAR), Some(y - NEAR), None, None).size(2.0 * NEAR, 2.0 * NEAR);
+        let session = session.clone();
         there.label(format!("Rename #{}", rename::name(s, &session))).on_press(move |s: &mut H, tx: &mut Tx| {
             s.projects_mut().clicked = None;
             rename::begin(s, &session, At::Heading, None, tx);
@@ -157,16 +261,14 @@ fn second_click<H: ProjectsHost>(s: &H) -> Option<El> {
 
 /// The channels over the session, in a window without room for them beside it.
 pub fn over<H: ProjectsHost>(s: &H) -> Option<El> {
-    if let Some(there) = second_click(s) {
-        return Some(there);
+    if !crate::channels_over(s) {
+        return second_click(s);
     }
     let close = |s: &mut H| s.projects_mut().channels_over = None;
-    crate::channels_over(s).then(|| {
-        let list = view(s).transition(motion::arrive()).focus_return("show-channels").modal(true, close);
-        // Over the strip too, because a click there only closes this.
-        let behind = row().key("channels-behind").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).pl(crate::STRIP);
-        behind.fill(rune::Color::BLACK.alpha(0.5)).child(list).child(look::line_down(s.look()))
-    })
+    let list = view(s).transition(motion::arrive()).focus_return("show-channels").modal(true, close);
+    // Over the strip too, because a click there only closes this.
+    let behind = row().key("channels-behind").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).pl(crate::STRIP);
+    Some(behind.fill(rune::Color::BLACK.alpha(0.5)).child(list).child(look::line_down(s.look())))
 }
 
 pub fn view<H: ProjectsHost>(s: &H) -> El {
@@ -196,7 +298,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     let heading = menu::button::<H>(heading, Of::Project(home.clone()), "project-menu");
     let found = channels(s, &home);
     let main = found.main.as_deref();
-    let mut lines: Vec<Line> = main.iter().map(|id| line(s, id, main, false)).collect();
+    let own: Vec<String> = main.iter().map(|id| (*id).to_owned()).chain(found.others).collect();
+    let mut lines = section(s, CHANNELS, "Channels", main, &own);
     let note = main.and_then(|root| s.store().threads_note(root)).map(|note| match note {
         ThreadsNote::Late => "The threads didn't load. Asking again.",
         ThreadsNote::Loading => "Loading the threads",
@@ -204,10 +307,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     // Such as where each one works after the server started anew.
     let loads = s.store().is_loading(&home).then_some("Loading more conversations\u{2026}");
     lines.extend(loads.map(|words| Line { el: bits::group(look, words), height: look.row, waits: None }));
-    lines.extend(section(s, WORKERS, "Workers", main, &found.workers));
+    lines.extend(section(s, WORKERS, "Threads", main, &found.workers));
     lines.extend(note.map(|words| Line { el: bits::group(look, words), height: look.row, waits: None }));
-    lines.extend(section(s, OTHERS, "Other conversations", main, &found.others));
-    lines.extend(section(s, AWAY, "Put away", main, &found.away));
+    lines.extend(section(s, AWAY, "Archive", main, &found.away));
     // What waits, with the middle of its row, to point to it when it is out of sight.
     let mut top = space::S;
     let mut waits: Vec<(String, f32)> = Vec::new();
@@ -260,17 +362,18 @@ fn section<H: ProjectsHost>(
     // What is folded still says that something in it is new, and the open channel stays in sight.
     let (waits, news) = if open { (false, false) } else { says(s, sessions) };
     let key = format!("section-{name}");
-    let label = if waits { format!("{words}, waits for you") } else { words.clone() };
-    let heading = bits::pressable(look, key.clone(), label)
+    let label = if waits { format!("{words}, needs you") } else { words.clone() };
+    let pressed = bits::pressable(look, key.clone(), label)
         .expanded(open)
         .h(look.row)
-        .mt(space::S)
+        .grow(1.0)
+        .min_w(0.0)
         .px(space::S)
         .gap(space::XS)
         .child(rune::text(words).font(text::SMALL).color(if news { look.text } else { look.muted }))
         .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, size::ARROW))
         .children(waits.then(rune::spacer))
-        .children(waits.then(|| look::mark(look, Mark::Waits, "waits for you")))
+        .children(waits.then(|| look::mark(look, Mark::Waits, "needs you")))
         .on_press(move |s: &mut H, _: &mut Tx| {
             keep(s, |kept| {
                 if !kept.turned.remove(name) {
@@ -286,6 +389,20 @@ fn section<H: ProjectsHost>(
         let line = line(s, id, main, name == AWAY);
         Line { el: line.el.transition(motion::arrive()), ..line }
     });
+    let new = (name == CHANNELS).then(|| {
+        look::icon_button(look, "new-channel", "New channel", &bits::PLUS).on_press(|s: &mut H, tx: &mut Tx| {
+            if let Some(home) = home_open(s) {
+                s.projects_mut().channels_over = None;
+                s.go(Place::New(home), tx);
+            }
+        })
+    });
+    let heading = row().key(format!("head-{name}")).w_full().h(look.row).mt(space::S).shrink_by(0.0).items_center();
+    let tidy = (name == WORKERS && finished(s, sessions).len() > 1).then(|| {
+        look::icon_button(look, "archive-finished", "Archive all finished", &bits::ARCHIVE)
+            .on_press(|s: &mut H, tx: &mut Tx| archive_finished(s, tx))
+    });
+    let heading = heading.child(pressed).children(new).children(tidy);
     let heading = Line { el: heading, height: look.row + space::S, waits: waits.then_some(key) };
     std::iter::once(heading).chain(rows).collect()
 }
@@ -319,7 +436,15 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
             dot.absolute(-space::S, (look.row - space::S) / 2.0)
         }))
         .child(sign(s, id, doing, color))
-        .child(rune::text(name).font(text::BODY).color(color).truncate().grow(1.0).min_w(0.0));
+        .child(
+            rune::text(name.clone())
+                .font(text::BODY)
+                .color(color)
+                .truncate()
+                .help_when_truncated(name)
+                .grow(1.0)
+                .min_w(0.0),
+        );
     let ends = look::mark(look, mark, words);
     let ends = match doing {
         Doing::Waits => ends.key(format!("waits-{id}")).sequence(motion::waits()),
@@ -328,11 +453,13 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
     // A finished thread has a button in the word's place while the pointer is on its row. The open one has it beside the
     // word all the time, because a finger can't hover.
     let row = if rests(s, id) && s.store().session(id).is_some() && (away || !root) {
-        let (says, glyph) = if away { ("Bring back", &bits::BRING_BACK) } else { ("Put away", &bits::PUT_AWAY) };
+        let (says, glyph) = if away { ("Restore", &bits::RESTORE) } else { ("Archive", &bits::ARCHIVE) };
         let session = id.to_owned();
         let key = format!("put-{id}");
         let button = if here { bits::small(look, &key, says, glyph) } else { bits::aside(look, &key, says, glyph) };
-        let button = button.focus_group_item(false).on_press(move |s: &mut H, tx: &mut Tx| put(s, &session, !away, tx));
+        let button = button.focus_group_item(false).on_press(move |s: &mut H, tx: &mut Tx| {
+            if away { put(s, &session, false, tx) } else { archive(s, &session, tx) }
+        });
         if here {
             row.child(ends).child(button)
         } else {
@@ -357,9 +484,10 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
             return rename::begin(s, &session, At::Channels, None, tx);
         }
         // Also when it is the open one: whoever chose it wants to see it.
-        if crate::channels_over(s) && tx.press_clicks() == 1 {
+        if let Some(point) = tx.press_point().filter(|_| crate::channels_over(s)) {
             let until = s.clock() + tx.double_click_interval();
-            s.projects_mut().clicked = Some((session.clone(), until));
+            let at = [point.window_x, point.window_y];
+            s.projects_mut().clicked = Some(Clicked { session: session.clone(), until, at });
         }
         s.projects_mut().channels_over = None;
         s.go(Place::Session(session.clone()), tx);
@@ -391,9 +519,9 @@ fn user<H: ProjectsHost>(s: &H, home: &str) -> El {
     let look = s.look();
     let working = working(s, home);
     let words = match working {
-        0 => "No agent works".to_owned(),
-        1 => "1 agent works".to_owned(),
-        n => format!("{n} agents work"),
+        0 => "No agent is working".to_owned(),
+        1 => "1 agent working".to_owned(),
+        n => format!("{n} agents working"),
     };
     let who = col()
         .grow(1.0)

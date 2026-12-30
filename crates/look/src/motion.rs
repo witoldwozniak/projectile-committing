@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use rune::{Beat, LoopSpec, Sequence, Spring, SpringPair, Stagger, Transition};
+use rune::{Beat, El, LoopSpec, Sequence, Spring, SpringPair, Stagger, Transition};
 
 // What the user clicks has to be what they saw.
 
@@ -60,6 +60,48 @@ pub const ASIDE: Spring = Spring::new(0.25, 0.0);
 const NEXT: f32 = 0.03;
 /// No row waits longer than this, however many there are.
 const LAST: f32 = 0.18;
+
+// The window shows something else.
+
+/// Another page or conversation comes into sight: see [`comes`]. It happens often, so it is short, and it never overshoots.
+pub const COME: Spring = Spring::new(0.26, 0.0);
+/// How far from its place it starts. Far enough to say from which side, and no page is drawn outside of the window for it.
+pub const COME_FROM: f32 = 28.0;
+/// How much of it is seen at once. From nothing, the window would blink: what was there is gone by then.
+const COME_SEEN: f32 = 0.35;
+
+/// The side that something comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum From {
+    Above,
+    Below,
+    Left,
+    Right,
+}
+
+/// Lets `page` glide into its place from the side `from`, or only appear. What was there before goes at once, so clicks and
+/// keys reach the new one from its first frame, and only that is drawn. It needs a key of its own.
+pub fn comes(page: El, from: Option<From>) -> El {
+    let (x, y) = match from {
+        None => (0.0, 0.0),
+        Some(From::Above) => (0.0, -COME_FROM),
+        Some(From::Below) => (0.0, COME_FROM),
+        Some(From::Left) => (-COME_FROM, 0.0),
+        Some(From::Right) => (COME_FROM, 0.0),
+    };
+    let mut comes = Transition::offset(x, y).combined(Transition::opacity());
+    comes.insertion.opacity = COME_SEEN;
+    page.transition(at_once(comes)).enter_in_instant()
+}
+
+/// Lets something glide to its place from where it was before, `far` further down, when the window shows something else.
+pub fn moves(it: El, far: f32) -> El {
+    it.transition(at_once(Transition::offset(0.0, far))).enter_in_instant()
+}
+
+fn at_once(comes: Transition) -> Transition {
+    Transition::asymmetric(comes, Transition::none()).springs(SpringPair::new(COME, COME))
+}
 
 // What is rare may be bigger.
 

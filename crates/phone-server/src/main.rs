@@ -244,7 +244,16 @@ fn run(command: Command) -> Result<(), String> {
     Ok(())
 }
 
+/// Closes this program's memory to all others of the same user: it holds the server's password. The window isn't closed so, because
+/// what opens files for it may have to look at it.
+fn close_to_others() {
+    // SAFETY: it only changes what the system lets others see of this process.
+    assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) }, 0, "Linux has this since 2.4");
+}
+
 fn main() -> ExitCode {
+    // Before the password comes, so that there is no moment in which another program could read it here.
+    close_to_others();
     // SAFETY: nothing ran before this, so there is no other thread.
     unsafe { opencode::take_password() };
     // What this program writes is for the user only, also the socket from its first moment.

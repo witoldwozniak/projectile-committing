@@ -1,9 +1,9 @@
-//! The page: a section for each kind of line, dense rows, and at the end what the limits can't do.
+//! The page: a section for each kind of line, dense rows, and at the end what the limits can't prevent.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use look::{Look, Mark, Ringed, corner, size, space, text};
-use rune::{El, ScrollSpec, Tx, col, el, row, spacer};
+use rune::{El, Tx, col, el, row, spacer};
 use rune_kit::{Switch, TextInput};
 use serde_json::json;
 use types::{AGENTS_TOKEN, ProjectCommand, Reach, Secret, Setup};
@@ -12,23 +12,25 @@ use crate::found::{EnvrcState, Found, Kind, PassState, Source, Trouble};
 use crate::write::{self, Block};
 use crate::{Run, State, ToolsHost, change, change_all, decide, known, rules, secretish};
 
-pub(crate) const WIDTH: f32 = 960.0;
 pub const REACHES: [(Reach, &str, &str); 4] = [
-    (Reach::Freely, "freely", "Freely"),
-    (Reach::LookOnly, "look", "Look only"),
-    (Reach::AlwaysAsk, "ask", "Always ask"),
-    (Reach::Never, "never", "Not at all"),
+    (Reach::Freely, "freely", "Allow"),
+    (Reach::LookOnly, "look", "Read-only"),
+    (Reach::AlwaysAsk, "ask", "Ask"),
+    (Reach::Never, "never", "Block"),
 ];
+
+/// The least room of what a tool is called and how it is, beside how far agents may go with it.
+const NAMED: f32 = 280.0;
 
 /// What the limits are worth, in plain words. The judge in `team/config/setups/judge.ts` is what they describe.
 const LIMITS: &[&str] = &[
-    "Reading a command's text is a help against mistakes, not a wall. Two limits are firm. A tool that is set to \"Not at all\" is replaced by a program that only says no, wherever a command calls it by its name. And a secret that isn't set here isn't handed over.",
-    "Before a command runs, the app looks in its text for the tools above and for what the server's settings deny: also behind `sudo`, `sh -c`, a full path, a pipe or a second line. When the text doesn't say what will run, it asks. A variable further back isn't seen: `B=main; git push origin $B` passes a denial of `git push * main`.",
+    "Reading a command's text is a help against mistakes, not a wall. Two limits are firm. A tool that is set to \"Block\" is replaced by a program that only says no, wherever a command calls it by its name. And a secret that isn't set here isn't handed over.",
+    "Before a command runs, the app looks in its text for the tools above and for what your settings deny: also behind `sudo`, `sh -c`, a full path, a pipe or a second line. When the text doesn't say what will run, it asks. A variable further back isn't seen: `B=main; git push origin $B` passes a denial of `git push * main`.",
     "It doesn't look into files. An agent can write a script and run it, and nothing in that script is compared with these limits. The same goes for recipes, for code in other languages such as Python, and for programs that start others by themselves, such as `make`, `tmux` or `git` with a pager of its own. Such a script can read and change whatever you can, also the folders of this app with its sign-ins.",
     "What stands on this page changes only here. When a program changes the file behind it, nothing is taken over, and you are asked. While the app is off, a program could also change what the app remembers, and then nobody notices. Only a sandbox around agents' commands would prevent all of that.",
-    "No agent may use OpenCode's own program, because it signs in to the server as the user: it could answer its own approvals. Nor may it use `projectile-committing-phone`, because a phone that it pairs could do the same. A script that starts one of them by its full path still gets around that, and so does a script in `package.json` that does, or a program that reads the server's password by itself, such as OpenCode's own library: `Service.discover()` in `bun -e`.",
-    "Agents can't use OpenCode's tools to read the threads of other projects, write to them or start one there. But OpenCode runs their commands as you, so a program could still read files of other projects.",
-    "The stricter rule always wins. When a thread asks for everything, it also asks for a tool that is free here, and \"Allow always\" on a request doesn't change what is set here.",
+    "No agent may use the program that runs the agents, `opencode`, because it acts as you: an agent could answer its own requests with it. Nor may it use `projectile-committing-phone`, because a phone that it connects could do the same. A script that starts one of them by its full path still gets around that, and so does a script in `package.json` that does, or a program that finds the password by itself, such as `Service.discover()` in `bun -e`.",
+    "Agents have no tool to read the conversations of other projects, write to them or start one there. But their commands run as you, so a program could still read files of other projects.",
+    "The stricter rule always wins. When a thread asks for everything, it also asks for a tool that is allowed here, and \"Allow always\" on a request doesn't change what is set here.",
     "Secrets are hidden in what a command prints, as they are and in the forms that programs print by themselves, such as hex and Base64. That is against accidents: changed in another way, or in pieces, they show. An agent can still read every secret its thread was given, and could write it to a file or send it somewhere.",
     "An automation isn't given secrets, because what it prints can't be kept clean of them. Their variables aren't set there. It is asked for once, when it is made, and goes on also when its tool is limited later. Only one that a Worker made is held back once its task ended.",
     "Agents use `pass-cli` with their own sign-in, and never with yours: a command that calls it by its path or names its variables is refused, and one that starts a clean shell for it is asked for. One that hides its name, and a script that calls it by its full path, aren't seen.",
@@ -53,39 +55,36 @@ pub(crate) fn variables_of<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
 pub fn view<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
     let look = s.look();
     let page = page(s, home);
+    let about = "Tools, secrets, variables, commands and rules for agents.";
+    let whose = if home.is_none() { " They are for all projects, and each project can have its own." } else { "" };
+    let about = words(format!("{about}{whose}"), text::BODY, look.muted).w_full().wrap();
+    let above = [about].into_iter().chain(page.differs()).chain(page.troubles());
+    let above = Some(col().w_full().gap(space::L).children(above));
     let sections = [
-        page.differs(),
-        page.troubles(),
-        page.held(),
-        Some(page.tools()),
-        Some(page.variables()),
-        Some(page.secrets()),
-        Some(page.commands()),
-        Some(page.worktrees()),
-        page.switches(),
-        Some(rules::section_of(s, home)),
-        Some(page.share()),
-        Some(page.limits()),
+        ("held", 300.0, page.held()),
+        ("tools", 700.0, Some(page.tools())),
+        ("variables", 260.0, Some(page.variables())),
+        ("secrets", 320.0, Some(page.secrets())),
+        ("commands", 320.0, Some(page.commands())),
+        ("worktrees", 260.0, Some(page.worktrees())),
+        ("switches", 260.0, page.switches()),
+        ("rules", 320.0, Some(rules::section_of(s, home))),
+        ("share", 200.0, Some(page.share())),
+        ("limits", 320.0, Some(page.limits())),
     ];
-    let inside =
-        col().w_full().max_w(WIDTH).px(space::XL).pb(space::XL).gap(space::XL).children(sections.into_iter().flatten());
+    let parts = sections
+        .into_iter()
+        .filter_map(|(key, about, content)| Some(look::Part { key: format!("setup-{key}"), about, content: content? }));
+    let parts = parts.collect();
+    let scrolls = look::page(look, s.pages(), H::pages, "setup-scroll", above, None, parts);
     col()
         .key("setup-page")
-        .role("main")
         .w_full()
         .h_full()
         .fill(look.chat)
         .child(page.heading())
         .child(look::line_across(look))
-        .child(
-            col()
-                .key("setup-scroll")
-                .grow(1.0)
-                .min_h(0.0)
-                .w_full()
-                .scroll(ScrollSpec::default())
-                .child(inside.pt(space::L)),
-        )
+        .child(scrolls.min_h(0.0))
 }
 
 fn setup_of<H: ToolsHost>(s: &H, home: Option<&str>) -> Setup {
@@ -142,8 +141,8 @@ impl<H: ToolsHost> Page<'_, H> {
     fn heading(&self) -> El {
         let look = self.look;
         let title = match &self.home {
-            None => "What agents have to work with, in all projects".to_owned(),
-            Some(home) => format!("What agents have to work with in {}", self.s.store().projects.name(home)),
+            None => "Environment of all projects".to_owned(),
+            Some(home) => format!("Environment of {}", self.s.store().projects.name(home)),
         };
         let mut line = row().w_full().h(size::HEADING).shrink_by(0.0).items_center().gap(space::S).px(space::XL);
         if let Some(home) = &self.home {
@@ -216,7 +215,7 @@ impl<H: ToolsHost> Page<'_, H> {
                 });
                 let keep = small_button(look, &format!("keep-automation-{id}"), "Keep it")
                     .on_press(|s: &mut H, _: &mut Tx| s.tools_mut().deleting = None);
-                let asks = words("This can't be taken back.".into(), text::SMALL, look.waits).nowrap();
+                let asks = words("This can't be undone.".into(), text::SMALL, look.waits).nowrap();
                 row().items_center().gap(space::S).child(asks).child(delete).child(keep)
             } else {
                 let (home, saw) = (home.clone(), json!({ "id": id, "runs": one.runs, "to": one.to, "when": one.when, "why": one.why, "mark": one.mark }));
@@ -259,7 +258,7 @@ impl<H: ToolsHost> Page<'_, H> {
             });
             Ok(())
         });
-        let about = "How far agents may go with each. \"Look only\" runs what only looks and asks for the rest. A tool that you add starts with \"Always ask\".";
+        let about = "What agents may do with each. \"Read-only\" lets them read and asks for everything else. A tool that you add starts with \"Ask\".";
         self.section("Command-line tools", about, rows.collect(), Some(add))
     }
 
@@ -301,14 +300,19 @@ impl<H: ToolsHost> Page<'_, H> {
         }
         let from = self.from(|own| own.tools.contains_key(name));
         let about = known.map_or("Added by you", |known| known.about.as_str());
-        let first = row()
-            .w_full()
+        let what = row()
+            .grow(1.0)
+            .flex_basis(NAMED)
+            .min_w(0.0)
             .items_center()
             .gap(space::S)
             .child(words(name.to_owned(), text::CODE, look.text).nowrap())
             .child(words(about.to_owned(), text::SMALL, look.muted).truncate().shrink())
-            .child(state)
-            .child(spacer())
+            .child(state);
+        let reaches = row()
+            .max_w_full()
+            .items_center()
+            .gap(space::S)
             .children(self.origin(from, &format!("tool-{name}"), {
                 let name = name.to_owned();
                 move |setup: &mut Setup| {
@@ -316,10 +320,13 @@ impl<H: ToolsHost> Page<'_, H> {
                 }
             }))
             .child(self.reaches(name, reach));
+        // In a narrow column how far agents may go stands below the name.
+        let first = row().w_full().flex_wrap().items_center().gaps(space::XS, space::S).child(what);
+        let first = first.child(spacer()).child(reaches);
         let more = match (reach, known) {
-            (Reach::LookOnly, Some(known)) => Some(format!("Looks: {}", known.looks())),
+            (Reach::LookOnly, Some(known)) => Some(format!("Reads without asking: {}", known.looks())),
             (Reach::LookOnly, None) => {
-                Some("The app doesn't know which of its commands only look, so it asks for each.".into())
+                Some("The app doesn't know which of its commands only read, so it asks for each.".into())
             }
             (Reach::Freely, Some(known)) => {
                 known.always_says.as_ref().map(|says| format!("Always asks: {}", says.replace('`', "")))
@@ -361,7 +368,7 @@ impl<H: ToolsHost> Page<'_, H> {
         row()
             .key(format!("reaches-{name}"))
             .role("radiogroup")
-            .label(format!("How far agents may go with {name}"))
+            .label(format!("What agents may do with {name}"))
             .shrink_by(0.0)
             .padding(2.0)
             .gap(2.0)
@@ -401,7 +408,7 @@ impl<H: ToolsHost> Page<'_, H> {
                 Ok(())
             },
         );
-        let about = "Every command of an agent has them. They are stored and shown as they are, so they aren't for passwords and keys: those go under \"Secrets\".";
+        let about = "Every command of an agent has them. They are stored and shown as they are, so put passwords and keys under \"Secrets\".";
         self.section("Variables", about, rows, Some(add))
     }
 
@@ -422,7 +429,7 @@ impl<H: ToolsHost> Page<'_, H> {
         let line = self
             .line("envrc")
             .child(words(file.rsplit('/').next().unwrap_or_default().to_owned(), text::CODE, look.text).nowrap())
-            .child(look::mark(look, mark, says))
+            .child(look::mark(look, mark, says).wrap().shrink().min_w(0.0))
             .child(spacer());
         if envrc.state != EnvrcState::Blocked {
             return Some(line);
@@ -530,10 +537,10 @@ impl<H: ToolsHost> Page<'_, H> {
             PassState::Works => {
                 let until = pass.ends.as_ref().map_or_else(
                     || {
-                        "Its end isn't known: a token counts for as long as it was made for, such as 3 months."
+                        "When it ends isn't known. It lasts as long as you chose when you made it, such as 3 months."
                             .to_owned()
                     },
-                    |ends| format!("Its token ends on {ends}. The project's timeline says so a week before."),
+                    |ends| format!("It ends on {ends}. The project's timeline says so a week before."),
                 );
                 let says = small(format!("The agents' sign-in at Proton Pass works. {until}"), look.muted);
                 return Some(col().key("pass-works").w_full().gap(space::XS).child(says));
@@ -558,7 +565,7 @@ impl<H: ToolsHost> Page<'_, H> {
                 decide(s, &home, "check_sign_in", json!({}));
             }
         });
-        let last = "If you saved a token yourself, press \"Check\". It looks with your own sign-in at Proton Pass whether the token is there and works, and doesn't show it.";
+        let last = "If you saved the agents' sign-in yourself, press \"Check\". The app then tries whether it is there and works, with your own sign-in at Proton Pass, and doesn't show it.";
         let last = words(last.into(), text::SMALL, look.muted).grow(1.0).min_w(0.0).wrap();
         let last = row().w_full().items_center().gap(space::S).child(set_up).child(check).child(last);
         let warns = words(warns, text::BODY, look.waits).w_full().wrap_anywhere();
@@ -649,8 +656,8 @@ impl<H: ToolsHost> Page<'_, H> {
             });
             Ok(())
         });
-        let about = "They stand among the slash commands, and agents are told of them. Recipes of a `justfile` are there by themselves.";
-        self.section("Own commands", about, rows, Some(add))
+        let about = "You start them with a slash in the text box, and agents know them, too. Recipes of a `justfile` are there by themselves.";
+        self.section("Commands", about, rows, Some(add))
     }
 
     fn worktrees(&self) -> El {
@@ -719,7 +726,7 @@ impl<H: ToolsHost> Page<'_, H> {
         let rows = vec![
             list(
                 "made",
-                "When one is made",
+                "After one is made",
                 &self.setup.worktree_made,
                 |setup| &mut setup.worktree_made,
                 own.is_some_and(|own| own.worktree_made.is_some()),
@@ -732,9 +739,8 @@ impl<H: ToolsHost> Page<'_, H> {
                 own.is_some_and(|own| own.worktree_removed.is_some()),
             ),
         ];
-        let about =
-            "Commands run one after the other. When one fails, the worktree isn't used, and you see what it said.";
-        self.section("New worktrees", about, rows, None)
+        let about = "Commands that run in each new copy of the project (Git worktree), one after the other. When one fails, the copy isn't used, and you see what it said.";
+        self.section("Separate copies", about, rows, None)
     }
 
     /// MCP servers and skills. There is nothing to show before the plugin says which there are.
@@ -763,8 +769,9 @@ impl<H: ToolsHost> Page<'_, H> {
             )
         });
         let rows: Vec<El> = servers.chain(skills).collect();
-        (!rows.is_empty())
-            .then(|| self.section("MCP servers and skills", "What agents get of those that OpenCode has.", rows, None))
+        (!rows.is_empty()).then(|| {
+            self.section("MCP servers and skills", "Which of those on this computer agents may use.", rows, None)
+        })
     }
 
     #[expect(clippy::too_many_arguments, reason = "servers and skills differ in each of them")]
@@ -811,15 +818,21 @@ impl<H: ToolsHost> Page<'_, H> {
             look::button(look, "write-setup", "Write into AGENTS.md").on_press(move |s: &mut H, _: &mut Tx| {
                 s.write(&home, Block::Setup, write::setup(&setup));
             });
-        let about = "Writes the commands and what a new worktree needs into the project, for others who work there. No variables, no secrets and no limits.";
+        let about = "Writes the commands, and what a separate copy needs, into the project for others who work there. No variables, no secrets and no limits.";
         self.section("For others", about, vec![written(self.s, Some(&home_now), Block::Setup, button)], None)
     }
 
     fn limits(&self) -> El {
         let look = self.look;
-        let lines =
-            LIMITS.iter().map(|limit| words((*limit).replace('`', ""), text::SMALL, look.muted).w_full().wrap());
-        self.section("What these limits can't do", "", lines.collect(), None)
+        let open = self.s.tools().limits;
+        let says = if open { "Less" } else { "What they can't prevent" };
+        let more = small_button(look, "limits", says)
+            .expanded(open)
+            .on_press(|s: &mut H, _: &mut Tx| s.tools_mut().limits ^= true);
+        let lines = LIMITS.iter().filter(|_| open);
+        let lines = lines.map(|limit| words((*limit).replace('`', ""), text::SMALL, look.muted).w_full().wrap());
+        let about = "These limits prevent mistakes, not attacks. An agent that hides what it does in a script can get around them.";
+        self.section("Limits", about, lines.collect(), Some(row().child(more)))
     }
 
     fn section(&self, title: &str, about: &str, rows: Vec<El>, add: Option<El>) -> El {
@@ -848,7 +861,7 @@ impl<H: ToolsHost> Page<'_, H> {
                     change(s, None, |setup| take_out(setup, &kind, &name));
                 },
             )),
-            From::General => line.child(words("general".into(), text::SMALL, look.muted)).child(
+            From::General => line.child(words("from all projects".into(), text::SMALL, look.muted)).child(
                 icon(look, &format!("without-{key}"), "This project does without it", "×").on_press(
                     move |s: &mut H, _: &mut Tx| {
                         change(s, home.as_deref(), |setup| {
@@ -878,18 +891,17 @@ impl<H: ToolsHost> Page<'_, H> {
         let out = self.own().map(without).into_iter().flatten().filter(|name| there.contains(name));
         let rows = out.map(|name| {
             let (home, line) = (self.home.clone(), name.clone());
-            let back = small_button(look, &format!("back-{kind}-{name}"), "Bring back").on_press(
-                move |s: &mut H, _: &mut Tx| {
+            let back =
+                small_button(look, &format!("back-{kind}-{name}"), "Restore").on_press(move |s: &mut H, _: &mut Tx| {
                     change(s, home.as_deref(), |setup| {
                         let without =
                             if kind == "command" { &mut setup.without_commands } else { &mut setup.without_variables };
                         without.remove(&line);
                     });
-                },
-            );
+                });
             self.line(&format!("without-line-{kind}-{name}"))
                 .child(words(name.clone(), text::CODE, look.muted).nowrap())
-                .child(words("This project does without the general one".into(), text::SMALL, look.muted))
+                .child(words("Not used in this project".into(), text::SMALL, look.muted))
                 .child(spacer())
                 .child(back)
         });
@@ -901,12 +913,12 @@ impl<H: ToolsHost> Page<'_, H> {
         let look = self.look;
         match from {
             From::Here => Vec::new(),
-            From::General => vec![words("general".into(), text::SMALL, look.muted).nowrap()],
+            From::General => vec![words("from all projects".into(), text::SMALL, look.muted).nowrap()],
             From::Own => {
                 let home = self.home.clone();
-                let button = icon(look, &format!("back-{key}"), "Back to the general one", "↺")
+                let button = icon(look, &format!("back-{key}"), "Back to the one from all projects", "↺")
                     .on_press(move |s: &mut H, _: &mut Tx| change(s, home.as_deref(), &back));
-                vec![look::badge(look, "own"), button]
+                vec![look::badge(look, "this project"), button]
             }
         }
     }

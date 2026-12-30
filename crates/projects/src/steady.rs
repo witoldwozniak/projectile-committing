@@ -22,6 +22,8 @@ const RESTS: f64 = 60.0;
 #[derive(Default)]
 pub struct Steady {
     rows: RefCell<Vec<Row>>,
+    /// How high the section above them is.
+    above: Option<f32>,
     /// How many of them were shown.
     shown: Cell<usize>,
     /// When the pointer moved last, while it is on the list.
@@ -151,6 +153,21 @@ pub fn below<H: ProjectsHost>(
     }))
 }
 
+/// `section` stands above the list, and something comes into it all the time. While somebody is at the list it stays as high as
+/// it is, or all rows would move on.
+pub fn above<H: ProjectsHost>(s: &H, section: El) -> El {
+    let steady = &s.projects().steady;
+    let section = match steady.above.filter(|_| is_over(s)) {
+        Some(height) => section.h(height).clip_y(),
+        None => section,
+    };
+    section.on_layout_tx(|s: &mut H, [_, _, _, height]: [f32; 4], tx: &mut Tx| {
+        s.projects_mut().steady.above = Some(height);
+        // Nothing is drawn differently for it.
+        tx.live_only();
+    })
+}
+
 /// Whether the task gives something else than its row could say, because the row keeps its height.
 pub fn hides<H: ProjectsHost>(s: &H, task: &str, gives: &BTreeMap<String, String>) -> bool {
     let rows = s.projects().steady.rows.borrow();
@@ -172,7 +189,7 @@ pub fn shown<H: ProjectsHost>(s: &H, rows: usize) -> usize {
     shown.get()
 }
 
-/// Notices the pointer on `list`, which has the rows.
+/// Notices the pointer on `list`, which has the rows and their heading.
 pub fn watch<H: ProjectsHost>(list: El) -> El {
     let list = list.on_hover_change(|s: &mut H, over, _: &mut Tx| {
         let clock = s.clock();

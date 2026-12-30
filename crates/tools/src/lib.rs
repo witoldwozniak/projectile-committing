@@ -26,6 +26,13 @@ pub use known::{Known, reach, start};
 pub use page::view;
 pub use write::{Block, put, rules as rules_text, setup as setup_text};
 
+/// What stands on the page, for a search from elsewhere.
+pub fn words<H: ToolsHost>(_: &H) -> String {
+    let tools: Vec<&str> = known::all().iter().map(|known| &*known.name).collect();
+    let sections = "Command-line tools Variables Secrets Commands Separate copies Git worktrees MCP servers and skills Rules Limits";
+    format!("{sections} {}", tools.join(" "))
+}
+
 pub fn scenes() -> Vec<Scene> {
     scenes::scenes()
 }
@@ -53,6 +60,8 @@ pub struct State {
     rewriting: Option<(String, TextEdit)>,
     /// Rules that begin to hold once the tracker says so, by the change that does it.
     beginning: Vec<(Ticket, String, tracker::Rule)>,
+    /// Whether the page says all that the limits can't prevent.
+    limits: bool,
     /// The last block that was written, and into which project. It is said beside its button.
     wrote: Option<(String, Block)>,
 }
@@ -205,9 +214,11 @@ pub fn wrote<H: ToolsHost>(s: &mut H, home: &str, block: Block) {
 /// Why the plugin didn't do something, in words for the user.
 pub fn why(refusal: &DisplayRefusal) -> String {
     match refusal {
-        DisplayRefusal::NoPlugin => "OpenCode runs without the plugin for project setups, so nothing on this page holds. team/config/setups/README.md says how to add it.".into(),
+        DisplayRefusal::NoPlugin => {
+            "Nothing on this page works right now, because a part of the app is missing. Install the app again.".into()
+        }
         DisplayRefusal::Refused(why) => why.clone(),
-        DisplayRefusal::Failed(why) => format!("What agents find on this computer can't be told now: {why}"),
+        DisplayRefusal::Failed(why) => format!("What is on this computer can't be shown right now: {why}"),
     }
 }
 
@@ -249,6 +260,17 @@ pub fn poll<H: ToolsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Closes the innermost thing that is open on the page. Returns whether there was one.
+pub fn closes<H: ToolsHost>(s: &mut H) -> bool {
+    let is_accounts = matches!(s.place(), Place::Accounts(_));
+    let state = s.tools_mut();
+    if is_accounts {
+        state.accounts.closes()
+    } else {
+        state.deleting.take().is_some() || state.reading.take().is_some()
+    }
+}
+
 /// A key that nothing with the focus took. Returns whether it did something.
 pub fn key<H: ToolsHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
     false
@@ -270,7 +292,10 @@ mod tests {
     const SIZE: (f32, f32) = (1100.0, 3600.0);
 
     fn page(view: fn(&Window, &mut rune::Cx<Window>) -> rune::El) -> Runtime<Window> {
-        draw(stage(Look::dark()), SIZE, view)
+        let mut drawn = draw(stage(Look::dark()), SIZE, view);
+        // The columns are even once the height of each section is known.
+        (0..5).for_each(|_| _ = drawn.frame(0.1));
+        drawn
     }
 
     #[test]
@@ -426,7 +451,7 @@ mod tests {
             &mut Tx::default(),
         );
         let said = words(&mut draw(state, SIZE, project));
-        assert!(said.contains("nothing on this page holds"), "{said}");
+        assert!(said.contains("Nothing on this page works"), "{said}");
     }
 
     fn write(drawn: &mut Runtime<Window>, field: &'static str, text: &str) {
@@ -445,6 +470,8 @@ mod tests {
         click(&mut drawn, "reach-gh-never");
         assert_eq!(own(&drawn).tools["gh"], Reach::Never);
         assert_eq!(drawn.state.setups().general, general);
+        // The row gets another line for it, and nobody clicks before that is drawn.
+        drawn.frame(0.1);
         click(&mut drawn, "back-tool-gh");
         assert!(!own(&drawn).tools.contains_key("gh"));
         assert_eq!(reach(&drawn.state.setups().of(HOME), "gh"), Reach::LookOnly);
@@ -516,8 +543,8 @@ mod tests {
     #[test]
     fn a_tool_with_a_token_has_no_sign_in_but_says_what_helps() {
         for (tool, helps, then) in [
-            ("gh", "GitHub refuses that", "start the team again"),
-            ("pass-cli", "signing in yourself changes nothing", "The steps are below, under \"Secrets\"."),
+            ("gh", "GitHub refuses it", "on the page \"Set up\""),
+            ("pass-cli", "signing in yourself changes nothing", "The steps are under \"Secrets\"."),
         ] {
             let mut drawn = draw(scenes::refused(Look::dark(), tool), SIZE, project);
             let said = words(&mut drawn);
@@ -525,6 +552,42 @@ mod tests {
             assert_eq!(said.contains("Sign in"), tool != "gh", "{said}");
         }
     }
+
+    /// Beside another column, what runs out of a row lies over that one's words.
+    #[test]
+    fn each_row_keeps_to_its_column() {
+        type View = fn(&Window, &mut rune::Cx<Window>) -> rune::El;
+        for wide in [600.0, 700.0, 1000.0, 1100.0, 1610.0, 1800.0, 2400.0] {
+            let pages: [(Window, View); 3] = [
+                (stage(Look::dark()), general),
+                (stage(Look::dark()), project),
+                (accounts::several(Look::dark()), accounts::drawn),
+            ];
+            for (at, (stage, view)) in pages.into_iter().enumerate() {
+                let drawn = draw(stage, (wide, 3600.0), view);
+                let all = drawn.elements();
+                let columns: Vec<_> = all.iter().filter(|one| one.path.rsplit('/').next() == Some(COLUMN)).collect();
+                assert_eq!(columns.len(), 1, "{at}, {wide}");
+                for column in all.iter().filter(|one| one.key.as_deref().is_some_and(|key| key.starts_with("column-")))
+                {
+                    let ends = column.rect[0] + column.rect[2] + 1.0;
+                    let inside = format!("{}/", column.path);
+                    for one in all.iter().filter(|one| one.path.starts_with(&inside)) {
+                        let [x, _, w, _] = one.rect;
+                        assert!(
+                            x + w <= ends,
+                            "{at}, {wide}: {} {:?} ends at {}, not {ends}",
+                            one.path,
+                            one.text,
+                            x + w
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    const COLUMN: &str = "column-0";
 
     #[test]
     fn a_secret_itself_is_neither_stored_nor_left_on_the_screen() {
@@ -609,11 +672,11 @@ mod tests {
 
     #[test]
     fn a_token_that_ended_is_said_and_one_that_works_says_until_when() {
-        let why = "The agents' token for Proton Pass ended on 2026-12-28.";
+        let why = "The agents' sign-in at Proton Pass ended on 2026-12-28.";
         let said = words(&mut draw(without_pass(Look::dark(), PassState::Ended, why), SIZE, project));
         assert!(said.contains(why) && said.contains("Until this is done, no command"), "{said}");
         let mut drawn = page(project);
-        assert!(words(&mut drawn).contains("works. Its token ends on 2027-03-29."));
+        assert!(words(&mut drawn).contains("works. It ends on 2027-03-29."));
         // A week before, the way to a new one is there while the old one still works.
         let mut soon = crate::scenes::found();
         soon.pass.soon = true;
@@ -626,7 +689,7 @@ mod tests {
         drawn.update(|s, _| s.tools_mut().found(HOME.into(), Ok(unknown)));
         drawn.frame(0.1);
         let said = words(&mut drawn);
-        assert!(said.contains("Its end isn't known: a token counts for as long as it was made for"), "{said}");
+        assert!(said.contains("When it ends isn't known. It lasts as long as you chose"), "{said}");
     }
 
     #[test]

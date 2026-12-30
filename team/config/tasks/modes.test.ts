@@ -97,12 +97,14 @@ test("a role that may edit only some places edits there as the mode says, and no
 	}
 })
 
-test("files from which Git or OpenCode runs something ask before a change, and are free to read", () => {
+test("files from which Git or OpenCode runs something ask before a change, and are free to read, but for the settings of Git", () => {
 	for (const mode of ["ask_first", "accept_edits"] as const) {
 		for (const file of [".git", ".git/config", ".git/hooks/pre-commit", "sub/.git", "sub/.git/config", "/elsewhere/.git/config", ".opencode/plugins/a.ts", "sub/.opencode/x", "opencode.json", "sub/opencode.jsonc", ".claude/settings.json", ".agents/skills/a/SKILL.md"]) {
-			expect([mode, file, allows(mode, [], "edit", [file]), allows(mode, [], "read", [file])]).toEqual([mode, file, false, true])
+			expect([mode, file, allows(mode, [], "edit", [file]), allows(mode, [], "read", [file])]).toEqual([mode, file, false, !file.endsWith("config")])
 			expect([mode, file, allows(mode, [], "edit", ["src/a.ts", file])]).toEqual([mode, file, false])
 		}
+		for (const file of [".git/modules/sub/config", ".git/worktrees/one/config.worktree", "bare.git/config"]) expect([mode, file, allows(mode, [], "read", [file])]).toEqual([mode, file, false])
+		for (const file of [".git/HEAD", ".git/logs/HEAD", "git/config", "config"]) expect([mode, file, allows(mode, [], "read", [file])]).toEqual([mode, file, true])
 		for (const file of [".gitignore", ".github/a.yml", "src/a.ts"]) expect([mode, file, allows(mode, [], "edit", [file])]).toEqual([mode, file, mode === "accept_edits"])
 	}
 })
@@ -152,7 +154,8 @@ test("the first mode is only milder than settings that ask about looking", () =>
 			for (const resource of ["a", "bc", "x.env", "other"]) expect([agents, action, resource, STRICT.indexOf(decide([...agents, ...rules("ask_first", agents)], action, resource)) >= STRICT.indexOf(decide(agents, action, resource))]).toEqual([agents, action, resource, true])
 	}
 	expect(kept).toBeGreaterThan(1000)
-})
+	// It only computes, for some seconds, and for longer beside a build.
+}, 30_000)
 
 test("a mode that can't be read is the strictest one", () => {
 	expect([modeOf(undefined), modeOf({}), modeOf({ "projectile-committing-mode": "full_access" }), modeOf({ "projectile-committing-mode": "all of it" }), modeOf({ "projectile-committing-mode": 7 })]).toEqual([undefined, undefined, "full_access", "ask_first", "ask_first"])

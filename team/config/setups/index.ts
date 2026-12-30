@@ -28,6 +28,7 @@ import { first, kept, shells as sharedShells } from "./shells.ts"
 import { refusing, stopping } from "./shims.ts"
 import { look, type Tool } from "./tools.ts"
 import { repository } from "./repository.ts"
+import { NotWithin, within } from "./within.ts"
 import { refused, type Thread } from "./threads.ts"
 import { Tracker } from "./tracker.ts"
 import { worktrees } from "./worktree.ts"
@@ -76,6 +77,7 @@ const RPC = {
 		try_key: { input: { type: "object", properties: { service: text, key: text }, required: ["service", "key"], additionalProperties: false }, output: answer },
 		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		repository: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object", properties: { state: text, says: maybe }, required: ["state", "says"], additionalProperties: false } },
+		within: { input: { type: "object", properties: { path: text, whole: { type: "boolean" } }, required: ["path", "whole"], additionalProperties: false }, output: { type: "object", properties: { changed: { type: "integer" }, files: { type: "array", items: answer } }, required: ["changed"], additionalProperties: false }, errors: { refused: answer } },
 		take_setups: { input: { type: "object", properties: { before: answer, setups: answer }, required: ["before", "setups"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		leave_setups: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		allow_envrc: { input: { type: "object", properties: { file: text, mark: text }, required: ["file", "mark"], additionalProperties: false }, output: answer, errors: { refused: answer } },
@@ -191,11 +193,19 @@ const plugin: Plugin.Plugin = {
 				}
 			},
 			repository: async () => (await repository(directory, process.env)) as any,
+			within: async (input, { error }) => {
+				const { path, whole } = input as { path: string; whole: boolean }
+				try {
+					return (await within(directory, path, whole, process.env)) as any
+				} catch (problem) {
+					throw problem instanceof NotWithin ? error("refused", hidden(problem.message, hiding()), {}) : problem
+				}
+			},
 			version: async () => ({ version: VERSION, closed, github: gitHub() !== undefined, agents: secrets.told }) as any,
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})
 				const why = answers ? undefined : await started()
-				if (!answers) throw refused(`What agents have to work with can't be told, and they may do nothing in this folder: ${why}. Open this page again once that is put right.`)
+				if (!answers) throw refused(`The limits of the page "Environment" can't be read, so agents may do nothing in this folder: ${why}. Open this page again once that is put right.`)
 				try {
 					return (await answers.look()) as any
 				} catch (problem) {
@@ -558,7 +568,7 @@ const plugin: Plugin.Plugin = {
 				if (pauses.waits(ends)) return
 				const project = await tracker.project(sessionID, home)
 				if (!project) return
-				const text = `The agents' sign-in at Proton Pass ends on ${ends}. Renew it on the page "What agents have to work with"`
+				const text = `The agents' sign-in at Proton Pass ends on ${ends}. Renew it on the page "Environment"`
 				try {
 					await tracker.asked(sessionID, ["pass", ends], { project, text, why: "After that, no command of an agent runs in a project that has secrets.", at: Date.now() })
 				} catch (problem) {

@@ -10,6 +10,7 @@
 //! - `scenes()` lists its scenes for the gallery;
 //! - `crates/app/src/parts/<part>.rs` implements the trait for the real window and calls those functions.
 
+pub mod keys;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod random;
 mod scene;
@@ -20,14 +21,52 @@ pub use stage::{Done, Drawn, Stage, click, draw, words};
 
 use look::Look;
 use rune::Tx;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use types::{Command, Draft, Item, Settings, Store, Ticket, Time, tracker};
+
+/// What stands in a field and went nowhere yet, such as a reply that somebody is writing. A part hands out its own with
+/// `fields`, and takes back with `take_field` what an earlier window left. In between, the window keeps them, whether it
+/// closes or crashes (`crates/app/src/crash.rs`). The text box has its own way, because a message has files too.
+///
+/// It is written to the disk as it is, so nothing secret may be in one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Field {
+    /// Which field it is: its kind, and what it belongs to, such as a session and a message. No two have the same.
+    pub of: Vec<String>,
+    pub words: String,
+}
+
+impl Field {
+    /// `None` when nothing is written in it.
+    pub fn new(of: &[&str], words: &str) -> Option<Field> {
+        let of = of.iter().map(|part| (*part).to_owned()).collect();
+        (!words.trim().is_empty()).then(|| Field { of, words: words.to_owned() })
+    }
+
+    /// What it is and belongs to, to match on.
+    pub fn of(&self) -> Vec<&str> {
+        self.of.iter().map(String::as_str).collect()
+    }
+
+    /// The words, with `there` behind them when that has others: two windows can leave something for one field.
+    pub fn before(&self, there: &str) -> String {
+        match there.trim() {
+            "" => self.words.clone(),
+            _ if self.words.trim() == there.trim() => self.words.clone(),
+            _ => format!("{}\n\n{there}", self.words),
+        }
+    }
+}
 
 /// The window, as each part sees it.
 pub trait Host: Sized + 'static {
     // What there is to draw
 
     fn look(&self) -> &Look;
+
+    /// What is known of the pages that were drawn, for [`look::page()`].
+    fn pages(&self) -> &look::Pages;
 
     /// Everything that the harness and the tracker said.
     fn store(&self) -> &Store;
@@ -78,6 +117,9 @@ pub trait Host: Sized + 'static {
     /// conversation above it, with the thread's name in front.
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx);
 
+    /// Takes words or a file that [`Self::insert`] put there out again. What the person has changed since stays.
+    fn take_out(&mut self, session: &str, inserted: &Insert);
+
     /// Follows a link in something that an agent wrote in `session`. Only the web, mail and files of the project are
     /// opened, and the settings say where. `other` is for Ctrl and a click: a web page opens in the other place this once.
     /// The link may be relative to the file `in_file`.
@@ -97,6 +139,12 @@ pub trait Host: Sized + 'static {
         None
     }
 
+    /// Whether the first message of `session` can go out now, which is asked right before. When it can't, the window says why,
+    /// and whoever asked keeps the words.
+    fn may_begin(&mut self, _session: &str, _tx: &mut Tx) -> bool {
+        true
+    }
+
     // Made of the above
 
     /// What the person wrote for `session` and hasn't sent.
@@ -111,7 +159,7 @@ pub trait Host: Sized + 'static {
             Some(session) => Some(session.title.trim().to_owned()).filter(|title| !title.is_empty()),
             None => self.starts_as(session).or_else(|| self.draft(session)?.words),
         };
-        title.unwrap_or_else(|| "New conversation".to_owned())
+        title.unwrap_or_else(|| "New channel".to_owned())
     }
 }
 
@@ -139,6 +187,8 @@ pub enum Place {
     Project(String),
     /// A new conversation in the project in this folder.
     New(String),
+    /// The main channel of the project in this folder, begun again. It is refused while its threads still need it.
+    Afresh(String),
     /// A conversation or a thread.
     Session(String),
     /// A message, which gets scrolled to.

@@ -30,6 +30,7 @@ The style follows Discord. The picture shows it.
 The window should feel alive. Motion shows where something came from, where it went and who is at work.
 
 - **Things turn into each other.** A file's card in the chat grows into its tab on the display and shrinks back into it. A thread opens out of its message, a menu out of its button. When chat and display swap, both glide across.
+- **A page comes from its button's side.** What is further down on the strip or in the list of channels comes from below, and what lies behind a page from the right. It is there from the first frame, so whoever clicks or types reaches it at once. What both screens have, such as the strip and the channels, stays still, and the strip's bar glides to the new button.
 - **Messages arrive.** A sent message flies from the text box to its place. A streamed answer grows smoothly and not line by line. A finished turn folds itself into its one line.
 - **Agents look present.** One that thinks, runs a command or waits for the user moves in a way of its own, small enough to ignore and clear enough to read from the channel list.
 - **What the user touches answers.** Icons, buttons and rows give way under the pointer. Reactions pop, a dragged icon pushes the others aside, and a merged change or a finished task gets a small celebration.
@@ -43,7 +44,7 @@ All springs, times and distances are values in one place, like the colors, and e
 
 - Each channel has its own display, so switching channels switches the display too.
 - It opens Docs, Slides, Whiteboard, Data, Design, Sheets, 3D Builds, PDFs, a browser, files, a terminal, changes in the code and a chat with another thread. The last one lets the Coordinator hand the user over to a Worker while the main chat stays open.
-- The user and the agents can both open things. The tab with the keyboard is locked for agents, and stays so for half a minute after the last letter when the user goes elsewhere. A file that the user types in can't be changed until the text is saved and nothing was typed for a few minutes. What an agent shows meanwhile waits behind it with a dot.
+- The user and the agents can both open things. The tab with the keyboard is locked for agents, and stays so for half a minute after the last letter when the user goes elsewhere. A file that the user types in can't be changed until the text is saved and nothing was typed for a few minutes. What an agent shows waits behind what is in front, with a dot, or on the other side when nothing is there yet. It comes to the front on an empty display, and when the user asked to see it.
 - Everything opens as a tab. Something moves beside another only when it was asked for side by side and both keep at least 480 units of width. When the window gets too narrow, the split folds back into tabs, and it returns when there is room.
 
 ### Where links open

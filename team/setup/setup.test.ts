@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { computer } from "../needs.ts"
+import { computer, SYSTEM } from "../needs.ts"
 import { author } from "./git.ts"
 import { passCli } from "./pass.ts"
 import { DNF, PKEXEC } from "./programs.ts"
@@ -320,4 +320,23 @@ test("it answers each line in order and ends with its input", async () => {
 	expect(git(refused)).toEqual(git(second))
 	expect(problem).toEqual(example.tells.ended)
 	expect([readFileSync(join(home, ".local/share/projectile-committing/author"), "utf8"), settings()]).toEqual([expect.stringContaining("name = Ada"), ""])
+})
+
+test("what builds updates comes as packages, and keeps nobody from starting", async () => {
+	const { at, ran } = having([...USES, "cc"], { settings: ADA, installs: { code: 0, adds: ["clang", "ld.lld"], errors: "" } })
+	at.computer.version = () => "clang version 22.1.0"
+	const { which } = at.computer
+	const looked = new Set<string | undefined>()
+	at.computer.which = (program, path) => (["cc", "clang", "ld.lld"].includes(program) && looked.add(path), which(program))
+	expect(await lacks(at)).toBe(false)
+	expect((await rowOf(at, "compilers")).says).toBe("Missing: Clang 16 or newer, the linker `lld`.")
+	expect(await click(at, "compilers")).toBeUndefined()
+	expect(ran.filter(([program]) => program === PKEXEC)).toEqual([[PKEXEC, "--disable-internal-agent", DNF, "install", "-y", "clang", "lld"]])
+	expect((await rowOf(at, "compilers")).state).toBe("there")
+	at.computer.version = () => "clang version 14.0.0"
+	// One that an agent may have put into the user's own folders builds nothing.
+	expect([...looked]).toEqual([SYSTEM])
+	const old = await rowOf(at, "compilers")
+	expect([old.state, old.button]).toEqual(["missing", undefined])
+	expect(old.says).toContain("too old")
 })

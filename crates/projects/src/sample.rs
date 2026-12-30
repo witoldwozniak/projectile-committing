@@ -7,7 +7,7 @@ use types::tracker::{
     self, Author, Bookmark, Content, Event, Happened, LeadsTo, MessageRef, ProjectState, Record, Reminder, Report,
     Task, TaskState, sample,
 };
-use types::{Outcome, Project, Session, Time, Update};
+use types::{COORDINATOR, Outcome, Project, Session, Time, Update};
 
 use crate::bits::{HOUR, MINUTE};
 
@@ -57,6 +57,13 @@ fn works(id: &str) -> Update {
 /// each of the others.
 pub fn told() -> Vec<Told> {
     let mut told = recordings::lighthouse();
+    for one in &mut told {
+        if let Update::Session(info) = &mut one.update
+            && info.id == LIGHTHOUSE_COORDINATOR
+        {
+            info.agent = Some(COORDINATOR.into());
+        }
+    }
     let ids: Vec<String> = told
         .iter()
         .filter_map(|told| match &told.update {
@@ -94,6 +101,8 @@ pub fn told() -> Vec<Told> {
             project: Some(project(name).id),
             title: "coordinator".into(),
             directory: folder(name),
+            // One project only has a conversation from before it had a Coordinator.
+            agent: (*name != "Garden").then(|| COORDINATOR.into()),
             created: idle - HOUR,
             idle: Some(idle),
             // The user has seen what the last two said.
@@ -311,7 +320,7 @@ pub fn gives(task: &str, at: Time, why: &str) -> Record {
         task: Some(task.into()),
         who: boss.clone(),
         what: Happened::Asked,
-        text: "Start it like that?".into(),
+        text: "Start this task?".into(),
         why: Some(why.into()),
         asks: None,
         leads_to: None,

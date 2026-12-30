@@ -55,8 +55,9 @@ export const EMPTY: Canvas = { revision: 0, next: 1, sides: [], front: 0, ratio:
 /** Something that the one who asked can put right. */
 export class Refusal extends Error {}
 
-/** Who changes the display, and which tabs the user is in. An agent leaves those alone. */
-export type Change = { by: "user" } | { by: "agent"; typed: ReadonlySet<string>; limit: number }
+/** Who changes the display. An agent leaves in front what is there, which the user may look at, unless they asked for the new
+ * thing (`front`). Even then it leaves alone the tabs that they are in (`typed`). */
+export type Change = { by: "user" } | { by: "agent"; typed: ReadonlySet<string>; limit: number; front?: boolean }
 
 export function tabs(canvas: Canvas): Tab[] {
 	return canvas.sides.flatMap((side) => side.tabs)
@@ -71,7 +72,7 @@ function same(a: Item, b: Item): boolean {
 
 /**
  * Puts an item in front, as a tab. It's there once at most, so one that is already open comes forward. `beside` puts it on
- * the other side of what is in front.
+ * the other side of what is in front. What an agent shows waits behind what is in front there.
  */
 export function show(canvas: Canvas, item: Item, beside: boolean, change: Change): Canvas {
 	const there = tabs(canvas).find((tab) => same(tab.item, item))
@@ -82,25 +83,25 @@ export function show(canvas: Canvas, item: Item, beside: boolean, change: Change
 	const known = change.by === "agent" && item.kind === "terminal" && there ? there.item : item
 	const tab: Tab = { id: there?.id ?? String(canvas.next), item: known, by: there?.by ?? change.by, shown: revision }
 	const from = canvas.sides.findIndex((side) => side.tabs.some(({ id }) => id === tab.id))
-	// An agent doesn't move the tab either.
-	const stays = from >= 0 && (!beside || (change.by === "agent" && change.typed.has(tab.id)))
+	const stands = (side: Side | undefined) => side !== undefined && change.by === "agent" && (!change.front || change.typed.has(side.open))
+	// An agent doesn't move the tab in front either.
+	const stays = from >= 0 && (!beside || (stands(canvas.sides[from]) && canvas.sides[from]!.open === tab.id))
 	const to = stays ? from : beside && canvas.sides.length > 0 ? 1 - (from >= 0 ? from : canvas.front) : canvas.front
-	const typed = (side: Side | undefined) => side !== undefined && change.by === "agent" && change.typed.has(side.open)
-	// Nothing covers the tab that the user is in: it stays in front, and in front of the other side in a narrow window.
-	const keeps = typed(canvas.sides[canvas.front])
+	// Also in a narrow window, which shows only the side in front.
+	const keeps = stands(canvas.sides[canvas.front])
 
 	const sides = canvas.sides.map((side) => ({ ...side, tabs: [...side.tabs] }))
 	if (from === to) {
 		const side = sides[from]!
 		side.tabs = side.tabs.map((old) => (old.id === tab.id ? tab : old))
-		if (!typed(side)) side.open = tab.id
+		if (!stands(side)) side.open = tab.id
 	} else {
 		if (from >= 0) remove(sides[from]!, tab.id)
 		const side = sides[to]
 		if (!side) sides[to] = { open: tab.id, tabs: [tab] }
 		else {
 			side.tabs.push(tab)
-			if (!typed(canvas.sides[to])) side.open = tab.id
+			if (!stands(canvas.sides[to])) side.open = tab.id
 		}
 	}
 	const next = there ? canvas.next : canvas.next + 1
@@ -112,6 +113,25 @@ export function open(canvas: Canvas, id: string): Canvas {
 	const front = sideOf(canvas, id)
 	const sides = canvas.sides.map((side, at) => (at === front ? { ...side, open: id } : side))
 	return { ...canvas, revision: canvas.revision + 1, sides, front }
+}
+
+/** The user drags the tab `id` to the side `side`, before the tab `before` or to the end. A second side comes with the first tab
+ * that is dragged there. */
+export function move(canvas: Canvas, id: string, side: number, before?: string): Canvas {
+	const from = sideOf(canvas, id)
+	const tab = canvas.sides[from]!.tabs.find((one) => one.id === id)!
+	const alone = canvas.sides[from]!.tabs.length === 1
+	if (side > 1 || side > canvas.sides.length || (side === canvas.sides.length && alone)) throw new Refusal(`There is no side ${side} for tab ${id}.`)
+	const sides = canvas.sides.map((side) => ({ ...side, tabs: [...side.tabs] }))
+	if (before !== id) {
+		remove(sides[from]!, id)
+		const to = (sides[side] ??= { open: id, tabs: [] })
+		const at = to.tabs.findIndex((one) => one.id === before)
+		to.tabs.splice(at < 0 ? to.tabs.length : at, 0, tab)
+	}
+	sides[before === id ? from : side]!.open = id
+	const moved = tidy({ ...canvas, revision: canvas.revision + 1, sides })
+	return { ...moved, front: sideOf(moved, id) }
 }
 
 /** Takes a tab away, or all of them. One that the user is in stays, and the agent is done with it. */
@@ -138,10 +158,13 @@ export function found(canvas: Canvas, id: string, terminal: string): Canvas {
 	return { ...canvas, revision: canvas.revision + 1, sides: canvas.sides.map((side) => ({ ...side, tabs: side.tabs.map(find) })) }
 }
 
-/** The file `from` has another name now. Its tab stays where it is. */
+/** Whether `item` is the file or folder `path`, or in it. */
+export const isAt = (item: Item, path: string) => (item.kind === "file" || item.kind === "folder") && (item.path === path || item.path.startsWith(`${path}/`))
+
+/** The file or folder `from` has another name now. Its tab stays where it is, and those of what is in it do too. */
 export function renamed(canvas: Canvas, from: string, to: string): Canvas {
 	const revision = canvas.revision + 1
-	const rename = (tab: Tab): Tab => (tab.item.kind === "file" && tab.item.path === from ? { ...tab, item: { ...tab.item, path: to } } : tab)
+	const rename = (tab: Tab): Tab => (isAt(tab.item, from) ? { ...tab, item: { ...tab.item, path: to + (tab.item as { path: string }).path.slice(from.length) } as Item } : tab)
 	return { ...canvas, revision, sides: canvas.sides.map((side) => ({ ...side, tabs: side.tabs.map(rename) })) }
 }
 

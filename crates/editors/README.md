@@ -61,6 +61,11 @@ remove one that holds such files unless the user says so, and an agent that runs
 (`team/config/setups/made.ts`). When the user says so, the app first moves them to the new files of the project's main
 folder. Deleting the folder in another way, such as with `rm` or `git clean -x`, isn't noticed.
 
+**A save that fails** leaves the file as it was. The user hears why, and it is tried again with the next change and every 15
+seconds. When nobody can say what became of a save, the file is read: the beginning of what was saved, alone or over the old
+text, is our own save that broke off and never somebody's change (`types::is_half_written`). The display's own text editor
+goes by the same rule.
+
 **A deleted file** is never made again by itself, also not when the user types on or closes its tab. What isn't saved then
 waits under "+", first in the list, until the user picks "Try again" or "Discard".
 
@@ -91,8 +96,8 @@ whiteboard has a text in the file while it is typed, and a document every letter
 **What the user typed or removed** can be had back. In Slides and Design, Escape ends the typing and keeps the words, and
 undoing takes them back. A cell of a table or a sheet is the other way round, as everywhere: there Escape leaves it as it was.
 A table's changes are taken back by the reader beside the window (`src/data/history.rs`), because the page has only the rows
-on the screen. Each step goes back to its own place also when an agent has changed other rows, and is refused when the place
-itself was changed. The steps are forgotten when the file closes.
+on the screen. Each step goes back to its own place also when an agent has changed other rows. It is refused when that place
+isn't certain any more: it was changed itself, or rows were added or taken away among others that look the same. The steps are forgotten when the file closes.
 
 ## Two ways to a file
 
@@ -112,7 +117,8 @@ files on this computer. `src/replace.rs` is the only place that writes, and it
 Two changes at once are therefore not brought together there: the later one is refused, and the user sends it again.
 A program that saves slowly leaves half a file for a moment. So when a file can't be read right after somebody wrote to it,
 it is read again once it rests for a second, and only then is it called broken (`read_whole` in `src/replace.rs`).
-CSV and JSON can be changed up to 8 MB.
+CSV and JSON can be changed up to 8 MB. Copied cells are pasted from the picked cell on, as one step to undo: rows that
+aren't there yet are added, and more columns than there are here are refused.
 
 A database is opened for reading only, without trusting what it defines, and no file is made beside it. One that a crash
 left with its log is read from a private copy, up to 1 GB. No value may be

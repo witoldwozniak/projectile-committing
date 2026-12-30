@@ -16,6 +16,7 @@ use types::{
     Agents, Blind, Colors, Command, Deleted, Item, Request, Session, Settings, State, Store, Ticket, Time, Update,
 };
 
+use crate::back;
 use crate::closing;
 use crate::crash;
 use crate::kept::Kept;
@@ -27,6 +28,7 @@ use crate::parts::{
 use crate::setting_up;
 use crate::team::{self, Team};
 use crate::unsaved::{self, Answered, Unsaved};
+use crate::updating;
 
 /// What the program is called.
 pub const NAME: &str = "Projectile Committing";
@@ -35,6 +37,10 @@ pub const NAME: &str = "Projectile Committing";
 const LAST_WAIT: Duration = Duration::from_secs(2);
 /// Where they are kept when that isn't enough.
 const UNSAVED: &str = "tracker";
+/// So many messages stay above the last one. Whoever leaves more than that open doesn't read them.
+const EARLIER: usize = 4;
+/// Seconds until what couldn't be written is tried again.
+const WRITES_AGAIN: f64 = 10.0;
 /// How many seconds the tracker may be away before the person is told. After a crash it is back sooner.
 const TRACKER_AWAY: f64 = 3.0;
 /// What fills the window beside the taskbar.
@@ -90,22 +96,25 @@ pub struct App {
     pub look: Look,
     /// The settings, and what the parts keep for the next window.
     pub kept: Kept,
-    /// What each part keeps.
+    /// When to try again to write it.
+    writes_again: f64,
+    /// What each part keeps. The largest are in boxes, because a test that moves the window a few times has room for 2 MB.
     pub conversation: conversation::Part,
     pub text_box: text_box_part::Part,
     pub approvals: approvals::Part,
     pub keyboard: Keyboard,
-    pub projects: projects::Part,
+    pub projects: Box<projects::Part>,
     pub overview: ::overview::State,
     /// How much larger everything is drawn than the desktop says otherwise.
     pub larger: f32,
-    pub display: display::Part,
+    pub display: Box<display::Part>,
     pub pointing: pointing::Part,
     pub tools: tools::Part,
     pub duels: ::duel::State,
     /// Copies of what no file has, for when the window crashes.
     pub crash: crash::Copies,
     pub voice: voice::Part,
+    pub pages: look::Pages,
     /// The window's clock at the last frame, and when that was. Without a change nothing is drawn, and it stands still.
     pub frame: (f64, Instant),
     tracker_there: Tracked,
@@ -127,6 +136,11 @@ pub struct App {
     opened: Vec<String>,
     /// The last thing that went wrong outside a conversation.
     pub problem: Option<String>,
+    /// What was said before that and nobody closed, the newest first. A message says why something is lost or didn't work, and
+    /// another one soon after it doesn't mean that it was read.
+    pub earlier: Vec<String>,
+    /// When one was closed last.
+    closed: Option<f64>,
     /// Something was said that may not be drawn yet.
     said: bool,
     /// The title that the window has.
@@ -134,7 +148,11 @@ pub struct App {
     pub missing: crate::missing::Part,
     /// Why agents can't push or merge yet.
     pub no_github: Option<String>,
+    pub back: back::Back,
     pub setting_up: setting_up::Part,
+    pub updating: updating::Part,
+    /// The window closes so that the app starts anew.
+    pub restarting: bool,
     /// The person can see the window. The system says so when it changes.
     pub focused: bool,
     /// Whether all projects and all conversations were listed once.
@@ -172,7 +190,8 @@ fn colors(settings: &Settings) -> Look {
 
 impl App {
     pub fn new(launch: Launch) -> App {
-        let problem = launch.kept.problem.clone();
+        let mut kept = launch.kept;
+        let problem = kept.problem.take();
         let page = if launch.start { Page::Start } else { Page::Talk };
         let mut agents = launch.agents;
         let (id, begun) = match launch.conversation {
@@ -191,26 +210,31 @@ impl App {
             unsaved: Unsaved::default(),
             store: Store::default(),
             blind,
-            look: colors(launch.kept.settings()),
-            tools: tools::Part::new(launch.kept.folder()),
-            kept: launch.kept,
+            look: colors(kept.settings()),
+            tools: tools::Part::new(kept.folder()),
+            kept,
+            writes_again: 0.0,
             conversation: conversation::Part::default(),
             text_box: text_box_part::Part::default(),
             approvals: approvals::Part::default(),
             keyboard: Keyboard::default(),
-            projects: projects::Part::default(),
+            projects: Box::default(),
             overview: ::overview::State::default(),
             larger: 1.0,
-            display: display::Part::default(),
+            display: Box::default(),
             duels: ::duel::State::default(),
             pointing: pointing::Part::default(),
             crash: crash::Copies::default(),
             voice: voice::Part::default(),
+            pages: look::Pages::default(),
             frame: (0.0, Instant::now()),
             tracker_there: Tracked::There,
             missing: crate::missing::Part::default(),
             no_github: None,
+            back: back::Back::default(),
             setting_up: setting_up::Part::default(),
+            updating: updating::Part::default(),
+            restarting: false,
             team: None,
             team_looked: f64::NEG_INFINITY,
             page,
@@ -221,6 +245,8 @@ impl App {
             starts: true,
             opened: Vec::new(),
             problem,
+            earlier: Vec::new(),
+            closed: None,
             said: false,
             titled: String::new(),
             focused: false,
@@ -292,7 +318,7 @@ impl App {
             }
         };
         if let Some(told) = told.filter(|_| !projects::says_itself(self, update)) {
-            self.problem = Some(told);
+            self.says(told);
         }
     }
 
@@ -300,7 +326,7 @@ impl App {
     pub fn opened_by(&mut self, team: Option<Team>, says: Option<String>) {
         self.team = team;
         if let Some(says) = says {
-            self.problem = Some(self.problem.take().map_or(says.clone(), |problem| format!("{problem} {says}")));
+            self.says(says);
         }
     }
 
@@ -311,6 +337,16 @@ impl App {
         if focused {
             // They may come from another one that they closed.
             text_box::restore(self);
+            // Or from one that is open, where they changed the settings, or the order of the projects. A file that can't be
+            // read now can't be written either, and that is said with the next change.
+            let goes_on = self.kept.settings().go_on;
+            self.kept.settings_again().ok();
+            // This window's own adapter goes on after a restart, or doesn't.
+            if self.kept.settings().go_on != goes_on {
+                host::Host::send(self, Command::GoOnAfterRestart(!goes_on));
+            }
+            self.look = colors(self.kept.settings());
+            ::projects::refresh(self);
             // They may have run a command in a terminal.
             if self.page == Page::SetUp {
                 setup::check(self);
@@ -323,6 +359,8 @@ impl App {
     pub fn quit(&mut self) {
         voice::quit(self);
         display::end(self);
+        // The next window wouldn't have the last change of this one, and there may be nothing else to write.
+        self.kept.put_right().unwrap_or_else(|problem| last_words(&problem));
         // First, because it waits for nobody. Whatever comes of it, the changes for the tracker have their turn.
         let before = self.problem.take();
         text_box::save(self);
@@ -352,7 +390,9 @@ impl App {
             && !unreadable
             && let Err(problem) = self.kept.keep(UNSAVED, left)
         {
-            last_words(&format!("What couldn't be saved in the work tracker is lost. {problem}"));
+            last_words(&format!(
+                "Your last changes to tasks, replies and reactions couldn't be saved and are lost. {problem}"
+            ));
         }
         let mut all = display::keeps_all(self);
         for (part, left) in display::to_keep(self) {
@@ -361,6 +401,8 @@ impl App {
                 all = false;
             }
         }
+        updating::quit(self);
+        self.kept.problem.take().into_iter().for_each(|mended| last_words(&mended));
         crash::end(self, all);
     }
 
@@ -387,8 +429,9 @@ impl App {
         projects::side_in_front(self, tx);
         changed |= display::poll(self, tx) | tools::poll(self, tx);
         ::duel::poll(self, tx);
-        changed |= crash::poll(self, tx);
+        changed |= crash::poll(self, tx) | self.write_again(tx);
         changed |= setting_up::poll(self);
+        changed |= updating::poll(self, tx);
         changed |= pointing::poll(self, tx);
         self.mark_viewed();
         changed |= closing::poll(self, tx);
@@ -408,7 +451,7 @@ impl App {
 
     /// A key that nothing with the focus took, and no menu. What isn't on screen doesn't get it.
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if voice::key(self, ev, tx) || keyboard::key(self, ev, tx) {
+        if voice::key(self, ev, tx) || crate::keys::everywhere(self, ev, tx) || keyboard::key(self, ev, tx) {
             return true;
         }
         let talks = self.page == Page::Talk;
@@ -417,7 +460,15 @@ impl App {
                 || text_box_part::key(self, ev, tx)
                 || conversation::key(self, ev, tx)
                 || display::key(self, ev, tx));
-        taken || projects::key(self, ev, tx)
+        if taken || projects::key(self, ev, tx) || back::key(self, ev, tx) || crate::keys::otherwise(self, ev, tx) {
+            return true;
+        }
+        let is_lost = talks && approvals::types_words(ev);
+        if is_lost {
+            self.keyboard.loses_letter();
+        }
+        // The window is drawn again only for a key that did something, and now it says that.
+        is_lost
     }
 
     // What is heard
@@ -632,7 +683,7 @@ impl App {
 
     fn hear(&mut self, update: &Update, tx: &mut Tx) {
         match update {
-            Update::Problem(problem) => self.problem = Some(problem.clone()),
+            Update::Problem(problem) => self.says(problem.clone()),
             // What a part shows in its place isn't said twice, and doesn't push out what is said already.
             Update::Refused { .. }
                 if projects::shows_itself(self, update)
@@ -642,8 +693,9 @@ impl App {
                     || approvals::shows_itself(self, update)
                     || display::shows_itself(self, update)
                     || voice::shows_itself(self, update)
+                    || text_box::shows_itself(self, update)
                     || closing::shows_itself(self, update) => {}
-            Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
+            Update::Refused { why, .. } => self.says(why.words().to_owned()),
             Update::Projects(_) => {
                 self.lists.0 = true;
                 self.arrange();
@@ -716,11 +768,12 @@ impl App {
     /// the person last saw it, and an agent can name a thread that the harness hasn't described yet.
     pub fn open(&mut self, session: &str, tx: &mut Tx) {
         if !self.has_draft(session) {
-            self.problem = Some(if self.store.is_gone(session) {
-                "This conversation or thread was deleted.".into()
+            let why = if self.store.is_gone(session) {
+                "This conversation or thread was deleted."
             } else {
-                "This conversation or thread is still loading. Try again in a moment.".into()
-            });
+                "This conversation or thread is still loading. Try again in a moment."
+            };
+            self.says(why.into());
             return;
         }
         self.bring(session.to_owned(), tx);
@@ -799,6 +852,14 @@ impl App {
         self.open_blank(blank, home, tx);
     }
 
+    /// Starts the project's main channel again. The one that is there stays it until the first message is sent.
+    fn open_afresh(&mut self, home: String, tx: &mut Tx) {
+        let fits = |draft: &&Draft| draft.is_afresh() && self.is_blank(draft) && self.home_of(draft) == home;
+        let blank = self.text_box.state.drafts().find(fits).map(|draft| draft.session.clone());
+        let id = blank.unwrap_or_else(|| self.start(Draft::new(self.agents.session_id(), home).afresh()));
+        self.bring(id, tx);
+    }
+
     /// Starts a conversation in `directory` itself, not elsewhere in its project.
     fn open_new_in(&mut self, directory: String, tx: &mut Tx) {
         let blank = self.blank(|draft| draft.directory == directory);
@@ -808,8 +869,12 @@ impl App {
     /// One that nothing was sent from yet is as good as new, and may hold text. One with a message that wasn't sent
     /// isn't: the person asked for another.
     fn blank(&self, fits: impl Fn(&Draft) -> bool) -> Option<String> {
-        let blank = |draft: &&Draft| self.is_new(draft) && !draft.sending() && !draft.unsent() && fits(draft);
+        let blank = |draft: &&Draft| self.is_blank(draft) && !draft.is_afresh() && fits(draft);
         self.text_box.state.drafts().filter(blank).map(|draft| &draft.session).min().cloned()
+    }
+
+    fn is_blank(&self, draft: &Draft) -> bool {
+        self.is_new(draft) && !draft.sending() && !draft.unsent()
     }
 
     fn open_blank(&mut self, blank: Option<String>, directory: String, tx: &mut Tx) {
@@ -961,7 +1026,7 @@ impl App {
             self.text_box.state.insert(Draft::new(session.to_owned(), folder.clone()));
         }
         if !comments.is_empty() {
-            self.problem = self.problem.take().and_then(|problem| ::display::still_unfinished(self, problem));
+            self.says_still(::display::still_unfinished);
         }
         for comment in comments {
             text_box::insert(self, session, comment, tx);
@@ -1047,7 +1112,7 @@ impl App {
                 keyboard::goes_nowhere(self, tx);
             }
             if self.store.family.parent(&gone).is_some() {
-                self.problem = Some("This thread was deleted.".into());
+                self.says("This thread was deleted.".into());
             }
         }
         self.let_go(&gone);
@@ -1056,13 +1121,12 @@ impl App {
     /// Something else is under the pointer now, so a click on its way isn't meant for it.
     fn moved(&mut self, tx: &mut Tx) {
         // It was true where they were.
-        if let Some(kept) = self.problem.as_ref().and_then(|line| line.strip_suffix(GOES_HERE)) {
-            self.problem = Some(kept.to_owned());
-        }
+        self.says_still(|_, line| Some(line.strip_suffix(GOES_HERE).map_or(line.clone(), str::to_owned)));
         if (self.page != Page::Talk || !self.writes()) && !::projects::searches(self) {
             tx.blur();
         }
         tx.instant();
+        ::projects::went(self);
         self.entitle(tx);
     }
 
@@ -1078,9 +1142,9 @@ impl App {
     pub fn title(&self) -> String {
         let page = match self.page {
             Page::Start => NAME.to_owned(),
-            Page::Setup => format!("What agents have to work with - {NAME}"),
+            Page::Setup => format!("Environment - {NAME}"),
             Page::SetUp => format!("Set up - {NAME}"),
-            Page::Accounts => format!("Accounts - {NAME}"),
+            Page::Accounts => format!("AI providers - {NAME}"),
             Page::Talk => format!("{} - {NAME}", self.store.projects.name(self.home())),
         };
         match ::projects::waiting(self) {
@@ -1101,6 +1165,9 @@ impl App {
             Some(session) => self.open(&session, tx),
             None => self.open_new_in(directory, tx),
         }
+        // It belongs to no conversation, so it stands above the text box and not in its place.
+        let here = self.here().to_owned();
+        ::approvals::open(self, &here, request);
     }
 
     // What there is to show
@@ -1146,8 +1213,90 @@ impl App {
             return std::iter::once(ended.into()).chain(crash::trouble(self)).collect();
         }
         let delivery = projects::delivery::trouble(self, self.tracker_away().is_some());
-        let harness = self.store.offline.iter().chain(&self.store.trouble).cloned();
-        harness.chain(delivery).chain(self.tools.trouble()).chain(crash::trouble(self)).collect()
+        let offline = self.store.offline.iter().filter(|_| !projects::delivery::knows_why(self));
+        let harness = offline.chain(&self.store.trouble).cloned();
+        harness
+            .chain(delivery)
+            .chain(self.tools.trouble())
+            .chain(crash::trouble(self))
+            .chain(self.unwritten())
+            .collect()
+    }
+
+    /// Says `words` until the person closes them or sends a message. What was said before stays above them.
+    pub fn says(&mut self, words: String) {
+        self.earlier.retain(|earlier| *earlier != words);
+        if let Some(before) = self.problem.replace(words).filter(|before| self.problem.as_ref() != Some(before)) {
+            self.earlier.insert(0, before);
+            self.earlier.truncate(EARLIER);
+        }
+    }
+
+    /// Takes back what was said last. What was said before that is the last again.
+    pub fn unsays(&mut self) {
+        self.problem = if self.earlier.is_empty() { None } else { Some(self.earlier.remove(0)) };
+    }
+
+    /// Keeps of all that is said what is `still` so.
+    fn says_still(&mut self, still: impl Fn(&App, String) -> Option<String>) {
+        let all: Vec<String> = self.problem.take().into_iter().chain(std::mem::take(&mut self.earlier)).collect();
+        let mut left = all.into_iter().filter_map(|said| still(self, said));
+        let (last, earlier) = (left.next(), left.collect());
+        (self.problem, self.earlier) = (last, earlier);
+    }
+
+    /// The person closes the message `at`, where 0 is the last one. The next one moves to where that stood, so a second click
+    /// at once isn't meant for it.
+    pub fn closes(&mut self, at: usize) {
+        let now = self.clock();
+        if self.closed.is_some_and(|closed| now < closed + ::look::motion::TOO_SOON.as_secs_f64()) {
+            return;
+        }
+        self.closed = Some(now);
+        match at.checked_sub(1) {
+            None => self.unsays(),
+            Some(at) if at < self.earlier.len() => _ = self.earlier.remove(at),
+            Some(_) => {}
+        }
+    }
+
+    /// Why settings and the like aren't kept, for as long as that is so.
+    fn unwritten(&self) -> Option<String> {
+        let why = self.kept.failed()?;
+        Some(format!(
+            "What you change in the settings and in the window isn't kept for the next time now. {why}. The app tries again by itself."
+        ))
+    }
+
+    /// Tries now and then to write what couldn't be written. Returns whether there is something else to say.
+    fn write_again(&mut self, tx: &mut Tx) -> bool {
+        // The text box tries by itself, and what it said about that isn't so any more.
+        let works = text_box::unkept(&self.text_box.state).is_none();
+        let before = self.earlier.len() + self.problem.iter().len();
+        if works {
+            self.says_still(|_, said| Some(said).filter(|said| !said.starts_with(text_box::UNKEPT)));
+        }
+        let over = self.earlier.len() + self.problem.iter().len() < before;
+        let before = self.kept.failed().is_some();
+        if before {
+            let left = self.writes_again - self.clock();
+            if left > 0.0 {
+                tx.wake_after(Duration::from_secs_f64(left));
+                return over;
+            }
+            self.kept.again_what_failed();
+            self.writes_again = self.clock() + WRITES_AGAIN;
+            tx.wake_after(Duration::from_secs_f64(WRITES_AGAIN));
+        }
+        self.say_mended() || over || before != self.kept.failed().is_some()
+    }
+
+    /// Says when a file was broken and had to be put aside.
+    fn say_mended(&mut self) -> bool {
+        let mended = self.kept.problem.take();
+        let any = mended.is_some();
+        mended.into_iter().for_each(|mended| self.say(mended));
+        any
     }
 
     /// Everything to say above the text box.
@@ -1238,8 +1387,14 @@ impl Host for App {
     fn look(&self) -> &Look {
         &self.look
     }
+    fn pages(&self) -> &look::Pages {
+        &self.pages
+    }
+    fn may_begin(&mut self, session: &str, tx: &mut Tx) -> bool {
+        ::projects::may_begin(self, session, tx)
+    }
     fn starts_as(&self, session: &str) -> Option<String> {
-        ::projects::starts_as(self, session).filter(|_| !::text_box::begins_another(self, session))
+        ::projects::starts_as(self, session, ::text_box::begins_another(self, session))
     }
     fn store(&self) -> &Store {
         &self.store
@@ -1282,21 +1437,20 @@ impl Host for App {
         ticket
     }
     fn change_settings(&mut self, settings: Settings) {
-        let kept = self.kept.change_settings(settings);
+        // What can't be written stands above the text box for as long as that is so, and is tried again.
+        self.said |= self.kept.change_settings(settings).is_err();
         self.look = colors(self.kept.settings());
-        if let Err(problem) = kept {
-            self.say(problem);
-        }
+        self.say_mended();
     }
     fn keep(&mut self, part: &str, what: Value) {
-        if let Err(problem) = self.kept.keep(part, what) {
-            self.say(problem);
-        }
+        self.said |= self.kept.keep(part, what).is_err();
+        self.say_mended();
     }
     fn message_id(&self) -> String {
         self.agents.message_id()
     }
     fn go(&mut self, place: Place, tx: &mut Tx) {
+        back::goes(self, &place);
         // Whoever goes to a conversation wants to see it, also in a window with room for the chat or the display only.
         self.projects.canvas_first = false;
         match place {
@@ -1306,6 +1460,11 @@ impl Host for App {
             }
             Place::Project(home) => self.open_project(&home, tx),
             Place::New(home) => self.open_new(home, tx),
+            Place::Afresh(home) => {
+                if ::projects::may_begin_afresh(self, &home, tx) {
+                    self.open_afresh(home, tx);
+                }
+            }
             // OpenCode's message view can't be told to scroll to one.
             Place::Session(session) => self.open(&session, tx),
             Place::Message(message) => {
@@ -1333,11 +1492,15 @@ impl Host for App {
         }
         text_box::insert_about(self, &to, session, insert, tx);
     }
+    fn take_out(&mut self, session: &str, inserted: &Insert) {
+        let instead = self.instead.clone().filter(|_| session == self.open);
+        text_box::take_out(self, instead.as_deref().unwrap_or(session), inserted);
+    }
     fn follow(&mut self, session: &str, link: &str, in_file: Option<&str>, other: bool, tx: &mut Tx) {
         display::follow(self, session, link, in_file, other, tx);
     }
     fn say(&mut self, problem: String) {
-        self.problem = Some(problem);
+        self.says(problem);
         self.said = true;
     }
     fn focused_link(&self) -> Option<(&str, &str)> {

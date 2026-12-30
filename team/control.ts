@@ -1,7 +1,8 @@
 // One team runs at a time. Starting it again asks the running one, through a socket that only this user can open.
 
-import { chmodSync, rmSync } from "node:fs"
+import { chmodSync, closeSync, openSync, rmSync } from "node:fs"
 import { createServer, Socket, type Server } from "node:net"
+import { basename, dirname } from "node:path"
 import { Problem } from "./problem.ts"
 
 export type Request =
@@ -9,6 +10,8 @@ export type Request =
 	{ kind: "open"; fresh: boolean; token?: string }
 	/** `asks`: not before the user says yes, when something is at work. */
 	| { kind: "stop"; asks?: boolean; token?: string }
+	/** The team has given up on OpenCode's server: try again, or show `why`. The program that delivers asks it for the user. */
+	| { kind: "again" | "why" }
 
 /** Asks for the {@link Work}. */
 const WORKS = { kind: "works" } as const
@@ -23,6 +26,21 @@ export type Work = "works" | "rests" | "unknown"
 
 /** How long a start waits for a team that is just stopping. */
 const PATIENCE_MS = 30_000
+
+/** How long the running team may take for an answer. For whether agents work, it asks the server first, which may take long. */
+const ANSWERS_MS = 5000
+const WORKS_MS = 25_000
+
+/** The system takes no longer path for a socket, in bytes. */
+const LONGEST = 107
+
+/** Where the socket at `path` is reached. With a long home folder, that is through its folder, opened (`crates/sockets`). `close` it
+ * once the socket isn't needed any more. */
+export function place(path: string) {
+	if (Buffer.byteLength(path) <= LONGEST) return { near: path, close() {} }
+	const folder = openSync(dirname(path), "r")
+	return { near: `/proc/self/fd/${folder}/${basename(path)}`, close: () => closeSync(folder) }
+}
 
 /** Hands the request to the running team. False when none is running. */
 export async function send(path: string, request: Request): Promise<boolean> {
@@ -42,6 +60,7 @@ export async function works(path: string): Promise<Work | undefined> {
 /** What the running team says to the request. Nothing when none is running. */
 function ask(path: string, request: Request | Question): Promise<string | undefined> {
 	return new Promise((resolve, reject) => {
+		const { near, close } = place(path)
 		const socket = new Socket()
 		let answer = ""
 		socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`))
@@ -51,9 +70,16 @@ function ask(path: string, request: Request | Question): Promise<string | undefi
 			if (problem.code === "ENOENT" || problem.code === "ECONNREFUSED") resolve(undefined)
 			else reject(problem)
 		})
-		socket.on("close", () => resolve(answer))
+		socket.on("close", () => {
+			close()
+			resolve(answer)
+		})
+		socket.setTimeout(request.kind === "works" ? WORKS_MS : ANSWERS_MS, () => {
+			socket.destroy()
+			reject(new Problem("The app is open already, but it doesn't answer. Wait a moment, then try again. If that doesn't help, sign out of your desktop and in again, which ends it. What is saved stays."))
+		})
 		// Last, because Bun 1.3 can report a missing socket at once.
-		socket.connect(path)
+		socket.connect(near)
 	})
 }
 
@@ -72,11 +98,21 @@ export async function claim(path: string, request: Request, take: (request: Requ
 		if (await send(path, request)) return undefined
 		const held = await hold(teamName(path))
 		if (held) {
-			// Whatever is there belongs to a team that has ended.
-			rmSync(path, { force: true })
-			const server = await listen(createServer((socket) => answer(socket, take, works, ends)), path)
-			chmodSync(path, 0o600)
-			return { close: () => void server.close(), release: () => void held.close() }
+			const { near, close } = place(path)
+			try {
+				// Whatever is there belongs to a team that has ended.
+				rmSync(path, { force: true })
+				const server = await listen(createServer((socket) => answer(socket, take, works, ends)), near)
+				chmodSync(path, 0o600)
+				// The end removes the socket by the name that it was opened with.
+				server.on("close", close)
+				return { close: () => void server.close(), release: () => void held.close() }
+			} catch (problem) {
+				// The user may try it again, and this process would be in its own way.
+				close()
+				held.close()
+				throw problem
+			}
 		}
 		// The other team is about to listen, or it's stopping.
 		await Bun.sleep(50)
@@ -128,9 +164,10 @@ function read(text: string): Request | Question {
 	const { kind, fresh, token, window, asks } = given ?? {}
 	const isToken = token === undefined || typeof token === "string"
 	if (kind === "stop" && isToken && (asks === undefined || typeof asks === "boolean")) return { kind, asks, token }
+	if (kind === "again" || kind === "why") return { kind }
 	if (kind === "ends" && typeof window === "number") return { kind, window }
 	if (kind === "open" && typeof fresh === "boolean" && isToken) return { kind, fresh, token }
-	throw new Error("it asks neither for a window, nor for a stop, nor for whether there is work, nor for whether it ends")
+	throw new Error("it asks neither for a window, nor for a stop, nor for whether there is work, nor for whether it ends, nor for the server")
 }
 
 function answer(socket: Socket, take: (request: Request) => void, works: () => Promise<Work>, ends: (window: number) => boolean) {

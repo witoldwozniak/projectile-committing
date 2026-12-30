@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Locator, Page } from "playwright"
-import { World, placeOf, touch, until, words } from "./world.ts"
+import { World, placeOf, touch, touchWords, until, words } from "./world.ts"
 
 setDefaultTimeout(90_000)
 
@@ -43,9 +43,9 @@ test("a phone is paired, sees what waits and answers it", async () => {
 	await page.getByText("Say on the computer that this device is yours").waitFor()
 	await world.keep()
 	await world.opened(page)
-	await says(page, "Home, 1 waits for you")
+	await says(page, "Home, 1 needs you")
 	await touch(page, "button", /made-by-agent/)
-	await says(page, "wants to use")
+	await says(page, "wants to run")
 	// What was touched before the card stood still isn't meant for it.
 	await Bun.sleep(600)
 	await touch(page, "button", "Allow once")
@@ -58,17 +58,20 @@ test("changes of files are allowed, once and always", async () => {
 	const session = await world.say("Note it")
 	const { page, context } = await world.paired()
 	await open(page, session)
-	const allow = async (how: string, text: string) => {
+	const allow = async (text: string, ...steps: string[]) => {
 		await says(page, "guarded/log.md")
-		await Bun.sleep(600)
-		await touch(page, "button", how)
+		for (const step of steps) {
+			await Bun.sleep(600)
+			await touch(page, "button", step)
+		}
 		await until("the change", () => existsSync(join(world.project, "guarded/log.md")) && readFileSync(join(world.project, "guarded/log.md"), "utf8") === text)
 	}
 	await says(page, "It isn't known whether guarded/log.md is there already.")
-	await allow("Allow once", "It burns.\n")
+	await allow("It burns.\n", "Allow once")
 	await says(page, "Noted.")
 	await world.tell(session, "Note more")
-	await allow("Always", "It burns all night.\n")
+	// The first one shows what it covers.
+	await allow("It burns all night.\n", "Always allow…", "Always allow")
 	await says(page, "Noted too.")
 	await context.close()
 })
@@ -137,7 +140,7 @@ test("a message gets a reaction, and a task is started and stopped", async () =>
 	const { page, context } = await world.paired()
 	await open(page, session)
 	await says(page, "it works")
-	await touch(page, "button", /Hello from the stand-in/)
+	await touchWords(page, /Hello from the stand-in/)
 	await touch(page, "button", "Give a thumbs up")
 	const kept = async (kind: string) => (await world.records(kind))[0]
 	const reaction = await until("the reaction", () => kept("reaction"))
@@ -163,7 +166,7 @@ test("a message gets a reaction, and a task is started and stopped", async () =>
 	await world.record(task.id, "task", { ...task.fields, state: "working", session: worker }, task.revision)
 	await says(page, "Stop this task: Light the lamp")
 	// The worker's row comes on its own, and moves the task down.
-	await says(page, "Lamps, works")
+	await says(page, "Lamps, working")
 	await Bun.sleep(600)
 	await touch(page, "button", "Stop this task: Light the lamp")
 	await until("the end of the work", async () => !(await works()).includes(worker))
@@ -175,12 +178,15 @@ test("a task is started on a phone that opened no conversation yet", async () =>
 	const task = { project: "project_lighthouse", goal: "Clean the lens", check: "It is clean", place: { folder: world.project }, state: "next", position: 2 }
 	const id = "task_cleanthelens000001"
 	await world.record(id, "task", task)
-	await says(page, "Start: Clean the lens")
-	// A touch right after the list changed doesn't count.
-	await Bun.sleep(600)
-	await scroll(page, "Start: Clean the lens")
-	await Bun.sleep(600)
-	await touch(page, "button", "Start: Clean the lens")
+	// The user hasn't seen this task yet, so what it gives the agent is shown first, and then it can be started.
+	for (const button of ["Start…: Clean the lens", "Start: Clean the lens"]) {
+		await says(page, button)
+		// A touch right after the list changed doesn't count.
+		await Bun.sleep(600)
+		await scroll(page, button)
+		await Bun.sleep(600)
+		await touch(page, "button", button)
+	}
 	const started = async () => (await world.records("task")).find((record) => record.id === id)!
 	await until("the start", async () => (await started()).fields.state === "working")
 	const { fields, revision, changed } = await started()
@@ -254,7 +260,7 @@ test("a first message that the computer refuses comes back with the reason, and 
 	await toProjects(page)
 	await touch(page, "button", /^lighthouse: \d|^lighthouse$/)
 	await touch(page, "button", "lighthouse: menu")
-	await touch(page, "menuitem", "New conversation")
+	await touch(page, "menuitem", "New channel")
 	await touch(page, "textbox", /Message #/)
 	await page.keyboard.insertText("Paint the door")
 	const refuse = (url: URL) => url.pathname.endsWith("/api/session")
@@ -378,7 +384,7 @@ for (const first of ["reason", "deletion"])
 		})
 		await toProjects(page)
 		await touch(page, "button", "lighthouse: menu")
-		await touch(page, "menuitem", "New conversation")
+		await touch(page, "menuitem", "New channel")
 		await touch(page, "textbox", /Message #/)
 		await page.keyboard.insertText(`Paint the window, ${first}`)
 		await touch(page, "button", /^Send$/)
@@ -414,27 +420,27 @@ test("an answer is followed while it is written, and the agent is stopped", asyn
 test("what was answered on the computer goes away on the phone", async () => {
 	const { page, context } = await world.paired()
 	const session = await world.say("run")
-	await says(page, "Home, 1 waits for you")
+	await says(page, "Home, 1 needs you")
 	const [request] = await requests(session)
 	await world.opencode("POST", `/api/session/${session}/permission/${request!.id}/reply`, { decision: "once" })
-	await until("nothing to wait", async () => !(await words(page)).includes("1 waits for you"))
+	await until("nothing to wait", async () => !(await words(page)).includes("1 needs you"))
 	await context.close()
 })
 
 test("agents that write to each other a lot go on once the user says so on the phone, and the window can answer too", async () => {
 	const { page, context } = await world.paired()
 	const session = await world.say("Hello")
-	const question = (key: string, text: string) => ({ key, kind: "question", title: "Agents write to each other a lot", text, opens: { session }, choices: [{ id: "go_on", label: "Let them go on" }, { id: "stop", label: "Stop" }] })
-	const [one, two] = [question("talk between ses_a ses_b", "Harbor and Lighthouse started each other 20 times."), question("talk from ses_c", "Harbor started other agents 60 times.")]
+	const question = (key: string, text: string) => ({ key, kind: "question", title: "Agents write to each other a lot", text, opens: { session }, choices: [{ id: "go_on", label: "Let them continue" }, { id: "stop", label: "Stop" }] })
+	const [one, two] = [question("talk between ses_a ses_b", "Harbor and Lighthouse set each other to work 20 times."), question("talk from ses_c", "Harbor started other agents 60 times.")]
 	world.delivery.ask({ ...question("phone 0123", "It waits."), title: "Is this device yours?", choices: [{ id: "remove", label: "Remove it" }, { id: "keep", label: "It's mine" }] })
 	world.delivery.ask(one)
-	await says(page, "Home, 1 waits for you", 20_000)
+	await says(page, "Home, 1 needs you", 20_000)
 	await says(page, one.text)
 	expect(await words(page)).not.toContain("Is this device yours?")
-	expect(await page.locator("[data-rune-a11y]").getByRole("button", { name: "Let them go on" }).count()).toBe(1)
+	expect(await page.locator("[data-rune-a11y]").getByRole("button", { name: "Let them continue" }).count()).toBe(1)
 	if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-asks.png` })
 	await Bun.sleep(600)
-	await touch(page, "button", "Let them go on")
+	await touch(page, "button", "Let them continue")
 	await until("the answer", () => world.delivery.chose.length > 0)
 	expect(world.delivery.chose).toEqual([{ key: one.key, choice: "go_on" }])
 	await until("nothing to wait", async () => !(await words(page)).includes(one.text))
@@ -452,7 +458,7 @@ test("the number on Home is how much stands there, and the app's icon has the sa
 	const { page, context } = await world.paired()
 	await page.evaluate(() => (navigator.setAppBadge = async (number) => void document.documentElement.setAttribute("data-badge", `${number}`)))
 	const counted = async (number: number) => {
-		await says(page, number > 0 ? `Home, ${number} wait${number === 1 ? "s" : ""} for you` : "Nothing.")
+		await says(page, number > 0 ? `Home, ${number} need${number === 1 ? "s" : ""} you` : "Nothing.")
 		await until(`${number} on the icon`, async () => (await page.locator("html").getAttribute("data-badge")) === `${number}`)
 	}
 	const asks = await world.say("run")
@@ -463,7 +469,7 @@ test("the number on Home is how much stands there, and the app's icon has the sa
 	const worker = await world.say("Hello")
 	await until("the worker's rest", async () => !(await works()).includes(worker))
 	await world.record("task_held", "task", { ...task, goal: "Turn the lens", session: worker, permissions: "accept_edits" })
-	const event = { project: "project_lighthouse", task: "task_held", who: { agent: worker }, what: "asked", text: "Go on like that? Turn the lens", why: "It gives edits without asking now.", asks: "go_on", at: Date.now() }
+	const event = { project: "project_lighthouse", task: "task_held", who: { agent: worker }, what: "asked", text: "Continue anyway? Turn the lens", why: "It gives edits without asking now.", asks: "go_on", at: Date.now() }
 	await world.agentRecord(worker, "event_held", "event", event)
 	await says(page, "It gives edits without asking now.")
 	await counted(3)
@@ -473,9 +479,9 @@ test("the number on Home is how much stands there, and the app's icon has the sa
 	await counted(2)
 	// A held back worker goes on with a touch, and the event says that the user agreed.
 	await Bun.sleep(600)
-	await scroll(page, "Go on like that: Turn the lens")
+	await scroll(page, "Continue: Turn the lens")
 	await Bun.sleep(600)
-	await touch(page, "button", "Go on like that: Turn the lens")
+	await touch(page, "button", "Continue: Turn the lens")
 	await counted(1)
 	const agreed = (await world.records("event")).filter(({ made, fields }) => made.by === "user" && fields.task === "task_held")
 	expect(agreed.map(({ fields }) => fields.what)).toEqual(["started"])
@@ -493,24 +499,24 @@ test("a notification leads to what waits, and goes once that was answered elsewh
 	const session = await world.say("run")
 	const [request] = await until("the request", async () => ((await requests(session)).length > 0 ? requests(session) : undefined))
 	// The computer sends one only after four seconds, and then an open app has heard of it.
-	await says(page, "Home, 1 waits for you")
+	await says(page, "Home, 1 needs you")
 	await until("the worker", () => page.evaluate(() => navigator.serviceWorker.controller !== null))
 	const browser = await context.newCDPSession(page)
 	const worker = new Promise<string>((found) => browser.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => registrations[0] && found(registrations[0].registrationId)))
 	await browser.send("ServiceWorker.enable")
 	const about = `request/${request!.id}`
-	const data = JSON.stringify({ about, title: "lighthouse: waits for you", text: "Asks to use shell", opens: about })
+	const data = JSON.stringify({ about, title: "lighthouse: needs you", text: "Wants to run a command", opens: about })
 	// Chromium forgets a notification when it is asked for the list while it shows it. The app asks when a request comes,
 	// and the computer sends seconds later.
 	await Bun.sleep(1000)
 	await browser.send("ServiceWorker.deliverPushMessage", { origin: new URL(world.url).origin, registrationId: await worker, data })
 	await Bun.sleep(1000)
 	const notes = () => page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((note) => note.title))
-	await until("the notification", async () => (await notes()).includes("lighthouse: waits for you"))
+	await until("the notification", async () => (await notes()).includes("lighthouse: needs you"))
 
 	// What the worker tells the page when it is touched.
 	await page.evaluate((opens) => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { opens } })), about)
-	await says(page, "wants to use")
+	await says(page, "wants to run")
 	await world.opencode("POST", `/api/session/${session}/permission/${request!.id}/reply`, { decision: "once" })
 	await until("the notification to go", async () => (await notes()).length === 0)
 	await context.close()
@@ -610,10 +616,15 @@ test("code is drawn in colors", async () => {
 	await open(page, session)
 	expect((await program).status()).toBe(200)
 	// The words of the language are purple, and nothing else in the message is.
-	const code = page.locator("[data-rune-a11y]").getByRole("button", { name: /fn main/ }).first()
+	const code = page.locator("[data-rune-a11y]").getByText(/fn main/).first()
 	await code.waitFor({ state: "attached" })
 	const purple = ([red, green, blue]: Color) => blue > 180 && red > 150 && green < 170
 	await until("colors", async () => (await pixels(code, purple)) > 10)
+	// A screen reader copies it alone, and gets to all that can be done with the message.
+	const button = (name: string) => page.locator("[data-rune-a11y]").getByRole("button", { name }).first()
+	await button("Copy this code").waitFor({ state: "attached" })
+	await button("What can be done with this message").dispatchEvent("click")
+	await page.locator("[data-rune-a11y]").getByRole("menuitem", { name: "Reply" }).or(button("Reply")).first().waitFor({ state: "attached" })
 	await context.close()
 })
 
@@ -670,8 +681,8 @@ test("a file from a link and the display are looked at, and nothing is changed t
 	const session = await world.say("Where is it written?")
 	await open(page, session)
 	await says(page, "the notes")
-	const link = await placeOf(page.locator("[data-rune-a11y]").getByText("In the notes.", { exact: true }).first())
-	await page.touchscreen.tap(link.x + link.width * 0.7, link.y + link.height / 2)
+	const link = await placeOf(page.locator("[data-rune-a11y] a").getByText("the notes", { exact: true }).first())
+	await page.touchscreen.tap(link.x + link.width / 2, link.y + link.height / 2)
 	await says(page, "This link leads to")
 	await touch(page, "button", "Open it")
 	const file = page.locator("[data-rune-a11y]").getByRole("dialog", { name: /notes.md/ })

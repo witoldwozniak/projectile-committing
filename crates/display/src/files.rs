@@ -173,7 +173,13 @@ impl Files {
             known.problem = Some("Its content didn't come along.".to_owned());
             return;
         };
-        let text = std::str::from_utf8(&bytes).ok().filter(|text| !text.contains('\0')).map(str::to_owned);
+        if let Some(content) = &mut known.content
+            && content.text.as_mut().is_some_and(|words| words.shared.broke_off(&bytes, version))
+        {
+            version.clone_into(&mut content.from);
+            return;
+        }
+        let text = kind::text(&bytes).map(str::to_owned);
         let kind = if another { Kind::Another } else { kind::of(&id.1, text.as_deref()) };
         let raw = if another && text.is_none() { Arc::from(bytes.as_slice()) } else { Arc::default() };
         let picture = (kind == Kind::Picture).then(|| {
@@ -668,10 +674,11 @@ fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
     }
     let clash = words.shared.clash()?;
     let places = clash.places();
-    let (who, theirs_is) = if words.shared.from_another() {
-        ("You left this in another window. The file has the same lines changed", "Take the file's")
+    // It can have been an agent, another program or the user themselves.
+    let who = if words.shared.from_another() {
+        "You left this in another window. The file has the same lines changed"
     } else {
-        ("An agent changed the same lines as you", "Use the agent's")
+        "The lines you changed also changed in the file"
     };
     let words = if places == 1 { format!("{who}, to this:") } else { format!("{who} in {places} places, to this:") };
     let choice = |key: &str, words: &str, keep: Keep| {
@@ -688,23 +695,31 @@ fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
             }
         })
     };
-    // What the agent wrote there. Their own lines the user sees in the file.
+    // What is in the file there. Their own lines the user sees in the file.
     let theirs = clash.theirs().map(|lines| if lines.is_empty() { "(took the lines away)\n" } else { lines });
     let theirs = theirs.collect::<Vec<_>>().join("…\n");
     let theirs = rune::text(theirs.trim_end().to_owned()).font(text::CODE).color(look.text).wrap();
     let theirs = col().w_full().px(space::M).pb(space::S).child(theirs);
     let theirs =
         col().key("file-theirs").w_full().max_h(160.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(theirs);
-    let bar = row().w_full().items_center().gap(space::S).px(space::M).py(space::S);
-    let bar = bar
-        .key("file-question")
-        .role("alert")
-        .child(rune::text(words).font(text::BODY).color(look.text).wrap().grow(1.0).min_w(0.0));
-    let bar = bar
-        .child(choice("keep-both", "Keep both", Keep::Both))
-        .child(choice("keep-mine", "Keep mine", Keep::Mine))
-        .child(choice("keep-theirs", theirs_is, Keep::Theirs));
+    let answers = [
+        choice("keep-both", "Keep both", Keep::Both),
+        choice("keep-mine", "Keep mine", Keep::Mine),
+        choice("keep-theirs", "Take the file's", Keep::Theirs),
+    ];
+    let bar = asks(look, "file-question", words, answers);
     Some(col().w_full().shrink_by(0.0).fill(look.raised).child(bar).child(theirs))
+}
+
+/// The least room for the words of a question that stands beside its answers.
+const ASKS: f32 = 200.0;
+
+/// A question above a file, with its answers. They stand below the words where there is no room beside them.
+fn asks(look: &Look, key: &str, words: String, answers: impl IntoIterator<Item = El>) -> El {
+    let words = rune::text(words).font(text::BODY).color(look.text).wrap().grow(1.0).min_w(ASKS);
+    let answers = row().min_w(0.0).shrink_by(1.0).flex_wrap().gap(space::S).children(answers);
+    let bar = row().w_full().shrink_by(0.0).flex_wrap().items_center().gap(space::S).px(space::M).py(space::S);
+    bar.key(key.to_owned()).role("alert").child(words).child(answers)
 }
 
 /// Asks what becomes of a file that somebody deleted, and of what the user typed in it.
@@ -724,13 +739,11 @@ fn deleted<H: DisplayHost>(look: &Look, id: &Id, unsaved: bool) -> El {
     } else {
         "This file was deleted. This is what was in it."
     };
-    let words = rune::text(words).font(text::BODY).color(look.text).wrap().grow(1.0).min_w(0.0);
-    let bar = row().w_full().shrink_by(0.0).items_center().gap(space::S).px(space::M).py(space::S).fill(look.raised);
-    bar.key("file-deleted")
-        .role("alert")
-        .child(words)
-        .child(choice("file-again", "Make it again", again))
-        .child(choice("file-discard", if unsaved { "Discard" } else { "Don't show it" }, Files::discard))
+    let answers = [
+        choice("file-again", "Make it again", again),
+        choice("file-discard", if unsaved { "Discard" } else { "Don't show it" }, Files::discard),
+    ];
+    asks(look, "file-deleted", words.to_owned(), answers).fill(look.raised)
 }
 
 fn picture<H: DisplayHost>(look: &Look, key: &str, content: &Content) -> El {
@@ -794,6 +807,7 @@ fn took<H: DisplayHost>(s: &mut H, id: &Id) {
     let now = s.now();
     let content = s.display_mut().files.known.get_mut(id).and_then(|known| known.content.as_mut());
     let Some(Content { kind, text: Some(words), .. }) = content else { return };
+    without_nul(&mut words.edit, words.shared.text());
     let text = words.edit.text.clone();
     if text != words.shared.text() {
         words.shared.type_in(text, now);
@@ -801,10 +815,45 @@ fn took<H: DisplayHost>(s: &mut H, id: &Id) {
     }
 }
 
+/// Takes the sign NUL out of what came into `edit` since it was `before`, such as with a paste. Nobody sees it, and other
+/// programs take a file that has one for no text.
+fn without_nul(edit: &mut TextEdit, before: &str) {
+    let count = |text: &str| text.bytes().filter(|byte| *byte == 0).count();
+    // What is taken back or done again was there before.
+    let is_taken_back = edit.history_len().1 > 0;
+    if count(&edit.text) <= count(before) || is_taken_back {
+        return;
+    }
+    let same = |(a, b): &(char, char)| a == b;
+    let size = |letters: Vec<(char, char)>| letters.iter().map(|(letter, _)| letter.len_utf8()).sum::<usize>();
+    let start = size(edit.text.chars().zip(before.chars()).take_while(same).collect());
+    let ends = size(edit.text[start..].chars().rev().zip(before[start..].chars().rev()).take_while(same).collect());
+    let clean = edit.text[start..edit.text.len() - ends].replace('\0', "");
+    // As if it had come without the sign: with a step of its own for that, taking it back would bring the sign again.
+    edit.undo();
+    if edit.text != before {
+        // It went together with something else that was typed.
+        edit.redo();
+        edit.set_selection(start, edit.text.len() - ends);
+    } else {
+        edit.set_selection(start, before.len() - ends);
+    }
+    edit.insert(&clean);
+}
+
 /// Puts `text` into the editor as if the user had typed it, for scenes and tests.
 pub fn typed<H: DisplayHost>(s: &mut H, id: &Id, text: &str) {
     if let Some(words) = s.display_mut().files.words_mut(id) {
         words.edit.replace_text_recorded(text);
+        took(s, id);
+    }
+}
+
+/// Takes back what was typed last, as Ctrl+Z does.
+#[cfg(test)]
+pub fn undone<H: DisplayHost>(s: &mut H, id: &Id) {
+    if let Some(words) = s.display_mut().files.words_mut(id) {
+        words.edit.undo();
         took(s, id);
     }
 }

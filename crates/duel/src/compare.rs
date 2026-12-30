@@ -28,8 +28,11 @@ pub fn needs<H: Host>(s: &H, duel: &Duel) -> bool {
 pub fn view<H: DuelHost>(s: &H, id: &str) -> El {
     let look = s.look();
     let Some((record, duel)) = crate::duel(s, id) else {
-        let why =
-            if s.store().records.offline.is_some() { "The tracker isn't there." } else { "This duel isn't there." };
+        let why = if s.store().records.offline.is_some() {
+            "The duels can't be read right now."
+        } else {
+            "This duel isn't there."
+        };
         return col().key(format!("duel-{id}")).w_full().h_full().center().child(bits::note(look, why));
     };
     let open = is_open(record, duel);
@@ -114,11 +117,11 @@ fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool
         _ => TaskState::Failed,
     });
     let (mark, words) = match ended.or(found.map(|task| task.state)) {
-        None => (Mark::Quiet, "is being written down"),
-        Some(TaskState::Next) => (Mark::Quiet, "hasn't begun"),
-        Some(TaskState::Working) => (Mark::Works, "works"),
+        None => (Mark::Quiet, "being saved"),
+        Some(TaskState::Next) => (Mark::Quiet, "not started"),
+        Some(TaskState::Working) => (Mark::Works, "working"),
         Some(TaskState::NeedsUser) => (Mark::Waits, "needs you"),
-        Some(TaskState::Done) => (Mark::Done, "says it is done"),
+        Some(TaskState::Done) => (Mark::Done, "finished"),
         Some(TaskState::Failed) => (Mark::Failed, "didn't finish"),
     };
     let badge = won.then(|| look::badge(look, "chosen").fill(look.accent));
@@ -139,7 +142,7 @@ fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool
         (Some(task), Some(TaskState::NeedsUser)) if open => inside.extend(wants(s, id, task, letter)),
         // What one has to say before the others would tell which one is fast.
         (Some(_), Some(TaskState::Working)) if open => {
-            let words = "What comes out is shown when all of them are through.";
+            let words = "Its result is shown when all have finished.";
             inside.push(bits::note(look, words).wrap());
         }
         (Some(_), _) if through || !open => inside.extend(result(s, id)),
@@ -218,7 +221,7 @@ fn result<H: DuelHost>(s: &H, id: &str) -> Vec<El> {
     let Some(event) = first_end(s, id) else { return vec![bits::note(look, "It said nothing.")] };
     let mut said = vec![bits::said(look, &event.text)];
     if let Some(why) = &event.why {
-        let words = if event.what == Happened::Finished { "Its check" } else { "Why" };
+        let words = if event.what == Happened::Finished { "How it checked" } else { "Why" };
         said.push(bits::note(look, words));
         said.push(bits::said(look, why));
     }
@@ -250,7 +253,7 @@ fn wants<H: DuelHost>(s: &H, id: &str, task: &Task, letter: char) -> Vec<El> {
     if let Some(request) = request {
         let place = host::Place::Request(request.id.clone());
         let name = format!("duel-request-{}", request.id);
-        let button = look::button(look, &name, "Look at it").fill(look.accent);
+        let button = look::button(look, &name, "Open the request").fill(look.accent);
         let button = button.on_press(move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx));
         return vec![bits::said(look, &request.words()), row().w_full().child(button)];
     }
@@ -267,7 +270,7 @@ fn wants<H: DuelHost>(s: &H, id: &str, task: &Task, letter: char) -> Vec<El> {
         return vec![bits::body(look, words).wrap(), stands::<H>(row().w_full().child(again), name)];
     }
     let question = event(s, id, |event| event.what == Happened::Asked);
-    let words = question.map_or("It stands still, and goes on when you write to it.", |event| &event.text);
+    let words = question.map_or("It stopped, and continues when you write to it.", |event| &event.text);
     let nothing = TextEdit::new("");
     let field = {
         let (edited, sent) = (id.to_owned(), id.to_owned());
@@ -363,12 +366,12 @@ fn choice<H: DuelHost>(s: &H, id: &str, duel: &Duel, through: bool) -> El {
     };
     if !through {
         let words = if duel.attempts.iter().any(|id| task(s, id).is_none()) {
-            "It isn't written down as a whole yet. When that stays so, give it up and start another one."
+            "A part of this duel isn't saved yet. If that doesn't change, cancel it and start another one."
         } else {
-            "You choose when all of them are through."
+            "You can choose once all have finished."
         };
         let words = bits::note(look, words).wrap().grow(1.0).min_w(0.0);
-        let bar = foot(look).child(words).child(button("duel-give-up", "Give up the duel", Verdict::None));
+        let bar = foot(look).child(words).child(button("duel-give-up", "Cancel the duel", Verdict::None));
         return stands::<H>(bar, format!("runs-{id}"));
     }
     // With nothing to compare there is no tie, which would count for the models.
@@ -407,9 +410,9 @@ fn sure<H: DuelHost>(s: &H, id: &str, duel: &Duel, verdict: &Verdict) -> El {
             let letter = duel.attempts.iter().position(|id| id == winner).map_or('?', bits::letter);
             (format!("{letter} goes on to review."), format!("Yes, {letter} wins"))
         }
-        Verdict::Tie => ("Nobody's work goes on.".to_owned(), "Yes, a tie".to_owned()),
-        Verdict::None if !through => ("Whoever still works is stopped.".to_owned(), "Yes, give it up".to_owned()),
-        Verdict::None => ("Nobody's work goes on.".to_owned(), "Yes, none".to_owned()),
+        Verdict::Tie => ("No attempt goes on to review.".to_owned(), "Yes, a tie".to_owned()),
+        Verdict::None if !through => ("Whoever still works is stopped.".to_owned(), "Yes, cancel it".to_owned()),
+        Verdict::None => ("No attempt goes on to review.".to_owned(), "Yes, none".to_owned()),
     };
     let words = format!("{words} Then you see whose each one is, so you can't change it afterwards.");
     let name = sure_name(id, verdict);
@@ -442,7 +445,9 @@ fn sure<H: DuelHost>(s: &H, id: &str, duel: &Duel, verdict: &Verdict) -> El {
 /// write an event that says so, but none in another one's name.
 fn leads_project<H: DuelHost>(s: &H, author: &Author, task: &Task) -> bool {
     let Author::Agent(session) = author else { return false };
-    let Some(info) = s.store().session(session).filter(|info| info.parent.is_none()) else { return false };
+    // Any other conversation can be given a tool that writes records.
+    let leads = |info: &&types::Session| info.parent.is_none() && info.agent.as_deref() == Some(types::COORDINATOR);
+    let Some(info) = s.store().session(session).filter(leads) else { return false };
     // A Worker that the user started without a Coordinator stands under none either.
     let works =
         |record: &Record| matches!(&record.content, Content::Task(task) if task.session.as_ref() == Some(session));
@@ -501,21 +506,24 @@ fn verdict<H: DuelHost>(s: &H, duel: &Duel) -> El {
             let letter = duel.attempts.iter().position(|id| id == winner).map_or('?', bits::letter);
             format!("You chose {letter}. {}", went(s, winner))
         }
-        Some(Verdict::Tie) => "You called it a tie. Nobody's work goes on.".to_owned(),
-        Some(Verdict::None) => "None was good enough. Nobody's work goes on.".to_owned(),
+        Some(Verdict::Tie) => "You called it a tie. No attempt goes on to review.".to_owned(),
+        Some(Verdict::None) => "None was good enough. No attempt goes on to review.".to_owned(),
         None => "An agent suggested this duel, and it hasn't begun.".to_owned(),
     };
-    // What the program for tasks says of the worktrees: that one stays and why, or on which branch its commits are.
-    let kept = duel.attempts.iter().filter_map(|id| {
-        event(s, id, |event| event.what == Happened::Decided && event.text.starts_with("The worktree "))
-    });
+    // What the program for tasks says of the copies: that one stays and why, or on which branch its commits are. Events from
+    // before call it a worktree.
+    let of_a_copy = |text: &str| ["The separate copy ", "The worktree "].iter().any(|copy| text.starts_with(copy));
+    let kept = duel
+        .attempts
+        .iter()
+        .filter_map(|id| event(s, id, |event| event.what == Happened::Decided && of_a_copy(&event.text)));
     let kept: Vec<String> = kept
         .map(|event| {
             [Some(event.text.as_str()), event.why.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(". ")
         })
         .collect();
     let kept = if kept.is_empty() && duel.choice.is_some() {
-        vec!["The worktrees of the others are kept for a week.".to_owned()]
+        vec!["The copies that the others worked in are kept for a week.".to_owned()]
     } else {
         kept
     };

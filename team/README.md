@@ -70,6 +70,23 @@ team** asks first when an agent is at work, or something runs that an agent left
 it. `bun start stop` ends all of it without a question. What goes wrong
 shows in a window, such as a Proton Pass that is signed out.
 
+A start that can't write its data, for a full disk, a disk that is read-only or missing rights, says so before anything runs
+(`room.ts`), and again when the disk gets full while it starts. From the app menu, each problem of a start can be tried again
+in its window. A team that hangs is said after five seconds.
+
+When the start waits for something outside, such as Proton Pass that is locked, a small window says so within two seconds
+(`starting.ts`). Any other start shows it only after three seconds, so a normal one never does. That can be left out, and the page "Set up" gets it later. Without a word Proton Pass is waited for two minutes in
+all. Closing that window ends the start. Several clicks during a start open one window, and a click while the app is being set up
+brings that window to the front. Only the first start needs the internet.
+
+When OpenCode's server ends by itself, such as when the memory was full, the team ends what the commands of agents left
+running (`left.ts`) and starts the server again with the same address and password. The windows stay and say it in one line.
+A thread that was at work is told once that it was interrupted, and goes on when "Threads go on after a restart" is on. After three ends within five minutes, or when the server can't be
+started again, the windows ask whether to try again, and "More" shows the end of `server.log`.
+
+Stopping the team ends the program in front in each of its terminals, also one that ignores that it is asked to. What you put into
+the background there with `nohup` stays, as in any terminal.
+
 When the team's process is killed, everything ends with it but the window. That one stays for what you wrote in it, says so,
 and can't be used with the next team.
 
@@ -77,9 +94,11 @@ The team ends about 15 seconds after the last window is closed, when nothing wor
 reminder that comes due later is shown at the next start.
 
 The app is a copy in `~/.local/share/projectile-committing/app`. After a `git pull`, run `bun install` and
-`bun run install-app` again. To remove it, delete that folder, `dev.witoldwozniak.projectile-committing.desktop` in
-`~/.local/share/applications`, and `dev.witoldwozniak.projectile-committing.svg` in
-`~/.local/share/icons/hicolor/scalable/apps`.
+`bun run install-app` again. To remove it, run
+`bun run uninstall-app`. It says first what goes and what stays, and does nothing without a yes. Then it ends the app, takes it and
+its entry in the app menu away, and asks for each part of what you made whether it may go too: your conversations and sign-ins,
+your settings, and what can be made again. Without a second yes it stays. It follows no link, and leaves each folder alone that
+isn't provably the app's.
 What the installation downloaded for building stays in `~/.blood` and `~/.cache/seer`.
 
 ### A new version takes its place
@@ -106,6 +125,25 @@ in between is gone from their conversations. What was in them by then is in `fro
 version. The settings need no copy: a version leaves in them what it doesn't know. Once the new version has started,
 nothing goes back by itself.
 
+### Updates by a click
+
+`update/` finds a newer version, builds it with the new version's own `install.ts --next`, and leaves it for the next start.
+The window starts it and shows what it says ([format/](../format/README.md#updating)).
+
+- **What may be built.** Only a commit of main in this repository whose checks on GitHub all passed, `check.yml` among them.
+  After fetching it over HTTPS, Git has to find it on main's own line, after the version in use: what only came along with a
+  merge, an older version, a tag or a fork's branch called "main" is refused. The address stands in the code.
+- **Where.** In `~/.local/share/projectile-committing/update/source`, a clone that nobody else uses. Each time it is made exactly
+  what the commit is, and Git's settings, hooks and filters count for nothing there. Your own clone isn't touched, and neither is the
+  folder that agents work in.
+- **Who.** Only the window can start it, over its input. No agent has a tool or an address for it.
+- **With what.** With the compilers of the system, and otherwise with its own tools in `update/home` (`tools.ts`): Rust and
+  Blood, whose installers have to have the checksums that stand in the code. Nothing in your home counts for a build. Cargo and others
+  read settings there that can name any program to run, and an agent may be allowed to edit files there without a question. No agent may
+  write into the app's own folder. A program that an agent started with your permission can still write anywhere that you can.
+- **How.** With the lowest priority for processor and disk, and with few of your variables. It ends with the window.
+  `update/update.log` has what the last build wrote.
+
 To run this folder as it is instead, install the window and the program that delivers to agents with
 `cargo install --path ../crates/app --locked` and `cargo install --path ../crates/delivery --locked`, and to talk with
 agents the one for voice with `cargo install --path ../crates/voice --locked`. Build the tracker
@@ -125,8 +163,14 @@ Everything the team keeps is in `~/.local/share/projectile-committing`: its own 
 OpenCode's sign-ins, what the tracker holds, and the logs in `server.log`,
 `delivery.log` and `tracker.log`, and those of the last windows in `logs`. Only Claude Code, which Claude Agent runs, keeps its files in
 its usual place. Your checkout and any other OpenCode on the computer stay as they are.
+No variable that begins with `OPENCODE_` reaches the team either: a file with rules or plugins for another OpenCode would count
+for the team's agents, after the rules of the team. The start names those that it left out (`apart.ts`).
 Only you can get into that folder: the start closes one that others could get into, and says so. Agents' temporary files are in
 `projectile-committing-` with your user's number, in the system's folder for such files, and only you can read them too.
+
+The files with the agents' rules (`config/`, `front/`, the plugin of `crates/delivery`) and OpenCode's program mustn't change while a
+team runs: the server reads them again, and without them an agent could do everything. When one changes or goes away, the
+team is stopped at once and says so. Whoever runs this folder as it is meets that after a `git pull`.
 
 The app was called Command center before, and kept everything in `~/.local/share/command-center-team`. The first start
 or installation under the new name moves that folder and leaves a link in its place, because old conversations name
@@ -174,8 +218,11 @@ change the tests' workflow file.
 | `start.ts` | Starts the program that delivers to agents ([crates/delivery](../crates/delivery/README.md)), which starts the tracker, then the server and the window |
 | `needs.ts` | What the installation needs to build everything |
 | `control.ts` | How a second start reaches the team that runs |
+| `apart.ts` | Keeps the settings of another OpenCode out |
+| `rules.ts` | Stops the team when what holds its agents to their rules changes while it runs |
 | `terminals.ts` | What runs in the terminals on the display |
 | `home.ts` | The data folder, and the move from its old name |
+| `update/` | Finds, fetches and builds a newer version |
 | `versions.ts` | The version in use, the one before it and the one that waits |
 | `stand-in-repository.ts` | A small repository for the tests of what installs and updates |
 | `install.ts`, `desktop/` | Puts the app, its icon and its menu entry in place |

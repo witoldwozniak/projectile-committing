@@ -169,6 +169,12 @@ pub enum Change {
         was: Cell,
         to: String,
     },
+    /// Fills the cells from `row` and `column` on. Rows that aren't there yet are added.
+    Paste {
+        row: u64,
+        column: usize,
+        rows: Vec<Vec<String>>,
+    },
     AddRow,
     RemoveRow {
         row: u64,
@@ -231,6 +237,11 @@ impl Reader {
         if now != self.stamp {
             self.kind = kind(&self.path)?;
             self.stamp = now;
+            // The steps follow what others change. One that has become too large can't be changed here, and isn't read whole.
+            let size = std::fs::metadata(&self.path).map_err(|error| error.to_string())?.len();
+            if self.history.steps() != (0, 0) && size <= WRITABLE {
+                self.history.look(&whole(&self.path)?.1);
+            }
         }
         let path = &self.path;
         match (ask, &self.kind) {
@@ -291,7 +302,7 @@ impl Reader {
                 let (seen, old) = whole(path)?;
                 let new = self.history.travel(&old, *back)?;
                 let stamp = self.write(&seen, &new)?;
-                self.history.went(*back);
+                self.history.went(*back, &new);
                 Ok(self.went(stamp))
             }
             (Ask::Change { .. } | Ask::Travel { .. }, Kind::Database(_)) => {

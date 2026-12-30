@@ -36,6 +36,14 @@ fn drawn_in(stage: Window, size: (f32, f32)) -> Runtime<Window> {
     drawn
 }
 
+/// The rows of all tasks show what they give.
+fn all_open(mut stage: Window) -> Window {
+    let tasks = stage.store.records.iter().filter(|record| matches!(record.content, tracker::Content::Task(_)));
+    let tasks: Vec<String> = tasks.map(|record| record.id.clone()).collect();
+    tasks.iter().for_each(|id| task::show_all(&mut stage, id, true));
+    stage
+}
+
 /// Draws until nothing moves any more.
 fn settle(drawn: &mut Runtime<Window>) {
     (0..120).for_each(|_| _ = drawn.frame(1.0 / 60.0));
@@ -198,13 +206,488 @@ fn the_coordinator_stands_on_top_and_a_click_opens_a_channel() {
     assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_land".into()))]);
 }
 
+/// The conversation `id` of the project "Lighthouse" with another agent than the Coordinator.
+fn beside(id: &str, created: types::Time) -> types::Session {
+    let (directory, agent) = (folder("Lighthouse"), Some("build".to_owned()));
+    types::Session { id: id.into(), title: id.into(), directory, agent, created, ..Default::default() }
+}
+
 #[test]
-fn a_finished_thread_is_put_away_brought_back_and_returns_when_something_happens() {
+fn the_channels_have_a_heading_that_folds_them_and_begins_a_new_one() {
+    let home = folder("Lighthouse");
+    let mut stage = project(Look::dark());
+    let now = stage.now;
+    for (id, created) in [("ses_early", now - 2), ("ses_late", now - 1)] {
+        stage.hear(Update::Session(Box::new(beside(id, created))));
+    }
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let main = format!("channel-{LIGHTHOUSE_COORDINATOR}");
+    let from_top =
+        ["section-channels", &*main, "channel-ses_late", "channel-ses_early", "section-workers", "channel-ses_land"];
+    let places = |drawn: &Runtime<Window>| from_top.map(|key| drawn.find(key).map(|(_, y)| y));
+    let there = places(&drawn);
+    assert!(there.iter().all(Option::is_some) && there.is_sorted_by(|a, b| a < b), "{there:?}");
+    click(&mut drawn, "section-channels");
+    settle(&mut drawn);
+    // The open one stays in sight.
+    let shown = places(&drawn).map(|at| at.is_some());
+    assert_eq!(shown, [true, true, false, false, true, true]);
+    assert_eq!(channels::in_order(&drawn.state, &home)[0], "ses_first_room");
+    drawn.state.done.clear();
+    click(&mut drawn, "new-channel");
+    assert_eq!(drawn.state.done, [Done::Went(Place::New(home))]);
+}
+
+#[test]
+fn the_old_main_channel_gets_a_name_that_is_free_and_an_archived_one_keeps_its_threads_in_sight() {
+    let mut stage = project(Look::dark());
+    let old = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
+    let name = general::until(&stage, &old);
+    assert_eq!(name, format!("{}, until {}", old.title, bits::long_date(stage.now)));
+    for (id, title) in [("ses_one", name.clone()), ("ses_two", format!("{name} (2)"))] {
+        stage.hear(Update::Session(Box::new(types::Session { title, ..beside(id, 1) })));
+    }
+    assert_eq!(general::until(&stage, &old), format!("{name} (3)"));
+    // Another project has names of its own, and the first one has none of its own here.
+    let harbor = stage.store.session("ses_harbor").unwrap().clone();
+    let harbor = types::Session { title: old.title.clone(), ..harbor };
+    assert_eq!(general::until(&stage, &harbor), name);
+    let nameless = types::Session { title: String::new(), ..harbor };
+    assert!(general::until(&stage, &nameless).starts_with("general, until "));
+    // It was put away in an earlier version, which had no effect while it was the main one.
+    channels::put(&mut stage, LIGHTHOUSE_COORDINATOR, true, &mut Tx::default());
+    let found = channels::channels(&stage, &folder("Lighthouse"));
+    assert!(found.main.as_deref() == Some(LIGHTHOUSE_COORDINATOR) && found.workers.contains(&GUIDE.to_owned()));
+}
+
+/// The user is mostly at one of the places already that its buttons lead to.
+#[test]
+fn the_note_about_what_still_needs_the_main_channel_stays_wherever_the_user_is() {
+    let mut stage = project(Look::dark());
+    stage.place = Place::Session("ses_first_room".into());
+    assert!(!general::may_begin_afresh(&mut stage, &folder("Lighthouse"), &mut Tx::default()));
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let key = format!("way-1-afresh-{LIGHTHOUSE_COORDINATOR}");
+    assert!(drawn.find(&key).is_some());
+    click(&mut drawn, &key);
+    settle(&mut drawn);
+    assert_eq!(drawn.state.place, Place::Session("ses_land".into()));
+    assert!(drawn.find(&key).is_none(), "it goes with the click");
+}
+
+#[test]
+fn a_click_on_start_or_stop_leaves_the_keyboard_where_it_was() {
+    let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1300.0, 3000.0));
+    settle(&mut drawn);
+    let keys = drawn.elements().into_iter().filter_map(|element| element.key);
+    let keys: Vec<String> = keys.filter(|key| key.starts_with("start-task") || key.starts_with("stop-task")).collect();
+    assert!(keys.iter().any(|key| key.starts_with("start")) && keys.iter().any(|key| key.starts_with("stop")));
+    for key in keys {
+        let before = has_keyboard(&drawn);
+        if drawn.find(&key).is_some() {
+            click(&mut drawn, &key);
+        }
+        assert_eq!(has_keyboard(&drawn), before, "{key}");
+    }
+}
+
+/// It goes on by itself once the limit renews, and tells the old channel what it found.
+#[test]
+fn a_thread_that_waits_for_a_limit_still_needs_the_main_channel() {
+    let home = folder("Lighthouse");
+    for halted in [false, true] {
+        let mut stage = project(Look::dark());
+        for id in ["ses_land", "ses_night_sky"] {
+            stage.hear(Update::Works { session: id.into(), works: false });
+        }
+        let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+        asked.into_iter().for_each(|id| stage.hear(Update::Answered(id)));
+        let guide = stage.store.session(GUIDE).unwrap().clone();
+        let halted_by = halted.then(|| types::Halted { why: types::Halt::Restart, until: Some(stage.now + bits::DAY) });
+        stage.hear(Update::Session(Box::new(types::Session { halted: halted_by, ..guide })));
+        assert_eq!(general::may_begin_afresh(&mut stage, &home, &mut Tx::default()), !halted);
+    }
+}
+
+/// The first channel stands on top when there is no main one, and it goes like the others.
+#[test]
+fn whatever_is_archived_goes_at_once_and_the_main_channel_can_only_begin_afresh() {
+    let home = folder("Lighthouse");
+    let menu_of = |stage: Window, session: &str| {
+        let mut drawn = drawn(stage);
+        settle(&mut drawn);
+        let (x, y) = drawn.find(&format!("channel-{session}")).unwrap();
+        drawn.secondary_down(x, y);
+        drawn.secondary_up(x, y);
+        settle(&mut drawn);
+        drawn
+    };
+    let mut drawn = menu_of(project(Look::dark()), LIGHTHOUSE_COORDINATOR);
+    assert!(drawn.find("menu-put").is_none());
+    click(&mut drawn, "menu-afresh");
+    assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::Afresh(home.clone()))));
+    // The menu of the project and the palette have it too, with its name.
+    drawn.state.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+    let name = drawn.state.store.session(LIGHTHOUSE_COORDINATOR).unwrap().title.clone();
+    let titles = |s: &Window, words: &str| {
+        let found = finder::found(s, Mode::Commands, words).into_iter();
+        found.map(|one| (one.title, one.note)).collect::<Vec<_>>()
+    };
+    assert!(titles(&drawn.state, "afresh").contains(&(format!("Start #{name} afresh"), "/clear".to_owned())));
+    assert!(titles(&drawn.state, "new channel").contains(&("New channel".to_owned(), String::new())));
+
+    let mut stage = project(Look::dark());
+    let now = stage.now;
+    let main = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
+    stage.hear(Update::Session(Box::new(types::Session { agent: Some("build".into()), ..main })));
+    stage.hear(Update::Session(Box::new(beside("ses_late", now))));
+    let main = |s: &Window| channels::channels(s, &home).main;
+    assert_eq!(main(&stage).as_deref(), Some("ses_late"));
+    let mut drawn = menu_of(stage, "ses_late");
+    assert!(drawn.find("menu-afresh").is_none());
+    click(&mut drawn, "menu-put");
+    settle(&mut drawn);
+    assert_eq!(main(&drawn.state).as_deref(), Some(LIGHTHOUSE_COORDINATOR));
+    assert!(channels::channels(&drawn.state, &home).away.contains(&"ses_late".to_owned()));
+}
+
+/// An agent can make as many as it likes, and a question of another one must stay in sight.
+#[test]
+fn many_tasks_that_one_agent_proposes_stand_in_one_row_below_what_somebody_waits_for() {
+    let number = |drawn: &Runtime<Window>| {
+        let digits = says(drawn, "Home:").concat().chars().filter(char::is_ascii_digit).collect::<String>();
+        digits.parse::<usize>().unwrap()
+    };
+    let mut few = drawn_in(start(Look::dark()), (1300.0, 3000.0));
+    settle(&mut few);
+    let before = number(&few);
+    for (count, rows) in [(3, 3), (4, 1), (100, 1)] {
+        let mut stage = start(Look::dark());
+        crate::scenes::proposes(&mut stage, count);
+        let all = waits::all(&stage);
+        assert_eq!(all.len(), before + rows, "{count}");
+        assert!(matches!(all.last(), Some(waits::Waiting::Proposals(..))) == (rows == 1), "{count}");
+        assert!(matches!(all.first(), Some(waits::Waiting::Request(_))), "{count}");
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        assert_eq!(number(&drawn), before + rows, "{count}");
+        // They aren't in the list of tasks a second time, also when somebody unfolds the row.
+        let row = drawn.elements().into_iter().find_map(|one| one.key.filter(|key| key.starts_with("proposals-")));
+        assert_eq!(row.is_some(), rows == 1, "{count}");
+        if let Some(row) = row {
+            click(&mut drawn, &row);
+            settle(&mut drawn);
+        }
+        assert!(drawn.find("start-task_proposed_000").is_some(), "{count}");
+        for at in 0..count.min(4) {
+            assert!(drawn.find(&format!("task-task_proposed_{at:03}")).is_none(), "{at} of {count}");
+        }
+    }
+}
+
+#[test]
+fn what_an_agent_proposes_comes_last_and_counts_for_its_project() {
+    // What the user wrote in a conversation that was deleted is listed behind the tasks.
+    let mut stage = start(Look::dark());
+    stage.drafts.push(types::Draft {
+        session: "ses_instead".into(),
+        directory: folder("Garden"),
+        words: Some("Plant the roses".into()),
+        unsent: false,
+        was_in: Some(types::Deleted { name: Some("rose-bed".into()) }),
+        replaces: true,
+        afresh: false,
+    });
+    crate::scenes::proposes(&mut stage, 2);
+    let all = waits::all(&stage);
+    assert!(matches!(all[all.len() - 2..], [waits::Waiting::Word(..), waits::Waiting::Word(..)]));
+
+    // The same agent proposes for two projects.
+    let mut stage = start(Look::dark());
+    let needs = |s: &Window, home: &str| doing::sums(s, &doing::goings(s))[&folder(home)].waits;
+    let before = ["Lighthouse", "Garden"].map(|home| needs(&stage, home));
+    crate::scenes::proposes(&mut stage, 8);
+    let garden = stage.store.records.iter().find_map(|record| match &record.content {
+        tracker::Content::Project(project) if project.directory == folder("Garden") => Some(record.id.clone()),
+        _ => None,
+    });
+    for at in 4..8 {
+        let mut record = stage.store.records.get(&format!("task_proposed_{at:03}")).unwrap().clone();
+        let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is one") };
+        task.project = garden.clone().unwrap();
+        (record.revision, record.changed_from) = (2, Some(1));
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+    let all = waits::all(&stage).into_iter();
+    let groups: Vec<usize> = all
+        .filter_map(|one| match one {
+            waits::Waiting::Proposals(_, tasks) => Some(tasks.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(groups, [4, 4]);
+    assert_eq!(["Lighthouse", "Garden"].map(|home| needs(&stage, home)), before.map(|count| count + 1));
+}
+
+#[test]
+fn all_that_one_agent_proposes_is_rejected_at_once_and_nothing_that_is_gone() {
+    let mut stage = start(Look::dark());
+    crate::scenes::proposes(&mut stage, 5);
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let words = words(&mut drawn);
+    assert!(words.contains("#land proposes 5 tasks") && words.contains("Paint the door, part 1"), "{words}");
+    let row = drawn.elements().into_iter().find_map(|one| one.key.filter(|key| key.starts_with("proposals-"))).unwrap();
+    assert!(drawn.find("start-task_proposed_000").is_none());
+    click(&mut drawn, &row);
+    settle(&mut drawn);
+    assert!((0..5).all(|at| drawn.find(&format!("start-task_proposed_00{at}")).is_some()));
+    drawn.state.done.clear();
+    // One is deleted between the last picture and the click.
+    let gone = tracker::Update::Removed { id: "task_proposed_002".into(), revision: 7 };
+    drawn.state.store.records.apply(gone);
+    click(&mut drawn, &format!("reject-{row}"));
+    let stopped = drawn.state.done.iter().filter_map(|done| match done {
+        Done::Saved(tracker::Change::Save { id, content: tracker::Content::Task(task), .. }) => {
+            Some((id.clone(), task.state))
+        }
+        _ => None,
+    });
+    let wanted = [0, 1, 3, 4].map(|at| (format!("task_proposed_00{at}"), tracker::TaskState::Failed));
+    assert_eq!(stopped.collect::<Vec<_>>(), wanted);
+    let by_user = |done: &&Done| matches!(done, Done::Saved(tracker::Change::Save { content: tracker::Content::Event(event), .. }) if event.what == tracker::Happened::Failed && event.who == tracker::Author::User);
+    assert_eq!(drawn.state.done.iter().filter(by_user).count(), 4, "the plugin for tasks goes by these");
+}
+
+/// Within each kind the newest stays first.
+#[test]
+fn threads_stand_in_the_order_of_what_needs_the_user_most() {
+    let mut stage = project(Look::dark());
+    let names = |s: &Window| channels::channels(s, &folder("Lighthouse")).workers;
+    let order = ["ses_first_room", "ses_stairs", "ses_land", "ses_night_sky", "ses_player_guide"];
+    assert_eq!(names(&stage), order);
+    stage.hear(Update::Works { session: "ses_stairs".into(), works: true });
+    let working = names(&stage)[1..4].to_vec();
+    assert!(working.contains(&"ses_stairs".to_owned()) && names(&stage)[4] == GUIDE, "{working:?}");
+}
+
+#[test]
+fn all_finished_threads_go_to_the_archive_with_one_click_and_come_back_with_another() {
+    let home = folder("Lighthouse");
+    let mut stage = project(Look::dark());
+    let guide = stage.store.session(GUIDE).unwrap().clone();
+    let more = |id: &str, outcome| types::Session { id: id.into(), title: id.into(), outcome, ..guide.clone() };
+    let [done, stopped] = [("ses_done", types::Outcome::Succeeded), ("ses_stopped", types::Outcome::Stopped)];
+    let mut only_one = drawn(project(Look::dark()));
+    settle(&mut only_one);
+    assert!(only_one.find("archive-finished").is_none(), "its row has a button");
+    for (id, outcome) in [done, stopped] {
+        stage.hear(Update::Session(Box::new(more(id, Some(outcome)))));
+    }
+    // The open one goes too, and then the channel that it belongs to is there.
+    stage.place = Place::Session(GUIDE.into());
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let workers = |drawn: &Runtime<Window>| channels::channels(&drawn.state, &home).workers;
+    let (all, before) = (workers(&drawn), drawn.state.part.kept.settled.clone());
+    click(&mut drawn, "archive-finished");
+    settle(&mut drawn);
+    let left: Vec<String> = all.iter().filter(|id| ![GUIDE, "ses_done"].contains(&&***id)).cloned().collect();
+    assert_eq!((workers(&drawn), left.len()), (left, 5));
+    assert_eq!(drawn.state.place, Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+    assert!(words(&mut drawn).contains("2 finished threads are in the archive"));
+    let undo = undo_archived(&drawn).pop().unwrap();
+    click(&mut drawn, &undo);
+    settle(&mut drawn);
+    assert_eq!((workers(&drawn), &drawn.state.part.kept.settled), (all, &before));
+}
+
+/// The buttons that take an archiving back, in their order on screen.
+fn undo_archived(drawn: &Runtime<Window>) -> Vec<String> {
+    let keys = drawn.elements().into_iter().filter_map(|element| element.key);
+    keys.filter(|key| key.starts_with("undo-archived")).collect()
+}
+
+/// The task of `session` ends in `state`, and its last turn ended well.
+fn task_ended(stage: &mut Window, id: &str, session: &str, state: tracker::TaskState) {
+    let mut record = stage.store.records.get("task_next_0").unwrap().clone();
+    let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+    (task.state, task.session) = (state, Some(session.into()));
+    (record.id, record.made.at, record.changed.at) = (id.into(), stage.now, stage.now);
+    stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+}
+
+/// "Ended without a result" is a good end of the last turn, and still no good end of the task.
+#[test]
+fn a_thread_whose_task_failed_or_was_stopped_is_not_finished() {
+    use tracker::TaskState::{Done as Finished, Failed};
+    let home = folder("Lighthouse");
+    let mut stage = Window { place: Place::Session(LIGHTHOUSE_COORDINATOR.into()), ..start(Look::dark()) };
+    let guide = stage.store.session(GUIDE).unwrap().clone();
+    for (id, state) in [
+        ("ses_good", Finished),
+        ("ses_fine", Finished),
+        ("ses_failed", Failed),
+        ("ses_stopped", Failed),
+        ("ses_again", Failed),
+    ] {
+        let outcome = Some(types::Outcome::Succeeded);
+        let info = types::Session { id: id.into(), title: id.into(), outcome, ..guide.clone() };
+        stage.hear(Update::Session(Box::new(info)));
+        task_ended(&mut stage, &format!("task_{id}"), id, state);
+    }
+    // A later task of the same thread went well.
+    stage.now += 1;
+    task_ended(&mut stage, "task_a_later_one", "ses_again", Finished);
+    stage.hear_tracker(tracker::Update::Record(Box::new(sample::stopped("task_ses_stopped"))));
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let says = |id: &str| doing::words(&drawn.state, id).1;
+    let said = ["ses_good", "ses_failed", "ses_stopped", "ses_again"].map(says);
+    assert_eq!(said, ["done", "failed", "stopped", "done"]);
+    let workers = |drawn: &Runtime<Window>| channels::channels(&drawn.state, &home).workers;
+    let at = |id: &str| workers(&drawn).iter().position(|other| other == id).unwrap();
+    assert!(at("ses_failed") < at("ses_land"), "before what is working: {:?}", workers(&drawn));
+    assert!(at("ses_stopped") > at("ses_land"));
+    click(&mut drawn, "archive-finished");
+    settle(&mut drawn);
+    let left = workers(&drawn);
+    let left =
+        ["ses_good", "ses_fine", "ses_again", "ses_failed", "ses_stopped"].map(|id| left.iter().any(|one| one == id));
+    assert_eq!(left, [false, false, false, true, true]);
+    // Written to again, it works, whatever became of its task.
+    drawn.update(|s, _| s.hear(Update::Works { session: "ses_failed".into(), works: true }));
+    settle(&mut drawn);
+    assert_eq!(doing::words(&drawn.state, "ses_failed").1, "working");
+    drawn.update(|s, _| s.hear(Update::Works { session: "ses_failed".into(), works: false }));
+    settle(&mut drawn);
+    assert_eq!(doing::words(&drawn.state, "ses_failed").1, "failed");
+}
+
+#[test]
+fn each_archiving_can_be_taken_back_on_its_own() {
+    let mut stage = project(Look::dark());
+    let guide = stage.store.session(GUIDE).unwrap().clone();
+    let other = types::Session { id: "ses_other".into(), title: "other".into(), ..guide };
+    stage.hear(Update::Session(Box::new(other)));
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let away = |drawn: &Runtime<Window>| {
+        let away = channels::channels(&drawn.state, &folder("Lighthouse")).away;
+        [GUIDE, "ses_other"].map(|id| away.iter().any(|one| one == id))
+    };
+    for id in [GUIDE, "ses_other"] {
+        click(&mut drawn, &format!("put-{id}"));
+        settle(&mut drawn);
+    }
+    assert_eq!((away(&drawn), undo_archived(&drawn).len()), ([true, true], 2));
+    click(&mut drawn, &format!("undo-archived-{GUIDE}"));
+    settle(&mut drawn);
+    assert_eq!(away(&drawn), [false, true]);
+}
+
+/// The row is drawn anew with each frame, so what came a moment ago is among what the click is about.
+#[test]
+fn a_click_on_reject_all_leaves_what_has_just_come_or_changed() {
+    let id = |at: usize| format!("task_proposed_{at:03}");
+    for (comes, new) in [(true, 1), (false, 1), (true, 4), (false, 4)] {
+        let mut stage = start(Look::dark());
+        crate::scenes::proposes(&mut stage, 5 + new);
+        let mut late: Vec<_> = (5..5 + new).map(|at| stage.store.records.get(&id(at)).unwrap().clone()).collect();
+        for record in late.iter_mut() {
+            if comes {
+                stage.hear_tracker(tracker::Update::Removed { id: record.id.clone(), revision: 2 });
+            }
+            record.revision = 3;
+            let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+            task.goal = "Tear the lighthouse down".into();
+        }
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let mut keys = drawn.elements().into_iter().filter_map(|one| one.key);
+        let button = keys.find(|key| key.starts_with("reject-proposals-")).unwrap();
+        drawn.update(move |s, _| {
+            late.into_iter().for_each(|record| s.hear_tracker(tracker::Update::Record(Box::new(record))));
+        });
+        drawn.frame(1.0 / 60.0);
+        drawn.state.done.clear();
+        click(&mut drawn, &button);
+        let rejected = |s: &Window| {
+            let tasks = s.done.iter().filter_map(|done| match done {
+                Done::Saved(tracker::Change::Save { id, content: tracker::Content::Task(_), .. }) => Some(id.clone()),
+                _ => None,
+            });
+            tasks.collect::<Vec<_>>()
+        };
+        assert_eq!(rejected(&drawn.state), (0..5).map(id).collect::<Vec<_>>(), "comes: {comes}, {new}");
+        assert_eq!(drawn.state.done.len(), 2 * 5, "no word of the user about the new ones");
+        if new == 1 {
+            // It is alone now, and has a card of its own.
+            assert!(drawn.find("start-task_proposed_005").is_some() && drawn.find(&button).is_none());
+            continue;
+        }
+        assert!(words(&mut drawn).contains("it had just changed, click again"), "comes: {comes}");
+        // Somebody read them by now.
+        settle(&mut drawn);
+        drawn.state.done.clear();
+        click(&mut drawn, &button);
+        assert_eq!(rejected(&drawn.state), (5..9).map(id).collect::<Vec<_>>(), "comes: {comes}");
+    }
+}
+
+/// The user agreed to it once, and its Worker waits.
+#[test]
+fn a_task_that_somebody_works_on_is_not_among_the_proposals() {
+    let mut stage = start(Look::dark());
+    crate::scenes::proposes(&mut stage, 5);
+    let mut held = stage.store.records.get("task_proposed_002").unwrap().clone();
+    held.revision = 2;
+    let tracker::Content::Task(task) = &mut held.content else { unreachable!("it is a task") };
+    task.session = Some(GUIDE.into());
+    let mut asks = sample::asks("task_proposed_002", GUIDE);
+    asks.id = "event_held".into();
+    let tracker::Content::Event(event) = &mut asks.content else { unreachable!("it is an event") };
+    event.asks = Some(tracker::Asks::GoOn);
+    for record in [held, asks] {
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+    let all = waits::all(&stage);
+    let Some(waits::Waiting::Proposals(_, tasks)) = all.last() else { panic!("four are left") };
+    assert_eq!(tasks.len(), 4);
+    let alone =
+        |one: &waits::Waiting| matches!(one, waits::Waiting::Word(record, _) if record.id == "task_proposed_002");
+    assert!(all.iter().any(alone));
+}
+
+#[test]
+fn a_name_that_is_cut_is_whole_under_the_pointer() {
+    let long = "Draw the stairs of the lighthouse again, with a rail on both sides";
+    let mut stage = project(Look::dark());
+    let renamed = titled(&stage, "ses_land", long);
+    stage.hear(renamed);
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let help: Vec<String> = drawn.elements().into_iter().filter_map(|element| element.help).collect();
+    assert!(help.iter().any(|words| words == long), "{help:?}");
+    assert!(!help.iter().any(|words| words == "night-sky"), "it is whole already");
+}
+
+#[test]
+fn a_finished_thread_is_archived_restored_and_returns_when_something_happens() {
     let home = folder("Lighthouse");
     let away = |s: &Window| channels::channels(s, &home).away.contains(&"ses_player_guide".to_owned());
     let mut drawn = drawn(project(Look::dark()));
     assert!(!away(&drawn.state));
-    assert!(drawn.find("put-ses_land").is_none(), "one that works can't be put away");
+    assert!(drawn.find("put-ses_land").is_none(), "one that is working can't be archived");
+    // Undo also where the user never archived anything.
+    click(&mut drawn, "put-ses_player_guide");
+    settle(&mut drawn);
+    assert!(away(&drawn.state));
+    click(&mut drawn, "undo-archived-ses_player_guide");
+    settle(&mut drawn);
+    assert!(!away(&drawn.state) && drawn.state.part.kept.settled.is_empty());
     click(&mut drawn, "put-ses_player_guide");
     settle(&mut drawn);
     assert!(away(&drawn.state));
@@ -214,7 +697,18 @@ fn a_finished_thread_is_put_away_brought_back_and_returns_when_something_happens
     click(&mut drawn, "put-ses_player_guide");
     assert!(!away(&drawn.state));
 
-    // Put away again, it comes back by itself once it has worked.
+    // Whoever hits it by mistake takes it back.
+    settle(&mut drawn);
+    let before = drawn.state.part.kept.settled.clone();
+    click(&mut drawn, "put-ses_player_guide");
+    settle(&mut drawn);
+    assert!(away(&drawn.state) && words(&mut drawn).contains("#player-guide is in the archive"));
+    click(&mut drawn, "undo-archived-ses_player_guide");
+    settle(&mut drawn);
+    assert!(!away(&drawn.state) && !words(&mut drawn).contains("is in the archive"));
+    assert_eq!(drawn.state.part.kept.settled, before);
+
+    // Archived again, it comes back by itself once it has worked.
     let mut stage = drawn.state;
     channels::put(&mut stage, "ses_player_guide", true, &mut Tx::default());
     assert!(away(&stage));
@@ -224,7 +718,7 @@ fn a_finished_thread_is_put_away_brought_back_and_returns_when_something_happens
     stage.hear(Update::Works { session: guide.id.clone(), works: false });
     stage.hear(Update::Session(Box::new(types::Session { idle: guide.idle.map(|idle| idle + 1), ..guide })));
     assert!(!away(&stage), "it has something new to say");
-    // Nobody has to put away what has been quiet for long.
+    // Nobody has to archive what has been quiet for long.
     stage.now += 2 * bits::DAY;
     poll(&mut stage, &mut Tx::default());
     stage.place = Place::Session("ses_player_guide".into());
@@ -397,12 +891,16 @@ fn a_folder_becomes_a_project_by_its_whole_path() {
     assert_eq!(done, [Done::Went(Place::New(format!("{here}/src")))]);
 }
 
-fn with_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
+fn nobody_knows(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
     view_page(s, Places::default()).w_full().h_full()
 }
 
 fn without_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
     view_page(s, Places { provider: Provider::Missing, ..Places::default() }).w_full().h_full()
+}
+
+fn with_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
+    view_page(s, Places { provider: Provider::Connected, ..Places::default() }).w_full().h_full()
 }
 
 #[test]
@@ -415,7 +913,7 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     let mut drawn = drawn(begin());
     let said = words(&mut drawn);
     assert!(said.contains("First steps") && said.contains("Write to an agent"), "{said}");
-    assert!(!said.contains("Loading") && !said.contains("Nothing."), "{said}");
+    assert!(!said.contains("Loading") && !said.contains("Nothing.") && !said.contains("Looking for tasks"), "{said}");
     assert!(drawn.find("first-conversation").is_none(), "there is no project yet");
     let (x, y) = drawn.find("first-folder").unwrap();
     drawn.pointer_down(x, y);
@@ -431,12 +929,11 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
 
     // Whatever is heard in the first seconds, that button stays where it is, and nothing slips away between its press and
     // the release.
-    let place = |provider: bool, offline: bool| {
+    let place = |provider: fn(&Window, &mut rune::Cx<Window>) -> rune::El, offline: bool| {
         let mut stage = begin();
         stage.store.arrange(&["/work/lamp".into()]);
         stage.store.records.offline = offline.then(|| "It isn't running.".into());
-        let mut drawn = host::draw(stage, (1300.0, 900.0), if provider { without_provider } else { with_provider });
-        assert_eq!(drawn.presented("first-provider").is_some(), provider);
+        let mut drawn = host::draw(stage, (1300.0, 900.0), provider);
         let place = drawn.presented("first-conversation").unwrap().0;
         let card = drawn.presented("open-/work/lamp").unwrap().0;
         let [x, y, w, h] = place;
@@ -445,8 +942,27 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
         assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New("/work/lamp".into()))));
         (place, card)
     };
-    let all = [(false, false), (true, false), (false, true), (true, true)].map(|(one, other)| place(one, other));
+    let all = [nobody_knows, without_provider, with_provider].map(|one| [place(one, false), place(one, true)]);
+    let all = all.concat();
     assert!(all.iter().all(|one| *one == all[0]), "{all:?}");
+
+    // Connecting comes first, until one is connected.
+    for (view, connected) in [
+        (nobody_knows as fn(&Window, &mut rune::Cx<Window>) -> rune::El, false),
+        (without_provider, false),
+        (with_provider, true),
+    ] {
+        let mut drawn = host::draw(begin(), (1300.0, 900.0), view);
+        let said = words(&mut drawn);
+        let at =
+            ["Connect an AI provider", "Open a folder as a project", "Write to an agent"].map(|step| said.find(step));
+        assert!(at.is_sorted() && at[0].is_some(), "{said}");
+        assert_eq!((drawn.find("first-provider").is_none(), said.contains("Connected")), (connected, connected));
+        if !connected {
+            click(&mut drawn, "first-provider");
+            assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::Accounts(None))));
+        }
+    }
 
     // Only a mouse does something at the press, and only here. A finger may be about to scroll, and later a card is as ever.
     let middle = |drawn: &Runtime<Window>, key: &str| {
@@ -484,16 +1000,16 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     let mut stage = begin();
     stage.store.records.offline = Some("It isn't running.".into());
     let said = words(&mut self::drawn(stage));
-    let (steps, may) = (said.find("Write to an agent"), said.find("A task may wait for you"));
+    let (steps, may) = (said.find("Write to an agent"), said.find("A task may need you"));
     assert!(steps.is_some() && steps < may, "{said}");
 
     // What waits comes first, and later it is as ever.
     let mut stage = begin();
     stage.store.waits = types::Waits::Unsure;
     let mut drawn = self::drawn(stage);
-    assert!(words(&mut drawn).contains("Something else may wait"));
-    assert!(drawn.find("home/projects").is_none(), "no heading over nothing");
-    assert!(self::drawn(start(Look::dark())).find("home/projects").is_some());
+    assert!(words(&mut drawn).contains("Something else may need you"));
+    assert!(drawn.find("projects").is_none(), "no heading over nothing");
+    assert!(self::drawn(start(Look::dark())).find("projects").is_some());
     assert!(!words(&mut self::drawn(start(Look::dark()))).contains("First steps"));
 }
 
@@ -570,8 +1086,115 @@ fn a_night_becomes_entries_below_a_count_and_above_the_line() {
     assert!(entries.len() < sample::EVENTS / 2, "a task is one entry");
     let line = stage.now - 12 * bits::HOUR;
     let said = timeline::summary(&stage, &entries, line);
-    assert!(said.contains("merged") && said.contains("failed") && said.ends_with("2 wait for you"), "{said}");
-    assert!(words(&mut drawn(stage)).contains("You left off here"));
+    assert!(said.contains("merged") && said.contains("failed") && said.ends_with("2 need you"), "{said}");
+    // All that is new comes before what is older.
+    let mut drawn = drawn_in(stage, (1300.0, 6000.0));
+    settle(&mut drawn);
+    assert!(!words(&mut drawn).contains("Before your last visit") && drawn.find("show-old").is_none());
+    while drawn.find("more-new").is_some() {
+        click(&mut drawn, "more-new");
+        settle(&mut drawn);
+    }
+    assert!(!words(&mut drawn).contains("Before your last visit"));
+    click(&mut drawn, "show-old");
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    let (new, old) = said.split_once("Before your last visit").expect("the line is between them");
+    let entries = timeline::entries(&drawn.state);
+    let line = timeline::line(&drawn.state);
+    let goals =
+        |is_new: bool| entries.iter().filter(move |entry| (entry.events.last().unwrap().at > line) == is_new).count();
+    assert!(goals(true) > 0 && goals(false) > 0 && new.contains("What happened") && !old.is_empty());
+}
+
+#[test]
+fn with_nothing_new_the_earlier_ones_wait_behind_their_button() {
+    let mut stage = asks_alone();
+    becomes(&mut stage, "task_next_0", tracker::TaskState::Done);
+    let now = stage.now;
+    keep(&mut stage, |kept| (kept.timeline.last, kept.timeline.line) = (now, now));
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(drawn.find("entry-task_next_0").is_none() && !said.contains("Before your last visit"), "{said}");
+    click(&mut drawn, "show-old");
+    settle(&mut drawn);
+    assert!(drawn.find("entry-task_next_0").is_some() && words(&mut drawn).contains("Before your last visit"));
+}
+
+/// A task that asks the user, whose Worker stands under no other conversation, because the user started it on Home.
+fn asks_alone() -> Window {
+    let mut stage = worked_on(tracker::TaskState::NeedsUser, vec![]);
+    let info = types::Session { parent: None, ..stage.store.session("ses_first_room").unwrap().clone() };
+    stage.hear(Update::Session(Box::new(info)));
+    let waiting: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+    waiting.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+    for (at, what) in [tracker::Happened::Started, tracker::Happened::Asked].into_iter().enumerate() {
+        let event = tracker::Event {
+            project: "project_lighthouse".into(),
+            task: Some("task_next_0".into()),
+            who: tracker::Author::Agent("ses_first_room".into()),
+            what,
+            text: "Which cloth may I use?".into(),
+            why: None,
+            asks: None,
+            leads_to: None,
+            at: stage.now - 10 + at as i64,
+        };
+        let by = tracker::Author::Agent("ses_first_room".into());
+        let event = tracker::sample(&format!("event_{at}"), by, stage.now, tracker::Content::Event(event));
+        stage.hear_tracker(tracker::Update::Record(Box::new(event)));
+    }
+    stage
+}
+
+/// "Needs you" has its question already.
+#[test]
+fn a_task_that_asks_is_no_news_and_not_still_going() {
+    let stage = asks_alone();
+    let said = timeline::summary(&stage, &timeline::entries(&stage), 0);
+    assert!(!said.contains("still going"), "{said}");
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    assert!(drawn.find("entry-task_next_0").is_none());
+    click(&mut drawn, "narrow");
+    settle(&mut drawn);
+    assert!(drawn.find("entry-task_next_0").is_some() && words(&mut drawn).contains(", asked: Which cloth may I use?"));
+}
+
+/// Its last message can be just "I wait."
+#[test]
+fn a_worker_without_a_coordinator_shows_its_question_too() {
+    let mut stage = asks_alone();
+    stage.place = Place::Session("ses_first_room".into());
+    let mut drawn = drawn_in(stage, (1300.0, 900.0));
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(drawn.find("asked-here").is_some() && said.contains("Which cloth may I use?"), "{said}");
+}
+
+/// The title says the task, so the line below it says what came out, once.
+#[test]
+fn an_entry_says_the_result_and_not_the_task_again() {
+    let stage = crate::scenes::morning(Look::dark());
+    let entries = timeline::entries(&stage);
+    let duels = entries.iter().filter(|entry| entry.events.iter().any(|event| event.text.contains("Attempt")));
+    assert_eq!(duels.count(), 1, "a duel is one entry");
+    let failed = entries.iter().filter(|entry| entry.events[0].at > stage.now - 10 * bits::MINUTE);
+    let failed: Vec<_> = failed.collect();
+    let line = stage.now - 10 * bits::MINUTE;
+    let said = timeline::summary(&stage, &entries, line);
+    assert!(said.contains("1 failed") && !failed.is_empty(), "attempts that lost didn't fail for the user: {said}");
+    let shown = words(&mut drawn_in(stage, (1300.0, 6000.0)));
+    let lamp = "The lamp is twice as bright now. I left the timer as it was, because it belongs to another file. \
+                Checked: I ran the tests: 14 pass.";
+    for wanted in [
+        lamp,
+        "The schedule comes from a program that isn't in this repository.",
+        "A won: heron, against wagtail and osprey.",
+    ] {
+        assert!(shown.lines().any(|line| line.ends_with(&format!("ed: {wanted}"))), "{wanted}: {shown}");
+    }
 }
 
 /// The user is on `place` for `long` and moves the pointer. `acts`: they click there too.
@@ -645,12 +1268,17 @@ fn a_time_that_is_still_to_come_hides_nothing() {
 
 #[test]
 fn the_timeline_can_be_narrowed_and_an_entry_leads_to_its_message() {
-    let mut drawn = drawn_in(start(Look::dark()), (1300.0, 3000.0));
+    let mut stage = start(Look::dark());
+    stage.part.timeline.show_all();
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
     let count = |drawn: &mut Runtime<Window>| {
         let said = words(drawn);
         said.lines().filter(|line| line.ends_with("steps") || line.starts_with("Told #coordinator")).count()
     };
     let all = count(&mut drawn);
+    assert!(drawn.find("kind-Failures").is_none());
+    click(&mut drawn, "narrow");
+    settle(&mut drawn);
     click(&mut drawn, "kind-Failures");
     settle(&mut drawn);
     let failures = count(&mut drawn);
@@ -668,7 +1296,7 @@ fn the_timeline_can_be_narrowed_and_an_entry_leads_to_its_message() {
     assert_eq!(timeline::place_of(&stage, told), Some(Place::Message(on)));
     stage.part.timeline.query = rune::TextEdit::new("no such words");
     let mut drawn = self::drawn(stage);
-    assert!(words(&mut drawn).contains("Nothing fits."));
+    assert!(words(&mut drawn).contains("Nothing found."));
 }
 
 #[test]
@@ -683,7 +1311,7 @@ fn home_leads_to_what_waits_and_marks_a_reminder_done() {
     let mut drawn = drawn_in(stage, (1300.0, 3000.0));
     settle(&mut drawn);
     let said = words(&mut drawn);
-    for title in ["Waits for you", "Projects", "Tasks", "Reports", "Bookmarks", "Reminders"] {
+    for title in ["Needs you", "Projects", "Tasks", "Reports", "Bookmarks", "Reminders"] {
         assert!(said.contains(title), "{title} is missing from:\n{said}");
     }
     assert!(!said.contains("What happened") && !said.contains("Overview"), "an empty place has no heading");
@@ -714,7 +1342,7 @@ fn every_switch_on_the_settings_page_changes_its_setting() {
         "go-on",
         "updates",
         "rest",
-        "mute-/work/garden",
+        "notifies-/work/garden",
     ];
     for key in keys {
         let before = drawn.state.settings.clone();
@@ -726,6 +1354,130 @@ fn every_switch_on_the_settings_page_changes_its_setting() {
     click(&mut drawn, "all-sounds");
     click(&mut drawn, "sound-Merge");
     assert!(drawn.state.settings.silent.contains(&types::Sound::Merge));
+}
+
+/// The names of the settings that the page shows.
+fn shown(drawn: &Runtime<Window>) -> Vec<String> {
+    let all = drawn.elements();
+    let lines = all.iter().filter(|one| !one.exiting).filter_map(|one| one.key.as_deref());
+    lines.filter_map(|key| key.strip_prefix("setting-")).map(str::to_owned).collect()
+}
+
+fn on_settings(size: (f32, f32)) -> Runtime<Window> {
+    let mut drawn = drawn_in(crate::scenes::settings(Look::dark()), size);
+    settle(&mut drawn);
+    drawn
+}
+
+/// With words of the page, and with those that somebody has in mind who never saw it.
+#[test]
+fn the_settings_are_found_by_many_words() {
+    let mut drawn = on_settings((1300.0, 2400.0));
+    let all = shown(&drawn);
+    assert!(all.len() > 25, "{all:?}");
+    ctrl(&mut drawn, 'f');
+    assert!(drawn.state.part.finder.is_none(), "the field of the page has the keyboard");
+    for (looks_for, finds) in [
+        ("dark mode", vec!["colors"]),
+        ("125%", vec!["size"]),
+        ("ZOOM", vec!["size"]),
+        ("shorter note", vec![]),
+        ("sleep", vec!["stay-awake", "rest"]),
+        ("api key", vec!["accounts"]),
+        ("mcp", vec!["setup"]),
+        ("awake computer", vec!["stay-awake"]),
+        ("gárden /work", vec!["project-/work/garden"]),
+    ] {
+        write(&mut drawn, looks_for);
+        settle(&mut drawn);
+        assert_eq!(shown(&drawn), finds, "{looks_for}");
+        assert_eq!(drawn.find("settings-nothing").is_some(), finds.is_empty(), "{looks_for}");
+        press(&mut drawn, Key::Escape, Mods::NONE);
+        settle(&mut drawn);
+        assert_eq!(shown(&drawn), all, "the first Escape empties it");
+    }
+    // Whoever names a section gets all of it.
+    write(&mut drawn, "versions");
+    settle(&mut drawn);
+    assert!(shown(&drawn).contains(&"updates".to_owned()) && !shown(&drawn).contains(&"size".to_owned()));
+    press(&mut drawn, Key::Escape, Mods::NONE);
+    press(&mut drawn, Key::Escape, Mods::NONE);
+    write(&mut drawn, "zoom");
+    settle(&mut drawn);
+    assert_eq!(shown(&drawn), all, "the second Escape leaves the field");
+    // The page behind a line has it, and what is typed next takes the place of what was.
+    for (looks_for, finds) in [("orchard", vec!["project-/work/orchard", "accounts"]), ("zoom", vec!["size"])] {
+        ctrl(&mut drawn, 'f');
+        write(&mut drawn, looks_for);
+        settle(&mut drawn);
+        let mut shown = shown(&drawn);
+        shown.sort_by_key(|key| key == "accounts");
+        assert_eq!(shown, finds, "{looks_for}");
+    }
+    // Another page opens.
+    ctrl(&mut drawn, 'f');
+    write(&mut drawn, "zoom");
+    drawn.update(|s, _| {
+        turn_to(s, Place::Usage);
+        turn_to(s, Place::Settings);
+    });
+    settle(&mut drawn);
+    assert_eq!(shown(&drawn), all);
+    // Also one that opens without a word to this one.
+    ctrl(&mut drawn, 'f');
+    write(&mut drawn, "orchard");
+    click(&mut drawn, "open-accounts");
+    drawn.update(|s, tx| {
+        s.place = Place::Accounts(None);
+        poll(s, tx);
+        s.place = Place::Settings;
+    });
+    settle(&mut drawn);
+    assert_eq!(shown(&drawn), all);
+}
+
+/// The page and the palette are made of one list, so whatever stands on the one is in the other.
+#[test]
+fn the_palette_finds_each_setting_and_leads_to_it() {
+    let mut drawn = on_settings((1000.0, 420.0));
+    let hits = settings::hits(&drawn.state);
+    for key in shown(&drawn).iter().filter(|key| *key != "versions-refused") {
+        assert!(hits.iter().any(|hit| hit.key == format!("setting-{key}")), "{key}");
+    }
+    assert!(
+        !finder::found(&drawn.state, finder::Mode::Commands, "").iter().any(|found| found.note == "Look and motion")
+    );
+    let mut found = finder::found(&drawn.state, finder::Mode::Commands, "locked");
+    assert_eq!((found.len(), &*found[0].title), (1, "Rest while the screen is locked"));
+    // With and without the letters of other languages, as on the page.
+    for looks_for in ["żoom", "Zoom", "sound off"] {
+        let found = finder::found(&drawn.state, finder::Mode::Commands, looks_for);
+        assert!(found.iter().any(|found| ["Size", "Sounds"].contains(&&*found.title)), "{looks_for}");
+    }
+    let act = found.remove(0).act;
+    let in_sight = |drawn: &Runtime<Window>| drawn.find("setting-rest").is_some_and(|(_, y)| (0.0..420.0).contains(&y));
+    assert!(!in_sight(&drawn));
+    drawn.update(move |s, tx| {
+        finder::run(s, act.clone(), tx);
+        poll(s, tx);
+    });
+    settle(&mut drawn);
+    assert!(in_sight(&drawn) && drawn.state.done.contains(&Done::Went(Place::Settings)));
+}
+
+/// The section that one reads stays, although it stands in another column then.
+#[test]
+fn a_page_that_gets_wider_or_narrower_shows_the_same_section() {
+    let mut drawn = on_settings((900.0, 500.0));
+    drawn.update(|_, tx| tx.scroll_key_to("settings-of-works", 0.0));
+    settle(&mut drawn);
+    let above = |drawn: &Runtime<Window>| drawn.find("setting-accounts").expect("it is drawn").1;
+    assert!((0.0..200.0).contains(&above(&drawn)), "{}", above(&drawn));
+    for wide in [1300.0, 800.0, 1000.0] {
+        drawn.set_viewport((wide, 500.0), 1.0);
+        settle(&mut drawn);
+        assert!((0.0..500.0).contains(&above(&drawn)), "{wide}: {}", above(&drawn));
+    }
 }
 
 /// It is kept with the overview, and the phone has none.
@@ -761,6 +1513,87 @@ fn the_button_of_the_overview_stands_beside_its_heading_and_nowhere_else() {
     drawn.state.kept.insert("no overview".into(), serde_json::Value::Null);
     let drawn = host::draw(drawn.state, (1300.0, 2400.0), draw);
     assert!(drawn.find("sum-up").is_none(), "without an overview there is no heading");
+}
+
+/// The bar of the strip glides from the button before to the one of the project that opens, also out of a folder.
+#[test]
+fn the_bar_of_the_strip_comes_from_the_button_before() {
+    // Only what somebody does moves something, and the stage itself doesn't go anywhere.
+    fn goes(s: &Window, cx: &mut rune::Cx<Window>) -> rune::El {
+        let go = rune::el().key("go").pin(Some(400.0), Some(0.0), None, None).size(9.0, 9.0);
+        let go = go.on_press(|s: &mut Window, tx: &mut Tx| {
+            travel::poll(s);
+            s.place = serde_json::from_value(s.kept["to"].clone()).map_or(Place::Home, Place::New);
+            went(s);
+            tx.instant();
+        });
+        rune::col().w_full().h_full().child(draw(s, cx)).child(go)
+    }
+    let mut stage = start(Look::dark());
+    (stage.place, stage.part.travel) = (Place::Home, travel::Travel::default());
+    let mut drawn = host::draw(stage, SIZE, goes);
+    settle(&mut drawn);
+    let bar = |drawn: &Runtime<Window>, key: &str| drawn.presented(&format!("{key}-here")).expect("it is here").0[1];
+    let mut before = bar(&drawn, "to-home");
+    for home in [Some("/work/lighthouse"), Some("/work/museum"), Some("/work/harbor"), None] {
+        drawn.state.kept.insert("to".into(), home.into());
+        click(&mut drawn, "go");
+        let key = home.map_or("to-home".to_owned(), |home| format!("project-{home}"));
+        let (first, slot) = (bar(&drawn, &key), drawn.presented(&key).unwrap().0);
+        let place = slot[1] + (slot[3] - look::size::PROJECT) / 2.0;
+        // One frame of the glide is over.
+        assert!((first - before).abs() < 0.2 * (place - before).abs(), "{key}: {before}, {first}, {place}");
+        settle(&mut drawn);
+        before = bar(&drawn, &key);
+        assert!((before - place).abs() < 1.0, "{key}: {before}, {place}");
+    }
+}
+
+#[test]
+fn channels_come_from_where_they_stand_in_the_list() {
+    use look::motion::From;
+    let mut stage = project(Look::dark());
+    travel::poll(&mut stage);
+    let hidden = "ses_not_listed";
+    stage.hear(Update::Session(Box::new(types::Session {
+        id: hidden.into(),
+        parent: Some(LIGHTHOUSE_COORDINATOR.into()),
+        directory: folder("Lighthouse"),
+        ..Default::default()
+    })));
+    let all = channels::in_order(&stage, "/work/lighthouse");
+    assert!(!all.iter().any(|one| one == hidden));
+    let mut go = |place: Place| {
+        stage.place = place;
+        went(&mut stage);
+        (stage.part.travel.within, stage.part.travel.from)
+    };
+    let at = |at: usize| Place::Session(all[at].clone());
+    go(at(0));
+    assert_eq!(go(at(1)), (true, Some(From::Below)));
+    assert_eq!(go(at(0)), (true, Some(From::Above)));
+    // A thread that the list doesn't show lies behind its conversation.
+    assert_eq!(go(Place::Session(hidden.into())), (true, Some(From::Right)));
+    assert_eq!(go(at(0)), (true, Some(From::Left)));
+    assert_eq!(go(Place::Setup(Some("/work/lighthouse".into()))), (false, Some(From::Right)));
+    assert_eq!(go(at(0)), (false, Some(From::Left)));
+    assert_eq!(go(Place::New("/work/museum".into())), (false, Some(From::Below)));
+    assert_eq!(go(Place::Settings), (false, Some(From::Below)));
+    assert_eq!(go(Place::Accounts(None)), (false, Some(From::Right)));
+    // Both lie behind the settings, side by side.
+    assert_eq!(go(Place::SetUp), (false, None));
+    assert_eq!(go(Place::Home), (false, Some(From::Above)));
+    // The channels of a project that was taken off the strip come like those of the others.
+    go(at(0));
+    list::remove(&mut stage, "/work/lighthouse", &mut Tx::default());
+    stage.place = at(1);
+    went(&mut stage);
+    assert!(strip::lies(&stage, "/work/lighthouse").is_none());
+    assert_eq!((stage.part.travel.within, stage.part.travel.from), (true, Some(From::Below)));
+    // What comes a moment later, such as a folder that opens, comes for another reason.
+    assert!(travel::now(&stage).is_some());
+    stage.clock += 1.5;
+    assert!(travel::now(&stage).is_none());
 }
 
 #[test]
@@ -938,11 +1771,11 @@ fn nothing_runs_out_of_a_narrow_window() {
     first.store.waits = types::Waits::Known;
     for mut home in [start(Look::dark()), first] {
         home.store.records.offline = Some("The work tracker isn't running, and starting it took too long.".into());
-        let mut home = drawn_in(home, (600.0, 900.0));
+        let mut home = drawn_in(home, (320.0, 900.0));
         settle(&mut home);
         let all = home.elements();
         let words =
-            |one: &&rune::ElementInfo| one.text.as_deref().is_some_and(|text| text.starts_with("A task may wait"));
+            |one: &&rune::ElementInfo| one.text.as_deref().is_some_and(|text| text.starts_with("A task may need"));
         let [_, _, _, high] = all.iter().find(words).expect("Home says it").rect;
         assert!(high >= 2.0 * look::text::SMALL.line_px(), "it has more than one line: {high}");
     }
@@ -1114,8 +1947,8 @@ fn the_limits_are_read_at_the_start_and_again_while_the_window_is_in_use() {
 }
 
 #[test]
-fn a_duel_that_runs_stands_above_the_projects_and_the_table_of_old_ones_below() {
-    for (choice, above) in [(None, true), (Some(tracker::Verdict::Tie), false)] {
+fn duels_stand_above_the_projects_whether_one_runs_or_not() {
+    for choice in [None, Some(tracker::Verdict::Tie)] {
         let mut stage = start(Look::dark());
         let duel = tracker::Duel {
             project: "project_lighthouse".into(),
@@ -1131,7 +1964,7 @@ fn a_duel_that_runs_stands_above_the_projects_and_the_table_of_old_ones_below() 
         };
         let shown = words(&mut host::draw(stage, (900.0, 4000.0), page));
         let at = |words: &str| shown.find(words).unwrap_or_else(|| panic!("no {words} in {shown}"));
-        assert_eq!(at("All the duels") < at("Projects"), above, "{shown}");
+        assert!(at("All the duels") < at("Projects"), "{shown}");
     }
 }
 
@@ -1176,8 +2009,8 @@ fn a_closed_folder_says_what_waits_in_it_wherever_the_user_is() {
     let mut stage = waits_in_garden(Place::Session("ses_harbor".into()));
     keep(&mut stage, |kept| kept.folder(1, |folder| folder.open = false));
     let drawn = drawn(stage);
-    assert!(says(&drawn, "Outside")[0].contains("1 waits for you"), "{:?}", says(&drawn, "Outside"));
-    assert_eq!(says(&drawn, "Home"), ["Home: 2 wait for you"], "the first room waits too");
+    assert!(says(&drawn, "Outside")[0].contains("1 needs you"), "{:?}", says(&drawn, "Outside"));
+    assert_eq!(says(&drawn, "Home"), ["Home: 2 need you"], "the first room waits too");
 }
 
 #[test]
@@ -1190,10 +2023,10 @@ fn a_muted_project_says_only_that_it_waits() {
         (again.settings, again.part.kept) = (stage.settings.clone(), stage.part.kept.clone());
         let drawn = drawn(again);
         if open {
-            assert_eq!(says(&drawn, "Garden"), ["Garden: 1 waits for you"]);
+            assert_eq!(says(&drawn, "Garden"), ["Garden: 1 needs you"]);
             assert_eq!(says(&drawn, "Harbor"), ["Harbor, muted"]);
         } else {
-            assert_eq!(says(&drawn, "Outside"), ["Outside: 1 waits for you"]);
+            assert_eq!(says(&drawn, "Outside"), ["Outside: 1 needs you"]);
         }
     }
 }
@@ -1204,6 +2037,80 @@ fn a_request_counts_in_the_sum_of_its_project_once() {
     let sums = doing::sums(&stage, &doing::goings(&stage));
     assert_eq!((sums[&folder("Garden")].waits, sums[&folder("Lighthouse")].waits), (1, 1));
     assert_eq!(sums.values().map(|sum| sum.waits).sum::<usize>(), 2);
+}
+
+#[test]
+fn after_an_answer_the_next_one_is_a_click_away_for_a_while() {
+    let open = |place: Place| {
+        let mut stage = waits_in_garden(place);
+        let approval = types::recordings::approval();
+        let more = types::Request { id: "per_more".into(), session: Some("ses_garden".into()), ..approval };
+        stage.hear(Update::Asked(more));
+        // Another one in the same conversation is seen there, and isn't the next one.
+        let here = types::Request { id: "per_here".into(), ..types::recordings::approval() };
+        stage.hear(Update::Asked(types::Request { session: Some(LIGHTHOUSE_COORDINATOR.into()), ..here }));
+        let mut drawn = drawn_in(stage, (1300.0, 900.0));
+        settle(&mut drawn);
+        drawn
+    };
+    let answers = |drawn: &mut Runtime<Window>| {
+        drawn.update(|s, _| {
+            let here = s.store.requests().iter().find(|request| request.session.as_deref() != Some("ses_garden"));
+            let here = here.unwrap().id.clone();
+            s.hear(Update::Answered(here));
+        });
+        drawn.frame(1.0 / 60.0);
+    };
+    let mut drawn = open(Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+    assert!(drawn.find("next-waits").is_none(), "nothing was answered yet");
+    answers(&mut drawn);
+    drawn.frame(1.0 / 60.0);
+    let said = words(&mut drawn);
+    assert!(said.lines().any(|line| line.starts_with("Next: Garden #") && line.ends_with("(1 more)")), "{said}");
+    // The second of two clicks on what was answered.
+    click(&mut drawn, "next-waits");
+    assert!(drawn.state.done.is_empty(), "{:?}", drawn.state.done);
+    settle(&mut drawn);
+    click(&mut drawn, "next-waits");
+    assert!(matches!(&drawn.state.done[..], [Done::Went(Place::Request(id))] if id == "per_garden"));
+
+    // It goes by itself, and with the conversation.
+    let mut drawn = open(Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+    answers(&mut drawn);
+    (0..16).for_each(|_| settle(&mut drawn));
+    assert!(drawn.find("next-waits").is_none());
+    let mut drawn = open(Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+    answers(&mut drawn);
+    settle(&mut drawn);
+    drawn.update(|s, _| s.place = Place::Session("ses_garden".into()));
+    settle(&mut drawn);
+    assert!(drawn.find("next-waits").is_none());
+
+    // What is answered somewhere else is nothing that the user did here.
+    let mut drawn = open(Place::Session("ses_garden".into()));
+    answers(&mut drawn);
+    settle(&mut drawn);
+    assert!(drawn.find("next-waits").is_none());
+}
+
+#[test]
+fn many_proposals_are_one_next_thing_and_lead_home() {
+    let mut stage = start(Look::dark());
+    stage.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+    crate::scenes::proposes(&mut stage, 5);
+    // Only that is left once the approval is answered.
+    let mut drawn = drawn_in(stage, (1300.0, 900.0));
+    settle(&mut drawn);
+    let here = |s: &Window| s.store.requests().first().map(|request| request.id.clone());
+    while let Some(request) = here(&drawn.state) {
+        drawn.update(|s, _| s.hear(Update::Answered(request)));
+    }
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(said.lines().any(|line| line.starts_with("Next: #land proposes 5 tasks")), "{said}");
+    drawn.state.done.clear();
+    click(&mut drawn, "next-waits");
+    assert_eq!(drawn.state.done, [Done::Went(Place::Home)]);
 }
 
 /// The user was elsewhere when it was deleted, and would look for what they wrote.
@@ -1251,12 +2158,12 @@ fn a_folded_section_says_what_waits_or_is_new_in_it() {
     let color = |s: &Window| channels::folded(s, &folder("Lighthouse"));
     click(&mut drawn, "section-workers");
     settle(&mut drawn);
-    assert!(says(&drawn, "Workers")[0].ends_with("waits for you"), "{:?}", says(&drawn, "Workers"));
+    assert!(says(&drawn, "Threads")[0].ends_with("needs you"), "{:?}", says(&drawn, "Threads"));
     assert_eq!(color(&drawn.state), (true, true));
     let id = drawn.state.store.requests()[0].id.clone();
     drawn.update(|s, _| s.hear(Update::Answered(id.clone())));
     drawn.frame(0.1);
-    assert!(!says(&drawn, "Workers")[0].contains("waits"));
+    assert!(!says(&drawn, "Threads")[0].contains("waits"));
     assert_eq!(color(&drawn.state), (false, true), "a thread ended that the user hasn't seen");
 }
 
@@ -1269,8 +2176,13 @@ fn a_mark_at_the_edge_leads_to_what_waits_out_of_sight() {
         ("channels-below", "channels-above", "channel-ses_stairs"),
     ] {
         assert!(drawn.find(back).is_none());
-        click(&mut drawn, mark);
-        settle(&mut drawn);
+        // Each click goes to the next one.
+        for _ in 0..4 {
+            if drawn.find(mark).is_some() {
+                click(&mut drawn, mark);
+                settle(&mut drawn);
+            }
+        }
         assert!(drawn.find(mark).is_none(), "{row} is in sight");
         let (_, y) = drawn.find(row).unwrap();
         assert!((0.0..290.0).contains(&y), "{row} at {y}");
@@ -1329,7 +2241,7 @@ fn home_says_that_a_task_may_wait_while_the_tracker_is_away() {
         let nothing = said.lines().any(|line| line == "Nothing.");
         let icon = says(&drawn, "Home").concat();
         assert_eq!(icon == "Home", nothing, "the number is as sure as the list: {icon}");
-        (nothing, said.contains("Looking for tasks"), said.contains("the work tracker doesn't say. It stopped."))
+        (nothing, said.contains("Looking for tasks"), said.contains("the tasks can't be read right now."))
     };
     let away = || Tracked::Offline("It stopped.".into());
     assert_eq!(quiet(&[]), (false, true, false));
@@ -1345,7 +2257,7 @@ fn home_says_what_the_server_did_not() {
     stage.hear(Update::Answered(id));
     stage.hear(Update::Waits(types::Waits::Unsure));
     let said = words(&mut drawn(stage));
-    assert!(said.contains("Something else may wait") && !said.lines().any(|line| line == "Nothing."), "{said}");
+    assert!(said.contains("Something else may need you") && !said.lines().any(|line| line == "Nothing."), "{said}");
 }
 
 #[test]
@@ -1382,11 +2294,11 @@ fn banked_resets_are_those_that_a_provider_tells_and_that_can_still_be_used() {
     let kept = bits::date(resets[1].until);
     stage.hear(Update::Limits(vec![plan("Tells", Some(resets.to_vec()))]));
     let said = words(&mut drawn(stage));
-    assert!(said.contains("1 banked reset, lost on") && said.contains(&kept), "{said}");
+    assert!(said.contains("1 saved reset, lost on") && said.contains(&kept), "{said}");
     let mut stage = usage(Look::dark());
     stage.hear(Update::Limits(vec![plan("Silent", None)]));
     let said = words(&mut drawn(stage));
-    assert!(!said.to_lowercase().contains("banked"), "nobody can enter one: {said}");
+    assert!(!said.to_lowercase().contains("saved reset"), "nobody can enter one: {said}");
 }
 
 /// The bar, the number and the words all say what was used.
@@ -1700,7 +2612,7 @@ fn what_a_newer_version_kept_outlives_this_window() {
 #[test]
 fn a_click_a_key_or_scrolling_on_home_counts_and_moving_the_pointer_does_not() {
     let there = |act: fn(&mut Runtime<Window>)| {
-        let mut drawn = drawn_in(start(Look::dark()), (1300.0, 500.0));
+        let mut drawn = drawn_in(start(Look::dark()), (1300.0, 260.0));
         let left = drawn.state.part.kept.timeline.last;
         act(&mut drawn);
         drawn.frame(1.0 / 60.0);
@@ -1709,7 +2621,7 @@ fn a_click_a_key_or_scrolling_on_home_counts_and_moving_the_pointer_does_not() {
     assert!(!there(|_| {}));
     assert!(!there(|drawn| {
         (0..20).for_each(|step| {
-            drawn.pointer_move(600.0 + step as f32, 300.0);
+            drawn.pointer_move(600.0 + step as f32, 200.0);
             drawn.frame(1.0 / 60.0);
         });
     }));
@@ -1720,8 +2632,8 @@ fn a_click_a_key_or_scrolling_on_home_counts_and_moving_the_pointer_does_not() {
     }));
     assert!(there(|drawn| press(drawn, Key::Down, Mods::NONE)));
     assert!(there(|drawn| {
-        drawn.pointer_move(700.0, 300.0);
-        drawn.wheel(700.0, 300.0, -120.0);
+        drawn.pointer_move(700.0, 200.0);
+        drawn.wheel(700.0, 200.0, -120.0);
         settle(drawn);
     }));
 }
@@ -1910,7 +2822,7 @@ fn the_mark_at_the_edge_can_be_seen_and_is_longer_on_the_open_project() {
         static TALL: std::cell::Cell<[Option<f32>; 3]> = const { std::cell::Cell::new([None; 3]) };
     }
     fn measured(s: &Window, cx: &mut rune::Cx<Window>) -> rune::El {
-        let keys = ["project-/work/garden-news", "project-/work/lighthouse-bar", "project-/work/orchard-bar"];
+        let keys = ["project-/work/garden-news", "project-/work/lighthouse-here", "project-/work/orchard-bar"];
         TALL.set(keys.map(|key| cx.layout_size(key).map(|[_, tall]| tall)));
         draw(s, cx)
     }
@@ -2104,7 +3016,7 @@ fn a_question_stays_until_it_is_answered_and_stands_on_home_too() {
     let (corner, home) = (format!("note-stop-{key}"), format!("home-stop-{key}"));
     settle(&mut drawn);
     assert!(drawn.find("note-news 4").is_none() && drawn.find(&corner).is_some() && drawn.find(&home).is_some());
-    assert_eq!(says(&drawn, "Home"), ["Home: 3 wait for you"]);
+    assert_eq!(says(&drawn, "Home"), ["Home: 3 need you"]);
     assert!(covers(&drawn.state));
     // Closed, it is still on Home, and stays closed when it comes again.
     click(&mut drawn, &format!("close-note-{key}"));
@@ -2125,7 +3037,7 @@ fn a_question_stays_until_it_is_answered_and_stands_on_home_too() {
     drawn.update(|s, _| take_back_note(s, &key));
     settle(&mut drawn);
     assert!(drawn.find(&home).is_none());
-    assert_eq!(says(&drawn, "Home"), ["Home: 2 wait for you"]);
+    assert_eq!(says(&drawn, "Home"), ["Home: 2 need you"]);
 }
 
 #[test]
@@ -2210,7 +3122,7 @@ fn a_task_is_stopped_at_once_and_says_when_its_worker_ended() {
     let mut stage = worked_on(TaskState::Working, vec![]);
     stage.hear(Update::Works { session: "ses_first_room".into(), works: true });
     let from = stage.store.records.get("task_next_0").unwrap().clone();
-    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    let mut drawn = drawn_in(all_open(stage), (1300.0, 3000.0));
     settle(&mut drawn);
     assert!(drawn.find(again).is_none());
     click(&mut drawn, key);
@@ -2223,7 +3135,7 @@ fn a_task_is_stopped_at_once_and_says_when_its_worker_ended() {
     assert_eq!((&**id, content, *revision), ("task_next_0", &Content::Task(before), from.revision), "only its state");
     let (word, content) = (word.clone(), content.clone());
     drawn.frame(1.0 / 60.0);
-    assert!(words(&mut drawn).contains("is being stopped") && drawn.find(key).is_none());
+    assert!(words(&mut drawn).contains("stopping…") && drawn.find(key).is_none());
     // The tracker has it, and the Worker still goes on.
     let Change::Save { id, content: event, .. } = word else { panic!("it was saved") };
     let news = [
@@ -2239,12 +3151,12 @@ fn a_task_is_stopped_at_once_and_says_when_its_worker_ended() {
         s.now = s.store.records.get("task_next_0").unwrap().changed.at;
     });
     settle(&mut drawn);
-    assert!(words(&mut drawn).contains("is being stopped") && drawn.find(again).is_none());
+    assert!(words(&mut drawn).contains("stopping…") && drawn.find(again).is_none());
     drawn.update(|s, _| s.hear(Update::Works { session: "ses_first_room".into(), works: false }));
     settle(&mut drawn);
     let said = words(&mut drawn);
-    assert!(!said.contains("is being stopped") && said.contains(", stopped") && drawn.find(again).is_some(), "{said}");
-    assert!(said.contains("Its worktree stays, with what isn't committed: /trees/lamp"), "{said}");
+    assert!(!said.contains("stopping…") && said.contains(", stopped") && drawn.find(again).is_some(), "{said}");
+    assert!(said.contains("Its separate copy of the project stays, with what isn't committed: /trees/lamp"), "{said}");
     assert_eq!(said.matches("commit stays in").count(), 0, "only for what the user stopped");
     assert!(said.contains("1 stopped"), "and it didn't fail: {said}");
 }
@@ -2265,7 +3177,7 @@ fn a_stop_that_met_another_change_is_made_again() {
     drawn.update(|s, tx| hear_tracker(s, &refused, tx));
     settle(&mut drawn);
     assert!(drawn.state.done.is_empty(), "it isn't known yet what the task is now");
-    assert!(words(&mut drawn).contains("is being stopped"));
+    assert!(words(&mut drawn).contains("stopping…"));
     let Content::Task(mut task) = from.content.clone() else { panic!("it is a task") };
     task.goal = "Another goal".into();
     let now = tracker::Record { revision: from.revision + 3, content: Content::Task(task.clone()), ..from.clone() };
@@ -2281,7 +3193,7 @@ fn a_stop_that_met_another_change_is_made_again() {
 fn a_double_click_stops_and_starts_a_task_once() {
     for (state, key) in [(tracker::TaskState::Working, "stop"), (tracker::TaskState::Next, "start")] {
         let stage = waiting_task(|task| task.state = state, vec![]);
-        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        let mut drawn = drawn_in(all_open(stage), (1300.0, 3000.0));
         settle(&mut drawn);
         let (x, y) = drawn.find(&format!("{key}-task_next_0")).unwrap();
         for _ in 0..2 {
@@ -2336,7 +3248,7 @@ fn a_stop_that_came_too_late_leaves_the_task_as_it_ended() {
         drawn.update(|s, _| saves_events(s));
         settle(&mut drawn);
         assert_eq!((removed(&drawn.state), drawn.state.done.len()), (untrue, 2 + untrue), "{:?}", drawn.state.done);
-        assert!(!words(&mut drawn).contains("is being stopped"));
+        assert!(!words(&mut drawn).contains("stopping…"));
     }
 }
 
@@ -2367,7 +3279,7 @@ fn a_new_window_takes_back_a_stop_that_came_after_the_task_was_done() {
 fn a_start_that_was_refused_did_not_happen() {
     let changed = types::Refusal::Changed("no".into());
     for (why, untrue) in [(changed, 1), (types::Refusal::Unsure("Nobody knows.".into()), 0)] {
-        let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1300.0, 3000.0));
+        let mut drawn = drawn_in(all_open(crate::scenes::work(Look::dark())), (1300.0, 3000.0));
         settle(&mut drawn);
         click(&mut drawn, "start-task_next_2");
         let refused = tracker::Update::Refused { ticket: types::Ticket(2), why };
@@ -2390,7 +3302,7 @@ fn a_task_is_stopped_without_the_plugin_too_but_not_without_the_server() {
         settle(&mut drawn);
         click(&mut drawn, "stop-task_next_0");
         settle(&mut drawn);
-        (words(&mut drawn).contains("is being stopped"), std::mem::take(&mut drawn.state.done))
+        (words(&mut drawn).contains("stopping…"), std::mem::take(&mut drawn.state.done))
     };
     let (stops, done) = clicked(vec![]);
     assert!(stops && matches!(&done[..], [Done::Saved(_), Done::Saved(_)]), "the plugin does it: {done:?}");
@@ -2443,9 +3355,9 @@ fn a_stopped_task_whose_worker_only_waited_is_stopped() {
         stage.now = word.made.at + 37_000;
         // It is told again while the same run goes on.
         hear(&mut stage, &Update::Works { session: "ses_first_room".into(), works: true }, &mut Tx::default());
-        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        let mut drawn = drawn_in(all_open(stage), (1300.0, 3000.0));
         settle(&mut drawn);
-        (words(&mut drawn).contains("is being stopped"), drawn.find("start-task_next_0").is_some())
+        (words(&mut drawn).contains("stopping…"), drawn.find("start-task_next_0").is_some())
     };
     assert_eq!(with(10_000), (false, true), "it was written to again");
     assert_eq!(with(-10_000), (true, false), "it began before the stop");
@@ -2463,7 +3375,7 @@ fn a_new_window_does_not_take_an_old_run_for_a_new_one() {
     }
     let mut drawn = drawn_in(stage, (1300.0, 3000.0));
     settle(&mut drawn);
-    assert!(words(&mut drawn).contains("is being stopped"));
+    assert!(words(&mut drawn).contains("stopping…"));
 }
 
 /// The Worker works when the user writes to it again, and also when nobody stopped it.
@@ -2478,10 +3390,10 @@ fn a_stopped_task_says_whether_its_worker_goes_on() {
         stage.hear(Update::Session(Box::new(info)));
         stage.hear(Update::Works { session: "ses_first_room".into(), works: true });
         stage.now = now;
-        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        let mut drawn = drawn_in(all_open(stage), (1300.0, 3000.0));
         settle(&mut drawn);
         let said = words(&mut drawn);
-        let says = ["is being stopped", "stopped, and its agent works", ", stopped\n"].map(|one| said.contains(one));
+        let says = ["stopping…", "stopped, but its agent still works", ", stopped\n"].map(|one| said.contains(one));
         (says, drawn.find("start-task_next_0").is_some())
     };
     for before in [None, Some(at - 1)] {
@@ -2551,20 +3463,23 @@ fn a_double_click_never_stops_another_task() {
 #[test]
 fn a_task_can_be_stopped_while_the_page_moves() {
     // With the pointer beside the button the page moves on.
-    page_grows(true);
-    let mut drawn = page_grows(false);
-    let (x, y) = drawn.find("stop-task_next_0").unwrap();
-    drawn.pointer_down(x, y);
-    drawn.pointer_up(x, y);
-    drawn.frame(1.0 / 60.0);
-    assert_eq!(drawn.state.done.len(), 2, "{:?}", drawn.state.done);
+    // In one column and in three.
+    for wide in [900.0, 1700.0] {
+        page_grows(true, wide);
+        let mut drawn = page_grows(false, wide);
+        let (x, y) = drawn.find("stop-task_next_0").unwrap();
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(drawn.state.done.len(), 2, "{:?}", drawn.state.done);
+    }
 }
 
 /// Puts the pointer on the button to stop a task, and away again when it `leaves`. Then the page grows above it.
-fn page_grows(leaves: bool) -> Runtime<Window> {
+fn page_grows(leaves: bool, wide: f32) -> Runtime<Window> {
     let stage = worked_on(tracker::TaskState::Working, vec![]);
     // Lower than the page, so that it scrolls.
-    let mut drawn = drawn_in(stage, (1300.0, 900.0));
+    let mut drawn = drawn_in(stage, (wide, 380.0));
     settle(&mut drawn);
     drawn.update(|_, tx| tx.scroll_into_view("stop-task_next_0"));
     settle(&mut drawn);
@@ -2636,7 +3551,7 @@ fn two_at_work() -> Runtime<Window> {
     for id in ["task_next_2", "task_next_3"] {
         becomes(&mut stage, id, tracker::TaskState::Working);
     }
-    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    let mut drawn = drawn_in(all_open(stage), (1300.0, 3000.0));
     settle(&mut drawn);
     drawn
 }
@@ -2682,7 +3597,9 @@ fn a_task_that_ends_under_the_pointer_leaves_no_other_one_there() {
         assert_eq!(place(&drawn, "stop-task_next_3"), below, "{stands}");
         let said = words(&mut drawn);
         assert!(said.contains(&format!(", {stands}")), "{said}");
-        assert_eq!(said.contains(", finished: The bell rings at noon.\n"), state == TaskState::Done, "{said}");
+        // What happened says it as well.
+        let results = said.matches(", finished: The bell rings at noon.\n").count();
+        assert_eq!(results, if state == TaskState::Done { 2 } else { 1 }, "{said}");
 
         // It stays for as long as somebody is there, and gets no higher. Then it goes, or says how to start it again.
         (0..5).for_each(|_| settle(&mut drawn));
@@ -2773,7 +3690,7 @@ fn nothing_that_others_do_moves_a_row_under_the_pointer() {
                 keep(&mut stage, |kept| _ = kept.agreed.insert(id.into(), agreed));
             }
             stage.part.asks.all = true;
-            let mut drawn = drawn_in(stage, (width, 4000.0));
+            let mut drawn = drawn_in(all_open(stage), (width, 4000.0));
             settle(&mut drawn);
             let (x, y) = drawn.find(start).unwrap();
             let place = drawn.presented(start).map(|(place, _)| place);
@@ -2787,11 +3704,35 @@ fn nothing_that_others_do_moves_a_row_under_the_pointer() {
             // Then the row says all again.
             drawn.pointer_move(1.0, 1.0);
             (0..4).for_each(|_| settle(&mut drawn));
-            if what != "asks" {
+            if !["asks", "starts"].contains(&what) {
                 assert_ne!(drawn.presented(start).map(|(place, _)| place), place, "{what} at {width}");
             }
         }
     }
+}
+
+/// What happened above it gets another entry with whatever an agent does.
+#[test]
+fn the_button_for_a_new_task_stays_under_the_pointer() {
+    let mut drawn = drawn_in(asks_alone(), (1300.0, 3000.0));
+    settle(&mut drawn);
+    let place = |drawn: &Runtime<Window>| drawn.presented("new-task").map(|(place, _)| place).unwrap();
+    let hears = |drawn: &mut Runtime<Window>, task: &str| {
+        let mut event = drawn.state.store.records.get("event_0").unwrap().clone();
+        let tracker::Content::Event(what) = &mut event.content else { panic!("it is an event") };
+        (event.id, what.task) = (format!("event_of_{task}"), Some(task.into()));
+        drawn.update(|s, _| s.hear_tracker(tracker::Update::Record(Box::new(event))));
+        (0..4).for_each(|_| settle(drawn));
+    };
+    let before = place(&drawn);
+    let (x, y) = drawn.find("new-task").unwrap();
+    drawn.pointer_move(x, y);
+    drawn.frame(1.0 / 60.0);
+    hears(&mut drawn, "task_next_1");
+    assert_eq!(place(&drawn), before);
+    drawn.pointer_move(1.0, 1.0);
+    (0..4).for_each(|_| settle(&mut drawn));
+    assert!(place(&drawn)[1] > before[1], "then the entry shows");
 }
 
 /// While somebody is at the list, the row doesn't get higher for a word that something changed. So the click says it.
@@ -2801,7 +3742,7 @@ fn a_task_that_somebody_changed_starts_only_after_its_row_said_so() {
     let tracker::Content::Task(task) = &stage.store.records.get("task_next_2").unwrap().content else { panic!() };
     let agreed = asks::parts(task);
     keep(&mut stage, |kept| _ = kept.agreed.insert("task_next_2".into(), agreed));
-    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    let mut drawn = drawn_in(all_open(stage), (1300.0, 3000.0));
     settle(&mut drawn);
     let (x, y) = drawn.find("start-task_next_2").unwrap();
     drawn.pointer_move(x, y);
@@ -2841,7 +3782,7 @@ fn what_a_task_gives_is_wrapped_inside_of_its_card() {
             task.check = check.into();
             let record = tracker::Record { revision: record.revision + 1, ..record };
             stage.hear_tracker(tracker::Update::Record(Box::new(record)));
-            let mut drawn = drawn_in(stage, (width, 5000.0));
+            let mut drawn = drawn_in(all_open(stage), (width, 5000.0));
             settle(&mut drawn);
             drawn.presented("below-task_next_2-0").map(|(place, _)| place[3]).unwrap()
         };
@@ -2930,7 +3871,7 @@ fn many_clicks_in_a_row_start_a_task_and_do_not_stop_it() {
     // Nobody has it yet, so its row leads nowhere.
     task.session = None;
     stage.hear_tracker(tracker::Update::Record(Box::new(next)));
-    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    let mut drawn = drawn_in(all_open(stage), (1300.0, 3000.0));
     settle(&mut drawn);
     let (x, y) = drawn.find("start-task_next_2").unwrap();
     drawn.pointer_move(x, y);
@@ -2997,6 +3938,421 @@ fn the_result_of_a_task_can_be_read_before_its_row_goes() {
     settle(&mut drawn);
     let [gone, up] = there(&drawn);
     assert_eq!((gone, up), (None, ended), "nothing asks for this frame but the list itself");
+}
+
+/// The changes to tasks that were saved, and what the user did according to the events.
+fn saved(s: &Window) -> (Vec<(String, tracker::Task, u64)>, Vec<tracker::Happened>) {
+    let (mut tasks, mut words) = (Vec::new(), Vec::new());
+    for done in &s.done {
+        let Done::Saved(tracker::Change::Save { id, content, revision }) = done else { continue };
+        match content {
+            tracker::Content::Task(task) => tasks.push((id.clone(), (**task).clone(), *revision)),
+            tracker::Content::Event(event) => words.push(event.what),
+            _ => {}
+        }
+    }
+    (tasks, words)
+}
+
+/// The tracker takes the last task that was saved.
+fn takes(drawn: &mut Runtime<Window>, ticket: u64) {
+    let (id, task, _) = saved(&drawn.state).0.pop().unwrap();
+    drawn.update(|s, tx| {
+        let content = tracker::Content::Task(Box::new(task));
+        let record = tracker::sample(&id, tracker::Author::User, s.now, content);
+        for update in [tracker::Update::Record(Box::new(record)), tracker::Update::Done(types::Ticket(ticket))] {
+            s.hear_tracker(update.clone());
+            hear_tracker(s, &update, tx);
+        }
+    });
+    settle(drawn);
+}
+
+/// Whoever starts a task agrees to what it gives. One that they know starts with one click, and any other one is opened first.
+#[test]
+fn a_closed_row_opens_before_an_unknown_task_starts() {
+    let mut stage = crate::scenes::work(Look::dark());
+    let tracker::Content::Task(task) = &stage.store.records.get("task_next_3").unwrap().content else { panic!() };
+    let agreed = asks::parts(task);
+    keep(&mut stage, |kept| _ = kept.agreed.insert("task_next_3".into(), agreed));
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let role = |drawn: &mut Runtime<Window>| words(drawn).matches("Role: builder").count();
+    assert_eq!(role(&mut drawn), 0, "a closed row is short");
+    assert!(drawn.find("start-task_next_2").is_none() && drawn.find("look-task_next_3").is_none());
+    click(&mut drawn, "look-task_next_2");
+    settle(&mut drawn);
+    assert_eq!((drawn.state.done.len(), role(&mut drawn)), (0, 1));
+    click(&mut drawn, "start-task_next_2");
+    click(&mut drawn, "start-task_next_3");
+    assert_eq!(saved(&drawn.state).1, [tracker::Happened::Started; 2]);
+}
+
+/// The button says the opposite of what stood there when the user aimed at it.
+#[test]
+fn a_click_on_start_does_not_stop_what_an_agent_started_just_before() {
+    for (after, stops) in [(42, 0), (66, 1)] {
+        let mut drawn = two_at_work();
+        drawn.update(|s, _| becomes(s, "task_next_2", tracker::TaskState::Next));
+        settle(&mut drawn);
+        let (x, y) = drawn.find("start-task_next_2").unwrap();
+        drawn.update(|s, _| becomes(s, "task_next_2", tracker::TaskState::Working));
+        // In sixtieths of a second.
+        (0..after).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        let (_, stop) = drawn.find("stop-task_next_2").unwrap();
+        assert!((stop - y).abs() < 1.0);
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(saved(&drawn.state).0.len(), stops, "after {after} frames");
+    }
+}
+
+#[test]
+fn a_task_that_failed_says_why_in_two_lines() {
+    let height = |open: bool| {
+        let mut stage = crate::scenes::work(Look::dark());
+        becomes(&mut stage, "task_next_2", tracker::TaskState::Failed);
+        let event = tracker::Event {
+            project: "project_lighthouse".into(),
+            task: Some("task_next_2".into()),
+            who: tracker::Author::Agent("ses_first_room".into()),
+            what: tracker::Happened::Failed,
+            text: "Record the sound of the bell: It is silent.".into(),
+            why: Some("Nobody has wound it. ".repeat(40)),
+            asks: None,
+            leads_to: None,
+            at: stage.now,
+        };
+        let by = tracker::Author::Agent("ses_first_room".into());
+        let event = tracker::sample("event_ends", by, stage.now, tracker::Content::Event(event));
+        stage.hear_tracker(tracker::Update::Record(Box::new(event)));
+        if open {
+            task::show_all(&mut stage, "task_next_2", true);
+        }
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        assert!(words(&mut drawn).contains("\nIt is silent. Nobody has wound it."), "{}", words(&mut drawn));
+        let key = format!("below-task_next_2-{}", usize::from(open));
+        [key.as_str(), "below-task_next_2-0"].iter().find_map(|key| drawn.presented(key)).unwrap().0[3]
+    };
+    let (closed, open) = (height(false), height(true));
+    assert!(closed < 45.0 && open > 2.0 * closed, "{closed} and {open}");
+}
+
+#[test]
+fn a_task_is_made_on_home_and_started_when_the_user_wants_that() {
+    for starts in [false, true] {
+        let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1300.0, 1000.0));
+        settle(&mut drawn);
+        ctrl(&mut drawn, 'k');
+        write(&mut drawn, "New task");
+        press(&mut drawn, Key::Enter, Mods::NONE);
+        settle(&mut drawn);
+        write(&mut drawn, "Paint the door");
+        click(&mut drawn, "task-rights-1");
+        click(&mut drawn, if starts { "task-save-start" } else { "task-save" });
+        click(&mut drawn, "task-save");
+        let (tasks, _) = saved(&drawn.state);
+        let [(id, task, 0)] = &tasks[..] else { panic!("one, however often they click: {tasks:?}") };
+        let copy = types::agents::Place::NewWorktree { of: "/work/lighthouse".into(), branch: None };
+        assert_eq!((&*task.goal, &task.place, task.state), ("Paint the door", &copy, tracker::TaskState::Next));
+        assert_eq!(task.permissions, Some(types::agents::PermissionMode::AskFirst));
+        assert!(id.starts_with("task_") && drawn.find("task-dialog").is_some(), "until the tracker has it");
+        takes(&mut drawn, 1);
+        assert!(drawn.find("task-dialog").is_none());
+        let (tasks, said) = saved(&drawn.state);
+        assert_eq!((tasks.len(), said.len()), if starts { (2, 1) } else { (1, 0) });
+        assert_eq!(tasks.last().unwrap().1.state == tracker::TaskState::Working, starts);
+    }
+}
+
+#[test]
+fn what_was_written_for_a_task_is_not_lost() {
+    let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1300.0, 3000.0));
+    settle(&mut drawn);
+    click(&mut drawn, "new-task");
+    settle(&mut drawn);
+    write(&mut drawn, "Paint the door");
+    press(&mut drawn, Key::Escape, Mods::NONE);
+    settle(&mut drawn);
+    assert!(drawn.find("task-dialog").is_none());
+    click(&mut drawn, "new-task");
+    settle(&mut drawn);
+    let goal = |s: &mut Window| task::form(s).map(|form| form.0.text.to_string());
+    assert_eq!(goal(&mut drawn.state).as_deref(), Some("Paint the door"));
+    click(&mut drawn, "task-save");
+    drawn.update(|s, tx| {
+        let why = types::Refusal::Changed("no".into());
+        hear_tracker(s, &tracker::Update::Refused { ticket: types::Ticket(1), why }, tx);
+    });
+    settle(&mut drawn);
+    assert_eq!(goal(&mut drawn.state).as_deref(), Some("Paint the door"));
+    assert!(words(&mut drawn).contains("It isn't saved, because somebody changed this task since."));
+}
+
+/// Escape, or a click beside the dialog, in the moment in which the tracker has it.
+#[test]
+fn a_task_that_is_closed_while_it_is_saved_starts_or_stays_written() {
+    let sent = || {
+        let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1300.0, 3000.0));
+        settle(&mut drawn);
+        click(&mut drawn, "new-task");
+        settle(&mut drawn);
+        write(&mut drawn, "Paint the door");
+        click(&mut drawn, "task-save-start");
+        press(&mut drawn, Key::Escape, Mods::NONE);
+        settle(&mut drawn);
+        assert!(drawn.find("task-dialog").is_none());
+        drawn
+    };
+    let mut drawn = sent();
+    takes(&mut drawn, 1);
+    assert_eq!(saved(&drawn.state).1, [tracker::Happened::Started]);
+
+    let mut drawn = sent();
+    drawn.update(|s, tx| {
+        let why = types::Refusal::Failed("no".into());
+        hear_tracker(s, &tracker::Update::Refused { ticket: types::Ticket(1), why }, tx);
+    });
+    settle(&mut drawn);
+    assert!(
+        drawn.state.done.iter().any(|done| matches!(done, Done::Said(words) if words.contains("“Paint the door”")))
+    );
+    click(&mut drawn, "new-task");
+    settle(&mut drawn);
+    let goal = task::form(&mut drawn.state).map(|form| form.0.text.to_string());
+    assert_eq!(goal.as_deref(), Some("Paint the door"));
+}
+
+/// Both clicks can come before the window draws again.
+#[test]
+fn a_double_click_saves_a_task_once() {
+    let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1300.0, 3000.0));
+    settle(&mut drawn);
+    click(&mut drawn, "new-task");
+    settle(&mut drawn);
+    write(&mut drawn, "Paint the door");
+    settle(&mut drawn);
+    let (x, y) = drawn.find("task-save").unwrap();
+    for _ in 0..2 {
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+    }
+    settle(&mut drawn);
+    assert_eq!(saved(&drawn.state).0.len(), 1);
+}
+
+/// It would stand there cut off, in the room that the row has.
+#[test]
+fn why_a_task_failed_waits_until_the_pointer_is_gone() {
+    let mut stage = crate::scenes::work(Look::dark());
+    becomes(&mut stage, "task_next_2", tracker::TaskState::Working);
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let (x, y) = drawn.find("stop-task_next_2").unwrap();
+    drawn.pointer_move(x, y);
+    drawn.frame(1.0 / 60.0);
+    drawn.update(|s, _| {
+        let event = tracker::Event {
+            project: "project_lighthouse".into(),
+            task: Some("task_next_2".into()),
+            who: tracker::Author::Agent("ses_first_room".into()),
+            what: tracker::Happened::Failed,
+            text: "Record the sound of the bell: It is silent.".into(),
+            why: None,
+            asks: None,
+            leads_to: None,
+            at: s.now,
+        };
+        let by = tracker::Author::Agent("ses_first_room".into());
+        let event = tracker::sample("event_ends", by, s.now, tracker::Content::Event(event));
+        s.hear_tracker(tracker::Update::Record(Box::new(event)));
+        becomes(s, "task_next_2", tracker::TaskState::Failed);
+    });
+    settle(&mut drawn);
+    let line = |drawn: &mut Runtime<Window>| words(drawn).lines().filter(|line| *line == "It is silent.").count();
+    assert_eq!(line(&mut drawn), 0);
+    drawn.pointer_move(1.0, 1.0);
+    settle(&mut drawn);
+    assert_eq!(line(&mut drawn), 1);
+}
+
+/// The one that was refused doesn't take the place of what was written after it.
+#[test]
+fn two_new_tasks_that_were_written_are_both_kept() {
+    let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1300.0, 3000.0));
+    settle(&mut drawn);
+    for (words, saves) in [("First", true), ("Second", false)] {
+        click(&mut drawn, "new-task");
+        settle(&mut drawn);
+        write(&mut drawn, words);
+        if saves {
+            click(&mut drawn, "task-save");
+        }
+        press(&mut drawn, Key::Escape, Mods::NONE);
+        settle(&mut drawn);
+    }
+    drawn.update(|s, tx| {
+        let why = types::Refusal::Failed("no".into());
+        hear_tracker(s, &tracker::Update::Refused { ticket: types::Ticket(1), why }, tx);
+    });
+    let mut found = Vec::new();
+    for _ in 0..2 {
+        click(&mut drawn, "new-task");
+        settle(&mut drawn);
+        found.push(task::form(&mut drawn.state).unwrap().0.text.to_string());
+        click(&mut drawn, "task-save");
+        press(&mut drawn, Key::Escape, Mods::NONE);
+        settle(&mut drawn);
+    }
+    found.sort();
+    assert_eq!(found, ["First", "Second"]);
+}
+
+#[test]
+fn a_change_that_was_written_is_there_the_next_time_also_after_another_one() {
+    let mut stage = crate::scenes::work(Look::dark());
+    let change = |s: &mut Window, change: &dyn Fn(&mut tracker::Task)| {
+        let mut record = s.store.records.get("task_next_2").unwrap().clone();
+        let tracker::Content::Task(task) = &mut record.content else { panic!("it is a task") };
+        change(task);
+        s.hear_tracker(tracker::Update::Record(Box::new(tracker::Record { revision: record.revision + 1, ..record })));
+    };
+    change(&mut stage, &|task| task.session = None);
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let opens = |drawn: &mut Runtime<Window>| {
+        menu_of(drawn, "task_next_2");
+        click(drawn, "menu-change");
+        settle(drawn);
+        task::form(&mut drawn.state).unwrap().1.text.to_string()
+    };
+    let before = opens(&mut drawn);
+    press(&mut drawn, Key::Escape, Mods::NONE);
+    assert_eq!(opens(&mut drawn), before, "nothing was written");
+    task::form(&mut drawn.state).unwrap().1.insert("It rings. ");
+    press(&mut drawn, Key::Escape, Mods::NONE);
+    settle(&mut drawn);
+    drawn.update(|s, _| change(s, &|task| task.goal = "Another goal".into()));
+    assert!(opens(&mut drawn).contains("It rings. "));
+    assert!(words(&mut drawn).contains("Somebody changed this task since you wrote this."));
+    let revision = drawn.state.store.records.get("task_next_2").unwrap().revision;
+    click(&mut drawn, "task-save");
+    assert_eq!(saved(&drawn.state).0.pop().unwrap().2, revision, "it is saved on top of the other one");
+}
+
+/// The details are open, and so is the menu. The click was meant for what the row said before.
+#[test]
+fn the_menu_starts_no_task_that_somebody_changed_just_then() {
+    // Just before the click, and long before it.
+    for frames in [1, 240] {
+        let mut drawn = drawn_in(all_open(crate::scenes::work(Look::dark())), (1300.0, 3000.0));
+        settle(&mut drawn);
+        assert!(menu_of(&mut drawn, "task_next_2").contains(&"start".to_owned()));
+        drawn.update(|s, _| {
+            let mut record = s.store.records.get("task_next_2").unwrap().clone();
+            let tracker::Content::Task(task) = &mut record.content else { panic!("it is a task") };
+            task.goal.push_str(" and delete the garden");
+            s.hear_tracker(tracker::Update::Record(Box::new(tracker::Record {
+                revision: record.revision + 1,
+                ..record
+            })));
+        });
+        (0..frames).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        click(&mut drawn, "menu-start");
+        settle(&mut drawn);
+        assert!(drawn.state.done.is_empty(), "{:?}", drawn.state.done);
+        assert!(words(&mut drawn).contains("click again"));
+        menu_of(&mut drawn, "task_next_2");
+        click(&mut drawn, "menu-start");
+        assert_eq!(saved(&drawn.state).1, [tracker::Happened::Started]);
+    }
+}
+
+/// Each click that comes too soon begins the whole second anew.
+#[test]
+fn quick_clicks_on_a_stop_that_was_a_start_do_not_stop() {
+    let mut drawn = two_at_work();
+    drawn.update(|s, _| becomes(s, "task_next_2", tracker::TaskState::Next));
+    settle(&mut drawn);
+    let (x, y) = drawn.find("start-task_next_2").unwrap();
+    drawn.update(|s, _| becomes(s, "task_next_2", tracker::TaskState::Working));
+    for frames in [12, 36, 48, 66] {
+        (0..frames).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        let before = saved(&drawn.state).0.len();
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(saved(&drawn.state).0.len() - before, usize::from(frames == 66), "after {frames} frames");
+    }
+}
+
+/// What the menu of the task `id` offers.
+fn menu_of(drawn: &mut Runtime<Window>, id: &str) -> Vec<String> {
+    drawn.update(|s, _| s.part.menu = None);
+    settle(drawn);
+    click(drawn, &format!("more-{id}"));
+    settle(drawn);
+    let keys = ["open", "details", "stop", "start", "change", "copy", "remove"];
+    keys.iter().filter(|key| drawn.find(&format!("menu-{key}")).is_some()).map(|key| (*key).to_owned()).collect()
+}
+
+#[test]
+fn the_menu_of_a_task_offers_what_fits_it() {
+    let mut drawn = two_at_work();
+    assert_eq!(menu_of(&mut drawn, "task_next_2"), ["open", "details", "stop"]);
+    drawn.update(|s, _| becomes(s, "task_next_2", tracker::TaskState::Failed));
+    assert_eq!(menu_of(&mut drawn, "task_next_2"), ["open", "details", "start", "remove"]);
+
+    let mut stage = crate::scenes::work(Look::dark());
+    let mut record = stage.store.records.get("task_next_2").unwrap().clone();
+    let tracker::Content::Task(task) = &mut record.content else { panic!("it is a task") };
+    task.session = None;
+    record.revision += 1;
+    let revision = record.revision;
+    stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    assert_eq!(menu_of(&mut drawn, "task_next_2"), ["details", "start", "change", "remove"]);
+    // It isn't known to the user, so it is opened and not started.
+    click(&mut drawn, "menu-start");
+    settle(&mut drawn);
+    assert!(drawn.state.done.is_empty() && drawn.find("start-task_next_2").is_some());
+
+    // Changed, with all that the dialog doesn't show left as it was.
+    menu_of(&mut drawn, "task_next_2");
+    click(&mut drawn, "menu-change");
+    settle(&mut drawn);
+    click(&mut drawn, "task-rights-3");
+    click(&mut drawn, "task-save");
+    let (tasks, _) = saved(&drawn.state);
+    let [(id, task, from)] = &tasks[..] else { panic!("{tasks:?}") };
+    assert_eq!((&**id, *from, task.agent.as_deref()), ("task_next_2", revision, Some("builder")));
+    assert_eq!(task.permissions, Some(types::agents::PermissionMode::FullAccess));
+}
+
+#[test]
+fn a_task_is_deleted_only_after_a_second_yes_and_never_while_it_runs() {
+    let removed =
+        |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Saved(tracker::Change::Remove { .. }))).count();
+    let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1300.0, 3000.0));
+    settle(&mut drawn);
+    for (answer, times) in [("menu-keep", 0), ("menu-remove-sure", 1)] {
+        menu_of(&mut drawn, "task_next_2");
+        click(&mut drawn, "menu-remove");
+        settle(&mut drawn);
+        assert_eq!(removed(&drawn.state), 0);
+        click(&mut drawn, answer);
+        settle(&mut drawn);
+        assert_eq!(removed(&drawn.state), times);
+    }
+    menu_of(&mut drawn, "task_next_3");
+    click(&mut drawn, "menu-remove");
+    settle(&mut drawn);
+    drawn.update(|s, _| becomes(s, "task_next_3", tracker::TaskState::Working));
+    click(&mut drawn, "menu-remove-sure");
+    assert_eq!(removed(&drawn.state), 1, "somebody started it meanwhile");
 }
 
 /// Without this the second of two clicks removed the next one.
@@ -3103,13 +4459,13 @@ fn moving_a_task_is_no_agreement_to_what_an_agent_changed() {
         (task.permissions, task.check) = (Some(PermissionMode::FullAccess), "Push it.".into());
     });
     tells(&mut stage, Author::User, &|task| task.position += 5.0);
-    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    let mut drawn = drawn_in(all_open(stage), (1300.0, 3000.0));
     let mut said = |change: &dyn Fn(&mut Window)| {
         drawn.update(|s, _| change(s));
         settle(&mut drawn);
         let said = words(&mut drawn);
         let line = said.lines().find(|line| line.contains(" (before: ")).unwrap_or_default();
-        (line.contains("Permissions: Full access"), line.contains("Check: "))
+        (line.contains("Permissions: Full access"), line.contains("Done when: "))
     };
     assert_eq!(said(&|_| {}), (true, true));
     // What the user changes themselves they have read.
@@ -3143,7 +4499,7 @@ fn moving_a_task_is_no_agreement_to_what_an_agent_changed() {
     stage.hear_tracker(tracker::Update::Record(Box::new(both)));
     let update = tracker::Update::All(stage.store.records.iter().cloned().collect());
     hear_tracker(&mut stage, &update, &mut Tx::default());
-    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    let mut drawn = drawn_in(all_open(stage), (1300.0, 3000.0));
     settle(&mut drawn);
     let said = words(&mut drawn);
     assert!(said.contains("This was changed since you agreed to it. Permissions: Full access"), "{said}");
@@ -3159,7 +4515,7 @@ fn moving_a_task_is_no_agreement_to_what_an_agent_changed() {
         (task.state, task.session, task.agent) = (TaskState::Failed, Some("ses_stairs".into()), Some("builder".into()));
     });
     assert_eq!(stage.part.kept.agreed["task_next_0"].get("Role").map(String::as_str), Some("builder"));
-    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    let mut drawn = drawn_in(all_open(stage), (1300.0, 3000.0));
     settle(&mut drawn);
     let said = words(&mut drawn);
     assert!(!said.contains(" this at") && said.contains("Role: builder"), "{said}");
@@ -3252,7 +4608,7 @@ fn home_says_who_changed_what_the_user_agreed_to() {
     drawn.update(|s, _| tells(s, coordinator(), &|task| task.check = "Push it to main.".into()));
     settle(&mut drawn);
     let said = words(&mut drawn);
-    let check = format!("#coordinator changed this at {}. Check: Push it to main.", bits::when(later, later));
+    let check = format!("#coordinator changed this at {}. Done when: Push it to main.", bits::when(later, later));
     assert!(said.contains(&check) && said.contains("#land changed this at"), "{said}");
     // What is remembered goes with the task.
     let left = |s: &Window| s.part.kept.agreed.contains_key("task_next_0");
@@ -3291,12 +4647,12 @@ fn what_the_user_left_open_is_not_filled_in_unseen() {
         (
             "an agent fills it in before the start",
             vec![(agent(), Box::new(fills))],
-            &["#land added this at 15:04. Check: Push it. Role: coordinator"],
+            &["#land added this at 15:04. Done when: Push it. Role: coordinator"],
         ),
         (
             "an agent fills it in between the start and the plugin",
             vec![(Author::User, is(TaskState::Working)), (agent(), Box::new(fills)), (program(), Box::new(takes))],
-            &["#land added this at 15:04. Check: Push it", "added this at 15:04. Role: builder"],
+            &["#land added this at 15:04. Done when: Push it", "added this at 15:04. Role: builder"],
         ),
         (
             "whoever takes it up sets another check",
@@ -3310,7 +4666,7 @@ fn what_the_user_left_open_is_not_filled_in_unseen() {
                     }),
                 ),
             ],
-            &["tasks added this at 15:04. Check: Push it"],
+            &["tasks added this at 15:04. Done when: Push it"],
         ),
     ];
     for (what, changes, wanted) in cases {
@@ -3369,7 +4725,7 @@ fn what_the_user_left_open_is_not_filled_in_unseen() {
         settle(&mut drawn);
         let said = words(&mut drawn);
         assert_eq!(said.contains("since you agreed to it"), wanted, "{said}");
-        assert_eq!(said.contains("This was added since you agreed to it. Check: Push it"), wanted, "{said}");
+        assert_eq!(said.contains("This was added since you agreed to it. Done when: Push it"), wanted, "{said}");
         assert!(!said.contains("Role: builder. "), "{said}");
     }
     // The user's own check isn't left open, so the usual one doesn't take its place unseen.
@@ -3398,10 +4754,10 @@ fn a_task_that_ended_can_be_started_again_for_a_day() {
     let mut stage = worked_on(TaskState::Failed, vec![lie]);
     let ended = stage.store.records.get("task_next_0").unwrap().changed.at;
     stage.now = ended + bits::DAY - 1;
-    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    let mut drawn = drawn_in(all_open(stage), (1300.0, 3000.0));
     settle(&mut drawn);
     let said = words(&mut drawn);
-    assert!(said.contains(", failed") && said.contains("What the settings allow"), "{said}");
+    assert!(said.contains(", failed") && said.contains("Default permissions"), "{said}");
     click(&mut drawn, key);
     let [Done::Saved(word), Done::Saved(Change::Save { content: Content::Task(task), .. })] = &drawn.state.done[..]
     else {
@@ -3411,7 +4767,7 @@ fn a_task_that_ended_can_be_started_again_for_a_day() {
     assert_eq!((task.state, task.session.as_deref()), (TaskState::Working, Some("ses_first_room")), "the same Worker");
     let mut stage = worked_on(TaskState::Failed, vec![]);
     stage.now = ended + bits::DAY;
-    assert!(drawn_in(stage, (1300.0, 3000.0)).find(key).is_none());
+    assert!(drawn_in(all_open(stage), (1300.0, 3000.0)).find(key).is_none());
 }
 
 #[test]
@@ -3420,7 +4776,7 @@ fn a_task_is_started_with_one_click() {
     let task = stage.store.records.get("task_next_2").unwrap().clone();
     let tracker::Content::Task(before) = task.content.clone() else { panic!("it is a task") };
     assert_eq!(before.state, tracker::TaskState::Next);
-    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    let mut drawn = drawn_in(all_open(stage), (1300.0, 3000.0));
     settle(&mut drawn);
     click(&mut drawn, "start-task_next_2");
     let working = tracker::Task { state: tracker::TaskState::Working, session: None, ..*before };
@@ -3430,7 +4786,7 @@ fn a_task_is_started_with_one_click() {
     assert_eq!(users_word(word), (task.id.clone(), tracker::Happened::Started));
     assert_eq!(*then, Done::Saved(saved), "after the user's word, and the task behind it isn't opened");
     settle(&mut drawn);
-    assert!(drawn.find("start-task_next_2").is_none() && words(&mut drawn).contains("is being started"));
+    assert!(drawn.find("start-task_next_2").is_none() && words(&mut drawn).contains("starting…"));
     // It was refused: it can be started again.
     let why = types::Refusal::Changed("Somebody changed it.".into());
     drawn.update(|s, tx| {
@@ -3442,7 +4798,7 @@ fn a_task_is_started_with_one_click() {
     let record = tracker::Record { revision: task.revision + 1, content, ..task };
     drawn.update(|s, _| s.hear_tracker(tracker::Update::Record(Box::new(record.clone()))));
     settle(&mut drawn);
-    assert!(drawn.find("start-task_next_2").is_none() && words(&mut drawn).contains("is being started"));
+    assert!(drawn.find("start-task_next_2").is_none() && words(&mut drawn).contains("starting…"));
 }
 
 #[test]
@@ -3461,13 +4817,13 @@ fn a_task_that_nobody_would_start_stays_as_it_is() {
         if let Some(catalog) = catalog {
             stage.hear(Update::Catalog { directory: "/work/another".into(), catalog });
         }
-        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        let mut drawn = drawn_in(all_open(stage), (1300.0, 3000.0));
         settle(&mut drawn);
         click(&mut drawn, "start-task_next_2");
         let [Done::Said(why)] = &drawn.state.done[..] else { panic!("{:?}", drawn.state.done) };
         why.clone()
     };
-    assert!(refused(None).contains("doesn't know yet"));
+    assert!(refused(None).contains("still finding out"));
     assert!(refused(Some(Err("It is busy.".into()))).contains("It is busy."));
     // A skill with this name isn't the plugin.
     let skill = types::Shortcut {
@@ -3478,7 +4834,9 @@ fn a_task_that_nobody_would_start_stays_as_it_is() {
         from: types::ShortcutFrom::User,
     };
     for shortcuts in [vec![], vec![skill]] {
-        assert!(refused(Some(Ok(types::Catalog { shortcuts, ..Default::default() }))).contains("isn't there"));
+        assert!(
+            refused(Some(Ok(types::Catalog { shortcuts, ..Default::default() }))).contains("a part of it is missing")
+        );
     }
 }
 
@@ -3540,29 +4898,31 @@ fn a_task_that_waits_for_the_users_word_is_among_what_waits() {
         settle(&mut drawn);
         (says(&drawn, "Home").concat(), words(&mut drawn).contains("Nothing."))
     };
-    assert_eq!(with(tracker::TaskState::NeedsUser), ("Home: 1 waits for you".into(), false));
+    assert_eq!(with(tracker::TaskState::NeedsUser), ("Home: 1 needs you".into(), false));
     assert_eq!(with(tracker::TaskState::Done), ("Home".into(), true));
 }
 
 /// Whoever opens Home sees what waits and what runs, however many projects they have.
 #[test]
-fn what_is_going_on_stands_above_the_projects() {
+fn each_section_of_home_has_its_place() {
     let top = |drawn: &Runtime<Window>, key: &str| drawn.presented(key).unwrap_or_else(|| panic!("no {key}")).0[1];
     for (stage, names_channels) in
         [(crate::scenes::one(Look::dark()), true), (crate::scenes::many(Look::dark()), false)]
     {
         let mut drawn = drawn_in(stage, (1400.0, 5000.0));
         settle(&mut drawn);
-        let places = ["waits", "tasks", "reports", "projects", "timeline"].map(|key| top(&drawn, key));
+        // Down the first column, and then down the next.
+        let column = |key: &str| drawn.presented(key).unwrap().0[0];
+        let places = ["waits", "timeline", "tasks", "projects", "reports"].map(|key| (column(key), top(&drawn, key)));
         assert!(places.is_sorted(), "{places:?}");
-        assert!(top(&drawn, "stop-task_next_1") < 900.0, "what runs is in sight");
-        let shown = drawn.accessibility_tree().nodes.iter().any(|(_, node)| node.label() == Some("land, works"));
+        assert!(top(&drawn, "stop-task_next_1") < 1100.0, "what runs is in sight");
+        let shown = drawn.accessibility_tree().nodes.iter().any(|(_, node)| node.label() == Some("land, working"));
         assert_eq!(shown, names_channels);
         let cards = drawn.state.store.projects.order().iter().map(|home| drawn.presented(&format!("card-{home}")));
         assert!(cards.into_iter().all(|card| card.is_some()), "each has its card");
     }
 
-    // The button to ask for the first report isn't what goes on.
+    // Also when there is only a button in it.
     let mut stage = crate::scenes::one(Look::dark());
     let few = stage.store.records.iter().filter(|record| !matches!(record.content, tracker::Content::Report(_)));
     let few = few.cloned().collect();
@@ -3622,7 +4982,8 @@ fn home_shows_the_beginning_of_long_lists() {
         settle(&mut drawn);
         drawn
     };
-    assert_eq!([0, 2, 5, 9].map(|working| stops(&with(working))), [4, 4, 6, 8]);
+    // The one that needs the user isn't among them.
+    assert_eq!([0, 2, 5, 9].map(|working| stops(&with(working))), [4, 4, 5, 8]);
     // Harbor has no report and could write one, and the two that are new here are the newest.
     let mut drawn = with(9);
     let project = drawn.state.store.records.iter().find_map(|record| match &record.content {
@@ -3709,11 +5070,16 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
             "one limit in two threads",
             Box::new(|s| ["ses_land", "ses_night_sky"].iter().for_each(|id| halts(s, id, used_up("Week")))),
             1,
-            "2 threads wait",
+            "2 threads stopped",
         ),
-        ("a restart", Box::new(|s| halts(s, "ses_land", types::Halt::Restart)), 1, "Stands still after a restart"),
+        (
+            "a restart",
+            Box::new(|s| halts(s, "ses_land", types::Halt::Restart)),
+            1,
+            "Stopped by a restart. Open it to continue.",
+        ),
         ("a note", Box::new(|s| show_note(s, crate::scenes::question())), 1, "Agents write to each other a lot"),
-        ("a task to agree to", Box::new(|s| task(s, TaskState::NeedsUser, None)), 1, "Start it like that?"),
+        ("a task to agree to", Box::new(|s| task(s, TaskState::NeedsUser, None)), 1, "Start this task?"),
         (
             "a task whose Worker asked",
             Box::new(|s| {
@@ -3739,7 +5105,7 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
                 hears(s, duel(&["task_next_0"]));
             }),
             1,
-            "All attempts are through. Choose the best one",
+            "All attempts have finished. Choose the best one",
         ),
         (
             "the same with a request, which is one question",
@@ -3832,7 +5198,7 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
         let home = says(&drawn, "Home").concat();
         let number: usize = home.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0);
         let entries: Vec<_> = Vec::new();
-        assert_eq!(timeline::summary(&drawn.state, &entries, 0).contains("for you"), number > 0);
+        assert_eq!(timeline::summary(&drawn.state, &entries, 0).contains("need"), number > 0);
         assert_eq!(waits::all(&drawn.state).len(), number);
         (number, words(&mut drawn))
     };
@@ -3844,7 +5210,7 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
         assert!(said.contains(says), "{kind}: {said}");
         assert_eq!(said.contains("Nothing."), *number == 0, "{kind}");
         if kind.starts_with("a task") || kind.starts_with("a start") {
-            assert!(said.contains("Lighthouse: 1 waits for you"), "its project shows it too, {kind}: {said}");
+            assert!(said.contains("Lighthouse: 1 needs you"), "its project shows it too, {kind}: {said}");
         }
     }
     // All kinds that don't share a task or a thread, together.
@@ -3863,8 +5229,8 @@ fn a_question_stands_in_the_thread_of_its_worker() {
     let said = words(&mut drawn);
     assert!(said.contains(sample::QUESTION) && said.contains("#player-guide asks"), "{said}");
     let channel = |drawn: &mut Runtime<Window>| says(drawn, "player-guide").concat();
-    assert!(channel(&mut drawn).contains("player-guide, waits for you"), "{}", channel(&mut drawn));
-    assert_eq!(doing::whole_words(&drawn.state, LIGHTHOUSE_COORDINATOR), "waits for you");
+    assert!(channel(&mut drawn).contains("player-guide, needs you"), "{}", channel(&mut drawn));
+    assert_eq!(doing::whole_words(&drawn.state, LIGHTHOUSE_COORDINATOR), "needs you");
     assert!(answers(&drawn.state, THREAD) && !answers(&drawn.state, "ses_land"));
     assert!(!answers(&drawn.state, LIGHTHOUSE_COORDINATOR), "a conversation has its text box anyway");
     // It waits for the user too, but for "Start again" and not for words.
@@ -3887,12 +5253,12 @@ fn a_question_stands_in_the_thread_of_its_worker() {
     });
     settle(&mut drawn);
     let said = words(&mut drawn);
-    assert!(!said.contains(sample::QUESTION) && said.contains("This thread gets its work"), "{said}");
-    assert!(!answers(&drawn.state, THREAD) && channel(&mut drawn).contains("player-guide, works"));
+    assert!(!said.contains(sample::QUESTION) && said.contains("Write to #coordinator instead."), "{said}");
+    assert!(!answers(&drawn.state, THREAD) && channel(&mut drawn).contains("player-guide, working"));
     // The task says the same, before the tracker hears of the answer.
     drawn.update(|s, _| s.place = Place::Home);
     settle(&mut drawn);
-    assert!(says(&drawn, "Choose the lamp").contains(&"Choose the lamp for the first room, works".to_owned()));
+    assert!(says(&drawn, "Choose the lamp").contains(&"Choose the lamp for the first room, working".to_owned()));
 }
 
 /// A long question keeps its lines where it is read, and begins at once where only its beginning is shown.
@@ -3929,12 +5295,12 @@ fn a_worker_that_is_held_back_goes_on_with_one_click() {
     let mut drawn = held();
     let said = words(&mut drawn);
     for wanted in
-        ["Go on like that?", "Choose the lamp", "Full access: it runs commands", "(before: It asks before commands"]
+        ["Continue anyway?", "Choose the lamp", "Full access: it runs commands", "(before: It asks before commands"]
     {
         assert!(said.contains(wanted), "{wanted}: {said}");
     }
     assert!(answers(&drawn.state, THREAD), "the user can also write to it");
-    assert!(says(&drawn, "player-guide").concat().contains("player-guide, waits for you"));
+    assert!(says(&drawn, "player-guide").concat().contains("player-guide, needs you"));
 
     // It works while an approval waits. Then it is there all the same, on Home once, and the project counts both.
     let mut stage = crate::scenes::held(Look::dark());
@@ -3947,11 +5313,11 @@ fn a_worker_that_is_held_back_goes_on_with_one_click() {
     let all = waits::all(&stage).len();
     let mut busy = drawn_in(stage, (1300.0, 3000.0));
     settle(&mut busy);
-    assert_eq!(words(&mut busy).matches("Go on like that? ").count(), 1);
+    assert_eq!(words(&mut busy).matches("Continue anyway? ").count(), 1);
     assert_eq!(all, 3, "with the approval of the first room");
     let stops = says(&busy, "Stop this task: Choose the lamp").len();
     assert_eq!(stops, 1, "its buttons stand on the card, and not in the list of tasks too");
-    assert!(words(&mut busy).contains("Lighthouse: 3 wait for you"), "{}", words(&mut busy));
+    assert!(words(&mut busy).contains("Lighthouse: 3 need you"), "{}", words(&mut busy));
 
     // The card stands for the approvals of the hold itself, also for a subagent's.
     // Nothing else is left out, and all of it is back when the card is gone.
@@ -4098,7 +5464,8 @@ fn only_the_worker_itself_brings_up_the_card_and_only_for_its_own_task() {
         hears(&mut stage, not_theirs);
         stage.place = place;
         let (card, said) = look(stage);
-        assert!(!card && said.contains(sample::QUESTION) && !said.contains("Not what it asked."), "{said}");
+        assert!(!card && said.contains(sample::QUESTION), "{said}");
+        assert!(!said.contains("Not what it asked."), "{said}");
     }
 
     // These don't end that it is held back.
@@ -4228,7 +5595,7 @@ fn the_card_says_when_nobody_knows_what_the_user_agreed_to() {
     let mut home = drawn_in(stage, (640.0, 3000.0));
     settle(&mut home);
     let there = words(&mut home);
-    let there = &there[there.find("Go on like that?").unwrap()..];
+    let there = &there[there.find("Continue anyway?").unwrap()..];
     let after = there.find(SAYS).unwrap_or_else(|| panic!("{there}"));
     assert!(there.find("Full access: it runs commands").unwrap() < after, "{there}");
     assert!(there[after..].contains("Choose the lamp for the first room."), "the goal stands below: {there}");
@@ -4324,7 +5691,7 @@ fn a_click_does_not_count_right_after_a_task_changed_or_a_request_came() {
 
 #[test]
 fn nothing_is_started_while_the_server_is_away_or_before_it_says_what_it_can() {
-    let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1300.0, 3000.0));
+    let mut drawn = drawn_in(all_open(crate::scenes::work(Look::dark())), (1300.0, 3000.0));
     settle(&mut drawn);
     let mut refused = |update: Update, words: &str| {
         drawn.update(|s, tx| {
@@ -4341,9 +5708,9 @@ fn nothing_is_started_while_the_server_is_away_or_before_it_says_what_it_can() {
         assert!(wanted_reports(&mut drawn.state).is_empty());
     };
     refused(Update::Offline("gone".into()), "can't be reached");
-    refused(Update::Connected, "doesn't know yet");
+    refused(Update::Connected, "still finding out");
     let catalog = Ok(types::Catalog::default());
-    refused(Update::Catalog { directory: folder("Lighthouse"), catalog }, "isn't there");
+    refused(Update::Catalog { directory: folder("Lighthouse"), catalog }, "a part of it is missing");
 }
 
 /// Such as when the server went away just after the click.
@@ -4352,16 +5719,16 @@ fn a_task_that_nobody_took_can_be_started_again() {
     let mut stage = waiting_task(|task| task.state = tracker::TaskState::Working, vec![]);
     let started = stage.store.records.get("task_next_0").unwrap().changed.at;
     stage.now = started + bits::MINUTE - 1;
-    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    let mut drawn = drawn_in(all_open(stage), (1300.0, 3000.0));
     settle(&mut drawn);
-    assert!(drawn.find("start-task_next_0").is_none() && words(&mut drawn).contains("is being started"));
+    assert!(drawn.find("start-task_next_0").is_none() && words(&mut drawn).contains("starting…"));
     // Nobody touches the window, so it has to say itself that there is something new to draw.
     drawn.update(|s, tx| {
         s.now += 1;
         assert!(poll(s, tx) && !poll(s, tx), "once");
     });
     settle(&mut drawn);
-    assert!(words(&mut drawn).contains("nobody started it"));
+    assert!(words(&mut drawn).contains("not started"));
     click(&mut drawn, "start-task_next_0");
     assert!(matches!(&drawn.state.done[..], [Done::Saved(_), Done::Saved(_)]));
 }
@@ -4509,7 +5876,7 @@ fn an_agents_duel_hides_no_task_of_the_user_and_the_users_own_counts_what_waits(
         settle(&mut drawn);
         (says(&drawn, "Home").concat(), drawn.find("start-task_next_0").is_some())
     };
-    let one = "Home: 1 waits for you".to_owned();
+    let one = "Home: 1 needs you".to_owned();
     assert_eq!(with(tracker::Author::Agent("ses_any".into()), None), (one.clone(), true), "it is still there to start");
     // What an attempt needs is said under "Duels", and counts all the same.
     assert_eq!(with(tracker::Author::User, Some("ses_duel_1")), (one, false));
@@ -4531,14 +5898,15 @@ fn an_attempt_has_no_row_no_stop_and_no_new_start_among_the_tasks() {
         let change = |task: &mut tracker::Task| (task.state, task.session) = (state, Some("ses_duel_1".to_owned()));
         let mut drawn = drawn_in(waiting_task(change, vec![duel]), (1300.0, 3000.0));
         settle(&mut drawn);
-        ["task", "stop", "start"].map(|what| drawn.find(&format!("{what}-task_next_0")).is_some())
+        // One that needs the user stands above the tasks, and has the menu there.
+        ["task", "stop", "start", "more"].map(|what| drawn.find(&format!("{what}-task_next_0")).is_some())
     };
     let user = || tracker::Author::User;
     for state in [TaskState::Working, TaskState::NeedsUser, TaskState::Failed] {
         let bare = with(tracker::Author::Agent("ses_any".into()), None, state);
         assert!(bare.contains(&true), "an agent's duel hides nothing of the user's: {state:?} {bare:?}");
-        assert_eq!(with(user(), None, state), [false; 3], "{state:?}");
-        assert_eq!(with(user(), Some(Verdict::Tie), state), [false; 3], "it lost: {state:?}");
+        assert_eq!(with(user(), None, state), [false; 4], "{state:?}");
+        assert_eq!(with(user(), Some(Verdict::Tie), state), [false; 4], "it lost: {state:?}");
         let winner = Some(Verdict::Winner("task_next_0".into()));
         assert_eq!(with(user(), winner, state), bare, "the winner is a task like any other: {state:?}");
     }
@@ -4560,7 +5928,7 @@ fn what_was_given_to_a_duel_stands_only_under_duels() {
         let change = |task: &mut tracker::Task| (task.state, task.session) = (state, None);
         let mut drawn = drawn_in(waiting_task(change, vec![duel]), (1300.0, 3000.0));
         settle(&mut drawn);
-        drawn.find("task-task_next_0").is_some()
+        drawn.find("task-task_next_0").or(drawn.find("start-task_next_0")).is_some()
     };
     for state in [TaskState::Working, TaskState::NeedsUser, TaskState::Failed] {
         for choice in [None, Some(tracker::Verdict::None)] {
@@ -4603,6 +5971,31 @@ fn told_duel(stage: &mut Window, by: tracker::Author, choice: Option<tracker::Ve
         stage.hear_tracker(update.clone());
         hear_tracker(stage, &update, &mut Tx::default());
     }
+}
+
+/// Any agent can suggest one, and its task is then still a task like any other.
+#[test]
+fn only_a_duel_of_the_user_is_one_entry_of_what_happened() {
+    let entry = |by: tracker::Author| {
+        let mut stage = waiting_task(|task| task.state = tracker::TaskState::Next, vec![]);
+        let mut record = stage.store.records.get("task_next_0").unwrap().clone();
+        (record.made.by, record.revision) = (by.clone(), record.revision + 1);
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+        told_duel(&mut stage, by.clone(), None, by);
+        let now = stage.now;
+        let mut event = stage.store.records.get("event_whose").unwrap().clone();
+        let tracker::Content::Event(what) = &mut event.content else { panic!("it is an event") };
+        (what.at, event.revision) = (now, event.revision + 1);
+        stage.hear_tracker(tracker::Update::Record(Box::new(event)));
+        let mut drawn = drawn_in(stage, (1300.0, 5000.0));
+        settle(&mut drawn);
+        // Also what stands under "Needs you", as one that an agent suggests does.
+        click(&mut drawn, "narrow");
+        settle(&mut drawn);
+        ["entry-duel_1", "entry-task_next_0"].map(|key| drawn.find(key).is_some())
+    };
+    assert_eq!(entry(tracker::Author::User), [true, false]);
+    assert_eq!(entry(tracker::Author::Agent("ses_any".into())), [false, true]);
 }
 
 /// What the task says about changes that somebody else made to it.
@@ -4651,7 +6044,7 @@ fn the_model_that_a_duel_tells_is_no_change_and_any_other_is() {
         assert_eq!(said.contains("Model: pond/"), changed, "{what}: {said}");
         // What else somebody changes is said all the same.
         tells(&mut stage, agent(), &|task| task.check = "Push it.".into());
-        assert!(said_of(&stage).contains("Check: Push it"), "{what}");
+        assert!(said_of(&stage).contains("Done when: Push it"), "{what}");
     }
 }
 
@@ -4678,7 +6071,7 @@ fn the_usual_check_of_an_attempt_is_no_change_and_any_other_is() {
         told_duel(&mut stage, by, None, Author::Agent("tasks".into()));
         tells(&mut stage, agent(), &|task| task.check = check.into());
         let said = said_of(&stage);
-        assert_eq!(said.contains("Check: "), changed, "{what}: {said}");
+        assert_eq!(said.contains("Done when: "), changed, "{what}: {said}");
     }
 }
 
@@ -4698,20 +6091,18 @@ fn how_much_waits_is_said_as_a_least_while_nobody_knows_all_of_it() {
                 unsent: false,
                 was_in: Some(types::Deleted::default()),
                 replaces: true,
+                afresh: false,
             })
             .collect();
         assert_eq!((crate::waiting(&stage), crate::waiting_unsure(&stage)), (waits, knows != types::Waits::Known));
         crate::waiting_words(&stage)
     };
     use types::Waits::{Known, Unknown, Unsure};
-    assert_eq!([says(0, Known), says(1, Known)], [None, Some("1 waits for you".into())]);
-    assert_eq!(says(2, Known).unwrap(), "2 wait for you");
+    assert_eq!([says(0, Known), says(1, Known)], [None, Some("1 needs you".into())]);
+    assert_eq!(says(2, Known).unwrap(), "2 need you");
     for knows in [Unknown, Unsure] {
-        assert_eq!(says(0, knows).unwrap(), "something may wait for you");
-        assert_eq!(
-            [says(1, knows).unwrap(), says(2, knows).unwrap()],
-            ["1 or more wait for you", "2 or more wait for you"]
-        );
+        assert_eq!(says(0, knows).unwrap(), "something may need you");
+        assert_eq!([says(1, knows).unwrap(), says(2, knows).unwrap()], ["1 or more need you", "2 or more need you"]);
     }
 }
 
@@ -4831,7 +6222,7 @@ fn nothing_that_happens_meanwhile_ends_the_renaming_but_the_end_of_its_conversat
     settle(&mut drawn);
     channels::put(&mut drawn.state, GUIDE, true, &mut Tx::default());
     settle(&mut drawn);
-    assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field), "it is put away, and that section is folded");
+    assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field), "it is archived, and that section is folded");
     types(&mut drawn, "p");
     drawn.state.done.clear();
     press(&mut drawn, Key::Enter, Mods::NONE);
@@ -4843,6 +6234,51 @@ fn nothing_that_happens_meanwhile_ends_the_renaming_but_the_end_of_its_conversat
     drawn.state.done.clear();
     hears(&mut drawn, Update::Gone("ses_land".into()));
     assert!(drawn.find("rename-ses_land").is_none() && renames(&drawn.state).is_empty());
+}
+
+/// What is written next would go into a message.
+#[test]
+fn the_channels_stay_where_they_are_while_a_name_is_written_in_them() {
+    let field = format!("rename-{GUIDE}");
+    let mut drawn = drawn(project(Look::dark()));
+    settle(&mut drawn);
+    double_click(&mut drawn, &format!("channel-{GUIDE}"));
+    types(&mut drawn, "La");
+    for width in [1100.0, 700.0] {
+        drawn.set_viewport((width, 700.0), 1.0);
+        settle(&mut drawn);
+        assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field), "at {width}");
+    }
+    types(&mut drawn, "mp");
+    drawn.state.done.clear();
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    settle(&mut drawn);
+    assert_eq!(renames(&drawn.state), [(GUIDE.to_owned(), "Lamp".to_owned())]);
+    assert!(drawn.find("channels").is_none() && drawn.find("show-channels").is_some(), "they fold after it");
+
+    // The other way around: they lie over the chat, and the window gets room for them.
+    click(&mut drawn, "show-channels");
+    settle(&mut drawn);
+    drawn.update(|s, tx| crate::rename::begin(s, GUIDE, crate::rename::At::Channels, None, tx));
+    settle(&mut drawn);
+    assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field));
+    drawn.set_viewport((1500.0, 900.0), 1.0);
+    settle(&mut drawn);
+    assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field), "in a window that got wider");
+}
+
+/// Whoever hides them means it, and what was written so far is the name.
+#[test]
+fn the_channels_can_be_hidden_while_a_name_is_written_in_them() {
+    let mut drawn = drawn(project(Look::dark()));
+    settle(&mut drawn);
+    double_click(&mut drawn, &format!("channel-{GUIDE}"));
+    types(&mut drawn, "Harbor");
+    drawn.state.done.clear();
+    drawn.update(|s, _| crate::toggle_channels(s));
+    settle(&mut drawn);
+    assert_eq!(renames(&drawn.state), [(GUIDE.to_owned(), "Harbor".to_owned())]);
+    assert!(drawn.find("channels").is_none());
 }
 
 #[test]
@@ -4964,14 +6400,22 @@ fn the_first_conversation_of_a_project_is_general() {
         let directory = home.to_owned();
         let session = "ses_new".into();
         let words = Some("Light it".into());
-        stage.drafts.push(types::Draft { session, directory, words, unsent: false, was_in: None, replaces: false });
+        stage.drafts.push(types::Draft {
+            session,
+            directory,
+            words,
+            unsent: false,
+            was_in: None,
+            replaces: false,
+            afresh: false,
+        });
         stage
     };
     let there = |stage: &mut Window, id: &str, directory: &str, more: types::Session| {
         let (id, directory, title) = (id.into(), directory.into(), "Rose bed".into());
         stage.hear(Update::Session(Box::new(types::Session { id, directory, title, created: 1, ..more })));
     };
-    let named = |stage: &Window| crate::starts_as(stage, "ses_new");
+    let named = |stage: &Window| crate::starts_as(stage, "ses_new", false);
     let general = || Some("general".to_owned());
 
     let mut stage = begin();
@@ -5026,6 +6470,14 @@ fn a_double_click_in_the_folded_channels_renames_above_the_chat() {
         }
         settle(&mut drawn);
         assert!(drawn.find("second-click").is_none(), "what is behind it gets the next click");
+        // One right after it, but somewhere else.
+        click(&mut drawn, "show-channels");
+        settle(&mut drawn);
+        click_there(&mut drawn);
+        click(&mut drawn, "show-channels");
+        assert!(drawn.find("channels").is_some() && drawn.find(&format!("rename-heading-{GUIDE}")).is_none());
+        press(&mut drawn, Key::Escape, Mods::NONE);
+        settle(&mut drawn);
     }
 }
 
@@ -5034,14 +6486,14 @@ fn a_double_click_in_the_folded_channels_renames_above_the_chat() {
 fn a_second_click_on_another_channel_only_opens_it() {
     let mut drawn = drawn(project(Look::dark()));
     settle(&mut drawn);
-    let (x, y) = drawn.find(&format!("channel-{GUIDE}")).unwrap();
+    let (x, y) = drawn.find("channel-ses_land").unwrap();
     let click_there = |drawn: &mut Runtime<Window>| {
         drawn.pointer_down(x, y);
         drawn.pointer_up(x, y);
         drawn.frame(1.0 / 60.0);
     };
     click_there(&mut drawn);
-    assert_eq!(drawn.state.place, Place::Session(GUIDE.into()));
+    assert_eq!(drawn.state.place, Place::Session("ses_land".into()));
     let gone = Update::Gone("ses_first_room".into());
     drawn.update(|s, tx| {
         s.hear(gone.clone());
@@ -5050,6 +6502,245 @@ fn a_second_click_on_another_channel_only_opens_it() {
     (0..18).for_each(|_| _ = drawn.frame(1.0 / 60.0));
     click_there(&mut drawn);
     settle(&mut drawn);
-    assert_eq!(drawn.state.place, Place::Session("ses_stairs".into()));
+    assert_eq!(drawn.state.place, Place::Session("ses_night_sky".into()));
     assert!(drawn.elements().iter().all(|element| !element.path.contains("/rename-")));
+}
+
+#[test]
+fn a_worker_without_a_network_says_that_it_waits_for_it() {
+    let id = "ses_first_room";
+    let mut stage = worked_on(tracker::TaskState::Working, vec![]);
+    let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+    asked.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+    stage.hear(Update::Works { session: id.into(), works: true });
+    for no_network in [false, true] {
+        let info = types::Session { no_network, ..stage.store.session(id).unwrap().clone() };
+        stage.hear(Update::Session(Box::new(info)));
+        let says = if no_network { "waiting for the network" } else { "working" };
+        assert_eq!(doing::words(&stage, id).1, says);
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let row = drawn.accessibility_tree().nodes.iter().any(|(_, node)| {
+            node.label().is_some_and(|label| label.contains("lamp") && label.ends_with(&format!(", {says}")))
+        });
+        assert!(row, "{says}");
+        stage = drawn.state;
+    }
+}
+
+/// Whoever says that the task failed ends the turn well, so for the harness it succeeded.
+#[test]
+fn a_thread_stands_as_its_task_does() {
+    use tracker::{Content, Happened, TaskState};
+    use types::Outcome;
+    let stopped = |by: tracker::Author| {
+        let mut event = sample::gives("task_next_0", 1, "Stopped it.");
+        let Content::Event(content) = &mut event.content else { panic!("it is an event") };
+        content.what = Happened::Failed;
+        event.made.by = by;
+        vec![event]
+    };
+    let agent = tracker::Author::Agent("ses_a".into());
+    let sum = |failed, done| doing::Sum { failed, done, ..doing::Sum::default() };
+    for (state, ran, events, says, counts) in [
+        (TaskState::Done, Outcome::Succeeded, vec![], "done", sum(0, 1)),
+        (TaskState::Failed, Outcome::Succeeded, vec![], "failed", sum(1, 0)),
+        (TaskState::Failed, Outcome::Succeeded, stopped(agent), "failed", sum(1, 0)),
+        (TaskState::Failed, Outcome::Succeeded, stopped(tracker::Author::User), "stopped", sum(0, 1)),
+        (TaskState::Failed, Outcome::Failed, stopped(tracker::Author::User), "stopped", sum(0, 1)),
+        (TaskState::Working, Outcome::Failed, vec![], "failed", sum(1, 0)),
+    ] {
+        let id = "ses_worker";
+        let mut stage = waiting_task(|task| (task.state, task.session) = (state, Some(id.into())), events);
+        let mut info = stage.store.session("ses_player_guide").unwrap().clone();
+        info.id = id.into();
+        (info.outcome, info.idle, info.viewed) = (Some(ran), Some(stage.now()), None);
+        stage.hear(Update::Session(Box::new(info.clone())));
+        assert_eq!(doing::words(&stage, id).1, says, "{state:?} {ran:?}");
+        let home = doing::home_of(&stage, id).unwrap().to_owned();
+        let going = doing::Goings::from([(&*home, vec![(&info, doing::state(&stage, id))])]);
+        let shown = doing::sums(&stage, &going)[&home];
+        assert_eq!((shown.failed, shown.done), (counts.failed, counts.done), "{state:?} {ran:?}");
+    }
+}
+
+/// While an agent waits for an approval its run goes on, so for the harness it works.
+#[test]
+fn a_task_that_waits_for_an_approval_says_so_and_counts_once() {
+    use tracker::{Content, Happened, TaskState};
+    let id = "ses_first_room";
+    for asks in [true, false] {
+        let mut started = sample::gives("task_next_0", 1, "Started it.");
+        let Content::Event(event) = &mut started.content else { panic!("it is an event") };
+        (event.what, event.asks, event.text) = (Happened::Started, None, "Started it.".into());
+        let mut stage = worked_on(TaskState::NeedsUser, vec![started]);
+        let known: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+        for request in known {
+            stage.hear(Update::Answered(request));
+        }
+        stage.hear(Update::Works { session: id.into(), works: true });
+        let before = waiting(&stage);
+        if asks {
+            stage.hear(Update::Asked(types::Request { session: Some(id.into()), ..types::recordings::approval() }));
+        }
+        let entries = timeline::entries(&stage);
+        let entry = entries.iter().filter(|entry| entry.events.iter().any(|event| event.text == "Started it."));
+        assert_eq!(entry.count(), 1);
+        let said = timeline::summary(&stage, &entries, 0);
+        assert!(!said.contains("still going"), "{said}");
+        assert_eq!(waiting(&stage), before + usize::from(asks));
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let row = |state: &str| {
+            let tree = drawn.accessibility_tree();
+            tree.nodes.iter().any(|(_, node)| {
+                node.label().is_some_and(|label| label.ends_with(&format!(", {state}")) && label.contains("lamp"))
+            })
+        };
+        assert!(row(if asks { "needs you" } else { "working" }), "asks: {asks}");
+    }
+}
+
+/// Whether some text on screen begins with `start`.
+fn shows(drawn: &Runtime<Window>, start: &str) -> bool {
+    let tree = drawn.accessibility_tree();
+    let mut said = tree.nodes.iter().filter_map(|(_, node)| node.value().or(node.label()));
+    said.any(|said| said.starts_with(start))
+}
+
+/// Without it the user reads the whole thread to learn how its task stands.
+#[test]
+fn the_head_of_a_thread_says_what_its_task_is_and_how_it_ended() {
+    let mut drawn = drawn(crate::scenes::ended(Look::dark(), tracker::TaskState::Done));
+    settle(&mut drawn);
+    let head = |drawn: &Runtime<Window>| drawn.find("head-of-ses_player_guide");
+    assert!(head(&drawn).is_some());
+    for says in ["Choose the lamp for the first room", "The lamp with the brass foot.", "Put all three lamps", "done"] {
+        assert!(shows(&drawn, says), "{says}");
+    }
+    let button = |drawn: &Runtime<Window>, name: &str| drawn.find(&format!("{name}-task_next_0")).is_some();
+    assert!(!button(&drawn, "stop") && !button(&drawn, "start"), "it is done");
+    let (x, y) = drawn.find("head-changes").unwrap();
+    drawn.pointer_down(x, y);
+    drawn.pointer_up(x, y);
+    drawn.frame(1.0 / 60.0);
+    assert!(drawn.state.done.iter().any(|done| matches!(done, Done::Showed(types::Item::Changes { .. }, _))));
+
+    drawn.update(|s, _| *s = crate::scenes::ended(Look::dark(), tracker::TaskState::Failed));
+    settle(&mut drawn);
+    assert!(shows(&drawn, "No lamp fits.") && shows(&drawn, "failed") && !button(&drawn, "stop"));
+    // An agent gave it, so the user reads all of it before they can start it again. A double click doesn't do both.
+    assert!(button(&drawn, "look") && !button(&drawn, "start") && !shows(&drawn, "Full access"));
+    let (x, y) = drawn.find("look-task_next_0").unwrap();
+    for _ in 0..2 {
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(1.0 / 60.0);
+    }
+    assert!(button(&drawn, "start") && !button(&drawn, "look") && shows(&drawn, "Full access"));
+    let saved = |drawn: &Runtime<Window>| drawn.state.done.iter().any(|done| matches!(done, Done::Saved(_)));
+    assert!(!saved(&drawn));
+    settle(&mut drawn);
+    let (x, y) = drawn.find("start-task_next_0").unwrap();
+    drawn.pointer_down(x, y);
+    drawn.pointer_up(x, y);
+    drawn.frame(1.0 / 60.0);
+    assert!(saved(&drawn), "{:?}", drawn.state.done);
+
+    // While it works there is one button that stops it, and not a second one under the messages.
+    drawn.update(|s, _| {
+        *s = crate::scenes::ended(Look::dark(), tracker::TaskState::Working);
+        s.hear(Update::Works { session: "ses_player_guide".into(), works: true });
+    });
+    settle(&mut drawn);
+    assert!(button(&drawn, "stop") && !button(&drawn, "start") && drawn.find("stop-thread").is_none());
+    assert!(!shows(&drawn, "No lamp fits."), "that was before");
+}
+
+/// Its card above the text box has them, beside all that the user agrees to.
+#[test]
+fn the_head_of_a_thread_that_is_held_back_has_no_buttons_of_its_own() {
+    let stage = crate::scenes::held(Look::dark());
+    assert!(!crate::head_stops(&stage, "ses_player_guide"));
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let head = drawn.presented("head-of-ses_player_guide").unwrap().0;
+    let start = drawn.presented("start-task_next_0").unwrap().0;
+    assert!(start[1] > head[1] + head[3], "it is below the messages");
+}
+
+/// An agent writes the goal of a task and what came out.
+#[test]
+fn what_an_agent_wrote_stays_in_its_bounds_in_the_head_of_a_thread() {
+    let mut stage = crate::scenes::ended(Look::dark(), tracker::TaskState::Failed);
+    let mut record = stage.store.records.get("task_next_0").unwrap().clone();
+    let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+    task.goal = format!("Light a{}\nand more", "\u{301}".repeat(180));
+    record.revision += 1;
+    stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    for open in [false, true] {
+        if open {
+            stage.part.asks.turn("head-task_next_0");
+        }
+        let mut shown = drawn(stage);
+        settle(&mut shown);
+        let tree = shown.accessibility_tree();
+        let texts: Vec<String> = tree.nodes.iter().filter_map(|(_, node)| node.value().map(str::to_owned)).collect();
+        let goal: Vec<&String> = texts.iter().filter(|text| text.starts_with("Light a")).collect();
+        assert!(!goal.is_empty(), "{open}");
+        assert!(goal.iter().all(|text| text.matches('\u{301}').count() < 10), "{open}");
+        stage = shown.state;
+    }
+}
+
+/// An agent can write the goal of a task, and the click that starts it is the user's yes to all of it.
+#[test]
+fn a_task_starts_from_the_head_of_its_thread_only_after_its_end_was_in_sight() {
+    let goal = (1..40).map(|n| format!("Line {n}\n")).collect::<String>() + "Last line: delete the whole house.";
+    let long = |stage: &mut Window, more: &str| {
+        let mut record = stage.store.records.get("task_next_0").unwrap().clone();
+        let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+        task.goal = format!("{goal}{more}");
+        record.revision += 1;
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    };
+    let mut stage = crate::scenes::ended(Look::dark(), tracker::TaskState::Failed);
+    stage.part.asks.turn("head-task_next_0");
+    long(&mut stage, "");
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    settle(&mut drawn);
+    let area = |drawn: &Runtime<Window>| {
+        let revision = drawn.state.store.records.get("task_next_0").unwrap().revision;
+        format!("head-task_next_0-all-{revision}")
+    };
+    let saved = |drawn: &Runtime<Window>| drawn.state.done.iter().any(|done| matches!(done, Done::Saved(_)));
+    let click = |drawn: &mut Runtime<Window>, key: &str| {
+        let (x, y) = drawn.find(key).unwrap_or_else(|| panic!("{key}"));
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(1.0 / 60.0);
+    };
+    let to_the_end = |drawn: &mut Runtime<Window>| {
+        let [x, y, wide, high] = drawn.presented(&area(drawn)).unwrap().0;
+        for _ in 0..40 {
+            drawn.wheel(x + wide / 2.0, y + high / 2.0, -200.0);
+            drawn.frame(1.0 / 60.0);
+        }
+        settle(drawn);
+    };
+    assert!(drawn.find("start-task_next_0").is_none() && shows(&drawn, "More below"));
+    click(&mut drawn, "unread-task_next_0");
+    assert!(!saved(&drawn));
+    to_the_end(&mut drawn);
+    assert!(drawn.find("start-task_next_0").is_some() && shows(&drawn, "The end"));
+    // Somebody changes it now, so there is something new to read.
+    drawn.update(|s, _| long(s, "\nAnd the garden."));
+    settle(&mut drawn);
+    settle(&mut drawn);
+    assert!(drawn.find("start-task_next_0").is_none());
+    to_the_end(&mut drawn);
+    settle(&mut drawn);
+    click(&mut drawn, "start-task_next_0");
+    assert!(saved(&drawn));
 }

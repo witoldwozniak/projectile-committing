@@ -1,17 +1,19 @@
 //! What changed in the code: the files with their lines, since the last commit or since the branch left the main one. And
 //! what a request that waits for the user would change in a file.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use look::{Look, space, text, unseen};
 use rune::{El, Tx, col, row};
 use rune_kit::diff::{
     Annotation, DiffRowKind, DiffRowMeta, DiffState, DiffView, FileDiff, LineKind, LineRange, LineRef, Side, parse,
 };
-use types::agents::Since;
-use types::{Approval, Change, ChangeKind, Command, Item};
+use types::agents::{Since, Waker};
+use types::{Approval, Change, ChangeKind, Command, Item, Refusal};
 
-use crate::{Asked, DisplayHost, comment, frame, kind, request};
+use crate::{Asked, DisplayHost, comment, discard, frame, kind, request};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Id {
@@ -32,14 +34,26 @@ struct Changes {
     /// Where new lines have characters that nobody sees.
     hidden: Vec<String>,
     problem: Option<String>,
+    /// Nothing keeps versions there, and the user can start Git.
+    no_git: bool,
+    /// The user started it, and no answer came yet.
+    starts: bool,
+    /// Why Git didn't start.
+    refused: Option<String>,
     /// Something may have changed since.
     old: bool,
     /// When it was asked for, on the window's clock, until the answer comes.
     asked: Option<f64>,
     /// When it is asked for again although nobody said that something changed.
     again: f64,
-    /// What came last, so that the same again costs nothing.
-    last: Vec<Change>,
+    /// What is here, so that the same again costs nothing.
+    last: Arc<[Change]>,
+    /// What came after it and is still being read.
+    reading: Option<Reading>,
+    /// The same without what changed in the repositories inside.
+    outside: Vec<Change>,
+    /// The repositories inside that the user opened, by their paths.
+    inside: BTreeMap<String, Inside>,
     /// A part of it isn't written like a change, so it may do more than it shows.
     unread: bool,
     /// What it does besides its lines, such as moving the file.
@@ -48,6 +62,38 @@ struct Changes {
     long: HashMap<(usize, Option<u32>, Option<u32>), Long>,
     /// How long its line numbers are.
     digits: u32,
+}
+
+/// Changes that another thread reads.
+struct Reading {
+    of: Arc<[Change]>,
+    done: Receiver<Read>,
+    /// What came meanwhile.
+    next: Option<Arc<[Change]>>,
+}
+
+/// What stands in changes, ready to be drawn.
+struct Read {
+    files: Vec<FileDiff>,
+    counts: (u32, u32),
+    hidden: Vec<String>,
+    unread: bool,
+    notes: Vec<String>,
+    long: HashMap<(usize, Option<u32>, Option<u32>), Long>,
+    digits: u32,
+}
+
+/// Patches with more bytes than this are read on another thread. This is about 500 lines, which take less than a frame.
+const AT_ONCE: usize = 20_000;
+
+/// A repository inside of the project, which the user opened here.
+#[derive(Default)]
+struct Inside {
+    /// What changed in it. `None` until that comes for the first time.
+    here: Option<Vec<Change>>,
+    problem: Option<String>,
+    /// It was asked for, and no answer came yet.
+    asked: bool,
 }
 
 struct Long {
@@ -82,39 +128,127 @@ fn long(kind: LineKind, text: &str) -> Option<Long> {
     (run > WORD).then(|| Long { kind, text: text.to_owned(), run })
 }
 
-impl All {
-    pub fn arrived(&mut self, id: &Id, changes: &[Change]) {
-        let entry = self.0.entry(id.clone()).or_default();
-        entry.asked = None;
-        if entry.here.is_some() && entry.problem.is_none() && entry.last == changes {
-            return;
+#[cfg(test)]
+thread_local! {
+    /// How many bytes of patches this thread has read. A count is the same on every computer, and a time isn't.
+    pub static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Reads changes. For 100,000 lines this takes longer than ten frames.
+fn read(changes: &[Change]) -> Read {
+    #[cfg(test)]
+    READ.set(READ.get() + bytes(changes));
+    let files: Vec<_> = changes.iter().flat_map(|change| parse(&spelled(&patch(change)))).collect();
+    let mut lines = Vec::new();
+    for (at, file) in files.iter().enumerate() {
+        lines.extend(file.hunks.iter().flat_map(|hunk| &hunk.lines).map(|line| ((at, line.old, line.new), line)));
+    }
+    let long: HashMap<_, _> = lines.iter().filter_map(|(at, line)| Some((*at, long(line.kind, &line.text)?))).collect();
+    // A row is known by its numbers alone. With two of the same, the wrong line would stand there.
+    let twice = lines.iter().filter(|(at, _)| long.contains_key(at)).count() > long.len();
+    let last = lines.iter().filter_map(|((_, old, new), _)| *old.max(new)).max();
+    Read {
+        counts: changes.iter().fold((0, 0), |(more, less), change| (more + change.added, less + change.removed)),
+        hidden: changes.iter().filter_map(hidden).collect(),
+        unread: twice,
+        notes: changes.iter().filter_map(endings).collect(),
+        long,
+        digits: last.map_or(1, |last| last.ilog10() + 1),
+        files,
+    }
+}
+
+fn bytes(changes: &[Change]) -> usize {
+    changes.iter().filter_map(|change| change.patch.as_ref()).map(String::len).sum()
+}
+
+/// Wakes the window when it is dropped.
+struct Wakes(Waker);
+
+impl Drop for Wakes {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+impl Changes {
+    fn read(&mut self, changes: Arc<[Change]>, waker: &Waker) {
+        // A browser has no other thread.
+        if bytes(&changes) > AT_ONCE && !cfg!(target_arch = "wasm32") {
+            let (tell, done) = channel();
+            let (of, wakes) = (changes.clone(), Wakes(waker.clone()));
+            let reads = move || {
+                // It wakes the window once `tell` is gone, also when they couldn't be read.
+                let _wakes = wakes;
+                let tell = tell;
+                // When this fails, nobody waits for it any more.
+                _ = tell.send(read(&of));
+            };
+            if std::thread::Builder::new().name("changes".into()).spawn(reads).is_ok() {
+                self.reading = Some(Reading { of: changes, done, next: None });
+                return;
+            }
         }
-        entry.last = changes.to_vec();
-        let files: Vec<_> = changes.iter().flat_map(|change| parse(&spelled(&patch(change)))).collect();
-        entry.long = HashMap::new();
-        let mut lines = Vec::new();
-        for (at, file) in files.iter().enumerate() {
-            lines.extend(file.hunks.iter().flat_map(|hunk| &hunk.lines).map(|line| ((at, line.old, line.new), line)));
-        }
-        entry.long.extend(lines.iter().filter_map(|(at, line)| Some((*at, long(line.kind, &line.text)?))));
-        // A row is known by its numbers alone. With two of the same, the wrong line would stand there.
-        let twice = lines.iter().filter(|(at, _)| entry.long.contains_key(at)).count() > entry.long.len();
-        entry.digits =
-            lines.iter().filter_map(|((_, old, new), _)| *old.max(new)).max().map_or(1, |last| last.ilog10() + 1);
-        match &mut entry.here {
+        let read = read(&changes);
+        self.take(changes, read);
+    }
+
+    /// Puts what was read on screen.
+    fn take(&mut self, changes: Arc<[Change]>, read: Read) {
+        let Read { files, counts, hidden, unread, notes, long, digits } = read;
+        match &mut self.here {
             // Where the user reads stays.
             Some(state) => state.set_files(files),
             None => {
                 let mut state = DiffState::new(files);
                 // What is far to the right would be missed.
                 state.set_wrap(true);
-                entry.here = Some(state);
+                self.here = Some(state);
             }
         }
-        entry.counts = changes.iter().fold((0, 0), |(more, less), change| (more + change.added, less + change.removed));
-        entry.hidden = changes.iter().filter_map(hidden).collect();
-        entry.problem = None;
-        (entry.unread, entry.notes) = (twice, changes.iter().filter_map(endings).collect());
+        self.last = changes;
+        (self.counts, self.hidden, self.unread, self.notes) = (counts, hidden, unread, notes);
+        (self.long, self.digits) = (long, digits);
+        (self.problem, self.no_git, self.refused) = (None, false, None);
+    }
+}
+
+impl All {
+    /// Takes in what changed. A large patch is read on another thread, which calls `waker` when it is done, and
+    /// [`All::take_read`] brings it here. Until then the lines from before stay.
+    pub fn arrived(&mut self, id: &Id, changes: &[Change], waker: &Waker) {
+        let entry = self.0.entry(id.clone()).or_default();
+        entry.asked = None;
+        if let Some(reading) = &mut entry.reading {
+            // One at a time, so that large changes that go on changing are seen too. Only the newest waits.
+            reading.next = (*reading.of != *changes).then(|| changes.into());
+            return;
+        }
+        if entry.here.is_some() && entry.problem.is_none() && *entry.last == *changes {
+            return;
+        }
+        entry.read(changes.into(), waker);
+    }
+
+    /// Brings here what was read on other threads. Returns whether there was anything.
+    pub fn take_read(&mut self, waker: &Waker) -> bool {
+        let mut any = false;
+        for entry in self.0.values_mut() {
+            let Some(reading) = &entry.reading else { continue };
+            let read = match reading.done.try_recv() {
+                Ok(read) => Ok(read),
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => Err("The app couldn't read them.".to_owned()),
+            };
+            let Reading { of, next, .. } = entry.reading.take().expect("it is there");
+            match read {
+                Ok(read) => entry.take(of, read),
+                Err(why) => entry.problem = Some(why),
+            }
+            next.into_iter().for_each(|next| entry.read(next, waker));
+            any = true;
+        }
+        any
     }
 
     /// The whole of what a request would change. It comes as a patch alone.
@@ -146,15 +280,33 @@ impl All {
         // Something without lines is still a change.
         let whole = [patch.to_owned()];
         let parts = if parts.is_empty() { &whole } else { &parts[..] };
-        self.arrived(&id, &parts.iter().map(|part| of_patch(path, part)).collect::<Vec<_>>());
-        let entry = self.0.get_mut(&id).expect("it arrived");
+        let changes: Arc<[Change]> = parts.iter().map(|part| of_patch(path, part)).collect();
+        // At once, however long it is: the user is asked about it, and must not see it without its notes.
+        let entry = self.0.entry(id).or_default();
+        (entry.asked, entry.reading) = (None, None);
+        let read = read(&changes);
+        entry.take(changes, read);
         entry.unread |= !all;
         entry.notes.splice(0..0, notes);
     }
 
-    pub fn failed(&mut self, id: &Id, why: &str) {
+    pub fn failed(&mut self, id: &Id, why: &Refusal) {
         let entry = self.0.entry(id.clone()).or_default();
-        (entry.problem, entry.asked) = (Some(why.to_owned()), None);
+        // What is still being read is older than this.
+        (entry.problem, entry.asked, entry.reading) = (Some(why.words().to_owned()), None, None);
+        entry.no_git = matches!(why, Refusal::NoRepository(_));
+    }
+
+    /// Git was started in `directory`, or it wasn't and `why`.
+    pub fn started(&mut self, directory: &str, why: Option<&Refusal>) {
+        let there = |id: &Id| matches!(id, Id::Since(folder, _) if folder == directory);
+        for (_, entry) in self.0.iter_mut().filter(|(id, _)| there(id)) {
+            entry.starts = false;
+            entry.refused = why.map(|why| why.words().to_owned());
+            if why.is_none() {
+                (entry.problem, entry.no_git, entry.old, entry.asked) = (None, false, true, None);
+            }
+        }
     }
 
     /// The answer to `id` came just now, so the next question has time.
@@ -169,11 +321,18 @@ impl All {
         self.0.entry(id.clone()).or_default().old = true;
     }
 
+    /// Something changed in `directory`.
+    pub fn stale(&mut self, directory: &str) {
+        let there = |id: &Id| matches!(id, Id::Since(folder, _) if folder == directory);
+        self.0.iter_mut().filter(|(id, _)| there(id)).for_each(|(_, changes)| changes.old = true);
+    }
+
     /// Something may have changed. What a request would do stays the same, and once it's answered nobody can say it again.
     pub fn gap(&mut self) {
         for (id, changes) in &mut self.0 {
             changes.old = matches!(id, Id::Since(..)) || changes.here.is_none();
-            changes.asked = None;
+            (changes.asked, changes.starts) = (None, false);
+            changes.inside.values_mut().for_each(|inside| inside.asked = false);
         }
     }
 
@@ -418,8 +577,11 @@ fn patch(change: &Change) -> String {
     let (kind, old, new) = match change.change {
         ChangeKind::Added => ("new file mode 100644\n", "/dev/null".to_owned(), format!("b/{path}")),
         ChangeKind::Deleted => ("deleted file mode 100644\n", format!("a/{path}"), "/dev/null".to_owned()),
-        ChangeKind::Modified => ("", format!("a/{path}"), format!("b/{path}")),
+        ChangeKind::Modified | ChangeKind::Repository { .. } => ("", format!("a/{path}"), format!("b/{path}")),
     };
+    if hunks.is_empty() && is_repository(change) {
+        return format!("diff --git a/{path} b/{path}\nnew file mode 160000\n");
+    }
     if hunks.is_empty() {
         // Something that has no lines, such as a picture.
         return format!("diff --git a/{path} b/{path}\n{kind}Binary files {old} and {new} differ\n");
@@ -428,6 +590,23 @@ fn patch(change: &Change) -> String {
 }
 
 impl Changes {
+    /// What changed, with the files of the opened repositories right behind each. They don't count for the project: its numbers
+    /// would grow with a click.
+    fn together(&self) -> Vec<Change> {
+        fn add(all: &mut Vec<Change>, changes: &[Change], inside: &BTreeMap<String, Inside>) {
+            for change in changes {
+                all.push(change.clone());
+                let opened = inside.get(&change.path).filter(|_| is_repository(change));
+                let begins = all.len();
+                add(all, opened.and_then(|opened| opened.here.as_deref()).unwrap_or_default(), inside);
+                all[begins..].iter_mut().for_each(|change| (change.added, change.removed) = (0, 0));
+            }
+        }
+        let mut all = Vec::new();
+        add(&mut all, &self.outside, &self.inside);
+        all
+    }
+
     /// What stands above the change because its lines don't show it.
     fn told(&self) -> Vec<String> {
         let long = self.long.values().filter(|long| long.text.chars().count() > LINE).count();
@@ -440,8 +619,11 @@ impl Changes {
     }
 }
 
-/// A line of its own for one that Rune would cut at the edge of the display.
+/// A line of its own for one that Rune would cut at the edge of the display, and for what it says of a repository.
 fn whole<H: DisplayHost>(s: &H, id: &Id, row_of: DiffRowMeta, room: &str) -> Option<El> {
+    if row_of.kind == DiffRowKind::FileNote {
+        return below_heading(s, id, row_of.file);
+    }
     if row_of.kind != DiffRowKind::Line {
         return None;
     }
@@ -502,6 +684,167 @@ pub fn need<H: DisplayHost>(s: &mut H, id: &Id, tx: &mut Tx) {
     request(s, command, Asked::Changes(id.clone()));
 }
 
+fn is_repository(change: &Change) -> bool {
+    matches!(change.change, ChangeKind::Repository { .. })
+}
+
+/// The changes of the project came. What the user opened in it is asked for again.
+pub fn came<H: DisplayHost>(s: &mut H, id: &Id, changes: &[Change]) {
+    let entry = s.display_mut().changes.0.entry(id.clone()).or_default();
+    entry.outside = changes.to_vec();
+    let all = show(s, id);
+    let entry = s.display_mut().changes.0.get_mut(id).expect("it came");
+    // One that went away is closed. The lines of these may still be on their way.
+    let there: Vec<String> = all.into_iter().filter(is_repository).map(|one| one.path).collect();
+    entry.inside.retain(|path, _| there.contains(path));
+    let paths: Vec<String> = entry.inside.keys().cloned().collect();
+    paths.iter().for_each(|path| look_inside(s, id, path));
+}
+
+/// What changed in the repository `path` came, or it didn't and why.
+pub fn came_inside<H: DisplayHost>(s: &mut H, id: &Id, path: &str, answer: Result<&[Change], &Refusal>) {
+    let entry = s.display_mut().changes.0.get_mut(id).and_then(|entry| entry.inside.get_mut(path));
+    // The user closed it.
+    let Some(entry) = entry else { return };
+    entry.asked = false;
+    match answer {
+        Ok(changes) => (entry.here, entry.problem) = (Some(changes.to_vec()), None),
+        Err(why) => (entry.here, entry.problem) = (None, Some(why.words().to_owned())),
+    }
+    show(s, id);
+}
+
+/// Shows the changes with those of the opened repositories, and gives them back.
+fn show<H: DisplayHost>(s: &mut H, id: &Id) -> Vec<Change> {
+    let waker = s.waker();
+    let changes = &mut s.display_mut().changes;
+    let all = changes.0[id].together();
+    changes.arrived(id, &all, &waker);
+    place_comments(s);
+    all
+}
+
+fn look_inside<H: DisplayHost>(s: &mut H, id: &Id, path: &str) {
+    let Id::Since(directory, _) = id else { unreachable!("only a look at a folder finds repositories") };
+    let Some(entry) = s.display_mut().changes.0.get_mut(id).and_then(|entry| entry.inside.get_mut(path)) else {
+        return;
+    };
+    if std::mem::replace(&mut entry.asked, true) {
+        return;
+    }
+    let command = Command::Within { directory: directory.clone(), path: path.to_owned() };
+    request(s, command, Asked::Within(id.clone(), path.to_owned()));
+}
+
+/// Shows what changed in the repository `path`, or hides it again.
+pub fn toggle<H: DisplayHost>(s: &mut H, id: &Id, path: &str) {
+    let state = s.display_mut();
+    let Some(entry) = state.changes.0.get_mut(id) else { return };
+    if entry.inside.remove(path).is_some() {
+        // Opened again, it waits for its own answer.
+        state.asked.retain(|_, asked| *asked != Asked::Within(id.clone(), path.to_owned()));
+    } else {
+        entry.inside.insert(path.to_owned(), Inside::default());
+        look_inside(s, id, path);
+    }
+    show(s, id);
+}
+
+/// The repository inside that `file` of the view is about, whether the user opened it, and how many files changed in it.
+fn repository<'a, H: DisplayHost>(
+    s: &'a H,
+    id: &Id,
+    file: usize,
+) -> Option<(&'a Change, Option<&'a Inside>, Option<u32>)> {
+    let entry = s.display().changes.0.get(id)?;
+    let name = s.display().changes.state(id).files().get(file)?.path();
+    let is_it = |change: &&Change| change.path.trim_end_matches('/') == name.trim_end_matches('/');
+    let change = entry.last.iter().find(is_it)?;
+    let ChangeKind::Repository { changed } = change.change else { return None };
+    Some((change, entry.inside.get(&change.path), changed))
+}
+
+/// What stands at the end of a file's heading.
+fn at_heading<H: DisplayHost>(s: &H, session: &str, id: &Id, file: usize) -> El {
+    let look: &Look = s.look();
+    let Some((change, opened, changed)) = repository(s, id, file) else {
+        let changes = s.display().changes.0.get(id);
+        let name = s.display().changes.state(id).files().get(file).map(|file| file.path());
+        let is_it = |change: &&Change| Some(&*change.path) == name;
+        let Some((changes, change)) = changes.and_then(|all| all.last.iter().find(is_it).map(|one| (all, one))) else {
+            return rune::el();
+        };
+        return discard::buttons(s, session, id, change, changes.outside.iter().any(|one| one.path == change.path));
+    };
+    // Git tells of one that it knows only when it is at another commit, or something changed in it.
+    let is_known = change.patch.as_deref().is_some_and(|patch| patch.contains("\n-Subproject commit "));
+    let words = match changed {
+        Some(0) if is_known => "A repository of its own, at another commit".to_owned(),
+        Some(0) => "A repository of its own, where nothing changed".to_owned(),
+        Some(1) => "A repository of its own, with 1 changed file".to_owned(),
+        Some(many) => format!("A repository of its own, with {many} changed files"),
+        None => "A repository of its own".to_owned(),
+    };
+    let button = (changed != Some(0) || opened.is_some()).then(|| {
+        let words = match opened {
+            Some(Inside { asked: true, here: None, problem: None }) => "Reading…",
+            Some(_) => "Hide",
+            None => "Show",
+        };
+        let (id, path) = (id.clone(), change.path.clone());
+        look::button(look, &format!("inside-{path}"), words)
+            .label(format!("{words} what changed in {path}"))
+            .h(look.icon)
+            .on_press(move |s: &mut H, _: &mut Tx| toggle(s, &id, &path))
+    });
+    let words = rune::text(words).font(text::SMALL).color(look.muted).truncate().min_w(0.0);
+    row().min_w(0.0).shrink().items_center().gap(space::S).child(words).children(button)
+}
+
+/// What stands below the heading of a repository, where Rune would say that the file is empty.
+fn below_heading<H: DisplayHost>(s: &H, id: &Id, file: usize) -> Option<El> {
+    let look: &Look = s.look();
+    let (_, opened, changed) = repository(s, id, file)?;
+    let (words, color) = match opened {
+        Some(Inside { problem: Some(why), .. }) => (why.as_str(), look.failed),
+        Some(Inside { here: Some(files), .. }) if !files.is_empty() => ("Its changed files are below.", look.muted),
+        _ if changed.is_none() => ("Nobody could count what changed in it.", look.muted),
+        _ => ("Git keeps its changes apart from the project's.", look.muted),
+    };
+    let words = rune::text(words.to_owned()).font(text::SMALL).color(color).wrap().grow(1.0).min_w(0.0);
+    Some(row().w_full().px(space::XL).py(space::S).child(words))
+}
+
+/// Starts Git in `directory`. Only the user's click does.
+fn start<H: DisplayHost>(s: &mut H, directory: &str) {
+    for (id, entry) in &mut s.display_mut().changes.0 {
+        if matches!(id, Id::Since(folder, _) if folder == directory) {
+            (entry.starts, entry.refused) = (true, None);
+        }
+    }
+    request(s, Command::StartGit { directory: directory.to_owned() }, Asked::StartGit(directory.to_owned()));
+}
+
+/// What stands there for a folder without Git, and the way out of that.
+fn no_git<H: DisplayHost>(s: &H, id: &Id, entry: &Changes) -> El {
+    let look: &Look = s.look();
+    let Id::Since(directory, _) = id else { unreachable!("only a look at a folder finds no Git") };
+    let words =
+        format!("Git remembers each version that is committed. It would start in {directory} and commit nothing.");
+    let button = look::button(look, "start-git", if entry.starts { "Starting Git…" } else { "Start Git here" });
+    let button = if entry.starts {
+        button
+    } else {
+        let directory = directory.clone();
+        button.on_press(move |s: &mut H, _: &mut Tx| start(s, &directory))
+    };
+    let why = entry.refused.as_ref().map(|why| {
+        let words = rune::text(format!("Git didn't start: {why}")).font(text::BODY).color(look.failed);
+        words.wrap().max_w(380.0).align(rune::Align::Center).role("alert")
+    });
+    frame::note(look, "This folder has no Git, so changes can't be shown", &words).children(why).child(button)
+}
+
 pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
     let look: &Look = s.look();
     let changes = s.display().changes.0.get(id);
@@ -555,6 +898,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
     };
     let room = format!("changes-of-{session}-{id:?}");
     let content = match changes {
+        Some(entry @ Changes { no_git: true, .. }) => no_git(s, id, entry),
         Some(Changes { problem: Some(why), .. }) => {
             let title = match id {
                 Id::Since(..) => "The changes didn't load",
@@ -565,7 +909,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         Some(Changes { here: Some(state), .. }) if state.files().is_empty() => frame::note(look, "Nothing changed", ""),
         Some(Changes { here: Some(_), .. }) => {
             let (get, get_mut, commented) = (id.clone(), id.clone(), id.clone());
-            let session = session.to_owned();
+            let (session, of_heading) = (session.to_owned(), session.to_owned());
             DiffView::new(
                 move |s: &H| s.display().changes.state(&get),
                 move |s: &mut H| s.display_mut().changes.state_mut(&get_mut),
@@ -585,6 +929,10 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
                 let old = lines.end.side == Side::Old;
                 comment::begin_on(s, &session, &path, (lines.start.line, lines.end.line), old, tx);
             })
+            .header_actions({
+                let (id, session) = (id.clone(), of_heading);
+                move |s: &H, file| at_heading(s, &session, &id, file)
+            })
             .annotation(|s: &H, at: &Annotation| comment::bar(s, &at.id, None).unwrap_or_else(rune::el))
             .build(s, &look.kit())
             .w_full()
@@ -596,6 +944,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         .w_full()
         .h_full()
         .child(bar)
+        .children(discard::told(s, session, id))
         .children(changes.filter(|changes| !changes.hidden.is_empty()).map(|changes| {
             frame::warning(look, &format!("Characters that you can't see are on {}.", several(&changes.hidden)))
         }))
@@ -614,6 +963,16 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
 /// Whether the comment of `session` stands under its line in the changes `id`.
 fn shows_comment<H: DisplayHost>(s: &H, session: &str, id: &Id) -> bool {
     s.display().changes.state(id).annotations().iter().any(|at| at.id == session)
+}
+
+/// Takes in the large changes that were read since. Returns whether there is something new to draw.
+pub fn poll<H: DisplayHost>(s: &mut H) -> bool {
+    let waker = s.waker();
+    let any = s.display_mut().changes.take_read(&waker);
+    if any {
+        place_comments(s);
+    }
+    any
 }
 
 /// Puts each comment that somebody writes under the last of its lines, and marks these.
@@ -723,7 +1082,7 @@ mod tests {
         assert_eq!(files.iter().map(|file| file.hunks.len()).collect::<Vec<_>>(), [1, 1]);
         assert!(files.iter().all(|file| file.new_path.as_deref() == Some("a.md")));
         assert_eq!((all.counts(&id()), all.0[&id()].unread), (Some((2, 1)), false));
-        all.failed(&id(), "Git can't read it");
+        all.failed(&id(), &Refusal::Failed("Git can't read it".into()));
         assert_eq!(all.counts(&id()), None, "nobody knows them now");
     }
 

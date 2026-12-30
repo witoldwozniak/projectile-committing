@@ -7,17 +7,24 @@ import { places } from "../versions.ts"
 /** What `start.ts` consists of. The installed app has a copy of each, and doesn't start when one is missing. */
 export const START = [
 	"start.ts",
+	"apart.ts",
 	"control.ts",
 	"front/front.ts",
 	"front/git",
+	"left.ts",
 	"terminals.ts",
 	"home.ts",
+	"password.ts",
 	"problem.ts",
+	"room.ts",
+	"starting.ts",
 	"repository.ts",
+	"rules.ts",
 	"needs.ts",
 	"versions.ts",
 	"setup/accounts.ts",
 	"setup/agents.ts",
+	"setup/builds.ts",
 	"setup/claude.ts",
 	"setup/git.ts",
 	"setup/pass.ts",
@@ -25,6 +32,12 @@ export const START = [
 	"setup/proton.ts",
 	"setup/rows.ts",
 	"setup/run.ts",
+	"update/build.ts",
+	"update/github.ts",
+	"update/power.ts",
+	"update/run.ts",
+	"update/source.ts",
+	"update/tools.ts",
 ]
 
 /** The program behind the menu entry. It finds the window that was installed with it before any other. Last it looks where

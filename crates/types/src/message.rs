@@ -156,6 +156,11 @@ pub enum ChangeKind {
     Added,
     Modified,
     Deleted,
+    /// The path is a repository of its own inside of the project, which Git doesn't look into. `changed` is how many of its
+    /// files changed since its last commit, or `None` when nobody knows. [`crate::Command::Within`] tells what changed.
+    Repository {
+        changed: Option<u32>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -181,6 +186,30 @@ impl Attachment {
         self.mime.starts_with("image/")
     }
 
+    /// What is in it. `None`: its content isn't here, or isn't base64.
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        let data = self.data.as_ref()?;
+        let mut bytes = Vec::with_capacity(data.len() / 4 * 3);
+        let (mut held, mut bits) = (0_u32, 0);
+        for byte in data.bytes().take_while(|byte| *byte != b'=') {
+            let six = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            };
+            (held, bits) = (held << 6 | u32::from(six), bits + 6);
+            if bits >= 8 {
+                bits -= 8;
+                bytes.push((held >> bits) as u8);
+                held &= (1 << bits) - 1;
+            }
+        }
+        Some(bytes)
+    }
+
     /// What shows it as [`crate::Item::Attached`], or why nothing can.
     pub fn shows(&self) -> Result<Shows, &'static str> {
         let mime = self.mime.split(';').next().unwrap_or_default().trim();
@@ -188,7 +217,7 @@ impl Attachment {
         // Such as `application/json`, `application/x-yaml` and `application/geo+json`.
         let is_text = |kind: &str| kind.rsplit(['+', '-']).next().is_some_and(|end| text.contains(&end));
         if self.data.is_none() {
-            return Err("OpenCode told only its name, and not what is in it.");
+            return Err("Only its name is known, not what is in it.");
         }
         match mime.split_once('/') {
             Some(("image", _)) => Ok(Shows::Picture),
@@ -236,6 +265,9 @@ pub struct Notice {
     pub id: String,
     /// In a sentence, such as "The model is Haiku now."
     pub text: String,
+    /// The session that it is about, such as a Worker whose task failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     /// How the run before it ended. The entry closes a turn and has no text of its own then.
     pub ends_turn: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

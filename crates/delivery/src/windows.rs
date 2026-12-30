@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,6 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use types::{Plan, Time, Versions};
 
 use crate::harness;
@@ -41,6 +42,22 @@ pub enum Said {
     /// A phone was paired. The program for phones says it, again and again until it reads [`Told::Paired`]. `id` names the
     /// pairing and is never used again.
     Paired { id: String, name: String, at: Time },
+    /// OpenCode's server ended by itself. The team says it (`team/start.ts`), because it starts the next one.
+    Server(Server),
+}
+
+/// What became of OpenCode's server when it had ended by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Server {
+    /// The next one is being started.
+    Ended,
+    /// The next one runs.
+    Back,
+    /// It ended too often. The user is asked.
+    GivenUp,
+    /// The next one can't be started. The user is asked.
+    Fails,
 }
 
 /// What it is told.
@@ -82,8 +99,15 @@ pub struct Problem {
 pub enum About {
     /// OpenCode can't be reached, so nothing gets to an agent.
     Agents,
+    /// OpenCode's server ended by itself, so there is none. That is why nobody reaches it.
+    NoServer,
+    /// It ended by itself, and the next one runs.
+    NewServer,
     /// The tracker doesn't run or can't be reached, so nothing that is done with a message is heard of.
     Tracker,
+    /// The tracker ends right after each start, or can't be started. The words say why, and follow a sentence about what doesn't
+    /// work then.
+    NoTracker,
     /// Single letters that were lost, wait, or have no clear answer. The words say which.
     Letters,
     /// Agents that started each other too often wait for the user. The note with the same words has the buttons.
@@ -115,6 +139,8 @@ pub trait Windows {
     fn alive(&mut self);
     /// Opens a window when there is none.
     fn start(&mut self, token: Option<&str>) -> Result<(), String>;
+    /// Asks the team to start OpenCode's server again after it gave up, or to show `why` it did.
+    fn server(&mut self, why: bool) -> Result<(), String>;
 }
 
 /// The real ones.
@@ -153,8 +179,14 @@ impl Windows for Listener {
 
     fn start(&mut self, token: Option<&str>) -> Result<(), String> {
         match &self.starter {
-            Starter::Team(control) => ask_team(control, token)
-                .map_err(|problem| format!("The team didn't open a window ({}): {problem}", control.display())),
+            Starter::Team(control) => {
+                let mut request = json!({ "kind": "open", "fresh": false });
+                if let Some(token) = token {
+                    request["token"] = token.into();
+                }
+                ask_team(control, &request)
+                    .map_err(|problem| format!("The team didn't open a window ({}): {problem}", control.display()))
+            }
             Starter::Program => {
                 let mut window = window(token, opencode::password());
                 let window = window.stdin(std::process::Stdio::null()).spawn();
@@ -164,6 +196,14 @@ impl Windows for Listener {
                 Ok(())
             }
         }
+    }
+
+    fn server(&mut self, why: bool) -> Result<(), String> {
+        let Starter::Team(control) = &self.starter else {
+            return Err("No team runs that could start it.".into());
+        };
+        ask_team(control, &json!({"kind": if why { "why" } else { "again" }}))
+            .map_err(|problem| format!("The team didn't hear that ({}): {problem}", control.display()))
     }
 }
 
@@ -175,13 +215,9 @@ fn window(token: Option<&str>, password: Option<&str>) -> std::process::Command 
     window
 }
 
-fn ask_team(control: &Path, token: Option<&str>) -> io::Result<()> {
-    let mut team = UnixStream::connect(control)?;
+fn ask_team(control: &Path, request: &serde_json::Value) -> io::Result<()> {
+    let mut team = sockets::connect(control)?;
     team.set_read_timeout(Some(PATIENCE * 10))?;
-    let mut request = serde_json::json!({ "kind": "open", "fresh": false });
-    if let Some(token) = token {
-        request["token"] = token.into();
-    }
     team.write_all(format!("{request}\n").as_bytes())?;
     let mut answer = String::new();
     BufReader::new(team).read_line(&mut answer)?;
@@ -203,7 +239,7 @@ pub fn listen(
     // A crash leaves it behind.
     fs::remove_file(&path).ok();
     let failed = |problem| format!("{} can't be opened: {problem}", path.display());
-    let listener = UnixListener::bind(&path).map_err(failed)?;
+    let listener = sockets::bind(&path).map_err(failed)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(failed)?;
     let open: Arc<Mutex<HashMap<Who, UnixStream>>> = Arc::default();
     let all = open.clone();
@@ -259,7 +295,7 @@ impl Connection {
         silence: Duration,
         tell: impl Fn(Option<Told>) + Send + 'static,
     ) -> io::Result<Connection> {
-        let stream = UnixStream::connect(folder.join(SOCKET))?;
+        let stream = sockets::connect(&folder.join(SOCKET))?;
         stream.set_read_timeout(Some(silence))?;
         stream.set_write_timeout(Some(PATIENCE))?;
         let read = stream.try_clone()?;
@@ -310,6 +346,8 @@ impl Drop for Connection {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::channel;
+
+    use std::os::unix::net::UnixListener;
 
     use super::*;
     use crate::files::tests::nowhere;
@@ -387,7 +425,8 @@ mod tests {
             stream.write_all(b"ok\n").unwrap();
             line
         });
-        ask_team(&control, Some("token")).unwrap();
+        let open = Arc::default();
+        Listener { open, starter: Starter::Team(control) }.start(Some("token")).unwrap();
         let asked: serde_json::Value = serde_json::from_str(&team.join().unwrap()).unwrap();
         assert_eq!(asked, serde_json::json!({ "kind": "open", "fresh": false, "token": "token" }));
         fs::remove_dir_all(folder).unwrap();
@@ -404,7 +443,7 @@ mod tests {
             }
             lines.len()
         }
-        assert_eq!(same::<Said>(include_str!("../format/said.json")), 4);
+        assert_eq!(same::<Said>(include_str!("../format/said.json")), 5);
         assert_eq!(same::<Told>(include_str!("../format/told.json")), 10);
         let newer: Problem = serde_json::from_str(r#"{"about": "weather", "words": "Rain"}"#).unwrap();
         assert_eq!(newer.about, About::Other);

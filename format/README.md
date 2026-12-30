@@ -281,24 +281,30 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `open` | `session`, `tab` | `display/open.json` |
 | `close` | `session`, `tab` | `display/close.json` |
 | `terminal` | `session`, `tab`, `id` | `display/show-terminal.json`, `display/terminal.json` |
+| `move` | `session`, `tab`, `side`, `before` | `display/move.json` |
 | `resize` | `session`, `ratio` | `display/resize.json` |
 | `typing` | `session`, `path` or `tab`, `until` | `display/typing.json`, `display/typing-tab.json` |
 | `beside` | `path` | `display/beside.json` |
 | `keep` | `session`, `path` | `display/keep.json` |
 | `trash` | nothing | `display/trash.json` |
 | `told` | `ids` | `display/told.json` |
+| `folder` | `path`, `name` | `display/folder.json` |
+| `rename` | `session`, `path`, `name` | `display/rename.json` |
+| `delete` | `path` | `display/delete.json` |
+| `discard` | `path` | `display/discard.json` |
 | `back` | `session`, `id` | `display/back.json` |
 
-Each but the last five answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
+Each but the last nine answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
 examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `typing-tab`,
-`close`, `show-terminal`, `terminal`. After every change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
+`close`, `show-terminal`, `terminal`, `move`. After every change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
 an older answer never undoes a newer event.
 
 A display has at most two `sides`, from left to right, and `ratio` is the left one's share of the width. Each has tabs, of
 which one is `open`. `front` is the side that was used last: new tabs go there, and a window without room for two shows
 all tabs as if they were on one side. A tab says what it shows (`item`), who opened it (`by`, `user` or `agent`), and at
 which revision it was last asked for (`shown`), so that a window knows when to scroll to its lines again. Showing what is
-there already brings its tab forward. With `beside`, a new tab goes to the other side.
+there already brings its tab forward. With `beside`, a new tab goes to the other side. That goes for the window. What an agent
+shows waits behind what is in front, unless the user asked to see it.
 
 A tab of the kind `asked` has what a request that waits for the user would change in a file. The window opens it from the
 request, and agents can't. The plugin keeps only the two names, and the window asks the adapter for the change.
@@ -332,7 +338,11 @@ session of its folder shows it, or an issue or a report of its project has its p
 
 `trash` lists what is there, of all the project's worktrees, and in `new` what is in `.projectile/new/` of the session's
 folder, each with the issue or report that it stays for (`linked`), if there is one. `back` puts a file into
-`.projectile/new/` again. `keep` moves a new file into the session's folder, under the next free name when its own is taken,
+`.projectile/new/` again. `folder` makes one, `rename` gives a file or folder another name in its folder, and both refuse a name that
+is taken. `delete` puts a file or folder of the project into the trash. `discard` takes the file `path`, which begins in the repository, back to the last commit, also in
+what Git has noted for the next one. What was there goes to the trash, and `id` is its name there, or `null` when the file had been
+deleted. `back` puts that one back to where it was, unless somebody changed the file since. The user threw it away, so its days
+begin at once, and no conversation brings it back. `keep` moves a new file into the session's folder, under the next free name when its own is taken,
 and changes its tabs, which `changed` brings.
 
 The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals, the chats of
@@ -379,7 +389,8 @@ as they were shown, and refuses when one is another by now. `pass` is the agents
 page "Set up". The method `try_key` asks an AI provider whether it knows a key, before it is saved (`setups/try_key.json`). The method
 `check_sign_in` takes the token that the user has saved by now, and answers like `pass`, or refuses with what is wrong.
 `problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is refused with its
-reason. `repository` (`setups/repository.json`) says why Git can't look at the folder. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
+reason. `repository` (`setups/repository.json`) says why Git can't look at the folder. `within` (`setups/within.json`)
+says what changed in a repository inside of it. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
 answered with `rpc.unavailable` while the plugin starts there.
 
 ## Setting up
@@ -392,10 +403,25 @@ does.
 - `server` comes first from the window of a team that runs, with the server's address and password. It has no answer. The
   password is in no variable of the program and not in how it is called, because others can read those.
 - `check` asks for `rows`: what the app needs from this computer, and whether it is `there`, `missing` or `unknown`. Only what
-  is `missing` in the group `start` keeps the team from starting. `shows` is what the button will do, and `copy` a command for
+  is `missing` in the group `start` keeps the team from starting. Without one in the group `needed` it starts, and no agent answers. `shows` is what the button will do, and `copy` a command for
   a terminal, where no button can do it. `steps` are what the user does first, and `link` is a page of the web that a button
   opens, only with `https`. `goes` names another page of the window, where the user does it: `accounts` or `tools`. A field that is `secret` is drawn covered, and is empty after the click and once the page is left.
 - `do` does what the button of the row with this `id` says, with what was typed in its `fields`. `shown` is what
   `shows` said beside the button: when that is another by now, nothing is done, and the `problem` says so. `wrote` are the lines that
   the step writes, and `link` is a page that the user has to go to for the step to go on. At its end come the `rows` anew and then `ended`, with the `problem` when it didn't work.
 - What was typed is never written to a log or into a message, also not when a line can't be read.
+
+## Updating
+
+The window starts `team/update/run.ts` beside itself, like the program for setting up, and they talk in the same way:
+`update.json`. It listens nowhere. When its input ends, it stops a build that goes on.
+
+- `stands` asks for what is known, and `look` asks GitHub first. Both are answered with `stands`. `newer` is the newest commit of
+  main whose checks all passed and that is after the version in use. `apart` says that the version in use has something that
+  main doesn't have. `waits` is a version that is built and takes its place at the next start of the app. `failed` didn't
+  start last time. `why` has the reasons why newer commits aren't offered, and `problem` why the last look didn't work. `lacks` says that
+  programs for a build are missing, which the page "Set up" gets. Without `installed` the app runs from its code, and nothing can be updated.
+- `build` builds the `commit` that the user saw. `step` says how far it is: `done` and `total` count the parts of that step, when
+  they are known. At its end come `stands` anew and then `ended`, with the `problem` when it didn't work.
+- `stop` ends the build. What was built is kept.
+- `news` are the first lines of commits, so they are words of others and only ever shown.

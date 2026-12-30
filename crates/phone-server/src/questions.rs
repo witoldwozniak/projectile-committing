@@ -130,7 +130,7 @@ impl Questions {
 
     /// Until the connection ends.
     fn listen(&self, folder: &Path) {
-        let Ok(stream) = UnixStream::connect(folder.join(SOCKET)) else { return };
+        let Ok(stream) = sockets::connect(&folder.join(SOCKET)) else { return };
         let ready = stream.set_read_timeout(Some(SILENCE)).and_then(|()| stream.set_write_timeout(Some(PATIENCE)));
         let Ok(write) = ready.and_then(|()| stream.try_clone()) else { return };
         self.state().line = Some(write);
@@ -178,10 +178,10 @@ mod tests {
             "key": key,
             "kind": "question",
             "title": TITLE,
-            "text": "They started each other 20 times.",
+            "text": "They set each other to work 20 times.",
             "opens": { "session": "ses_a" },
             "home": "/work/lamp",
-            "choices": [{ "id": "go_on", "label": "Let them go on" }, { "id": "stop", "label": "Stop" }],
+            "choices": [{ "id": "go_on", "label": "Let them continue" }, { "id": "stop", "label": "Stop them" }],
         } })
     }
 
@@ -206,7 +206,7 @@ mod tests {
         let open = hears(&all);
         let [question] = &open[..] else { panic!("{open:?}") };
         assert_eq!(question.session, "ses_harbor");
-        assert!(question.text.contains("started each other 20 times"), "{}", question.text);
+        assert!(question.text.contains("set each other to work 20 times"), "{}", question.text);
         let sent = serde_json::to_string(question).unwrap();
         assert!(!sent.contains("talk between"), "{sent}");
         assert_eq!(hears(&[note("talk from ses_a")]).len(), 1);

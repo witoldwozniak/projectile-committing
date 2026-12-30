@@ -34,12 +34,12 @@
         },
         {
           "id": "models",
-          "group": "extra",
-          "title": "Model providers",
-          "why": "Agents answer with the models of a provider: with a key, or signed in with a subscription.",
+          "group": "needed",
+          "title": "An AI provider",
+          "why": "Agents answer with the models of a provider, such as Claude or ChatGPT: with a subscription that you have, or with a key.",
           "state": "missing",
           "says": "None is connected, so no agent can answer yet.",
-          "goes": { "label": "Open Accounts", "page": "accounts" }
+          "goes": { "label": "Open AI providers", "page": "accounts" }
         },
         {
           "id": "claude_update",
@@ -64,7 +64,7 @@
           "id": "github_token",
           "group": "extra",
           "title": "GitHub for the team",
-          "why": "With a token of its own the team pushes branches, opens pull requests and merges them. Without one nothing leaves this computer.",
+          "why": "With a GitHub token of its own the team pushes branches, opens pull requests and merges them. Without one nothing leaves this computer.",
           "state": "missing",
           "says": "There is no token for GitHub yet, so nobody can push, open, review or merge a pull request.",
           "button": "Save it in Proton Pass",

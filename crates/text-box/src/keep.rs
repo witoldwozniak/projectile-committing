@@ -15,8 +15,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use types::ModelChoice;
+use types::agents::PermissionMode;
+
 use crate::draft::{Comes, Draft, Saved};
-use crate::written::{Attached, Written};
+use crate::written::{Attached, Stored, Written};
 use crate::{TextBoxHost, files, window};
 
 /// The name that this crate keeps things under.
@@ -26,7 +29,10 @@ const AFTER: f64 = 1.0;
 const AT_MOST: f64 = 10.0;
 /// Seconds until it is looked again whether another window closed.
 const LOOK: f64 = 10.0;
-/// The most that the files of one draft may hold, in base64: every change writes all drafts to one file.
+/// The content of a file that is longer than this, in base64, is kept in a file of its own: every change writes all drafts to
+/// one file.
+const LARGE: usize = 64 << 10;
+/// The most that the other files of one draft may hold, where the window has no place for such files.
 pub(crate) const MOST: usize = 2 << 20;
 
 /// Every draft is JSON in a text. One that can't be read stays as it is: another version of this program may know it.
@@ -37,6 +43,8 @@ struct Kept {
     aside: BTreeMap<String, Value>,
     /// Not sent, by session and window.
     drafts: BTreeMap<String, Value>,
+    /// What was picked last in each project, by its folder: [`Last`].
+    picked: BTreeMap<String, Value>,
     #[serde(flatten)]
     unknown: Map<String, Value>,
 }
@@ -77,6 +85,47 @@ fn text(what: &impl Serialize) -> Value {
 /// The drafts that were put aside, by name. One that can't be read is among [`unreadable`].
 pub(crate) fn aside<H: TextBoxHost>(s: &H) -> Result<BTreeMap<String, Written>, String> {
     Ok(kept(s)?.aside.into_iter().filter_map(|(name, value)| Some((name, one(&value).ok()?))).collect())
+}
+
+/// What the user picked last in a project. A new conversation there starts with it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Last {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelChoice>,
+    /// What the settings said when the model was picked. Once they say something else, that is newer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instead_of: Option<ModelChoice>,
+    /// Never full access: that is picked for each conversation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<PermissionMode>,
+    #[serde(flatten)]
+    unknown: Map<String, Value>,
+}
+
+/// It is asked for with every frame, so the drafts beside it aren't read.
+pub(crate) fn last<H: TextBoxHost>(s: &H, home: &str) -> Last {
+    let kept = s.kept(PART).and_then(|kept| kept.get("picked")?.get(home));
+    // Whoever loses it picks again, so one that another version wrote is no reason to stop.
+    let last: Last = kept.and_then(|kept| one(kept).ok()).unwrap_or_default();
+    // Nobody can give an agent all rights by writing a file.
+    Last { permissions: last.permissions.map(carried), ..last }
+}
+
+/// The permissions that go over into a new conversation.
+fn carried(mode: PermissionMode) -> PermissionMode {
+    if mode == PermissionMode::FullAccess { PermissionMode::AskFirst } else { mode }
+}
+
+pub(crate) fn remember<H: TextBoxHost>(s: &mut H, home: &str, picks: impl FnOnce(&mut Last)) -> Result<(), String> {
+    change(s, |kept| {
+        let mut last: Last = kept.picked.get(home).and_then(|kept| one(kept).ok()).unwrap_or_default();
+        picks(&mut last);
+        last.permissions = last.permissions.map(carried);
+        kept.picked.insert(home.to_owned(), text(&last));
+    })
 }
 
 /// Where a draft is that can't be read.
@@ -168,14 +217,29 @@ pub(crate) fn put_aside<H: TextBoxHost>(s: &mut H, written: &Written) -> Result<
     })
 }
 
-/// Takes the draft `name` out of those that were put aside. Another window may have taken it already.
-pub(crate) fn take_aside<H: TextBoxHost>(s: &mut H, name: &str) -> Result<Option<Written>, String> {
+/// Takes the draft `name` out of those that were put aside, and names its files that nobody has any more. `None`: another
+/// window has taken it already.
+pub(crate) fn take_aside<H: TextBoxHost>(s: &mut H, name: &str) -> Result<Option<(Written, Vec<String>)>, String> {
     let taken = change(s, |kept| {
-        let written = one(kept.aside.get(name)?);
-        written.is_ok().then(|| kept.aside.remove(name));
-        Some(written)
+        let written: Result<Written, String> = one(kept.aside.get(name)?);
+        // Its files go with it, so they are read first.
+        let has_files = written.as_ref().is_ok_and(|written| written.files.iter().any(|file| file.stored.0.is_some()));
+        (written.is_ok() && !has_files).then(|| kept.aside.remove(name));
+        Some(written.map(|written| (written, has_files)))
     })?;
-    taken.transpose()
+    let Some((mut written, has_files)) = taken.transpose()? else { return Ok(None) };
+    if !has_files {
+        return Ok(Some((written, Vec::new())));
+    }
+    let mut lost = Vec::new();
+    written.files.retain_mut(|file| {
+        // One that can't be read may still be where it came from. Otherwise it is told of.
+        take_stored(s, file).ok();
+        fill(file, &mut lost)
+    });
+    // Another window may have taken it meanwhile.
+    let is_ours = change(s, |kept| kept.aside.remove(name).is_some())?;
+    Ok(is_ours.then_some((written, lost)))
 }
 
 /// What has to be written.
@@ -281,19 +345,24 @@ pub fn save<H: TextBoxHost>(s: &mut H) {
         let begun = s.store().session(session).is_some();
         s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.begun |= begun);
     }
-    let state = s.text_box_mut();
-    let window = &state.keeping.window;
-    let drafts: Vec<(String, Option<Value>)> = changed
-        .iter()
-        .map(|session| {
-            let saved = state.drafts.get(session).and_then(Draft::to_save).map(lighter);
-            let saved = saved.map(|mut saved| {
-                saved.window.clone_from(window);
-                text(&saved)
-            });
-            (format!("{session} {window}"), saved)
-        })
-        .collect();
+    let window = s.text_box().keeping.window.clone();
+    let mut stored = Ok(());
+    let mut drafts: Vec<(String, Option<Value>)> = Vec::new();
+    for session in &changed {
+        // The draft remembers where its files are, so that each is written once.
+        if let Some(mut draft) = s.text_box_mut().drafts.remove(session) {
+            stored = stored.and(store(s, draft.all_files().flatten()));
+            s.text_box_mut().drafts.insert(session.clone(), draft);
+        }
+        let mut saved = s.text_box().drafts.get(session).and_then(Draft::to_save);
+        if let Some(saved) = &mut saved {
+            // Also those of messages that are on their way.
+            stored = stored.and(store(s, saved.all_files()));
+            saved.window.clone_from(&window);
+            lighter(saved.all_files());
+        }
+        drafts.push((format!("{session} {window}"), saved.map(|saved| text(&saved))));
+    }
     let done = change(s, |kept| {
         kept.drafts.retain(|name, _| !taken.contains(name));
         for (name, saved) in drafts {
@@ -303,6 +372,15 @@ pub fn save<H: TextBoxHost>(s: &mut H) {
             }
         }
     });
+    // Another window with the same file may have let go of it right before this one named it.
+    for session in &changed {
+        if let Some(mut draft) = s.text_box_mut().drafts.remove(session) {
+            stored = stored.and(store(s, draft.all_files().flatten()));
+            s.text_box_mut().drafts.insert(session.clone(), draft);
+        }
+    }
+    // The words are kept, whatever became of the files.
+    let done = done.and(stored);
     let keeping = &mut s.text_box_mut().keeping;
     match done {
         Ok(()) => (keeping.failed, keeping.again) = (None, None),
@@ -317,23 +395,55 @@ pub fn save<H: TextBoxHost>(s: &mut H) {
     }
 }
 
+/// How it is said that what was written can't be kept. The window takes that back once [`unkept`] says nothing any more.
+pub const UNKEPT: &str = "What you write isn't kept for the time after this window closes.";
+
+/// Why what was written can't be kept, for as long as that is so.
+pub fn unkept(state: &crate::State) -> Option<&str> {
+    state.keeping.failed.as_deref()
+}
+
 fn failed<H: TextBoxHost>(s: &mut H, why: String) {
     if s.text_box_mut().keeping.failed.replace(why.clone()).as_ref() != Some(&why) {
-        s.say(format!("What you write isn't kept for the time after this window closes. {why}"));
+        s.say(format!("{UNKEPT} {why}"));
     }
 }
 
-/// Without the content of large files. Those that came from this computer are read again from there.
-fn lighter(mut saved: Saved) -> Saved {
+/// Has the content of large files kept in files of their own. An error is about the first one that couldn't be.
+pub(crate) fn store<'a, H: TextBoxHost>(
+    s: &mut H,
+    files: impl Iterator<Item = &'a mut Attached>,
+) -> Result<(), String> {
+    let mut all = Ok(());
+    for file in files {
+        let Some(content) = file.file.data.as_ref().filter(|content| content.len() > LARGE) else { continue };
+        match s.keep_file(file.stored.0.as_deref(), content) {
+            Some(Ok(name)) => file.stored = Stored(Some(name)),
+            Some(Err(why)) => {
+                file.stored = Stored(None);
+                all = all.and(Err(why));
+            }
+            None => {}
+        }
+    }
+    all
+}
+
+/// Takes out the content of files that have a file of their own, and of others that are too large. Those that came from this
+/// computer are read again from there.
+pub(crate) fn lighter<'a>(files: impl Iterator<Item = &'a mut Attached>) {
     let mut room = MOST;
-    for file in saved.all_files() {
+    for file in files {
+        if file.stored.0.is_some() {
+            file.file.data = None;
+            continue;
+        }
         let size = file.file.data.as_ref().map_or(0, String::len);
         match room.checked_sub(size) {
             Some(left) => room = left,
             None => file.file.data = None,
         }
     }
-    saved
 }
 
 /// Takes in what windows that closed left behind. Returns whether there was anything. The window does it when it opens and
@@ -381,8 +491,10 @@ pub fn restore<H: TextBoxHost>(s: &mut H) -> bool {
         return false;
     }
     let mut lost = Vec::new();
-    for (name, saved) in left {
+    for (name, mut saved) in left {
         s.text_box_mut().keeping.taken.push(name);
+        // One that can't be read may still be where it came from. Otherwise it is told of below.
+        saved.all_files().for_each(|file| _ = take_stored(s, file));
         let session = saved.session.clone();
         let state = s.text_box_mut();
         state.keeping.note(&session);
@@ -406,18 +518,29 @@ pub fn restore<H: TextBoxHost>(s: &mut H) -> bool {
     let mut says = Vec::new();
     if let Some(why) = broken.first() {
         let count = if broken.len() == 1 { "A draft".to_owned() } else { format!("{} drafts", broken.len()) };
-        says.push(format!("{count} of another window can't be read ({why}). It is under + in \"Drafts put aside\"."));
+        says.push(format!("{count} of another window can't be read ({why}). It is under + in \"Saved drafts\"."));
     }
     if !lost.is_empty() {
-        let names = lost.join(", ");
-        says.push(format!(
-            "These files of a draft couldn't be kept while the window was closed. Add them again: {names}"
-        ));
+        says.push(missing(&lost));
     }
     if !says.is_empty() {
         s.say(says.join(" "));
     }
     true
+}
+
+/// What to say about files of a draft that nobody has any more.
+pub(crate) fn missing(lost: &[String]) -> String {
+    let names = lost.join(", ");
+    format!("These files of a draft couldn't be kept while the window was closed. Add them again: {names}")
+}
+
+/// Puts the content back into `file` from the file of its own.
+fn take_stored<H: TextBoxHost>(s: &H, file: &mut Attached) -> Result<(), String> {
+    if let (None, Some(name)) = (&file.file.data, &file.stored.0) {
+        file.file.data = Some(s.kept_file(name)?);
+    }
+    Ok(())
 }
 
 /// Reads a file again that was kept by its path only. Returns whether it is here.

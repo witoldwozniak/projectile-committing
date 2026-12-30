@@ -40,6 +40,14 @@ pub fn of(path: &str, text: Option<&str>) -> Kind {
     }
 }
 
+/// The text of a file, or `None` when it is something else. A sign that no text has can get into one by a paste or a program,
+/// so a few of them don't matter: whoever can't open their file any more can't take the sign out either.
+pub fn text(bytes: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let odd = text.bytes().filter(|byte| *byte < b' ' && !b"\t\n\r\x0c\x1b".contains(byte)).count();
+    (odd <= 1 + text.len() / 100).then_some(text)
+}
+
 /// "line 3", or "lines 3, 8 and 4 more".
 pub fn named(lines: &[u32]) -> String {
     let first: Vec<String> = lines.iter().take(6).map(u32::to_string).collect();
@@ -49,25 +57,7 @@ pub fn named(lines: &[u32]) -> String {
 
 /// The bytes of `file`. `None`: its content isn't here or isn't base64.
 pub fn bytes(file: &Attachment) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    let (mut held, mut bits) = (0_u32, 0);
-    for byte in file.data.as_ref()?.bytes().take_while(|byte| *byte != b'=') {
-        let six = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        (held, bits) = (held << 6 | u32::from(six), bits + 6);
-        if bits >= 8 {
-            bits -= 8;
-            bytes.push((held >> bits) as u8);
-            held &= (1 << bits) - 1;
-        }
-    }
-    Some(bytes)
+    file.bytes()
 }
 
 /// The same the other way.

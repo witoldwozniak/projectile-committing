@@ -115,10 +115,6 @@ pub fn attach<H: TextBoxHost>(s: &mut H, session: &str, files: Vec<FileHandle>) 
 }
 
 /// Gives up all that is being read for `session`. What still comes of it is dropped.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the cross beside \"Reading…\" comes with the text box's next change")
-)]
 pub(crate) fn stop_reading<H: TextBoxHost>(s: &mut H, session: &str) {
     s.text_box_mut().reading.together.retain(|together| together.session != session);
 }
@@ -128,7 +124,7 @@ fn is_changing<H: TextBoxHost>(s: &H, session: &str) -> bool {
 }
 
 fn not_to_a_change(names: &str) -> String {
-    format!("{names} can't be added to a message that waits already. {CHANGES}")
+    format!("{names} can't be added to a queued message. {CHANGES}")
 }
 
 fn too_large(name: &str) -> String {
@@ -193,7 +189,7 @@ fn finish(
     let done = bytes.map(|bytes| {
         let mime = file.mime().map_or_else(|| mime(&name, &bytes).to_owned(), str::to_owned);
         let path = file.path().and_then(|path| path.to_str()).map(str::to_owned);
-        Attached { file: attachment(name, mime, &bytes), path }
+        Attached { path, ..attachment(name, mime, &bytes).into() }
     });
     read.lock().unwrap_or_else(PoisonError::into_inner).push((number, at, done));
     wake();
@@ -275,6 +271,26 @@ pub fn paste<H: TextBoxHost>(s: &mut H, session: &str, pasted: &ClipboardContent
     let name = (1..).map(|n| format!("pasted-{n}.png")).find(|name| !taken(name)).expect("numbers don't run out");
     draft.attach(attachment(name, "image/png".into(), picture.png()).into());
     true
+}
+
+/// Names a picture among those that are read small: another one can have the same name later.
+pub(crate) fn picture_name(file: &Attachment) -> String {
+    let data = file.data.as_deref().unwrap_or_default();
+    // A picture ends with a sum of its content, or close to it.
+    let end = data.get(data.len().saturating_sub(64)..).unwrap_or_default();
+    format!("{} {} {end}", file.name, data.len())
+}
+
+/// Reads the pictures among the files, small. Returns whether one is here that wasn't.
+pub(crate) fn need_pictures<H: TextBoxHost>(s: &mut H) -> bool {
+    let mut small = std::mem::take(&mut s.text_box_mut().small);
+    let files = s.text_box().drafts.values().flat_map(|draft| &draft.files).filter(|file| file.is_picture());
+    let files: Vec<(String, &Attachment)> = files.map(|file| (picture_name(file), &file.file)).collect();
+    let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
+    let content = |name: &str| files.iter().find(|(other, _)| other == name)?.1.bytes();
+    let arrived = small.need(&names, || s.waker(), content);
+    s.text_box_mut().small = small;
+    arrived
 }
 
 fn attachment(name: String, mime: String, bytes: &[u8]) -> Attachment {

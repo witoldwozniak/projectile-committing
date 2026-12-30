@@ -47,12 +47,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             .children(voice::sign(s, false, true));
     }
     let room = ::projects::beside(s, width);
+    s.pages.room(width - ::look::size::STRIP - ::look::size::LINE);
     // Before anything is drawn, because what the main chat shows depends on the chats on the display.
     s.display.drawn.set(s.page == Page::Talk && projects::shows_display(s, room));
     s.display.alone.set(s.page == Page::Talk && !projects::shows_chat(s, room));
     let page = match s.page {
         Page::Start => {
             let places = ::projects::Places {
+                update: updates::card(s),
                 overview: overview::view(s),
                 overview_action: overview::action(s),
                 duels: ::duel::list(s),
@@ -74,7 +76,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         }
         Page::Talk => projects::columns(s, room, |alone| chat(s, alone), || display::view(s)),
     };
-    let page = page.w_full().grow(1.0).min_h(0.0);
+    let page = ::projects::comes(s, page.w_full().grow(1.0).min_h(0.0));
     let bar = s.chats().iter().any(|session| voice::is_on(s, session));
     let line = voice::line(s, bar);
     let (duel, closing) = (::duel::layer(s), closing::layer(s));
@@ -84,6 +86,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let dialog = display::layer(s);
     let sign = voice::sign(s, bar, covered || dialog.is_some() || ::conversation::covers(s));
     keyboard::heard(row())
+        .on_button(crate::back::button)
         .key("window")
         // Only the root hears a paste that no text field takes.
         .on_paste(|s: &mut App, words, tx: &mut Tx| approvals::paste(s, words, tx))
@@ -91,7 +94,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .fill(look.side)
         .child(projects::taskbar(s))
-        .child(rune::col().grow(1.0).min_w(0.0).h_full().fill(look.chat).children(line).child(page))
+        // A page that comes from the left stays out of the strip.
+        .child(rune::col().grow(1.0).min_w(0.0).h_full().fill(look.chat).clip_x().children(line).child(page))
         .children(dialog)
         .children(duel)
         .children(closing)
@@ -166,6 +170,8 @@ pub fn foot_key(session: &str) -> String {
 /// that is switched to voice, because the microphone stays open.
 fn foot(s: &App, session: &str) -> El {
     let request = approvals::request(s, session);
+    // They stand above whatever else is there, so nobody is kept from writing.
+    let threads = approvals::threads(s, session);
     let write = || if s.writes_in(session) { text_box::view(s, session) } else { projects::thread_foot(s, session) };
     let voice = voice::view(s, session);
     // Above the text box it is drawn there.
@@ -173,13 +179,21 @@ fn foot(s: &App, session: &str) -> El {
     let go_on = if writes { None } else { ::projects::go_on(s, session) };
     // The bar under a thread leads to its conversation.
     let has_bar = voice.is_none() && request.is_none();
-    let foot_of = voice.or_else(|| request.is_none().then(write));
+    let foot_of = voice.or_else(|| request.is_none().then(write)).map(|foot| approvals::after(s, session, foot));
     let beside = approvals::waits_beside(s, session).map(|words| {
         let words = text(words).font(::look::text::SMALL).color(s.look().waits).truncate().min_w(0.0).shrink();
         row().key("waits-beside").role("status").w_full().shrink_by(0.0).px(24.0).py(4.0).child(words)
     });
+    // Whoever writes stays here, and what a thread of this conversation waits for comes first.
+    let is_written = || s.text_box.state.draft(session).is_some_and(|draft| !draft.edit.text.trim().is_empty());
+    let next =
+        if request.is_none() && threads.is_none() && !is_written() { ::projects::next_line(s, session) } else { None };
     let foot = rune::col().key(foot_key(session)).w_full().min_h(0.0).shrink().children(beside);
-    foot.children(go_on).children(notes(s, session, has_bar)).children(request).children(foot_of)
+    let foot = if approvals::holds_still(s, session) { foot.instant_changes() } else { foot };
+    // Only a text box has the button that asks for voice.
+    let no_voice = if writes { voice::card(s, session) } else { None };
+    let foot = foot.children(go_on).children(threads).children(notes(s, session, has_bar));
+    foot.children(request).children(no_voice).children(next).children(foot_of)
 }
 
 /// That notes about the thread `session`, such as comments on its changes, wait in the message to another conversation.
@@ -204,25 +218,37 @@ fn notes(s: &App, session: &str, has_bar: bool) -> Option<El> {
     Some(line.gap(::look::space::S).px(24.0).py(4.0).child(words).children(goes))
 }
 
+/// How high the messages before the newest one can be before they scroll.
+const EARLIER: f32 = 240.0;
+
 /// What went wrong, one line each. Only what doesn't mend by itself can be closed.
 pub fn troubles(s: &App, words: Vec<String>) -> Vec<El> {
     let look = s.look();
     // When the team ended, everything else that is wrong comes from that.
     let missing = missing::view(s).filter(|_| !s.team_ended());
-    let nowhere = s.keyboard.says_nowhere().then(|| {
-        let words = text(crate::keyboard::NOWHERE.to_owned()).font(::look::text::NAME).color(look.waits);
+    let nowhere = s.keyboard.says_nowhere(::display::opens_page(s)).map(|says| {
+        let words = text(says.to_owned()).font(::look::text::NAME).color(look.waits);
         let line = row().key("nowhere").role("alert").w_full().center().px(24.0).py(8.0).fill(look.raised);
         line.child(words.wrap().shrink().min_w(0.0))
     });
     let nowhere = nowhere.into_iter();
     let mut lines: Vec<El> = nowhere.chain(missing).chain(no_github::view(s)).chain(said(look, words)).collect();
-    if let Some(problem) = &s.problem {
-        let close = ::look::icon_button(look, "close-problem", "Close this message", &icons::CLOSE_SMALL)
-            .on_press(|s: &mut App, _: &mut Tx| s.problem = None);
-        // It stays the same line when another one comes above it, and whoever is on its button stays there.
-        let line = |line: El| line.key("problem").child(close.clone());
-        lines.extend(said(look, vec![problem.clone()]).into_iter().map(line));
+    // It stays the same line when another one comes above it, and whoever is on its button stays there.
+    let line = |at: usize, problem: &String| {
+        let of = if at == 0 { String::new() } else { format!("-{at}") };
+        let close = ::look::icon_button(look, &format!("close-problem{of}"), "Close this message", &icons::CLOSE_SMALL)
+            .on_press(move |s: &mut App, _: &mut Tx| s.closes(at));
+        said(look, vec![problem.clone()])
+            .into_iter()
+            .map(move |line| line.shrink_by(0.0).key(format!("problem{of}")).child(close.clone()))
+    };
+    // The newest is the closest to where the person writes. However long the others are, there is room to write.
+    if !s.earlier.is_empty() {
+        let earlier = s.earlier.iter().enumerate().rev().flat_map(|(at, problem)| line(at + 1, problem));
+        let earlier = rune::col().key("earlier-problems").w_full().max_h(EARLIER).min_h(40.0).children(earlier);
+        lines.push(earlier.scroll(rune::ScrollSpec::default()));
     }
+    lines.extend(s.problem.iter().flat_map(|problem| line(0, problem)));
     lines
 }
 
@@ -239,6 +265,7 @@ fn said(look: &Look, words: Vec<String>) -> Vec<El> {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use host::Place;
     use rune::{AppSpec, Color, Env, Runtime};
     use types::{Colors, Settings};
 
@@ -292,13 +319,24 @@ mod tests {
             let [left, _, width, _] = drawn.presented("chat").expect("it is drawn").0;
             left + width
         };
-        let mut plain = drawn(Page::Talk, Colors::Dark, true);
+        // Something is on the display.
+        let drawn_in = |size: (f32, f32)| {
+            let mut drawn = drawn_in(size, Page::Talk, Colors::Dark, true);
+            drawn.update(|s, _| {
+                let here = s.here().to_owned();
+                ::display::open_empty(s, &here);
+                s.projects.canvas_first = false;
+            });
+            settle(&mut drawn);
+            drawn
+        };
+        let mut plain = drawn_in((1200.0, 700.0));
         assert!(both(&plain));
         plain.set_system_text_scale(1.6);
         settle(&mut plain);
         assert!(!both(&plain) && (within(&plain) - 750.0).abs() < 1.0, "{}", within(&plain));
         // What still fits stays: 1500 points are 1200 of these, as much as before.
-        let mut wide = drawn_in((1500.0, 875.0), Page::Talk, Colors::Dark, true);
+        let mut wide = drawn_in((1500.0, 875.0));
         wide.set_system_text_scale(1.25);
         settle(&mut wide);
         assert!(both(&wide) && wide.find("show-channels").is_none());
@@ -322,6 +360,67 @@ mod tests {
     fn colors_of(drawn: &Runtime<App>) -> Vec<(String, [Option<Color>; 4])> {
         let elements = drawn.elements().into_iter();
         elements.map(|e| (e.path, [Some(e.fill), e.effective_fill, e.border_color, e.text_color])).collect()
+    }
+
+    /// The window with the conversation `ses_here`, the keyboard in its text box, and `text` there.
+    fn talks(text: &str) -> Runtime<App> {
+        let mut drawn = drawn_in((1300.0, 800.0), Page::Talk, Colors::Dark, true);
+        drawn.update(|s, tx| {
+            (s.closing, s.problem) = (None, None);
+            for id in ["ses_there", "ses_here"] {
+                let info = types::Session { id: id.into(), directory: "/work".into(), ..Default::default() };
+                s.store.apply(types::Update::Session(Box::new(info)));
+                s.go(Place::Session(id.into()), tx);
+            }
+        });
+        looks(&mut drawn);
+        drawn.update(|s, _| {
+            s.writing_mut().edit = rune::TextEdit::new(text);
+            s.writing_mut().edit.focused = true;
+        });
+        looks(&mut drawn);
+        assert_eq!(drawn.state.place(), Place::Session("ses_here".into()));
+        drawn
+    }
+
+    /// Draws, and lets the parts look at what is new.
+    fn looks(drawn: &mut Runtime<App>) {
+        for _ in 0..3 {
+            drawn.update(|s, tx| _ = s.poll(1.0, tx));
+            settle(drawn);
+        }
+    }
+
+    #[test]
+    fn alt_left_leads_back_from_an_empty_text_box_and_moves_by_words_in_a_text() {
+        let alt = |key: rune::Key| rune::KeyEvent { key, mods: rune::Mods { alt: true, ..rune::Mods::NONE } };
+        for (text, leads) in [("", true), ("Light the lamp", false)] {
+            let mut drawn = talks(text);
+            drawn.key(alt(rune::Key::Left));
+            settle(&mut drawn);
+            let place = if leads { "ses_there" } else { "ses_here" };
+            assert_eq!(drawn.state.place(), Place::Session(place.into()), "with {text:?}");
+        }
+    }
+
+    #[test]
+    fn what_waits_next_is_said_to_nobody_who_writes() {
+        for (text, says) in [("", true), ("Light the lamp", false)] {
+            let mut drawn = talks(text);
+            let asks = |id: &str, session: &str| {
+                let request = types::recordings::approval();
+                types::Update::Asked(types::Request { id: id.into(), session: Some(session.into()), ..request })
+            };
+            drawn.update(|s, _| {
+                s.store.apply(asks("per_here", "ses_here"));
+                s.store.apply(asks("per_there", "ses_there"));
+            });
+            looks(&mut drawn);
+            assert!(drawn.find("next-waits").is_none());
+            drawn.update(|s, _| s.store.apply(types::Update::Answered("per_here".into())));
+            looks(&mut drawn);
+            assert_eq!(drawn.find("next-waits").is_some(), says, "with {text:?}");
+        }
     }
 
     #[test]
@@ -367,5 +466,66 @@ mod tests {
                 assert_eq!(ground.1[0], Some(look.side));
             }
         }
+    }
+
+    /// Where the page `key` stands in the first frame after a click on `on`, and how much of it is seen.
+    fn after(drawn: &mut Runtime<App>, on: &str, key: &str) -> (f32, f32) {
+        host::click(drawn, on);
+        let ([_, y, ..], seen) = drawn.presented(key).unwrap_or_else(|| panic!("{key} is drawn at once"));
+        (y, seen)
+    }
+
+    fn on_home(less_motion: bool) -> Runtime<App> {
+        let mut drawn = drawn_in((1300.0, 700.0), Page::Start, Colors::Dark, true);
+        drawn.update(|s, tx| {
+            s.closing = None;
+            s.change_settings(Settings { less_motion, ..s.settings().clone() });
+            ::projects::poll(s, tx);
+        });
+        settle(&mut drawn);
+        drawn
+    }
+
+    #[test]
+    fn a_page_comes_from_the_side_of_its_button_and_is_there_at_once() {
+        let mut drawn = on_home(false);
+        for (on, key, below) in [
+            ("to-settings", "start-settings", true),
+            ("to-usage", "start-usage", false),
+            ("to-settings", "start-settings", true),
+            ("to-home", "start", false),
+        ] {
+            let (y, seen) = after(&mut drawn, on, key);
+            assert!((5.0..30.0).contains(&if below { y } else { -y }), "{key} starts at {y}");
+            assert!((0.3..0.9).contains(&seen), "{key} is seen, but not whole yet: {seen}");
+            settle(&mut drawn);
+            assert_eq!(drawn.presented(key).unwrap(), (drawn.presented(key).unwrap().0, 1.0));
+            assert!(drawn.presented(key).unwrap().0[1].abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn a_click_in_the_middle_goes_straight_on() {
+        let mut drawn = on_home(false);
+        for on in ["to-settings", "to-usage", "to-settings", "to-usage", "to-home", "to-settings"] {
+            host::click(&mut drawn, on);
+            drawn.frame(1.0 / 60.0);
+        }
+        // What is typed is for the page that came last.
+        host::click(&mut drawn, "settings-search");
+        drawn.key(rune::KeyEvent { key: rune::Key::Text("zoom".into()), mods: rune::Mods::NONE });
+        settle(&mut drawn);
+        assert!(drawn.find("setting-size").is_some() && drawn.find("setting-colors").is_none());
+        let pages = ["start", "start-usage", "start-settings"].map(|key| drawn.presented(key).is_some());
+        assert_eq!(pages, [false, false, true]);
+    }
+
+    #[test]
+    fn with_less_motion_a_page_only_fades() {
+        let mut drawn = on_home(true);
+        let (y, _) = after(&mut drawn, "to-settings", "start-settings");
+        assert_eq!(y, 0.0);
+        settle(&mut drawn);
+        assert_eq!(drawn.presented("start-settings").unwrap().1, 1.0);
     }
 }

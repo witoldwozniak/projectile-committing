@@ -273,6 +273,90 @@ fn an_agents_change_is_seen_and_never_overwritten() {
 }
 
 #[test]
+fn a_pasted_table_fills_the_cells_and_adds_the_rows_that_it_needs() {
+    let cells = [["7", "a;b"], ["", "two\nlines"], ["9", "z"]];
+    for (name, text, column, wanted) in [
+        ("a.csv", "k;v;w\r\n1;2;3\r\n4", 1, "k;v;w\r\n1;2;3\r\n4;7;\"a;b\"\r\n;;\"two\nlines\"\r\n;9;z\r\n"),
+        (
+            "a.json",
+            "[\n  {\"k\": 1, \"v\": 2, \"w\": 3},\n  {\"k\": 4, \"w\": \"x\"}\n]\n",
+            1,
+            "[\n  {\"k\": 1, \"v\": 2, \"w\": 3},\n  {\"k\": 4, \"w\": \"a;b\", \"v\": 7},\n  {\"w\": \"two\\nlines\"},\n  \
+             {\"v\": 9, \"w\": \"z\"}\n]\n",
+        ),
+        (
+            "a.jsonl",
+            "{\"k\": 1, \"v\": 2}\n{\"k\": 4}\n",
+            0,
+            "{\"k\": 1, \"v\": 2}\n{\"k\": 7, \"v\": \"a;b\"}\n{\"v\": \"two\\nlines\"}\n{\"k\": 9, \"v\": \"z\"}\n",
+        ),
+    ] {
+        let file = Temp::new(name, text);
+        let mut reader = file.reader();
+        let rows: Vec<Vec<String>> = cells.iter().map(|row| row.map(str::to_owned).to_vec()).collect();
+        let paste = |row, column| Change::Paste { row, column, rows: rows.clone() };
+        let stamp = reader.stamp.clone();
+        let narrow = reader.answer(&Ask::Change { change: paste(1, column + 1), stamp: stamp.clone() });
+        assert!(narrow.unwrap_err().contains("only 1 fit"), "{name}");
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), text);
+        let answer = reader.answer(&Ask::Change { change: paste(1, column), stamp }).unwrap();
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), wanted, "{name}");
+        // It is one step.
+        assert_eq!(answer["undo"], 1);
+        reader.answer(&Ask::Travel { back: true }).unwrap();
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), text, "{name}");
+    }
+    // Into a file with nothing in it, and one whose entries have names.
+    let file = Temp::new("a.json", "[]");
+    let mut reader = file.reader();
+    let stamp = reader.stamp.clone();
+    let rows = vec![vec!["1".to_owned()], vec!["2".to_owned()]];
+    let columns = reader.answer(&Ask::Open { table: None }).unwrap()["columns"].as_array().unwrap().len();
+    let pasted = reader.answer(&Ask::Change { change: Change::Paste { row: 0, column: 0, rows: rows.clone() }, stamp });
+    assert_eq!(pasted.is_ok(), columns > 0);
+    serde_json::from_str::<Value>(&fs::read_to_string(&file.0).unwrap()).expect("it is still JSON");
+    let file = Temp::new("a.json", "{\"a\": 1}");
+    let mut reader = file.reader();
+    let stamp = reader.stamp.clone();
+    let pasted = reader.answer(&Ask::Change { change: Change::Paste { row: 0, column: 1, rows }, stamp });
+    assert!(pasted.unwrap_err().contains("Ask the agent"));
+}
+
+#[test]
+fn undoing_never_takes_another_row_that_looks_the_same() {
+    let row = |at: usize| if at == 20 { "x,5\n" } else { "x,0\n" };
+    let text: String = std::iter::once("k,v\n").chain((1..=200).map(row)).collect();
+    let set = |row, was: &str, to: &str| {
+        let was = Cell::Number(was.into());
+        Change::Set { row: Some(row), column: 1, was, to: to.into() }
+    };
+    let gone = "omebody else has changed";
+    for agent in [false, true] {
+        let file = Temp::new("a.csv", &text);
+        let mut reader = file.reader();
+        let stamp = reader.stamp.clone();
+        reader.answer(&Ask::Change { change: set(19, "5", "0"), stamp }).unwrap();
+        if agent {
+            let now = fs::read_to_string(&file.0).unwrap();
+            let theirs = now.replacen("k,v\n", "k,v\nx,0\nx,0\nx,0\n", 1);
+            fs::write(&file.0, &theirs).unwrap();
+            assert!(reader.answer(&Ask::Travel { back: true }).unwrap_err().contains(gone));
+            // What the user changes after that can be taken back, and what was before it is still refused.
+            let stamp = reader.answer(&Ask::Open { table: None }).unwrap()["stamp"].as_str().unwrap().to_owned();
+            reader.answer(&Ask::Change { change: set(50, "0", "7"), stamp }).unwrap();
+            reader.answer(&Ask::Travel { back: true }).unwrap();
+            assert!(reader.answer(&Ask::Travel { back: true }).unwrap_err().contains(gone));
+            assert_eq!(fs::read_to_string(&file.0).unwrap(), theirs);
+        } else {
+            for (back, wanted) in [(true, text.clone()), (false, text.replace("x,5", "x,0"))] {
+                reader.answer(&Ask::Travel { back }).unwrap();
+                assert_eq!(fs::read_to_string(&file.0).unwrap(), wanted);
+            }
+        }
+    }
+}
+
+#[test]
 fn every_change_can_be_taken_back_and_done_again() {
     for (name, text) in [
         ("a.csv", "\u{feff}a;b\r\n1;\"x;\r\ny\"\r\n2;z"),

@@ -12,6 +12,8 @@
 
 mod moves;
 mod sheet;
+#[cfg(test)]
+mod words;
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -36,6 +38,7 @@ fn scenes() -> Vec<Scene> {
         editors::scenes(),
         tools::scenes(),
         setup::scenes(),
+        updates::scenes(),
         duel::scenes(),
         voice_view::scenes(),
         phone::scenes(),

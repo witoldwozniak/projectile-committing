@@ -15,6 +15,7 @@ use crate::calls::{Heard, refusal, refused};
 use crate::display;
 use crate::guard::{Shared, is_no_file};
 use crate::reasons::{note, plain};
+use crate::save::{Saved, save};
 use crate::server::encode;
 
 /// How many files a search brings.
@@ -47,6 +48,13 @@ pub(crate) enum What {
     Changes {
         directory: String,
         since: Since,
+    },
+    Within {
+        directory: String,
+        path: String,
+    },
+    StartGit {
+        directory: String,
     },
     Terminals {
         session: String,
@@ -121,6 +129,15 @@ pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Tick
             let watched = watched.map(|_| ticket.map(Update::Done));
             watched.map_err(|e| if is_no_file(&e) { no_file(&path) } else { refusal(&e) })
         }
+        What::StartGit { directory } => {
+            let path = format!("/api/vcs/init{}", location_query(Some(&directory)));
+            match server.write("POST", &path, None).await {
+                Ok(_) => Ok(ticket.map(Update::Done)),
+                // Somebody was faster.
+                Err(error) if error.status() == Some(409) => Ok(ticket.map(Update::Done)),
+                Err(error) => Err(refusal(&error)),
+            }
+        }
         what => {
             let ticket = ticket.expect("only a command asks for this");
             read(server, shared, ticket, what).await.map(Some)
@@ -165,6 +182,10 @@ async fn read(server: &Server, shared: &Shared, ticket: Ticket, what: What) -> R
                 let why = format!("it is {now} MB now, and one of more than {most} MB couldn't be opened again.");
                 return Err(Refusal::Failed(format!("{path} wasn't written: {why}")));
             }
+            if !directory.starts_with('/') || path.split('/').any(|part| part == "..") || path.starts_with('/') {
+                let why = format!("{path} can't be written: it isn't in the project's folder.");
+                return Err(Refusal::NotSupported(why));
+            }
             let before = content(server, &directory, &path).await.map_err(|error| unread(&path, &error))?;
             let now = before.as_deref().map(version);
             if now != from {
@@ -178,19 +199,45 @@ async fn read(server: &Server, shared: &Shared, ticket: Ticket, what: What) -> R
                 // One that leads out of the folder isn't there either, says the server, but it would write to it.
                 no_links(server, &directory, &path).await?;
             }
-            if let Err(why) = write(server, &directory, &path, text.as_bytes()).await? {
-                let now = content(server, &directory, &path).await.ok();
-                if now == Some(before) {
-                    return Err(Refusal::Failed(format!("{path} wasn't written: {why}")));
+            match save(server, &directory, &path, before.as_deref(), text.as_bytes()).await? {
+                Saved::Done => {}
+                Saved::Not(why) => return Err(Refusal::Failed(format!("{path} wasn't written: {why}"))),
+                Saved::Changed => {
+                    return Err(Refusal::Changed(format!("{path} was changed since you opened it.")));
                 }
-                if now.flatten().as_deref() != Some(text.as_bytes()) {
-                    return Err(Refusal::Unsure(format!("{path} may not have been written whole: {why}")));
+                Saved::Unclear(why) => {
+                    let now = content(server, &directory, &path).await.ok();
+                    if now == Some(before) {
+                        return Err(Refusal::Failed(format!("{path} wasn't written: {why}")));
+                    }
+                    if now.flatten().as_deref() != Some(text.as_bytes()) {
+                        return Err(Refusal::Unsure(format!("{path} may not have been written whole: {why}")));
+                    }
                 }
             }
             Update::Written { ticket, version: version(text.as_bytes()) }
         }
         What::Changes { directory, since } => {
-            Update::Changes { ticket, changes: changes(server, shared, &directory, since).await? }
+            let mut changes = changes(server, shared, &directory, since).await?;
+            count_within(server, &directory, &mut changes).await;
+            Update::Changes { ticket, changes }
+        }
+        What::Within { directory, path } => {
+            let input = json!({ "path": path, "whole": true });
+            let answer = display::ask(display::SETUPS, server, &directory, "within", &input).await;
+            let answer = answer.map_err(|error| match display::refusal(&error, &directory) {
+                types::agents::DisplayRefusal::NoPlugin => Refusal::Failed(
+                    "The app can't look into it here. Start the app again, and if that doesn't help, install it anew."
+                        .into(),
+                ),
+                types::agents::DisplayRefusal::Refused(why) => Refusal::Failed(why),
+                types::agents::DisplayRefusal::Failed(_) => refusal(&error),
+            })?;
+            let rows = answer["files"].as_array();
+            let rows = rows.ok_or_else(|| Refusal::Failed("What changed in it can't be read.".into()))?;
+            let mut changes: Vec<Change> = rows.iter().filter_map(change).collect();
+            count_within(server, &directory, &mut changes).await;
+            Update::Changes { ticket, changes }
         }
         #[cfg(not(target_arch = "wasm32"))]
         What::Running { sessions } => {
@@ -216,7 +263,7 @@ async fn changes(server: &Server, shared: &Shared, directory: &str, since: Since
     };
     let found = async || {
         let rows = get(format!("/api/vcs/diff{here}&mode={mode}&context={AROUND}")).await?;
-        let rows = rows.as_array().ok_or_else(|| Refusal::Failed("OpenCode's list of changes isn't one.".into()))?;
+        let rows = rows.as_array().ok_or_else(|| Refusal::Failed("The list of changes can't be read.".into()))?;
         Ok::<Vec<Change>, Refusal>(rows.iter().filter_map(change).collect())
     };
     let known = || shared.repositories.lock().expect("nobody panics while holding it");
@@ -230,7 +277,7 @@ async fn changes(server: &Server, shared: &Shared, directory: &str, since: Since
         let asked = display::ask(display::SETUPS, server, directory, "repository", &json!({})).await.ok();
         if let Some(why) = asked.as_ref().and_then(|answer| unseen(directory, answer)) {
             known().remove(directory);
-            return Err(Refusal::Failed(why));
+            return Err(why);
         }
         if known().contains(directory) {
             return Ok(rows);
@@ -247,31 +294,66 @@ async fn changes(server: &Server, shared: &Shared, directory: &str, since: Since
 }
 
 /// Git can read the repository now, and the server looked before that.
-const UNNOTICED: &str = "Changes can't be shown yet: OpenCode began in this folder before Git could read it. Start the \
-                         team again.";
+const UNNOTICED: &str = "Changes can't be shown yet, because the agents were started before Git could read this folder. \
+                         Close the app and open it again.";
 
 /// The same without our plugin, which knows the reason.
 fn unknown(directory: &str) -> String {
     format!(
-        "OpenCode finds no repository in {directory} that it can read, so nobody knows what changed. `git status` in a \
+        "Git finds no repository in {directory} that it can read, so it isn't known what changed. `git status` in a \
          terminal there says why."
     )
 }
 
 /// Why nobody could look, from the plugin's `answer` (`format/setups/repository.json`). `None`: Git can.
-fn unseen(directory: &str, answer: &Value) -> Option<String> {
+fn unseen(directory: &str, answer: &Value) -> Option<Refusal> {
     let says = answer["says"].as_str().unwrap_or_default();
-    Some(match answer["state"].as_str()? {
+    Some(Refusal::Failed(match answer["state"].as_str()? {
         "works" => return None,
+        "none" => {
+            let why = format!("The folder {directory} has no Git, so changes can't be shown.");
+            return Some(Refusal::NoRepository(why));
+        }
         "no_folder" => format!("The folder {directory} isn't there any more."),
         "no_git" => "Git isn't installed, and only Git knows what changed.".into(),
-        "none" => format!("The folder {directory} has no Git, so changes can't be shown."),
         "bare" => format!("{directory} is a repository without files of its own, so there is nothing to compare."),
         "not_yours" => {
             format!("{directory} belongs to another user of this computer, so Git doesn't read it. It says:\n{says}")
         }
         _ => format!("Git can't read the repository in {directory}. It says:\n{says}"),
-    })
+    }))
+}
+
+/// In so many repositories of a project somebody looks. Each takes Git a moment.
+const WITHIN: usize = 20;
+
+/// Has the plugin count what changed in the repositories among `changes`. OpenCode isn't asked: it would load their folders, with
+/// whatever plugins lie there.
+async fn count_within(server: &Server, directory: &str, changes: &mut [Change]) {
+    let repositories = changes.iter_mut().filter_map(|change| match &mut change.change {
+        ChangeKind::Repository { changed } => Some((&change.path, changed)),
+        _ => None,
+    });
+    for (path, changed) in repositories.take(WITHIN) {
+        let input = json!({ "path": path, "whole": false });
+        match display::ask(display::SETUPS, server, directory, "within", &input).await {
+            Ok(answer) => *changed = answer["changed"].as_u64().and_then(|count| u32::try_from(count).ok()),
+            // Nobody else knows.
+            Err(error) if display::is_unavailable(&error) => return,
+            // Git can't read this one. The click tells why.
+            Err(_) => {}
+        }
+    }
+}
+
+/// Whether a row is about a repository inside of this one. Git names a new one like a folder, and one that it knows of has a mode
+/// of its own. Of one that was taken away there is nothing to look into.
+fn is_repository(path: &str, patch: &str) -> bool {
+    let heading = patch.split("\n@@ ").next().unwrap_or_default();
+    let mode = |line: &str| {
+        ["new file mode ", "index "].iter().any(|word| line.starts_with(word)) && line.ends_with(" 160000")
+    };
+    path.ends_with('/') || !heading.contains("\ndeleted file mode ") && heading.lines().any(mode)
 }
 
 fn no_file(path: &str) -> Refusal {
@@ -279,7 +361,7 @@ fn no_file(path: &str) -> Refusal {
 }
 
 fn entries(rows: &Value) -> Result<Vec<Entry>, Refusal> {
-    let rows = rows.as_array().ok_or_else(|| Refusal::Failed("OpenCode's list of files isn't one.".into()))?;
+    let rows = rows.as_array().ok_or_else(|| Refusal::Failed("The list of files can't be read.".into()))?;
     let entry = |row: &Value| {
         let path = row["path"].as_str()?.trim_end_matches('/').to_owned();
         Some(Entry { path, folder: row["type"] == "directory" })
@@ -289,9 +371,13 @@ fn entries(rows: &Value) -> Result<Vec<Entry>, Refusal> {
 
 pub(crate) fn change(row: &Value) -> Option<Change> {
     let count = |key: &str| row[key].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+    let path = row["file"].as_str()?;
     Some(Change {
-        path: row["file"].as_str()?.to_owned(),
+        path: path.to_owned(),
         change: match row["status"].as_str() {
+            _ if is_repository(path, row["patch"].as_str().unwrap_or_default()) => {
+                ChangeKind::Repository { changed: None }
+            }
             Some("added") => ChangeKind::Added,
             Some("deleted") => ChangeKind::Deleted,
             _ => ChangeKind::Modified,
@@ -332,6 +418,9 @@ pub(crate) fn version(bytes: &[u8]) -> String {
     hash.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// What is said when the server gives no reason.
+pub(crate) const COULD_NOT: &str = "The app couldn't write it there";
+
 /// Why the server didn't take a file, by the client's words for it.
 fn not_taken(said: &str) -> String {
     let status = said.strip_prefix("Upload failed with status ").and_then(|status| status.parse().ok());
@@ -339,7 +428,7 @@ fn not_taken(said: &str) -> String {
         // It only says so when the file can't stand there, such as below another file.
         Some(500) => {
             note(said);
-            return "OpenCode couldn't write it there".to_owned();
+            return COULD_NOT.to_owned();
         }
         Some(status) => WireKind::Status { status, tag: None, message: None },
         None if said.contains("timed out") => WireKind::TimedOut,
@@ -348,7 +437,7 @@ fn not_taken(said: &str) -> String {
             Some(error) => return plain(&error),
             None => {
                 note(said);
-                return "OpenCode didn't take it".to_owned();
+                return "The app didn't take it".to_owned();
             }
         },
     };
@@ -356,18 +445,21 @@ fn not_taken(said: &str) -> String {
 }
 
 /// OpenCode's client sends the bytes of a file only as an upload, to a name in the server's folder for those. The name may
-/// lead out of it, which the server allows: it writes to any path.
+/// lead out of it, which the server allows: it writes to any path. `place` is the whole path, and it is written over what
+/// is there, so [`save`] is for the files of the person.
 ///
 /// The inner error is why the server didn't say that it wrote the file.
-async fn write(server: &Server, directory: &str, path: &str, bytes: &[u8]) -> Result<Result<(), String>, Refusal> {
-    if !directory.starts_with('/') || path.split('/').any(|part| part == "..") || path.starts_with('/') {
-        return Err(Refusal::NotSupported(format!("{path} can't be written: it isn't in the project's folder.")));
-    }
+pub(crate) async fn write(
+    server: &Server,
+    directory: &str,
+    place: &str,
+    bytes: &[u8],
+) -> Result<Result<(), String>, Refusal> {
     let info = server.get("/api/info").await.map_err(|e| refusal(&e))?;
     let folder = info["paths"]["tmp"].as_str().unwrap_or_default();
     // The client puts it into `uploads` there, in a new folder.
     let deep = folder.split('/').filter(|part| !part.is_empty()).count() + 2;
-    let name = format!("{}{}/{path}", "../".repeat(deep), directory.trim_matches('/'));
+    let name = format!("{}{}", "../".repeat(deep), place.trim_start_matches('/'));
     let mut body = bytes;
     let sent = server.upload(directory, &name, &mut body, bytes.len() as u64, &mut |_| true).await;
     let sent = match sent {
@@ -378,20 +470,19 @@ async fn write(server: &Server, directory: &str, path: &str, bytes: &[u8]) -> Re
                 UploadError::Aborted => "the upload was stopped".to_owned(),
                 UploadError::Unauthorized(status) => {
                     note(&format!("an upload was refused with {status}"));
-                    "OpenCode refused the sign-in".to_owned()
+                    "the sign-in was refused".to_owned()
                 }
                 UploadError::Redirected(status) => {
                     note(&format!("an upload was answered with {status}"));
-                    "something between here and OpenCode answered in its place".to_owned()
+                    "something on the way there answered in its place".to_owned()
                 }
                 UploadError::Failed(why) => not_taken(&why),
             };
             return Ok(Err(why));
         }
     };
-    let meant = format!("{}/{path}", directory.trim_end_matches('/'));
-    if sent != meant {
-        return Err(Refusal::Failed(format!("{path} was written to {sent} instead of {meant}.")));
+    if sent != place {
+        return Err(Refusal::Failed(format!("A file was written to {sent} instead of {place}.")));
     }
     Ok(Ok(()))
 }
@@ -410,7 +501,7 @@ async fn no_links(server: &Server, directory: &str, path: &str) -> Result<(), Re
             "{path} can't be written: a link stands in its place or on the way to it, and may lead out of the project."
         ))),
         Some(_) => Ok(()),
-        None => Err(unclear("the server didn't say whether a link stands in its place")),
+        None => Err(unclear("the app couldn't find out whether a link stands in its place")),
     }
 }
 
@@ -445,8 +536,8 @@ pub(crate) async fn has_no_commit_of_its_own(server: &Server, directory: &str) -
     said.is_ok_and(|said| said.is_some_and(|said| said.trim() == "0"))
 }
 
-/// What `command`, which only reads, says in the server's shell. `None`: it didn't come to its end, or may not run.
-async fn shell(server: &Server, directory: &str, command: &str) -> Result<Option<String>, WireError> {
+/// What `command` says in the server's shell. `None`: it didn't come to its end, or may not run.
+pub(crate) async fn shell(server: &Server, directory: &str, command: &str) -> Result<Option<String>, WireError> {
     let query = location_query(Some(directory));
     let body = json!({"command": command, "timeout": 5000});
     let mut info = match server.write("POST", &format!("/api/shell{query}"), Some(body)).await {
@@ -551,7 +642,7 @@ async fn terminals(server: &Server, shared: &Shared, ticket: Option<Ticket>, ses
     match server.get(&list_of(&session)).await {
         Ok(list) => {
             let Some(list) = list["data"].as_array() else {
-                return vec![refused(ticket, Refusal::Failed("OpenCode's list of terminals isn't one.".into()))];
+                return vec![refused(ticket, Refusal::Failed("The list of terminals can't be read.".into()))];
             };
             vec![Heard::Terminals { session, look, terminals: list.iter().map(terminal).collect() }]
         }
@@ -579,7 +670,9 @@ async fn changed_terminals(
 fn terminal_refusal(error: &WireError) -> Refusal {
     match error.kind {
         // A server without them doesn't know the address.
-        WireKind::Status { status: 501, .. } => Refusal::NotSupported("This OpenCode server has no terminals.".into()),
+        WireKind::Status { status: 501, .. } => {
+            Refusal::NotSupported("There are no terminals on the computer where the agents work.".into())
+        }
         _ => refusal(error),
     }
 }
@@ -587,6 +680,22 @@ fn terminal_refusal(error: &WireError) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repository_is_told_from_a_file_by_its_mode() {
+        let heading = |lines: &str| format!("diff --git a/a b/a\n{lines}\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n");
+        for (path, patch, wanted) in [
+            ("a/", String::new(), true),
+            ("a", heading("index 1a2b3c4..5d6e7f8 160000") + "-Subproject commit 1\n+Subproject commit 2\n", true),
+            ("a", heading("new file mode 160000\nindex 0000000..5d6e7f8"), true),
+            ("a", heading("deleted file mode 160000\nindex 5d6e7f8..0000000"), false),
+            // The number of a content can end in the same way, and what a file says isn't its heading.
+            ("a", heading("new file mode 100644\nindex 0000000..a160000"), false),
+            ("a", heading("index 1a2b3c4..5d6e7f8 100644") + "+index 1 160000\n", false),
+        ] {
+            assert_eq!(is_repository(path, &patch), wanted, "{path} {patch}");
+        }
+    }
 
     #[test]
     fn a_terminal_says_what_runs_in_it_besides_its_shell() {
@@ -613,11 +722,17 @@ mod tests {
     #[test]
     fn a_file_that_was_not_taken_has_a_reason_without_the_clients_words() {
         for (said, why) in [
-            ("Upload failed with status 500", "OpenCode couldn't write it there"),
-            ("Upload failed with status 413", "This is too large for OpenCode"),
-            ("Upload timed out waiting for server response", "OpenCode didn't answer in time"),
-            ("Upload failed", "OpenCode didn't take it"),
-            ("GET /api/info: connection failed: Connection refused (os error 111)", "OpenCode isn't running"),
+            ("Upload failed with status 500", "The app couldn't write it there"),
+            ("Upload failed with status 413", "This is too large"),
+            (
+                "Upload timed out waiting for server response",
+                "There was no answer in time from the part of the app that runs the agents",
+            ),
+            ("Upload failed", "The app didn't take it"),
+            (
+                "GET /api/info: connection failed: Connection refused (os error 111)",
+                "The agents can't be reached right now, because the part of the app that runs them isn't running",
+            ),
         ] {
             assert_eq!(not_taken(said), why);
         }

@@ -127,10 +127,22 @@ pub enum Command {
         path: String,
     },
     /// Reads what changed in `directory` since the last commit, or since the branch left the main one
-    /// ([`Update::Changes`]).
+    /// ([`Update::Changes`]). [`Refusal::NoRepository`] when nothing keeps versions there.
     Changes {
         directory: String,
         since: Since,
+    },
+    /// Reads what changed since its last commit in the repository `path` inside of `directory`
+    /// ([`ChangeKind::Repository`](crate::ChangeKind::Repository)). Answered by [`Update::Changes`], with paths that begin in
+    /// `directory`'s repository.
+    Within {
+        directory: String,
+        path: String,
+    },
+    /// Starts a repository in `directory`, which has none, and commits nothing. Only for a click of the user. Refused while
+    /// an agent there waits for an answer: the harness would forget the question.
+    StartGit {
+        directory: String,
     },
 
     // Talking
@@ -209,9 +221,12 @@ pub enum Command {
 
     // Changing sessions
     /// Makes a copy of the conversation as it was before `before`, or as it is now. Answered by [`Update::Forked`].
+    /// `agent` answers in the copy. `None`: the same as in the conversation.
     Fork {
         session: String,
         before: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     /// Hides the message `to` and all after it. They're gone for good once the next message is sent.
     Rewind {
@@ -381,9 +396,12 @@ pub enum Refusal {
         why: String,
         path: String,
     },
+    /// Neither the folder nor one above it is a repository. [`Command::StartGit`] makes it one.
+    NoRepository(String),
     /// It was changed by somebody else since, so nothing was done.
     Changed(String),
-    /// It would overwrite files that may hold something of the person's, so nothing was done. The command can be given
+    /// It would overwrite files that may hold something of the person's, or leave some as they are although the person wants
+    /// them back. So nothing was done. The command can be given
     /// again with `overwrite`, once the person knows. The paths begin at the root of the repository.
     Overwrites {
         why: String,
@@ -393,6 +411,13 @@ pub enum Refusal {
         /// named them. The agent may have done it with a command, or the person in the meantime.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unclear: Vec<String>,
+        /// Those that the agent changed and that don't go back: the harness keeps no older version of them, because Git
+        /// doesn't know them. There may be more that a command changed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stays: Vec<String>,
+        /// No file goes back at all.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        nothing: bool,
     },
     /// These files were changed since the agent asked to change them, and allowing it would undo that. So the request wasn't
     /// answered and goes on waiting. The paths are those in [`crate::Approval::step`], and [`crate::Moved::from`] for a file
@@ -716,6 +741,7 @@ impl Refusal {
         match self {
             Refusal::NotSupported(why)
             | Refusal::Failed(why)
+            | Refusal::NoRepository(why)
             | Refusal::Changed(why)
             | Refusal::NoFile { why, .. }
             | Refusal::Overwrites { why, .. }

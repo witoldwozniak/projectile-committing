@@ -20,6 +20,9 @@ impl ConversationHost for App {
     fn conversation_mut(&mut self) -> &mut State {
         &mut self.conversation.state
     }
+    fn waker(&self) -> rune::Waker {
+        App::waker(self)
+    }
     fn tab_name(&self, item: &Item) -> String {
         ::display::name_of(item)
     }
@@ -56,9 +59,13 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     ::conversation::key(s, ev, tx)
 }
 
-/// The messages of `session`, under `header`.
+/// The messages of `session`, under `header` and what is to be said about its task.
 pub fn view(s: &App, session: &str, header: Option<El>) -> El {
     let messages = ::conversation::view(s, session);
+    // On the display they come with their tab.
+    let messages = if header.is_some() { ::projects::messages_come(s, messages) } else { messages };
+    // On their way they don't lie over the heading, or over what stands above the text box.
+    let messages = col().key(format!("room-of-{session}")).grow(1.0).min_h(0.0).w_full().clip_y().child(messages);
     col()
         .key(format!("chat-of-{session}"))
         .grow(1.0)
@@ -66,6 +73,7 @@ pub fn view(s: &App, session: &str, header: Option<El>) -> El {
         .w_full()
         .fill(s.look().chat)
         .children(header)
+        .children(::projects::head(s, session))
         .child(messages)
 }
 
@@ -284,6 +292,118 @@ mod tests {
         assert!(at + 30.0 < field, "{at}, and the text box is at {field}");
     }
 
+    /// The place where somebody reads is still there when they come back, and what came since is counted.
+    #[test]
+    fn whoever_goes_elsewhere_comes_back_to_where_they_read() {
+        const OTHER: &str = "ses_other";
+        let (mut drawn, _asked) = window(60, false);
+        drawn.update(|s, _| {
+            s.agents.hear_info(session(OTHER, None, "/harbor", 1));
+        });
+        run(&mut drawn, 90);
+        host::click(&mut drawn, "section-away");
+        run(&mut drawn, 60);
+        let go = |drawn: &mut Runtime<App>, to: &'static str| {
+            host::click(drawn, &format!("channel-{to}"));
+            run(drawn, 90);
+        };
+        let button = |drawn: &Runtime<App>| {
+            let elements = drawn.elements();
+            let key = format!("to-the-end-{HERE}");
+            elements
+                .iter()
+                .find(|one| one.key.as_ref() == Some(&key) && !one.exiting)
+                .map(|one| one.label.clone().unwrap())
+        };
+        // What came while they were at the end isn't new.
+        drawn.update(|s, tx| {
+            let part = types::Part::Text { text: "It turns.\n\n".repeat(60) };
+            let id = "msg_801".into();
+            let reply = types::Reply { id, created: 2, parts: vec![part], ..Default::default() };
+            // No row shows the note that the agent rests.
+            let note = types::Notice { id: "msg_802".into(), ends_turn: true, ..Default::default() };
+            for message in [Message::Reply(Box::new(reply)), Message::Notice(note)] {
+                let news = Update::Message { session: HERE.into(), message: Box::new(message) };
+                s.store.apply(news.clone());
+                hear(s, &news, tx);
+            }
+        });
+        run(&mut drawn, 90);
+        assert_eq!(button(&drawn), None);
+        drawn.wheel(900.0, 400.0, 900.0);
+        run(&mut drawn, 90);
+        assert_eq!(button(&drawn).as_deref(), Some("Jump to the newest"));
+        host::click(&mut drawn, &format!("to-the-end-{HERE}"));
+        run(&mut drawn, 180);
+        // Whoever was at the end comes back to the end.
+        go(&mut drawn, OTHER);
+        go(&mut drawn, HERE);
+        assert_eq!(button(&drawn), None);
+        // Where each message stands that is in sight.
+        let in_sight = |drawn: &Runtime<App>| {
+            let all = (0..60).filter_map(|at| Some((at, top(drawn, &format!("message-msg_{at:03}"))?)));
+            all.filter(|(_, y)| (100.0..500.0).contains(y)).collect::<Vec<_>>()
+        };
+        for far in [300.0, 1234.0, 2000.0] {
+            drawn.update(move |_, tx| tx.scroll_to_y(format!("messages-{HERE}"), far));
+            run(&mut drawn, 90);
+            let was = in_sight(&drawn);
+            assert!(was.len() > 2, "{was:?}");
+            assert_eq!(button(&drawn).as_deref(), Some("Jump to the newest"));
+            go(&mut drawn, OTHER);
+            go(&mut drawn, HERE);
+            let is = in_sight(&drawn);
+            let same = |((one, was), (other, is)): (&(i32, f32), &(i32, f32))| one == other && (was - is).abs() < 1.0;
+            assert!(was.len() == is.len() && was.iter().zip(&is).all(same), "{far}: {was:?}, {is:?}");
+        }
+        // While they glide in they come nearer to that place in each frame, and are never anywhere else.
+        drawn.update(move |_, tx| tx.scroll_to_y(format!("messages-{HERE}"), 1234.0));
+        run(&mut drawn, 90);
+        let (at, rests) = in_sight(&drawn)[0];
+        go(&mut drawn, OTHER);
+        host::click(&mut drawn, &format!("channel-{HERE}"));
+        let key = format!("message-msg_{at:03}");
+        let far: Vec<f32> = (0..30)
+            .map(|_| {
+                let far = drawn.presented(&key).map_or(f32::INFINITY, |(rect, _)| rect[1] - rests);
+                run(&mut drawn, 1);
+                far.abs()
+            })
+            .collect();
+        assert!(far[0] > 1.0 && far[0] <= look::motion::COME_FROM, "it comes from beside its place: {far:?}");
+        assert!(far.windows(2).all(|two| two[1] <= two[0] + 0.5), "{far:?}");
+        assert!(far.last().unwrap() < &1.0, "{far:?}");
+        for at in 0..2 {
+            go(&mut drawn, OTHER);
+            drawn.update(|s, tx| {
+                let id = format!("msg_9{at}0");
+                let said = types::Message::User(UserMessage {
+                    id,
+                    created: Some(3),
+                    text: "Is it lit?".into(),
+                    ..Default::default()
+                });
+                let part = types::Part::Text { text: "It is lit.".into() };
+                let reply =
+                    types::Reply { id: format!("msg_9{at}1"), created: 4, parts: vec![part], ..Default::default() };
+                for message in [said, types::Message::Reply(Box::new(reply))] {
+                    let news = Update::Message { session: HERE.into(), message: Box::new(message) };
+                    s.store.apply(news.clone());
+                    hear(s, &news, tx);
+                }
+            });
+            run(&mut drawn, 5);
+            go(&mut drawn, HERE);
+            assert_eq!(button(&drawn), Some(format!("Jump to the newest ({} new)", at + 1)));
+        }
+        host::click(&mut drawn, &format!("to-the-end-{HERE}"));
+        run(&mut drawn, 180);
+        assert_eq!(button(&drawn), None);
+        go(&mut drawn, OTHER);
+        go(&mut drawn, HERE);
+        assert_eq!(button(&drawn), None, "they were at the end");
+    }
+
     #[test]
     fn whoever_reads_further_up_comes_to_the_message_that_they_send() {
         let (mut drawn, _asked) = window(60, false);
@@ -385,9 +505,13 @@ mod tests {
         let send = format!("send-{HERE}");
         host::click(&mut drawn, &send);
         let flying = format!("sent-{}", sent_id(&drawn));
-        drawn.update(|s, _| s.writing_mut().edit = TextEdit::new("And the pier."));
+        // The button to send stands beside the messages. The one before it doesn't, and is there while the agent works.
+        drawn.update(|s, _| {
+            s.store.apply(Update::Works { session: HERE.into(), works: true });
+            s.writing_mut().edit = TextEdit::new("And the pier.");
+        });
         drawn.frame(0.002);
-        let ([left, upper, wide, high], _) = drawn.presented(&send).unwrap();
+        let ([left, upper, wide, high], _) = drawn.presented(&format!("other-{HERE}")).unwrap();
         let ([x, y, w, h], _) = drawn.presented(&flying).unwrap();
         let (from, to) = ((left.max(x), upper.max(y)), ((left + wide).min(x + w), (upper + high).min(y + h)));
         assert!(
@@ -616,7 +740,13 @@ mod tests {
                 // The harness refuses it. Only the command that went out has one of these numbers.
                 (0..100).for_each(|ticket| {
                     let (files, unclear) = (vec!["lamp.md".into()], Vec::new());
-                    let why = types::Refusal::Overwrites { why: "They were changed".into(), files, unclear };
+                    let why = types::Refusal::Overwrites {
+                        why: "They were changed".into(),
+                        files,
+                        unclear,
+                        stays: Vec::new(),
+                        nothing: false,
+                    };
                     hear(s, &Update::Refused { ticket: types::Ticket(ticket), why }, tx);
                 });
             });

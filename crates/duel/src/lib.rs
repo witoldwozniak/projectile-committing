@@ -22,7 +22,7 @@ mod tests;
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
-use host::Host;
+use host::{Field, Host};
 use rune::{El, TextEdit, Tx};
 use rune_kit::diff::DiffState;
 use types::tracker::{self, Change, Content, Duel, Record, Task, Verdict};
@@ -58,6 +58,8 @@ pub struct State {
     chooses: HashMap<String, Verdict>,
     /// The answers that are written for attempts, by their tasks.
     answers: HashMap<String, TextEdit>,
+    /// What an earlier window left in a dialog that wasn't opened again yet, by what [`Self::kept`] has.
+    left: HashMap<String, Vec<Field>>,
     /// What went wrong, by the task or the duel that it is about.
     problems: HashMap<String, String>,
     /// Since when something that can be pressed is on screen.
@@ -170,6 +172,45 @@ pub fn poll<H: DuelHost>(s: &mut H, tx: &mut Tx) {
     for id in s.duels().seen.clone() {
         need_changes(s, &id);
     }
+}
+
+/// What is written in this part and went nowhere yet, for the next window.
+pub fn fields(state: &State) -> Vec<Field> {
+    let answers = state.answers.iter().filter_map(|(task, edit)| Field::new(&["answer", task], &edit.text));
+    let left = state.left.values().flatten().cloned();
+    answers.chain(state.start.iter().chain(state.kept.values()).flat_map(start::fields)).chain(left).collect()
+}
+
+/// Puts back what an earlier window left in a field. `Err`: this part has no such field.
+pub fn take_field(state: &mut State, field: Field) -> Result<(), String> {
+    match field.of()[..] {
+        ["answer", task] => {
+            let edit = state.answers.entry(task.to_owned()).or_insert_with(|| TextEdit::new(""));
+            *edit = TextEdit::new(field.before(&edit.text));
+        }
+        [kind @ (start::GOAL | start::CHECK | start::KIND | start::PICKS), of, _] => {
+            let is_picked = kind == start::PICKS;
+            if is_picked {
+                start::picks_in(&field)?;
+            }
+            // Somebody may have opened the dialog and written in it already.
+            let mut forms = state.start.iter_mut().chain(state.kept.values_mut());
+            if let Some(form) = forms.find(|form| form.has(&field)) {
+                form.join(&field);
+                return Ok(());
+            }
+            let left = state.left.entry(of.to_owned()).or_default();
+            // Two windows can have left something for the same one.
+            match left.iter_mut().find(|other| other.of == field.of) {
+                // One of two things that were picked counts: that of the window that was opened last, which comes first.
+                Some(_) if is_picked => {}
+                Some(other) => other.words = other.before(&field.words),
+                None => left.push(field),
+            }
+        }
+        _ => return Err(format!("nobody knows the field {:?}", field.of)),
+    }
+    Ok(())
 }
 
 /// Takes in what the harness answered.

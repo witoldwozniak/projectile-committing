@@ -2,13 +2,14 @@
 //! be told, and what the user was told already.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use types::Time;
 use types::tracker::{Content, Record};
 
-use crate::files;
+use crate::files::{self, Found};
 use crate::notices::Notice;
 use crate::phones::Pairing;
 
@@ -40,6 +41,8 @@ pub struct Known {
     pub shown: BTreeMap<String, Shown>,
     /// The requests that the user was told of, while they wait.
     pub requests: BTreeSet<String>,
+    /// The same for the events that ask something about a task.
+    pub questions: BTreeSet<String>,
     /// Up to when the user was told of runs that ended.
     pub runs: Time,
     /// Sessions that stand still and that the user was told of.
@@ -127,11 +130,28 @@ pub struct Memory {
     pub now: Known,
 }
 
+const DAMAGED: &str = "The app's notes on what the agents still have to be told were damaged, so it began new ones. What you \
+                       did with a message right before may not have reached the agent, and you may be told of some things \
+                       again.";
+
 impl Memory {
     /// Reads the file. The first time there is none, and what happened before `now` isn't news.
     pub fn read(file: PathBuf, now: Time) -> Result<Memory, String> {
-        let saved = files::read(&file)?.unwrap_or(Known { runs: now, ..Known::default() });
-        Ok(Memory { file, now: saved.clone(), saved })
+        let new = || Known { runs: now, ..Known::default() };
+        let (saved, lost) = match files::look(&file)? {
+            Found::This(known) => (known, None),
+            Found::Nothing => (new(), None),
+            Found::Damaged(why) => {
+                // Without this program nothing gets to an agent, and the tracker doesn't run either.
+                let aside = file.with_extension(format!("damaged-{now}.json"));
+                fs::rename(&file, &aside).map_err(|problem| format!("{why}. It can't be put aside: {problem}"))?;
+                eprintln!("{why}. It is {} now.", aside.display());
+                (new(), Some(Lost { what: DAMAGED.into(), at: now }))
+            }
+        };
+        let mut known = saved.clone();
+        known.lost.extend(lost);
+        Ok(Memory { file, now: known, saved })
     }
 
     /// Writes it down, if anything changed.
@@ -141,5 +161,28 @@ impl Memory {
             self.saved = self.now.clone();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::tests::nowhere;
+
+    #[test]
+    fn a_damaged_file_is_put_aside_and_the_user_hears_of_it() {
+        for damage in [&b""[..], b"{\"seen\": 7, \"wai", b"\0\0\0\0", b"\xff\xfe", b"{\"seen\": \"seven\"}"] {
+            let folder = nowhere();
+            let file = folder.join(FILE);
+            fs::write(&file, damage).unwrap();
+            let mut memory = Memory::read(file.clone(), 5).unwrap();
+            assert_eq!((memory.now.runs, memory.now.lost.len()), (5, 1), "{damage:?}");
+            // Nothing of it is gone: somebody may still want to read it.
+            assert_eq!(fs::read(folder.join("delivery.damaged-5.json")).unwrap(), damage);
+            memory.keep().unwrap();
+            let again = Memory::read(file, 9).unwrap();
+            assert_eq!(again.now, memory.now, "it is said once, and the new file is whole");
+            fs::remove_dir_all(folder).unwrap();
+        }
     }
 }

@@ -64,6 +64,9 @@ it back from the screen.
 All waiting is counted with a clock that only goes forward. The time of day, which can be set to anything, is used for
 reminders and banked resets, and a time in the file that is still to come counts as now.
 
+A `delivery.json` that can't be understood is put aside as `delivery.damaged-<time>.json`, and the program begins a new one and
+says so for a day. Without it nothing would reach an agent, and the tracker wouldn't run either.
+
 ## Agents that start each other
 
 At most 20 letters within an hour may start an agent between the same two conversations, and 60 from one agent to all others
@@ -76,7 +79,7 @@ something done with a message. That is in `delivery.json` too, so a restart does
 - Nothing is decided before the harness told of its conversations, because what the user did there isn't known until then.
 
 Beyond the limit the letters are kept and the user is asked, with a notification that has two buttons, and with a note with
-`choices` in every window, whatever the settings for notifications are. "Let them go on" sends them. "Stop" drops them, and
+`choices` in every window, whatever the settings for notifications are. "Let them continue" sends them. "Stop them" drops them, and
 all that follow until the user does something in one of the conversations.
 
 From one agent to one conversation 20 letters are kept. Of the ones after them only the number is, and the agent gets it in
@@ -110,7 +113,7 @@ stop either program. Without a sandbox for such commands nothing here can preven
 
 How it is started and stopped is in `format/README.md`. When it stops by itself it is started again at the same address with
 the same tokens, because OpenCode was told of them at its start. Each start that doesn't last makes the wait before the next
-one longer, from half a second to half a minute. The user is told after the third in a row, and at once when it can't start at
+one longer, from half a second to half a minute. The user is told after the third in a row, with the last line of its log, and at once when it can't start at
 all: when it isn't installed, or when another program has taken its address. A second program that delivers on the same data
 ends with a message. When the team is killed, the system ends this program too, and with it the tracker.
 
@@ -152,14 +155,14 @@ the server's variables, because every command of an agent would inherit those.
 The window's end of it is `crates/app/src/parts/projects/delivery.rs`.
 
 Windows connect to `delivery.sock` in the data folder (`~/.local/share/projectile-committing`), which only the user can
-open. Each side sends lines of JSON, and skips what it doesn't know. `format/said.json` has an example of each line that a window
+open. With a long home folder it is reached through that folder, opened (`crates/sockets`). Each side sends lines of JSON, and skips what it doesn't know. `format/said.json` has an example of each line that a window
 sends, and `format/told.json` of each that it gets. The types are in `src/windows.rs`.
 
 - A window says whether it has the focus and which sessions are on screen, when it opens and with each change. Without
   that, everything goes to the desktop.
 - When a window closes with an approval or a question that nobody answered, that becomes a notification.
 - A Worker that ends its turn with a question for the user makes no request in OpenCode. The user is told of it by the event
-  of its task (`Event::asks_user` in `crates/types/src/tracker.rs`), as with a task that starts only once they agree. It is taken
+  of its task (`Records::questions` in `crates/types/src/tracker.rs`), as with a task that starts only once they agree. It is taken
   back when the task waits no more.
 - While the screen is locked, nobody looks at a window, whatever it says. Notifications say only which project and thread
   waits then, unless the setting `words_when_locked` is on.

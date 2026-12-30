@@ -27,17 +27,23 @@ pub fn missing(s: &App) -> Option<Missing> {
     let (tracker, delivery) = (s.tracker_away(), projects::delivery::away(s));
     let fails = match (tracker, delivery) {
         (None, None) => return None,
-        (Some(_), _) => "Reactions, replies, tasks, reminders and messages between agents don't work right now.",
+        (Some(_), _) => "Tasks, reactions, replies and reminders don't work right now.",
         (None, Some(_)) => "Reactions and replies don't reach the agents right now.",
     };
-    // The team starts both, and starts them again.
-    let does = if s.has_team() {
-        "They are started again by themselves."
-    } else {
-        "Open the app from its icon, which starts what they need."
+    // The team starts both, and starts them again. When that doesn't help, the reason comes first.
+    let reason = match tracker {
+        // Without the program that delivers, nobody starts the tracker.
+        Some(_) => projects::delivery::tracker_fails(s).map(str::to_owned).or_else(|| projects::delivery::fails(s)),
+        None => projects::delivery::fails(s),
     };
-    let delivery = delivery.map(|why| format!("The program that delivers to agents {why}."));
-    let reasons: Vec<&str> = tracker.into_iter().chain(delivery.as_deref()).collect();
+    let does = match reason {
+        _ if !s.has_team() => "Close the app and open it from its icon.",
+        Some(_) => "The app tries to fix it every half a minute, and \"More\" says what is wrong.",
+        None => "The app is trying to fix it.",
+    };
+    let reason = reason.map(|reason| look::unseen::spelled(&reason));
+    let delivery = delivery.map(|why| format!("The program that brings them to the agents {why}."));
+    let reasons: Vec<&str> = reason.as_deref().into_iter().chain(tracker).chain(delivery.as_deref()).collect();
     let logs = "The logs are delivery.log and tracker.log in ~/.local/share/projectile-committing.";
     Some(Missing { says: format!("{fails} {does}"), why: format!("{} {logs}", reasons.join(" ")) })
 }
@@ -85,6 +91,24 @@ mod tests {
     use rune::{AppSpec, Env};
 
     #[test]
+    fn what_does_not_start_says_why_and_not_that_it_starts_by_itself() {
+        use delivery::windows::About;
+        let mut app = crate::app::tests::app();
+        app.opened_by(Some(crate::team::Team::gone(crate::kept::tests::nowhere())), None);
+        app.loses_the_tracker("Nobody answers.");
+        let says = |app: &crate::app::App| super::missing(app).unwrap().says;
+        let why = |app: &crate::app::App| super::missing(app).unwrap().why;
+        assert!(says(&app).ends_with("The app is trying to fix it."), "{}", says(&app));
+        app.projects.delivery.has(&[(About::NoTracker, "What they need stops. It says: No room\u{202e}.")]);
+        assert!(says(&app).ends_with("every half a minute, and \"More\" says what is wrong."), "{}", says(&app));
+        assert!(why(&app).starts_with("What they need stops. It says: No room⟨U+202E⟩."), "{}", why(&app));
+        assert_eq!(app.trouble(), [""; 0], "it is said once");
+        app.projects.delivery.has(&[]);
+        app.projects.delivery.does_not_start("The file is broken.");
+        assert!(why(&app).contains("right after each start. It says: The file is broken."), "{}", why(&app));
+    }
+
+    #[test]
     fn the_sentence_can_be_folded_away_and_another_one_shows_again() {
         let mut app = crate::app::tests::app();
         app.projects.delivery.is_away("isn't running");
@@ -108,6 +132,6 @@ mod tests {
         host::click(&mut drawn, "missing-fold");
         drawn.update(|s, _| s.loses_the_tracker("Nobody answers."));
         drawn.frame(0.1);
-        assert!(host::words(&mut drawn).contains("Reactions, replies, tasks"), "more is missing now");
+        assert!(host::words(&mut drawn).contains("Tasks, reactions, replies"), "more is missing now");
     }
 }

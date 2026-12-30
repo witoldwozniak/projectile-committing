@@ -111,6 +111,7 @@ pub fn session(info: &theirs::SessionInfo, viewed: Option<i64>) -> Session {
         model: info.model.as_deref().and_then(choice),
         cost: info.cost,
         created: info.created,
+        began: info.busy.get(),
         idle: info.idle.get(),
         viewed: info.viewed.get().max(viewed),
         archived: info.archived().get(),
@@ -123,6 +124,7 @@ pub fn session(info: &theirs::SessionInfo, viewed: Option<i64>) -> Session {
         // OpenCode's client doesn't hand these on (halts.rs).
         permissions: None,
         halted: None,
+        no_network: false,
         rewound_to: info.revert().map(str::to_owned),
         forked_from: info.fork_source().map(str::to_owned),
     }
@@ -251,6 +253,11 @@ pub fn message(message: &theirs::Message) -> Message {
 fn reply(assistant: &theirs::Assistant) -> Reply {
     let provider = assistant.model.as_deref().map(|model| model.provider.as_str()).unwrap_or_default();
     let ended = assistant.completed.get().unwrap_or(assistant.created);
+    let last = assistant.parts.iter().rev().find_map(|part| match part {
+        theirs::Part::Text { text } => Some(text.as_cow().is_empty()),
+        _ => None,
+    });
+    let is_lost = last.unwrap_or(false);
     let said = assistant.error().map(|message| Failure {
         kind: String::new(),
         message: message.to_owned(),
@@ -264,7 +271,13 @@ fn reply(assistant: &theirs::Assistant) -> Reply {
         created: assistant.created,
         completed: assistant.completed.get(),
         parts: assistant.parts.iter().map(part).collect(),
-        failure: assistant.failure().map(|error| failure(error, provider, ended)).or(said),
+        failure: assistant.failure().map(|error| failure(error, provider, ended)).or(said).map(
+            |failure| match failure {
+                // The server writes a text down when it is done, also when somebody stops it. So the server itself went away.
+                Failure { stopped: true, .. } if is_lost => Failure { message: LOST.into(), ..failure },
+                failure => failure,
+            },
+        ),
         retry: assistant.retry().map(|retry| Retry {
             attempt: retry.attempt,
             at: retry.at,
@@ -281,6 +294,8 @@ fn reply(assistant: &theirs::Assistant) -> Reply {
         cost: assistant.cost,
     }
 }
+
+const LOST: &str = "It was cut off here, and what it was writing is lost.";
 
 /// What OpenCode says about work that was stopped.
 const INTERRUPTED: [&str; 2] = ["Step interrupted", "Tool execution interrupted"];
@@ -378,7 +393,7 @@ fn notice(notice: &theirs::Notice) -> Notice {
         NoticeKind::Model { model: now, .. } => format!("The model is {} from here on.", model(now)),
         NoticeKind::Moved { directory, .. } => format!("It works in {directory} from here on."),
         NoticeKind::Instructions { sources } => format!("The instructions changed: {}", sources.join(", ")),
-        NoticeKind::Restart => "The server restarted.".to_owned(),
+        NoticeKind::Restart => "The app restarted.".to_owned(),
         NoticeKind::Finished(finished) => {
             let who = if finished.subagent { finished.agent.as_deref().unwrap_or("A thread") } else { "A command" };
             let what = finished.data.as_deref().map(|data| format!(": {data}")).unwrap_or_default();
@@ -393,7 +408,8 @@ fn notice(notice: &theirs::Notice) -> Notice {
     };
     // The reply before it names the provider.
     let failure = notice.idle_error().map(|error| failure(error, "", notice.kind.idle_created_ms()));
-    Notice { id: notice.id.clone(), text, ends_turn: notice.is_idle(), failure }
+    // The client leaves out what the message is about (talk.rs).
+    Notice { id: notice.id.clone(), text, about: None, ends_turn: notice.is_idle(), failure }
 }
 
 fn ended(outcome: theirs::Outcome) -> &'static str {
