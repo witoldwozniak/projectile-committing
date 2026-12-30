@@ -12,7 +12,7 @@ import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
 import { denied, deniedInside, type Rule } from "./denied.ts"
 import { Direnv, type Envrc, shown } from "./direnv.ts"
 import { Forms } from "./forms.ts"
-import { changes, isKept, names, PERHAPS, WHY } from "./guard.ts"
+import { changes, isKept, names, PERHAPS, WHY, writesGuarded } from "./guard.ts"
 import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
 import { kept as setupThatCounts } from "./kept.ts"
@@ -49,6 +49,7 @@ const START_MS = 20_000
 /** After a start that failed, the next call tries again, but not more often than this. */
 const AGAIN_MS = 3000
 /** Said when an agent is about to change what it is held to. */
+const GUARDED = "This writes to `.git`, or to what tells agents how to work here (`.opencode`, `.claude`, `.agents`, `opencode.json`). Programs run or follow what is there without a question, so it is asked for each time."
 const SETTINGS = "This changes OpenCode's settings or a plugin, which say what agents may do. It is always asked for."
 /** How long what was found out about the tools counts, for what agents are told. The page always asks again. */
 const TOOLS_MS = 5 * 60_000
@@ -362,6 +363,7 @@ const plugin: Plugin.Plugin = {
 					if (touched.includes("ask")) ask = PERHAPS
 					const own = settings.own()
 					if (commands.some((command) => changes(command, directory, own))) ask = SETTINGS
+					else if (commands.some((command) => writesGuarded(command, directory, home))) ask = GUARDED
 					if (automation !== undefined) {
 						const names = Object.keys(file.of(home).all.secrets).filter((name) => new RegExp(`\\b${name}\\b`).test(automation))
 						if (names.length > 0) return refuse(`This automation would run without ${names.join(" and ")}: an automation's command gets no secrets, because its output can't be kept clean of them. Run it with the shell tool instead.`)
