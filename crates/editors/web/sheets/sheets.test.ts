@@ -465,3 +465,18 @@ test("a file with nothing in place of a list or an object opens, and what is typ
   await until(() => cell(sheet, 5, 1)?.v === 7, "the number is in the file")
   await done(sheet)
 })
+
+test("a picture that is pasted into a sheet doesn't vanish without a word", async () => {
+  const sheet = await open("costs.sheet.json", JSON.stringify(written))
+  await ready(sheet, 1)
+  await click(sheet, 5, 1)
+  await sheet.page.evaluate(async () => {
+    const canvas = Object.assign(document.createElement("canvas"), { width: 4, height: 4 })
+    const png = await new Promise<Blob | null>((done) => canvas.toBlob(done))
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": png! })])
+  })
+  await press(sheet, "Control+v")
+  await until(() => sheet.said().some((said) => said.includes("can't hold pictures")), "it is said")
+  expect(sheet.text()).toBe(JSON.stringify(written))
+  await done(sheet)
+})

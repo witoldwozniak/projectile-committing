@@ -267,6 +267,30 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_that_is_pasted_into_a_document_doesn_t_vanish_without_a_word() {
+        const PNG: &str =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, PNG).unwrap();
+        let image = rune::ClipboardImage::from_png(png).unwrap();
+        for (content, says) in [
+            (rune::ClipboardContent::new("").with_image(image.clone()), true),
+            // A table from a spreadsheet comes with a picture of it, too.
+            (rune::ClipboardContent::new("words").with_image(image), false),
+            (rune::ClipboardContent::new("words"), false),
+        ] {
+            let mut drawn = host::draw(opened(Look::dark(), DOC, "one\n"), SIZE, doc);
+            host::click(&mut drawn, &on("text"));
+            press(&mut drawn, Key::Command('v'), true);
+            for asked in drawn.take_clipboard_read_requests() {
+                drawn.complete_clipboard_read(asked.id, content.clone());
+            }
+            drawn.frame(1.0 / 60.0);
+            let said = |done: &host::Done| matches!(done, host::Done::Said(words) if words.contains("picture"));
+            assert_eq!(drawn.state.done.iter().any(said), says, "{:?}", drawn.state.done);
+        }
+    }
+
+    #[test]
     fn a_new_document_has_its_title_selected_and_misses_no_key() {
         let blank = docs::Docs.blank();
         let mut stage = Stage::new(State::default(), Look::dark(), &[], Place::Session("ses_a".into()));

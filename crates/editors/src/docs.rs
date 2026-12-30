@@ -14,6 +14,9 @@ const WRITING_LINE: f32 = 24.0;
 /// The sizes of the first three levels of headings. The others are as big as the text.
 const HEADINGS: [f32; 3] = [24.0, 20.0, 17.0];
 
+const NO_PICTURE: &str = "A picture can't be pasted into a document yet. Save it in the project's folder and write \
+                          ![what it shows](picture.png) here.";
+
 pub struct Docs;
 
 impl Editor for Docs {
@@ -442,6 +445,15 @@ fn aim<H: EditorsHost>(look: &Look, doc: &Doc, at: usize, place: &(String, Strin
 }
 
 fn shortcut<H: EditorsHost>(s: &mut H, place: &(String, String), pressed: &KeyEvent, tx: &mut Tx) -> bool {
+    if let Key::Command('v' | 'V') = pressed.key {
+        // The text area takes what is text, and nothing else.
+        tx.read_clipboard(|s: &mut H, content, _| {
+            if content.image().is_some() && content.text().trim().is_empty() {
+                s.say(NO_PICTURE.to_owned());
+            }
+        });
+        return false;
+    }
     let Key::Text(letter) = &pressed.key else { return false };
     if !pressed.mods.cmd || pressed.mods.alt || pressed.mods.shift {
         return false;
