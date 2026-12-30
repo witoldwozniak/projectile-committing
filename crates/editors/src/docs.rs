@@ -20,6 +20,9 @@ impl Editor for Docs {
     fn name(&self) -> &'static str {
         "document"
     }
+    fn kind(&self) -> look::Kind {
+        look::Kind::Document
+    }
     fn endings(&self) -> &'static [&'static str] {
         &[".md", ".markdown"]
     }

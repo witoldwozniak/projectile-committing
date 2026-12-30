@@ -23,6 +23,8 @@ pub struct Accounts {
     gives: Option<(String, String)>,
     /// What the window asked for on the page and has no answer to.
     asked: VecDeque<(Ticket, Ask)>,
+    /// The page knows the services. It keeps them when the server can't say it again.
+    listed: bool,
     /// The server couldn't say which services there are, so the page has no field until it can.
     fails: bool,
 }
@@ -77,7 +79,6 @@ impl Writer {
             return self.finds_the_keyboard();
         }
         // They see what the last answer changed before they click.
-        self.used.drawn.update(|_, _| {});
         self.frame();
         match self.used.dice.upto(10) {
             0..=2 => self.picks_a_service(),
@@ -85,6 +86,8 @@ impl Writer {
             5 | 6 if self.used.drawn.find(FIELD).is_some() => {
                 self.say("clicks into the covered field".into());
                 host::click(&mut self.used.drawn, FIELD);
+                // Somewhere in the middle, which would make the order of the letters another one.
+                self.key(Key::End, Mods::NONE);
                 self.finds_the_keyboard();
                 self.rule(self.writes == Some(At::Key), || format!("the click got them to {:?}", self.focus()));
             }
@@ -143,14 +146,11 @@ impl Writer {
         }
         // Only one at a time is on its way.
         let busy = self.accounts.asked.iter().any(|(_, ask)| matches!(ask, Ask::Save { .. }));
-        if !busy
-            && !self.accounts.fails
-            && let Some(field) = &mut self.accounts.field
-        {
-            let (early, key) = (std::mem::take(&mut self.accounts.early), std::mem::take(field));
-            self.accounts.gives = Some((early, key)).filter(|(_, key)| !key.trim().is_empty());
+        if !busy && !self.accounts.fails && self.accounts.open.is_some() {
+            let field = self.accounts.field.as_mut().map(std::mem::take).unwrap_or_default();
+            self.accounts.gives = Some((std::mem::take(&mut self.accounts.early), field));
         }
-        let gives = self.accounts.gives.is_some();
+        let gives = self.accounts.gives.as_ref().is_some_and(|(_, key)| !key.trim().is_empty());
         self.say(format!("hands over the key with Enter: {enter}. There is one: {gives}"));
         if enter {
             self.key(Key::Enter, Mods::NONE);
@@ -159,7 +159,10 @@ impl Writer {
             host::click(&mut self.used.drawn, "do-way");
         }
         self.settle();
-        self.rule(self.accounts.gives.is_none(), || "the key was handed over, and the window didn't send it".into());
+        self.rule(!gives || self.accounts.gives.is_none(), || {
+            "the key was handed over, and the window didn't send it".into()
+        });
+        self.accounts.gives = None;
         self.writes = self.sees_the_cursor();
     }
 
@@ -202,7 +205,7 @@ impl Writer {
     pub fn accounts_are_told(&mut self) {
         self.look_at_what_was_asked();
         let Some((ticket, ask)) = self.accounts.asked.pop_front() else {
-            return self.used.hear(Update::AccountsChanged);
+            return self.hears(Update::AccountsChanged);
         };
         let refuses = self.used.dice.one_in(4);
         self.say(format!("the server answers {ask:?}, and refuses it: {refuses}"));
@@ -210,8 +213,10 @@ impl Writer {
             // The page takes only the answer to what it asked last.
             Ask::Look if self.accounts.asked.iter().any(|(_, later)| matches!(later, Ask::Look)) => {}
             Ask::Look => {
-                self.accounts.fails = refuses;
-                if refuses && self.writes.as_ref().is_some_and(|at| *at == At::Field("find-service".into())) {
+                self.accounts.listed |= !refuses;
+                self.accounts.fails = !self.accounts.listed;
+                if self.accounts.fails && self.writes.as_ref().is_some_and(|at| *at == At::Field("find-service".into()))
+                {
                     self.writes = None;
                 }
             }
@@ -220,7 +225,7 @@ impl Writer {
             Ask::Save { .. } if self.accounts.sent => self.closes_the_field(),
             _ => {}
         }
-        self.used.hear(match ask {
+        self.hears(match ask {
             _ if refuses => Update::Refused { ticket, why: Refusal::Failed("The server refused it.".into()) },
             Ask::Look => Update::Accounts { ticket, told: Told::Services(services()) },
             _ => Update::Done(ticket),
@@ -229,7 +234,7 @@ impl Writer {
 
     pub fn check_the_key(&self) {
         let letters: Vec<char> =
-            self.letters.iter().filter(|(_, at)| **at == At::Key).map(|(letter, _)| *letter).collect();
+            self.letters.iter().filter(|(_, at)| at.is_secret()).map(|(letter, _)| *letter).collect();
         let finds = |text: &str| letters.iter().find(|letter| text.contains(**letter));
         let tree = self.used.drawn.accessibility_tree();
         let words = tree.nodes.iter().flat_map(|(_, node)| [node.label(), node.value()]).flatten();
@@ -246,7 +251,7 @@ impl Writer {
 
     /// Nothing that the window asks of anybody has a letter of the key.
     pub fn has_no_key(&self, asked: &str) {
-        let of_key = |letter: &char| self.letters.get(letter) == Some(&At::Key);
+        let of_key = |letter: &char| self.letters.get(letter).is_some_and(At::is_secret);
         let found = asked.chars().find(of_key);
         self.rule(found.is_none(), || format!("{found:?} of the key is in {asked}"));
     }
@@ -257,11 +262,14 @@ impl Writer {
         let mut paths = vec![home.to_owned()];
         while let Some(path) = paths.pop() {
             if path.is_dir() {
+                // The keys that were handed over stand in the file of who got them.
                 paths.extend(std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+                paths.retain(|path| *path != set_up::asked(home));
             } else {
                 let kept = std::fs::read(&path).unwrap();
-                let found =
-                    String::from_utf8_lossy(&kept).chars().find(|letter| self.letters.get(letter) == Some(&At::Key));
+                let found = String::from_utf8_lossy(&kept)
+                    .chars()
+                    .find(|letter| self.letters.get(letter).is_some_and(At::is_secret));
                 self.rule(found.is_none(), || format!("{found:?} of the key is kept in {}", path.display()));
             }
         }

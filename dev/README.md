@@ -70,6 +70,46 @@ Without a script, the words of a message decide, such as `run`, `ask`, `subagent
    OPENCODE_SERVER_URL=http://127.0.0.1:4556 OPENCODE_SERVER_PASSWORD=test cargo run -- "$PROJECT"
    ```
 
+## While you change the window
+
+```sh
+bun dev/hot.ts              # with a server of its own and the stand-in for a model
+bun dev/hot.ts ~/some/project
+```
+
+It opens the window and puts what you change in `crates/` into it while it is open. The conversation, what you typed and where you
+scrolled stay. The first time it builds for as long as a first `cargo run`, later the window is there after about 10 seconds.
+
+- **Needs:** what the README asks for, `bun install` in `team/`, and `dx` 0.7.10. When `dx` isn't there, it says how to install it.
+- **Changes inside of functions** go into the open window. All others, such as a new field, a new file or `Cargo.toml`, start it
+  again by themselves, and so does a change that the window can't take. Tests, a crate's README and crates that aren't in the window do nothing. Then conversations and unfinished messages come
+  back, but not where you were. Rune's own check decides (`dev/hot`).
+- **A build error** stands in the terminal, and the window keeps the code from before. When the linker misses a symbol
+  although the code is right, change something and save, and it is built again.
+- **One at a time** for each copy of the repository. When it was killed with its window still open, it says how to end that first.
+- **A changed file outside of `crates/`** that is built in, such as one in `format/`, isn't noticed. Start the command again.
+- **Your data isn't touched.** The window has a home of its own in `target/hot/home`, with its settings and what it keeps, and so has
+  the server with its conversations. The stand-in works in `target/hot/project`, or in the project that you name: it can change files there. The app that is
+  installed can run beside it. There is no tracker and no team, so tasks and duels say that they are missing.
+- **With `OPENCODE_SERVER_URL`** (and `OPENCODE_SERVER_PASSWORD`) it uses that server, whose conversations and models are real. The
+  window's settings are still its own.
+
+Nothing of it is in the app: it works on a copy of the sources in `target/hot`, and only the copy's `Cargo.toml` turns on Rune's
+feature `hot`. While it runs, `dx` listens on a port that only this computer reaches. `dx` tells its makers how it is used, unless
+somebody forbids it, which `hot.ts` does. `cargo clean` deletes all of it.
+
+Seconds from saving to the new picture, on 4 cores without a graphics card. The last column is a normal build and a new window:
+
+| Changed | Into the open window | `cargo build`, new window |
+|---|---|---|
+| `crates/app` | 3.5 | 3.5 |
+| `crates/duel` | 4 | 5 |
+| `crates/projects` | 5 | 5.5 |
+| `crates/look` | 12 to 15 | 6 |
+
+`dx` builds the crates that use a changed one after the other, where Cargo builds them side by side, and from then on it builds them with every
+change. So after a change in `look` each change takes as long, until the window starts again. When that is in the way, start the command again.
+
 ## The whole app once
 
 `whole.ts` goes from a new task to a merged change in the real window, with an approval, a comment on a changed line, a
@@ -110,13 +150,14 @@ Two tests use the app at random and fail when it ends:
   do with it, so it only runs by hand.
 
 A third one looks after what somebody types. `what_somebody_types_ends_up_where_they_typed_it`
-(`crates/app/src/app/random/rules.rs`) plays somebody who writes, sends, searches, answers and connects services with keys,
-while agents ask and show things, conversations are deleted and the window changes its size. Every letter is another one, and after each step these
-rules hold:
+(`crates/app/src/app/random/rules.rs`) plays somebody who writes, sends, searches, answers, connects services with keys and
+fills in the page "Set up", while agents ask and show things, conversations are deleted and the window changes its size.
+Every letter is another one, and after each step these rules hold:
 
 - A letter is in the message, the answer or the field that it was typed in, once, and in no other conversation.
 - When that field goes away under whoever types, what they type next stands in the message of the chat that got the
-  keyboard, whole and in order. No key of the same run of typing sends it.
+  keyboard, whole and in order. Only the letters that came before the window was drawn without it can still be in the message
+  that they were typed in. No key of the same run of typing sends it.
 - No button gets the keyboard while somebody writes.
 - A message goes to the conversation that it was written in, once, and only when somebody pressed Enter there. What an
   agent has read never comes back as a draft. What nobody read moves with the rest when its conversation is deleted.
@@ -124,14 +165,17 @@ rules hold:
 - A key for a service, typed on the page "Accounts", is in one command, the one that hands it over, once and whole. No
   letter of it is in a message, in another field or command, in the words that a screen reader finds, or in a file that the
   window keeps. Its field has the keyboard as soon as it is there, and goes only when the key is saved or somebody leaves it.
+- What stands in the fields of a row on the page "Set up" goes to the program behind it when somebody presses its button,
+  whole and once. For the token of GitHub, the same goes as for a key. The page gives nobody the keyboard when it opens.
+  A button does nothing within half a second of when its row changed.
 - When somebody clicks a button, and it goes, Tab or Shift+Tab and Enter send no message. Every window ends with this.
 
-It says how often each thing happened, and fails when one never did. What it knows to be broken is in the list `Known`, each
-with the name of the test that waits for the repair: when that test passes, take the entry out. It runs only by hand, for
-the same reason as the second one. It doesn't cover: taking back letters, the place of the cursor in a text, pasting, files
+It says how often each thing happened, and fails when one never did. It runs only by hand, for the
+same reason as the second one. It doesn't cover: taking back letters, the place of the cursor in a text, pasting, files
 and chips, text files, tables and web pages on the display, terminals, dictation, more than one window, and answers given
 with the keyboard. Of the page "Accounts", it doesn't cover a sign-in in the browser, its code, what else a service asks, and
-what a real server keeps or logs of a key.
+what a real server keeps or logs of a key. Of the page "Set up", it plays the program behind it, with rows for Git and for the
+token only.
 
 Before a release, or after a change to how something opens and closes or to where the keyboard goes, let them run for longer:
 

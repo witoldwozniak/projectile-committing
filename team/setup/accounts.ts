@@ -33,7 +33,7 @@ export const protonPass: Row = {
 	title: "Proton Pass",
 	why: "The team's token for GitHub and the secrets of your projects are kept there, and in no file.",
 	async check(at) {
-		if (!at.computer.which(PASS)) return { state: "missing", says: "`pass-cli` has to be installed first." }
+		if (!at.computer.which(PASS)) return { state: "missing", says: "Its program has to be installed first, one row above." }
 		const { signedIn, extra } = knows(at)
 		if (signedIn) return { state: "there", says: "You are signed in." }
 		const looks = { button: "Check", shows: "Runs pass-cli info, which asks Proton Pass whether you are signed in." }

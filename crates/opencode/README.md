@@ -173,8 +173,10 @@ What to know about the rest:
 - **A reason** says what happened and what to do, without the method, the address or the status of a call
   (`reasons.rs`). Those go to the terminal. When the server gives a sentence of its own, that sentence is the reason.
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass.
-  "Accept edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask. Rules that are
-  none of the three show as `None`.
+  "Accept edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask, for looking and
+  for changes. Rules that are none of the three show as `None`.
+- **"Always allow" isn't offered** when the words of an approval end as in `format/each-time.json`: the team's plugin asks
+  about that file or link each time.
 - **What the settings or the agent deny stays denied in every mode.** In OpenCode a session's rules win over both, so
   the adapter repeats those denials behind the mode's rules. It brings them up to date with everything it sends, when
   the agent changes, when the settings change, and with each connection. A session that nobody used for a week gets them
@@ -234,6 +236,16 @@ What to know about the rest:
 - **A run that was cut off** began, never ended, and isn't worked on three seconds after the connection was made.
   `opencode serve` leaves it there, and the adapter goes on with it when `GoOnAfterRestart(true)` was sent: only when
   something happened in it within a day, and ten times in a row at most. Until the command was sent, it waits.
+- **A message that was left unread:** OpenCode takes a message, says so, and only then begins the run that reads it. When it
+  ends in between, the session looks idle and nothing wakes it. The adapter finds such a message in OpenCode's inbox and
+  treats the session like a run that was cut off, so the same rules hold. A message counts when the person wrote it, or when
+  its metadata has `projectile-committing-wakes`: a notice for the next run lies in the inbox in the same way. It has to
+  come after the session's last run, before the server started that runs now, and within the last day. When the server
+  started is told by the computer that it runs on (`/proc`), so a browser and a window on another computer wake nobody.
+  The session is woken by putting that message into the queue and out again. Several windows can do that at once, and it
+  sends nothing twice.
+  A message that was changed or moved after a stop is a new one for OpenCode. It is put back with
+  `projectile-committing-rests` in its metadata, and nothing wakes the agent for it.
 - **A server that runs as a service** (`opencode serve --service`, OpenCode's own app) goes on by itself as it starts,
   and has no switch for it. After `GoOnAfterRestart(false)` the adapter stops such runs as soon as it's connected. What
   the agent does before that can't be prevented, and nothing stops it while no window is open.

@@ -16,3 +16,8 @@ pub fn view<H: DisplayHost>(s: &H, _: &str, name: &str) -> El {
 pub fn leads_here(_: &str) -> bool {
     false
 }
+
+/// Nobody is attached to one here.
+pub fn title<H: DisplayHost>(_: &H, _: &str) -> Option<String> {
+    None
+}

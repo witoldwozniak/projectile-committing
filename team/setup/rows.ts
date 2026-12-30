@@ -6,7 +6,9 @@ import type { Computer } from "../needs.ts"
 import { Problem } from "../problem.ts"
 import { claude, models, protonPass, token, tools } from "./accounts.ts"
 import { agents } from "./agents.ts"
+import { claudeUpdate } from "./claude.ts"
 import { git } from "./git.ts"
+import { passCli } from "./pass.ts"
 import { sound, uses } from "./programs.ts"
 
 /** What a row works on. The tests have one of their own. */
@@ -18,6 +20,8 @@ export interface At {
 	run(command: string[], say?: (line: string) => void, how?: How): Promise<{ code: number; out: string; errors: string }>
 	/** A file of the system, or nothing when it isn't there. */
 	read(path: string): string | undefined
+	/** Where a path leads in the end. */
+	real(path: string): string
 	/** Writes a file of the app that only the user can read. */
 	write(path: string, text: string): void
 	/** What agents have to work with. */
@@ -100,7 +104,7 @@ export interface Row {
 }
 
 /** In the order in which they stand in the window. */
-export const ROWS: Row[] = [uses, git, models, protonPass, token, agents, claude, tools, sound]
+export const ROWS: Row[] = [uses, git, models, passCli(), protonPass, token, agents, claude, claudeUpdate, tools, sound]
 
 /** The click on a button, with what was typed. */
 export interface Do {

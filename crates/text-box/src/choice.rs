@@ -204,7 +204,10 @@ pub(crate) fn permissions<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
     let now = now(s, session).permissions;
     let all = [
         (PermissionMode::AskFirst, "Asks before commands and changes"),
-        (PermissionMode::AcceptEdits, "Changes files by itself, and asks before other things"),
+        (
+            PermissionMode::AcceptEdits,
+            "Changes files by itself, except secrets such as .env, and asks before other things",
+        ),
         (PermissionMode::FullAccess, "Runs commands and changes files without asking"),
     ];
     let row = |(mode, says): (PermissionMode, &str)| Row {

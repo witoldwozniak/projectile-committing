@@ -1365,8 +1365,8 @@ fn a_stop_that_is_made_again_is_no_error() {
     ];
     told.borrow_mut().news.push(Update::All(records));
     let shortcut = types::Shortcut {
-        id: "command:update-now".into(),
-        name: "update-now".into(),
+        id: "command:report".into(),
+        name: "report".into(),
         description: String::new(),
         kind: types::ShortcutKind::Command,
         from: types::ShortcutFrom::User,
@@ -3181,6 +3181,27 @@ fn closes_with_a_change(answers: std::rc::Rc<std::cell::Cell<bool>>) -> App {
     app
 }
 
+/// Rune sets the window up again after each change that `bun dev/hot.ts` puts into it.
+#[test]
+fn a_window_that_is_set_up_again_keeps_its_connections() {
+    struct Once;
+    impl Tracker for Once {
+        fn connect(&mut self, _: types::Waker) {
+            panic!("it is connected already");
+        }
+        fn send(&mut self, _: types::tracker::Change) -> Ticket {
+            unreachable!("nothing is changed")
+        }
+        fn poll(&mut self) -> Vec<types::tracker::Update> {
+            Vec::new()
+        }
+    }
+    let mut app = app();
+    app.tracker = Box::new(Once);
+    app.waker = Some(std::sync::Arc::new(|| {}));
+    app.connect(std::sync::Arc::new(|| {}));
+}
+
 /// Whatever a part says while nothing else happens is on the screen at once, and not after the next move of the mouse.
 #[test]
 fn what_a_part_says_is_drawn_at_once() {
@@ -4204,6 +4225,38 @@ fn words_of_a_page_that_goes_after_the_move_belong_to_the_file_in_its_new_place(
     let words = ::editors::words::Words { place: "cell B4".into(), text: "half a number".into() };
     ::editors::words::found(&mut app.display.editors.state, &("/work".into(), new.into()), vec![words]);
     assert_eq!(::editors::words::to_keep(&app.display.editors.state)[0]["path"], kept);
+}
+
+/// The page of an empty display asks by itself how much has changed. Nobody asked for that, such as where there is no Git.
+#[test]
+fn what_the_empty_display_asks_for_by_itself_fails_quietly() {
+    let (mut app, asked) = asking();
+    hear(&mut app, Incoming::Opened);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    let canvas = json!({"revision": 1, "next": 1, "sides": [], "front": 0, "ratio": 0.5});
+    event(&mut app, CHANGED, json!({"session": ROOT, "canvas": canvas}));
+    asked.take(&app.agents);
+    app.poll(0.0, &mut Tx::default());
+    let refused = |ticket| Update::Refused { ticket: Ticket(ticket), why: types::Refusal::Failed("no Git".into()) };
+    let quiet: Vec<u64> = (1..200).filter(|ticket| display::shows_itself(&app, &refused(*ticket))).collect();
+    assert!(!quiet.is_empty());
+    app.problem = None;
+    quiet.into_iter().for_each(|ticket| app.hear(&refused(ticket), &mut Tx::default()));
+    assert_eq!(app.problem, None);
+    // What is temporary is looked at once more when the page comes, and not only every ten minutes.
+    let trash = |asked: &Asked, app: &App| asked.take(&app.agents).iter().filter(|one| one.contains("trash")).count();
+    trash(&asked, &app);
+    canvas_event(&mut app, 2, "b.rs");
+    app.poll(1.0, &mut Tx::default());
+    assert_eq!(trash(&asked, &app), 0);
+    event(
+        &mut app,
+        CHANGED,
+        json!({"session": ROOT, "canvas": {"revision": 3, "next": 2, "sides": [], "front": 0, "ratio": 0.5}}),
+    );
+    app.poll(2.0, &mut Tx::default());
+    app.poll(3.0, &mut Tx::default());
+    assert_eq!(trash(&asked, &app), 1);
 }
 
 /// The file is read again after its last save, and "Keep" can move it before that. It isn't lost, so nothing says so.

@@ -247,6 +247,10 @@ impl App {
     }
 
     pub fn connect(&mut self, waker: Waker) {
+        // Rune calls it again after each change that `bun dev/hot.ts` puts into the window.
+        if self.waker.is_some() {
+            return;
+        }
         self.agents.connect(waker.clone());
         self.tracker.connect(waker.clone());
         self.save_what_was_left();

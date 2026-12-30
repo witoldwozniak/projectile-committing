@@ -319,7 +319,9 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
             .child(look::badge(look, project_of(s, record)))
             .child(bits::note(look, bits::ago(s.now(), record.made.at)))
             .child(spacer())
-            .children(asks::home_of(s, record).filter(|home| can.contains(home)).map(|home| asks::update_now(s, home)));
+            .children(
+                asks::home_of(s, record).filter(|home| can.contains(home)).map(|home| asks::ask_for_a_report(s, home)),
+            );
         let parts = [
             part("Now", &report.now, look.muted),
             part("Waits for you", &report.waits, look.waits),
@@ -337,7 +339,7 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
                 .child(look::badge(look, name))
                 .child(bits::note(look, "No report yet"))
                 .child(spacer())
-                .child(asks::update_now(s, home)),
+                .child(asks::ask_for_a_report(s, home)),
         )
     });
     let all: Vec<El> = cards.chain(without).collect();

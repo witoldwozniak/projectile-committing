@@ -12,7 +12,6 @@ request count as what it really leads to.
 - It only makes an answer stricter. In full access nothing is asked about, because its rules allow other folders too.
 - A link that stays inside the project is no question. A worktree is a place of its own: the project's main folder is outside.
 - When it can't be told where a link leads, such as in a circle, the user is asked.
-- An "always" counts once here: the next step through that link is asked about again.
 
 ## What a search gives back
 
@@ -29,10 +28,18 @@ the lower mode:
 - Where searching itself is a question, as in "ask first", the user's answer counts for everything it finds.
 - A patch that gives such a file another name is asked about, because it could be read freely under that one.
 
+## What an "always" doesn't free
+
+OpenCode keeps "Always allow" for one read or one edit as one for all files, for every agent in the project. For a file whose
+reading the conversation's rules ask about by its name, such as an `.env`, it doesn't count: the user is asked each time. The
+words of such an approval end as in [format/each-time.json](../../../format/each-time.json), and the window then doesn't offer
+"Always allow". The same goes for a link that leads out. In "ask first" the rules name no file, so what the user allows for good
+there frees an `.env` in that mode too.
+
 ## What stays open
 
-- In "accept edits" an agent may change an `.env` without a question, as the mode says. An edit tells whether the text that it
-  replaces is there, so an agent could find out by trying whether the file has a certain text.
+- In a conversation without a mode, OpenCode's own rules hold, and they let an agent change an `.env` without a question. An edit
+  tells whether the text that it replaces is there, so an agent could find out by trying what the file has. "Accept edits" asks.
 - With more than 5,000 such files, or very long names, in a folder a search there is refused with the reason.
 - Between the look and the step somebody can change the link. An agent that may run commands could do that, and each command has a
   question of its own in that mode.

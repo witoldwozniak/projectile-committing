@@ -397,7 +397,7 @@ test("a Worker whose mode was lowered gets nothing out of an .env without a ques
 		expect([input, text.includes("hush"), text.includes("Not searched: .env")]).toEqual([input, false, true])
 	}
 	expect(await gives(grep({}))).toContain("elsewhere")
-	const closed = { read: { name: "read", input: { path: ".env" } }, "read a link": { name: "read", input: { path: "settings" } }, search: grep({ path: ".env" }), "search a link": grep({ path: "settings" }), move: patch("*** Update File: .env", "*** Move to: open", "@@", "-KEY=hush", "+KEY=hush2") }
+	const closed = { read: { name: "read", input: { path: ".env" } }, "read a link": { name: "read", input: { path: "settings" } }, search: grep({ path: ".env" }), "search a link": grep({ path: "settings" }), change: patch("*** Update File: .env", "@@", "-KEY=hush", "+KEY=hush2"), move: patch("*** Update File: .env", "*** Move to: open", "@@", "-KEY=hush", "+KEY=hush2") }
 	for (const [name, tool] of Object.entries(closed)) expect([name, await gives(tool)]).toEqual([name, "asked"])
 	expect(existsSync(join(folder, "open"))).toBe(false)
 	for (const tool of [grep({ path: "notes" }), patch("*** Update File: notes", "*** Move to: open", "@@", "-The KEY is elsewhere", "+The KEY is here")]) expect(await gives(tool)).toContain("completed")

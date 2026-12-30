@@ -711,7 +711,8 @@ impl Used {
                 Update::Display { ticket: Some(ticket), session, answer }
             }
             Command::Terminals { session } => {
-                let terminal = Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true };
+                let terminal =
+                    Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true, ..Default::default() };
                 Update::Terminals { session, terminals: vec![terminal] }
             }
             _ if self.dice.one_in(3) => refused("The server refused it."),

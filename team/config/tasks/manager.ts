@@ -942,7 +942,8 @@ export class Manager {
 			this.#asksInstead(record!, pass)
 			return false
 		}
-		await this.harness.tell(session, id, text, label, pass)
+		// The regular check looks after a Worker, and knows whether it may still work.
+		await this.harness.tell(session, id, text, label, pass, !record)
 		return true
 	}
 
@@ -1715,7 +1716,7 @@ export class Manager {
 		await this.tracker.project(home)
 		const coordinator = await this.harness.coordinator(home)
 		if (!coordinator) throw new Refused("This project has no Coordinator yet, so nobody can say how it stands. Start a conversation with the agent `coordinator`.")
-		await this.harness.tell(coordinator.id, message(at, home, String(asked)), report(asked), asked ? "Update now" : "Time for a report", new Pass("a Coordinator"))
+		await this.harness.tell(coordinator.id, message(at, home, String(asked)), report(asked), asked ? "Ask for a report" : "Time for a report", new Pass("a Coordinator"))
 	}
 
 	async list(home: string, session?: string): Promise<{ tasks: Kept<Task>[]; settled: { at: number; from: string; text: string }[] }> {

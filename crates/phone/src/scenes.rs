@@ -258,6 +258,8 @@ mod tests {
         let mut drawn = drawn(app, SMALL);
         let words = host::words(&mut drawn);
         assert!(words.contains("Write the first message on the computer.") && !words.contains("Loading"), "{words}");
+        let [x, _, wide, _] = drawn.presented("empty").unwrap().0;
+        assert!(x >= 0.0 && x + wide <= SMALL.0, "it is cut off: from {x}, {wide} wide");
     }
 
     /// While nothing moves no frame is drawn, and the next thing that the app hears of can be a touch.
@@ -610,6 +612,39 @@ mod tests {
         }
     }
 
+    /// The harness names a conversation a while after it began, and it can be deleted before that.
+    #[test]
+    fn words_of_a_conversation_that_had_no_name_yet_move_too() {
+        let of = |title: &str| {
+            let (id, title, directory) = ("ses_new_one".into(), title.into(), "/work".into());
+            Update::Session(Box::new(types::Session { id, title, directory, created: 1, ..Default::default() }))
+        };
+        for (title, says) in [
+            ("", "These words were in a conversation that was deleted."),
+            ("Lamps", "These words were in #Lamps, which was deleted."),
+        ] {
+            let recorded = Recorded { says: recorded().says, ..Default::default() };
+            let later = recorded.later.clone();
+            let nowhere = Box::new(tracker::Nowhere::default());
+            let mut app =
+                App::new(Box::new(recorded), nowhere, Settings::default(), Box::new(Memory::default()), page("a"));
+            let mut tx = Tx::default();
+            app.poll(0.0, &mut tx);
+            later.borrow_mut().push(of(""));
+            app.poll(0.1, &mut tx);
+            app.go(Place::Session("ses_new_one".into()), &mut tx);
+            app.insert("ses_new_one", host::Insert::Text("Half a thought".into()), &mut tx);
+            app.poll(0.2, &mut tx);
+            // Its name and its end can come in one go.
+            later.borrow_mut().extend([of(title), Update::Gone("ses_new_one".into())]);
+            app.poll(0.3, &mut tx);
+            assert_ne!(app.session(), Some("ses_new_one"));
+            assert_eq!(written(&app), "Half a thought");
+            let words = host::words(&mut drawn(app, USUAL));
+            assert!(words.contains(says), "{words}");
+        }
+    }
+
     #[test]
     fn a_comment_that_is_being_written_moves_with_the_words_of_a_deleted_conversation() {
         let harness = recorded();
@@ -709,6 +744,50 @@ mod tests {
         assert_eq!(one.take("text-box", |entries| entries.remove("draft")), Ok(None));
         one.keep("text-box", "broken".into());
         assert!(other.take("text-box", |_| ()).is_err());
+    }
+
+    /// Only the harness can say that a conversation is gone. While it doesn't answer, the app says that and waits on, until the
+    /// user goes elsewhere. Whoever writes something by then stays where they are.
+    #[test]
+    fn a_conversation_opens_whenever_the_answer_about_it_comes() {
+        const FAR: &str = "ses_far";
+        let of = |id: &str| {
+            Update::Session(Box::new(types::Session { id: id.into(), directory: "/work".into(), ..Default::default() }))
+        };
+        let waits = |does: &dyn Fn(&mut App, &mut Tx), answer: Update| {
+            let first = [Update::Connected, of("ses_near"), Update::Waits(Waits::Known), Update::AllSessions];
+            let recorded = Recorded { says: first.into_iter().collect(), ..Default::default() };
+            let later = recorded.later.clone();
+            let nowhere = Box::new(tracker::Nowhere::default());
+            let mut app =
+                App::new(Box::new(recorded), nowhere, Settings::default(), Box::new(Memory::default()), page("a"));
+            let mut tx = Tx::default();
+            app.poll(0.0, &mut tx);
+            app.go(Place::Session("ses_near".into()), &mut tx);
+            app.follow_address("#session/ses_far");
+            app.poll(1.0, &mut tx);
+            assert_eq!(app.problem, None);
+            app.poll(12.0, &mut tx);
+            assert_eq!(app.problem.as_deref(), Some(crate::app::NO_ANSWER));
+            does(&mut app, &mut tx);
+            app.poll(20.0, &mut tx);
+            later.borrow_mut().push(answer);
+            app.poll(21.0, &mut tx);
+            (app.session().map(str::to_owned), app.tab, app.problem)
+        };
+        let near = || Some("ses_near".to_owned());
+        assert_eq!(waits(&|_, _| {}, of(FAR)), (Some(FAR.into()), Tab::Chat, None));
+        let gone = Some("This conversation isn't there any more.".into());
+        assert_eq!(waits(&|_, _| {}, Update::Gone(FAR.into())), (near(), Tab::Chat, gone));
+        assert_eq!(waits(&|app, tx| app.turn_to(Tab::Home, tx), of(FAR)), (near(), Tab::Home, None));
+        let writes = |app: &mut App, tx: &mut Tx| app.insert("ses_near", host::Insert::Text("Paint".into()), tx);
+        let there = Some("The conversation that you wanted to open is there now, under \"Projects\".".into());
+        assert_eq!(waits(&writes, of(FAR)), (near(), Tab::Chat, there.clone()));
+        let closes_and_writes = |app: &mut App, tx: &mut Tx| {
+            app.problem = None;
+            writes(app, tx);
+        };
+        assert_eq!(waits(&closes_and_writes, of(FAR)), (near(), Tab::Chat, there));
     }
 
     #[test]
