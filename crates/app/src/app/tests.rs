@@ -1973,20 +1973,25 @@ fn nothing_that_is_heard_at_the_start_moves_or_takes_away_the_first_button() {
     };
     frames(&mut drawn, 1);
     let place = button(&drawn);
-    // Empty for a moment, and nobody says that no provider is connected.
+    // Empty for a moment. The step to connect a provider has its place all the time.
     catalog(&mut drawn, Vec::new());
     frames(&mut drawn, 1);
     assert_eq!(button(&drawn), place);
-    assert!(!host::words(&mut drawn).contains("Connect a model provider"));
+    let connected = |drawn: &mut rune::Runtime<App>| {
+        let said = host::words(drawn);
+        assert!(said.contains("Connect an AI provider"), "{said}");
+        said.contains("Connected")
+    };
+    assert!(!connected(&mut drawn));
     let model = types::Model { provider: "p".into(), id: "m".into(), name: "M".into(), ..Default::default() };
     catalog(&mut drawn, vec![model]);
     frames(&mut drawn, 3);
-    assert!(!host::words(&mut drawn).contains("Connect a model provider"));
+    assert!(connected(&mut drawn));
     assert_eq!(button(&drawn), place);
     // It stays empty.
     catalog(&mut drawn, Vec::new());
     frames(&mut drawn, 3);
-    assert!(host::words(&mut drawn).contains("Connect a model provider"));
+    assert!(!connected(&mut drawn));
     assert_eq!(button(&drawn), place);
     // The tracker is away for longer than a moment.
     told.borrow_mut().news.push(types::tracker::Update::Offline("Nobody answers.".into()));

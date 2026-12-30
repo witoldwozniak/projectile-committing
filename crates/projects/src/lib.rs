@@ -259,8 +259,8 @@ pub fn refresh<H: ProjectsHost>(s: &mut H) {
 /// heading either.
 #[derive(Default)]
 pub struct Places {
-    /// What to do while no model provider is connected. It is one of the first steps, and has no heading of its own.
-    pub provider: Option<El>,
+    /// Whether an AI provider is connected, for the first steps. `None`: nobody knows yet.
+    pub provider: Option<bool>,
     /// The summary of all projects. The "Overview assistant" part fills it.
     pub overview: Option<El>,
     /// The button beside its heading.

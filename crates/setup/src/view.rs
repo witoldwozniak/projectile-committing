@@ -10,19 +10,23 @@ use crate::{Field, Group, Is, Link, Row, SetupHost, act, check};
 const OUTPUT: f32 = 180.0;
 const WIDE: f32 = 720.0;
 
+/// What the app is, for whoever opens it for the first time.
+const WELCOME: &str = "Projectile Committing is a window for a team of AI agents that work in your projects, on your computer. You say what you want done, and look at what they do.";
+
 /// What the page is for, in the words under its title.
 fn intro<H: SetupHost>(s: &H) -> &'static str {
     match (s.starts(), s.setup().is_ready()) {
         (true, false) => "Before the team can start, this computer needs a few things.",
         (true, true) => "The team has all that it needs, and can start.",
-        (false, _) => "What the app needs from this computer, and what is missing.",
+        (false, _) => "What it needs from this computer, and what is missing.",
     }
 }
 
 pub fn view<H: SetupHost>(s: &H) -> El {
     let (look, state) = (s.look(), s.setup());
     let title = rune::text("Set up").role("heading").font(text::TITLE).color(look.text);
-    let head = col().w_full().gap(space::XS).child(title).child(words(intro(s)).color(look.muted).wrap());
+    let head = col().w_full().gap(space::XS).child(title).child(words(WELCOME).color(look.text).wrap());
+    let head = head.child(words(intro(s)).color(look.muted).wrap());
     let broken = state.broken.as_ref().map(|why| {
         words(why).color(look.waits).wrap_anywhere().selectable(true).key("setup-broken").role("alert").w_full()
     });
@@ -49,8 +53,13 @@ pub fn view<H: SetupHost>(s: &H) -> El {
         })
     });
     let lacks = (s.starts() && !state.is_ready() && !state.is_busy() && state.rows.is_some())
-        .then(|| note(s, "It starts once nothing above it is missing.").wrap().shrink().min_w(0.0));
+        .then(|| note(s, "It starts once nothing that it needs is missing.").wrap().shrink().min_w(0.0));
     let foot = row().w_full().flex_wrap().items_center().gap(space::S).children(start).child(again).children(lacks);
+    // Whoever has a team needs somebody who answers next. Before that nobody can connect one.
+    let start = group(Group::Start, "Needed for the team to start").into_iter().chain([foot]);
+    let needed = group(Group::Needed, "Needed for agents to answer");
+    let needs: Vec<El> =
+        if s.has_team() { needed.into_iter().chain(start).collect() } else { start.chain(needed).collect() };
     let content = col()
         .w_full()
         .max_w(WIDE)
@@ -59,8 +68,7 @@ pub fn view<H: SetupHost>(s: &H) -> El {
         .child(head)
         .children(broken)
         .children(looks)
-        .children(group(Group::Start, "Needed for the team to start"))
-        .child(foot)
+        .children(needs)
         .children(group(Group::Extra, "Good to have"));
     col()
         .key("set-up")
@@ -92,7 +100,7 @@ fn one<H: SetupHost>(s: &H, one: &Row) -> El {
         _ if does => (Mark::Works, "Working…"),
         Is::There if one.fields.is_empty() && one.button.is_some() => (Mark::Quiet, "There"),
         Is::There => (Mark::Done, "Done"),
-        Is::Missing if one.group == Group::Start => (Mark::Waits, "Missing"),
+        Is::Missing if one.group != Group::Extra => (Mark::Waits, "Missing"),
         Is::Missing => (Mark::Quiet, "Not there"),
         // The page that it leads to says how it is.
         Is::Unknown if one.goes.is_some() => (Mark::Quiet, ""),

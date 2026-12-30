@@ -16,6 +16,7 @@ use types::{
     Agents, Blind, Colors, Command, Deleted, Item, Request, Session, Settings, State, Store, Ticket, Time, Update,
 };
 
+use crate::back;
 use crate::closing;
 use crate::crash;
 use crate::kept::Kept;
@@ -132,6 +133,7 @@ pub struct App {
     pub missing: crate::missing::Part,
     /// Why agents can't push or merge yet.
     pub no_github: Option<String>,
+    pub back: back::Back,
     pub setting_up: setting_up::Part,
     /// The person can see the window. The system says so when it changes.
     pub focused: bool,
@@ -208,6 +210,7 @@ impl App {
             tracker_there: Tracked::There,
             missing: crate::missing::Part::default(),
             no_github: None,
+            back: back::Back::default(),
             setting_up: setting_up::Part::default(),
             team: None,
             team_looked: f64::NEG_INFINITY,
@@ -414,7 +417,7 @@ impl App {
                 || text_box_part::key(self, ev, tx)
                 || conversation::key(self, ev, tx)
                 || display::key(self, ev, tx));
-        taken || projects::key(self, ev, tx)
+        taken || projects::key(self, ev, tx) || back::key(self, ev, tx)
     }
 
     // What is heard
@@ -1229,6 +1232,7 @@ impl Host for App {
         self.agents.message_id()
     }
     fn go(&mut self, place: Place, tx: &mut Tx) {
+        back::goes(self, &place);
         // Whoever goes to a conversation wants to see it, also in a window with room for the chat or the display only.
         self.projects.canvas_first = false;
         match place {

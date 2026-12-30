@@ -120,6 +120,16 @@ fn taken(edit: &mut TextEdit) -> Option<Key> {
 }
 
 impl State {
+    /// What the user opened last, or typed to find a provider.
+    pub(crate) fn closes(&mut self) -> bool {
+        let searches = !self.search.text.is_empty();
+        if self.removing.take().is_some() || self.open.take().is_some() || self.report.take().is_some() {
+            return true;
+        }
+        self.search = TextEdit::new("");
+        searches
+    }
+
     /// Forgets whatever was typed and not sent.
     fn close(&mut self) {
         self.open = None;
