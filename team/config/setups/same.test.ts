@@ -13,7 +13,7 @@ afterAll(() => server?.stop())
 
 test("each gets its own shell with the secrets", async () => {
 	const project = server.project("same")
-	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	await server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
 	const sessions = await Promise.all(Array.from({ length: 6 }, () => server.session(project)))
 	for (let round = 0; round < 5; round++) {
 		const go = join(project, `go-${round}`)
