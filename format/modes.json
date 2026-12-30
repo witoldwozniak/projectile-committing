@@ -1,0 +1,239 @@
+[
+	{
+		"mode": "accept_edits",
+		"agent": [],
+		"rules": [
+			{"action":"*","resource":"*","effect":"ask"},
+			{"action":"question","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*.env","effect":"ask"},
+			{"action":"read","resource":"*.env.*","effect":"ask"},
+			{"action":"read","resource":"*.env.example","effect":"allow"},
+			{"action":"glob","resource":"*","effect":"allow"},
+			{"action":"grep","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*.env","effect":"ask"},
+			{"action":"edit","resource":"*.env.*","effect":"ask"},
+			{"action":"edit","resource":"*.env.example","effect":"allow"},
+			{"action":"projectile-committing","resource":"what comes after this is somebody else's","effect":"deny"}
+		]
+	},
+	{
+		"mode": "ask_first",
+		"agent": [
+			{"action":"edit","resource":"*","effect":"deny"},
+			{"action":"edit","resource":"docs/*","effect":"allow"}
+		],
+		"rules": [
+			{"action":"*","resource":"*","effect":"ask"},
+			{"action":"question","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*","effect":"deny"},
+			{"action":"edit","resource":"docs/*","effect":"ask"},
+			{"action":"projectile-committing","resource":"what comes after this is somebody else's","effect":"deny"}
+		]
+	},
+	{
+		"mode": "accept_edits",
+		"agent": [
+			{"action":"edit","resource":"*","effect":"deny"},
+			{"action":"edit","resource":"docs/*","effect":"allow"}
+		],
+		"rules": [
+			{"action":"*","resource":"*","effect":"ask"},
+			{"action":"question","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*.env","effect":"ask"},
+			{"action":"read","resource":"*.env.*","effect":"ask"},
+			{"action":"read","resource":"*.env.example","effect":"allow"},
+			{"action":"glob","resource":"*","effect":"allow"},
+			{"action":"grep","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*.env","effect":"ask"},
+			{"action":"edit","resource":"*.env.*","effect":"ask"},
+			{"action":"edit","resource":"*.env.example","effect":"allow"},
+			{"action":"edit","resource":"*","effect":"deny"},
+			{"action":"edit","resource":"docs/*","effect":"allow"},
+			{"action":"edit","resource":"docs/*.env","effect":"ask"},
+			{"action":"edit","resource":"docs/*.env.*","effect":"ask"},
+			{"action":"edit","resource":"docs/*.env.example","effect":"allow"},
+			{"action":"projectile-committing","resource":"what comes after this is somebody else's","effect":"deny"}
+		]
+	},
+	{
+		"mode": "full_access",
+		"agent": [
+			{"action":"edit","resource":"*","effect":"deny"},
+			{"action":"edit","resource":"docs/*","effect":"allow"}
+		],
+		"rules": [
+			{"action":"*","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*","effect":"deny"},
+			{"action":"edit","resource":"docs/*","effect":"allow"},
+			{"action":"projectile-committing","resource":"what comes after this is somebody else's","effect":"deny"}
+		]
+	},
+	{
+		"mode": "accept_edits",
+		"agent": [
+			{"action":"edit","resource":"*","effect":"deny"},
+			{"action":"edit","resource":"*.md","effect":"allow"},
+			{"action":"edit","resource":"conf/.env","effect":"allow"}
+		],
+		"rules": [
+			{"action":"*","resource":"*","effect":"ask"},
+			{"action":"question","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*.env","effect":"ask"},
+			{"action":"read","resource":"*.env.*","effect":"ask"},
+			{"action":"read","resource":"*.env.example","effect":"allow"},
+			{"action":"glob","resource":"*","effect":"allow"},
+			{"action":"grep","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*.env","effect":"ask"},
+			{"action":"edit","resource":"*.env.*","effect":"ask"},
+			{"action":"edit","resource":"*.env.example","effect":"allow"},
+			{"action":"edit","resource":"*","effect":"deny"},
+			{"action":"edit","resource":"*.md","effect":"allow"},
+			{"action":"edit","resource":"*.env.md","effect":"ask"},
+			{"action":"edit","resource":"*.env.*.md","effect":"ask"},
+			{"action":"edit","resource":"conf/.env","effect":"allow"},
+			{"action":"edit","resource":"conf/.env","effect":"ask"},
+			{"action":"projectile-committing","resource":"what comes after this is somebody else's","effect":"deny"}
+		]
+	},
+	{
+		"mode": "accept_edits",
+		"agent": [
+			{"action":"edit","resource":"*","effect":"deny"},
+			{"action":"edit","resource":"conf.e*","effect":"allow"},
+			{"action":"edit","resource":"*env*","effect":"allow"}
+		],
+		"rules": [
+			{"action":"*","resource":"*","effect":"ask"},
+			{"action":"question","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*.env","effect":"ask"},
+			{"action":"read","resource":"*.env.*","effect":"ask"},
+			{"action":"read","resource":"*.env.example","effect":"allow"},
+			{"action":"glob","resource":"*","effect":"allow"},
+			{"action":"grep","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*.env","effect":"ask"},
+			{"action":"edit","resource":"*.env.*","effect":"ask"},
+			{"action":"edit","resource":"*.env.example","effect":"allow"},
+			{"action":"edit","resource":"*","effect":"deny"},
+			{"action":"edit","resource":"conf.e*","effect":"allow"},
+			{"action":"edit","resource":"conf.env","effect":"ask"},
+			{"action":"edit","resource":"conf.e*.env","effect":"ask"},
+			{"action":"edit","resource":"conf.env.*","effect":"ask"},
+			{"action":"edit","resource":"conf.e*.env.*","effect":"ask"},
+			{"action":"edit","resource":"conf.env.example","effect":"allow"},
+			{"action":"edit","resource":"conf.e*.env.example","effect":"allow"},
+			{"action":"edit","resource":"*env*","effect":"allow"},
+			{"action":"edit","resource":"*env*.env","effect":"ask"},
+			{"action":"edit","resource":"*.env","effect":"ask"},
+			{"action":"edit","resource":"*env*.env.*","effect":"ask"},
+			{"action":"edit","resource":"*.env.*","effect":"ask"},
+			{"action":"edit","resource":"*.env.*env*","effect":"ask"},
+			{"action":"edit","resource":"*env*.env.example","effect":"allow"},
+			{"action":"edit","resource":"*.env.example","effect":"allow"},
+			{"action":"projectile-committing","resource":"what comes after this is somebody else's","effect":"deny"}
+		]
+	},
+	{
+		"mode": "accept_edits",
+		"agent": [
+			{"action":"edit","resource":"*","effect":"deny"},
+			{"action":"edit","resource":"a *","effect":"allow"}
+		],
+		"rules": [
+			{"action":"*","resource":"*","effect":"ask"},
+			{"action":"question","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*.env","effect":"ask"},
+			{"action":"read","resource":"*.env.*","effect":"ask"},
+			{"action":"read","resource":"*.env.example","effect":"allow"},
+			{"action":"glob","resource":"*","effect":"allow"},
+			{"action":"grep","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*.env","effect":"ask"},
+			{"action":"edit","resource":"*.env.*","effect":"ask"},
+			{"action":"edit","resource":"*.env.example","effect":"allow"},
+			{"action":"edit","resource":"*","effect":"deny"},
+			{"action":"edit","resource":"a *","effect":"allow"},
+			{"action":"edit","resource":"a *.env","effect":"ask"},
+			{"action":"edit","resource":"a *.env.*","effect":"ask"},
+			{"action":"edit","resource":"a *.env.example","effect":"allow"},
+			{"action":"projectile-committing","resource":"what comes after this is somebody else's","effect":"deny"}
+		]
+	},
+	{
+		"mode": "accept_edits",
+		"agent": [
+			{"action":"edit","resource":"*","effect":"deny"},
+			{"action":"edit","resource":"*a*b*c*d*e*f*g*","effect":"allow"}
+		],
+		"rules": [
+			{"action":"*","resource":"*","effect":"ask"},
+			{"action":"question","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*.env","effect":"ask"},
+			{"action":"read","resource":"*.env.*","effect":"ask"},
+			{"action":"read","resource":"*.env.example","effect":"allow"},
+			{"action":"glob","resource":"*","effect":"allow"},
+			{"action":"grep","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*.env","effect":"ask"},
+			{"action":"edit","resource":"*.env.*","effect":"ask"},
+			{"action":"edit","resource":"*.env.example","effect":"allow"},
+			{"action":"edit","resource":"*","effect":"deny"},
+			{"action":"edit","resource":"*a*b*c*d*e*f*g*","effect":"allow"},
+			{"action":"edit","resource":"*a*b*c*d*e*f*g*.env","effect":"ask"},
+			{"action":"edit","resource":"*a*b*c*d*e*f*g*.env.*","effect":"ask"},
+			{"action":"edit","resource":"*a*b*c*d*e*f*.env.*g*","effect":"ask"},
+			{"action":"edit","resource":"*a*b*c*d*e*.env.*f*g*","effect":"ask"},
+			{"action":"edit","resource":"*a*b*c*d*.env.*f*g*","effect":"ask"},
+			{"action":"edit","resource":"*a*b*c*d*.env.*e*f*g*","effect":"ask"},
+			{"action":"edit","resource":"*a*b*c*.env.*d*e*f*g*","effect":"ask"},
+			{"action":"edit","resource":"*a*b*.env.*c*d*e*f*g*","effect":"ask"},
+			{"action":"edit","resource":"*a*.env.*b*c*d*e*f*g*","effect":"ask"},
+			{"action":"edit","resource":"*.env.*a*b*c*d*e*f*g*","effect":"ask"},
+			{"action":"edit","resource":"*a*b*c*d*e*f*g*.env.example","effect":"allow"},
+			{"action":"projectile-committing","resource":"what comes after this is somebody else's","effect":"deny"}
+		]
+	},
+	{
+		"mode": "accept_edits",
+		"agent": [
+			{"action":"*","resource":"*","effect":"deny"},
+			{"action":"read","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*.env*","effect":"deny"},
+			{"action":"read","resource":"notes/*","effect":"allow"}
+		],
+		"rules": [
+			{"action":"*","resource":"*","effect":"ask"},
+			{"action":"question","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*.env","effect":"ask"},
+			{"action":"read","resource":"*.env.*","effect":"ask"},
+			{"action":"read","resource":"*.env.example","effect":"allow"},
+			{"action":"glob","resource":"*","effect":"allow"},
+			{"action":"grep","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*.env","effect":"ask"},
+			{"action":"edit","resource":"*.env.*","effect":"ask"},
+			{"action":"edit","resource":"*.env.example","effect":"allow"},
+			{"action":"*","resource":"*","effect":"deny"},
+			{"action":"read","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*.env","effect":"ask"},
+			{"action":"read","resource":"*.env.*","effect":"ask"},
+			{"action":"read","resource":"*.env.example","effect":"allow"},
+			{"action":"read","resource":"*.env*","effect":"deny"},
+			{"action":"read","resource":"notes/*","effect":"allow"},
+			{"action":"read","resource":"notes/*.env","effect":"ask"},
+			{"action":"read","resource":"notes/*.env.*","effect":"ask"},
+			{"action":"read","resource":"notes/*.env.example","effect":"allow"},
+			{"action":"projectile-committing","resource":"what comes after this is somebody else's","effect":"deny"}
+		]
+	}
+]

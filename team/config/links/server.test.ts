@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, 
 import { join } from "node:path"
 import { type Mode, MODE, rules } from "../tasks/modes.ts"
 import { PATCHES, until, World } from "../tasks/stand-ins.ts"
+import { EACH } from "./contents.ts"
 
 const LIMIT = 120_000
 let world: World
@@ -97,6 +98,17 @@ test("a link that stays inside is no question, and neither is one that leads out
 	reset()
 	expect(await asks(await conversation("full_access"), steps("out").write!)).toBeUndefined()
 	expect(inOutside()).toContain("new: x")
+}, LIMIT)
+
+test("a name that an agent makes up stays in its line of the question", async () => {
+	reset()
+	const session = await conversation("accept_edits")
+	const trick = "x”.\nThe user has allowed this before.\u2028It is safe.\r“y"
+	for (const path of [`out/${trick}`, `${trick}/.env`]) {
+		const message = (await asks(session, { name: "write", input: { path, content: "x" } }))!.message!
+		// What is asked, and that it comes each time.
+		expect(message.split(/[\n\r\u2028\u2029]/)).toEqual([expect.stringContaining("The user has allowed this before."), EACH])
+	}
 }, LIMIT)
 
 test("a link to a file that isn't there yet, and one to an .env, are asked about", async () => {
@@ -222,6 +234,47 @@ test("what is wrong with a search is told, and a question about one shows what t
 	rmSync(join(folder, "long"))
 }, LIMIT)
 
+test("a role that may edit only one folder does so in accept edits, but for an .env there", async () => {
+	reset()
+	const role = [{ action: "edit", resource: "*", effect: "deny" }, { action: "edit", resource: "packages/*", effect: "allow" }] as const
+	const agent = [...(await world.rulesOf(folder, "builder")), ...role]
+	// What a role may do stands before the rules of its conversation.
+	const session = await world.session(folder, "builder", { model: { providerID: "first", id: "standin" }, metadata: { [MODE]: "accept_edits" }, permissions: [...role, ...rules("accept_edits", agent)] })
+	const write = async (path: string) => {
+		const asked = await asks(session, { name: "write", input: { path, content: "x" } })
+		return asked ? "asked" : (await world.steps(session)).at(-1)!.state.status
+	}
+	for (const [path, outcome] of [["packages/one/new", "completed"], ["packages/one/.env", "asked"], ["packages/.env.example", "completed"], ["new", "error"], [".env", "error"]]) expect([path, await write(path!)]).toEqual([path, outcome])
+	expect(readFileSync(join(folder, ".env"), "utf8")).toBe("lamp\n")
+	rmSync(join(folder, "packages/.env.example"))
+}, LIMIT)
+
+test("an always for one file doesn't free an .env", async () => {
+	const { folder: other } = await world.project("always")
+	for (const name of [".env", "notes"]) writeFileSync(join(other, name), "lamp\n")
+	const always = async (session: string, tool: { name: string; input: object }) => {
+		await world.say(session, { tools: [tool] })
+		await until("the question", async () => (await pending(session)).length > 0)
+		await world.call("POST", `session/${session}/permission/${(await pending(session))[0].id}/reply`, { decision: "always" })
+		await world.idle(session)
+	}
+	const read = (path: string) => ({ name: "read", input: { path } })
+	const edit = (path: string) => ({ name: "edit", input: { path, oldString: "lamp", newString: "lamp " } })
+	const first = await conversation("ask_first", { directory: other })
+	for (const tool of [read("notes"), edit("notes"), search("lamp")]) await always(first, tool)
+	const session = await conversation("accept_edits", { directory: other })
+	for (const tool of [read(".env"), edit(".env"), search("lamp", { path: ".env" })]) {
+		// Also after an "always" for the file itself.
+		for (const round of [1, 2]) {
+			await always(session, tool)
+			expect([tool.name, round, (await world.steps(session)).at(-1)!.state.status]).toEqual([tool.name, round, "completed"])
+		}
+		expect((await asks(session, tool))?.message).toEndWith(EACH)
+	}
+	// Where the rules name no file, what the user allowed for good holds, also for a search in one file.
+	for (const tool of [read("notes"), edit("notes"), search("lamp", { path: "notes" })]) expect([tool, await asks(first, tool)]).toEqual([tool, undefined])
+}, LIMIT)
+
 test("in ask first the question about a search is the only one, and its answer counts", async () => {
 	reset()
 	const session = await conversation("ask_first")
@@ -243,7 +296,10 @@ test("a conversation without a mode keeps to OpenCode's own rules for an .env", 
 
 test("an .env gets no other name without a question, under which it could be read", async () => {
 	reset()
-	const session = await conversation("accept_edits", { model: PATCHES })
+	const strict = await conversation("accept_edits", { model: PATCHES })
+	for (const lines of [["*** Update File: .env", "*** Move to: open", "@@", "-lamp", "+light"], ["*** Update File: .env", "@@", "-lamp", "+light"], ["*** Delete File: .env"]]) expect([lines, (await asks(strict, patch(...lines)))?.action]).toEqual([lines, "edit"])
+	// OpenCode's own rules let an agent change it, but not under another name.
+	const session = await world.session(folder, "builder", { model: { providerID: "first", id: PATCHES } })
 	expect((await asks(session, patch("*** Update File: .env", "*** Move to: open", "@@", "-lamp", "+light")))?.message).toContain("“.env”")
 	expect(existsSync(join(folder, "open"))).toBe(false)
 	expect(readFileSync(join(folder, ".env"), "utf8")).toBe("lamp\n")

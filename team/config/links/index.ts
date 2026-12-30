@@ -5,8 +5,8 @@ import type { Plugin } from "@opencode/plugin"
 import { last, type Rule } from "../setups/denied.ts"
 import { Manager } from "../tasks/manager.ts"
 import { rules as modeRules } from "../tasks/modes.ts"
-import { closed, inFile, kept, moved, renamed, searched, shown, USUAL } from "./contents.ts"
-import { pathsOf, reaches, stricter, written } from "./links.ts"
+import { closed, EACH, inFile, kept, protects, shown, USUAL } from "./contents.ts"
+import { pathsOf, reaches, SEARCHES, stricter, written } from "./links.ts"
 import { files, search as searchWithout } from "./search.ts"
 
 const plugin: Plugin.Plugin = {
@@ -30,20 +30,17 @@ const plugin: Plugin.Plugin = {
 			const paths = event.effect === "deny" ? undefined : pathsOf(event)
 			if (!paths) return
 			const place = { folder, project: project.directory }
-			const [before, message] = [event.effect, event.message]
-			const looks = (rules: Rule[]) => {
-				const read = event.action === "grep" ? searched(paths[0]!, { ...place, rules }) : event.action === "edit" ? renamed(event.metadata, { ...place, rules }) : undefined
-				// Where the user is asked anyway, only a link is worth a word more.
-				return [reaches({ action: event.action, paths, ...place, rules }), read?.effect === before ? undefined : read]
-			}
-			// Mostly there is nothing to look at, and then nothing to ask OpenCode for.
-			if (!reaches({ action: event.action, paths, ...place, rules: [] }) && !(event.action === "grep" ? inFile(paths[0], folder) : event.action === "edit" && moved(event.metadata, folder).length > 0)) return
+			const step = { action: event.action, paths, metadata: event.metadata, before: event.effect }
+			// Which searches and links there are is known without the rules. What was allowed for good isn't told from what is free.
+			if (!reaches({ action: event.action, paths, ...place, rules: [] }) && SEARCHES.includes(event.action) && !(event.action === "grep" && inFile(paths[0], folder))) return
 			const found = await rulesOf(event.sessionID, event.agent)
-				.then(looks)
+				.then((rules) => [reaches({ action: event.action, paths, ...place, rules }), ...protects(step, { ...place, rules })])
 				.catch((problem) => [{ effect: "ask" as const, why: `What holds for the place that this is about can't be told: ${problem instanceof Error ? problem.message : problem}` }])
 			const strict = found.filter((look) => look !== undefined && look.effect !== "allow")
-			event.effect = strict.reduce((effect, look) => stricter(effect, look!.effect), before)
-			event.message = [message, ...strict.map((look) => look!.why)].filter(Boolean).join("\n") || undefined
+			if (strict.length === 0) return
+			event.effect = strict.reduce((effect, look) => stricter(effect, look!.effect), event.effect)
+			// Each in one line: an agent chooses the names in it, which must not read like words of this program.
+			event.message = [event.message, ...strict.map((look) => look!.why.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")), ...(event.effect === "ask" ? [EACH] : [])].filter(Boolean).join("\n")
 		})
 		await ctx.tool.transform((editor) => {
 			editor.update("grep", (tool) => {

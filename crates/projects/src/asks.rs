@@ -675,7 +675,9 @@ pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
 fn gives(task: &Task) -> Vec<(&'static str, String)> {
     let mode = match task.permissions {
         Some(PermissionMode::FullAccess) => "Full access: it runs commands and changes files without asking",
-        Some(PermissionMode::AcceptEdits) => "It changes files by itself, and asks before other things",
+        Some(PermissionMode::AcceptEdits) => {
+            "It changes files by itself, except secrets such as .env, and asks before other things"
+        }
         Some(PermissionMode::AskFirst) => "It asks before commands and changes",
         None => "What the settings allow",
     };

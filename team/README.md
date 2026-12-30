@@ -17,7 +17,8 @@ On the computer where you'll use it, Linux with an x64 processor:
    newer with its linker `lld`, `git`, `gh` and `pass-cli`. On Fedora: `sudo dnf install rustup gcc clang lld git gh unzip`,
    then `rustup-init` and a new terminal. Bun's own installer needs `unzip`. A Fedora with KDE or
    GNOME has every other library that the app uses. In this folder, run `bun install`. Git has to know your name and address,
-   because the team's commits carry them. The app asks for them when they are missing.
+   because the team's commits carry them. The app asks for them when they are missing, and gets `pass-cli` with a
+   click.
 2. **GitHub.** This can wait until the app runs: its page **Set up** opens GitHub's page with nearly all filled in, says which
    repository to pick, tries the token and saves it in Proton Pass, and the team has it at once. By hand, make a
    [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository only,

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Rule } from "../setups/denied.ts"
 import { rules } from "../tasks/modes.ts"
-import { closed, kept, moved, reading, renamed, searched, shown } from "./contents.ts"
+import { closed, EACH, judged, kept, moved, protects, reading, shown } from "./contents.ts"
 import type { Match } from "./search.ts"
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-contents-")))
@@ -55,15 +55,40 @@ test("the names that are kept are those the rules still ask about", () => {
 })
 
 test("a search in one file, and a new name for one, count like reading it", () => {
-	for (const path of secrets) expect([path, searched(path, place)?.effect]).toEqual([path, "ask"])
-	for (const path of ["notes", ".env.example", ".", "deep", "gone.env"]) expect([path, searched(path, place)]).toEqual([path, undefined])
+	const search = (path: string, before: Rule["effect"] = "allow", where = place) => protects({ action: "grep", paths: [path], before }, where).map((one) => one.effect)
+	for (const path of secrets) expect([path, search(path)]).toEqual([path, ["ask"]])
+	for (const path of ["notes", ".env.example", ".", "deep", "gone.env"]) expect([path, search(path)]).toEqual([path, []])
+	// Where all reading is a question, what the user allowed for good counts for a search too.
+	const first = { ...place, rules: rules("ask_first", []) }
+	for (const path of ["notes", ...secrets]) for (const before of ["ask", "allow"] as const) expect([path, search(path, before, first)]).toEqual([path, []])
+	const closed = { ...place, rules: rules("ask_first", [rule("read", "notes", "deny")]) }
+	expect(search("notes", "ask", closed)).toEqual(["deny"])
 	const patch = (from: string, file: string) => ({ files: [{ file, patch: `Index: ${join(folder, from)}\n====\n` }] })
 	expect(moved(patch("notes", "other"), folder)).toEqual([{ from: join(folder, "notes"), to: "other" }])
 	expect(moved(patch("notes", "notes"), folder)).toEqual([])
-	for (const path of secrets) expect(renamed(patch(path, "other"), place)?.effect).toBe("ask")
-	expect(renamed(patch(".env", ".env"), place)).toBeUndefined()
-	expect(renamed(patch("notes", ".env"), place)).toBeUndefined()
-	for (const nothing of [undefined, {}, { files: "x" }, { files: [{}] }]) expect(renamed(nothing, place)).toBeUndefined()
+	const rename = (metadata: any, where = place) => protects({ action: "edit", paths: [], metadata, before: "allow" }, where).map((one) => one.effect)
+	for (const path of secrets) expect(rename(patch(path, "other"))).toEqual(["ask"])
+	for (const none of [patch(".env", ".env"), patch("notes", ".env"), undefined, {}, { files: "x" }, { files: [{}] }]) expect(rename(none)).toEqual([])
+	expect(rename(patch("notes", "other"), first)).toEqual([])
+})
+
+test("a file with secrets is asked about, whatever was allowed for good", () => {
+	const step = (action: string, path: string, where = place) => protects({ action, paths: [path], before: "allow" }, where).map((one) => one.effect)
+	for (const action of ["read", "edit"]) {
+		for (const path of secrets) expect([action, path, step(action, path)]).toEqual([action, path, ["ask"]])
+		for (const path of ["notes", ".env.example", "."]) expect([action, path, step(action, path)]).toEqual([action, path, []])
+		// Rules that name nothing leave it to the user, and full access asks about nothing.
+		for (const mode of ["ask_first", "full_access"] as const) expect([action, mode, step(action, ".env", { ...place, rules: rules(mode, []) })]).toEqual([action, mode, []])
+	}
+	// Only a file whose reading is a question has secrets, not each that a role asks about.
+	expect(step("edit", "notes", { ...place, rules: [...place.rules, rule("edit", "notes", "ask")] })).toEqual([])
+	// Rules that let an agent change it do so.
+	expect(step("edit", ".env", { ...place, rules: [...place.rules, rule("edit", "*", "allow")] })).toEqual([])
+	expect(judged("read", ".env", place)).toEqual({ effect: "ask", named: true })
+})
+
+test("the window knows the end of an approval that comes again", async () => {
+	expect(await Bun.file(new URL("../../../format/each-time.json", import.meta.url)).json()).toEqual({ ends: EACH })
 })
 
 const match = (path: string, line = 1, text = "lamp"): Match => ({ entry: { path, type: "file" }, line, offset: 0, text, submatches: [] })

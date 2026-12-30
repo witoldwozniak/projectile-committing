@@ -8,13 +8,19 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 - In "accept edits", a link inside the project that leads out is asked about like the place it leads to. That is a help and no
   wall: somebody can change the link right after the look, a hard link can't be told from the file, and a server without the
   team's plugins goes by the path as it is written ([more](../team/config/links/README.md)).
-- In "accept edits", a search leaves out files such as `.env`, and one in such a file by its name is asked about. An agent may
-  still change these files there, and an edit tells whether the text that it replaces is in them. Whoever has secrets in
-  such a file picks "ask first".
+- In "accept edits", a search leaves out files such as `.env`, and one in such a file by its name is asked about, like each
+  change to them. A conversation without a mode lets an agent change them, and an edit tells whether the text that it replaces
+  is in them. "Always allow" for another file doesn't free them, except in "ask first". Whoever has secrets in
+  such a file picks "ask first", and no "Always allow" for reading, editing or searching there.
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
 - An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a
   command, such as a `cd`, or a formatter changes the file after it was written, the card doesn't say so.
+- A message that OpenCode had taken but not begun to read when it ended is read after the restart, unless it is more than a day
+  old or work doesn't go on after a restart in your settings. That needs the app or its program for messages to run on the
+  same computer as OpenCode, with Linux.
+- The same can wake an agent for a message that another program put into OpenCode for its next run only, because OpenCode
+  doesn't say which ones those are.
 - Two windows that are open on the same question of a Worker can both send an answer when Enter is pressed in both within a
   moment. The second one then goes into the work that the first began.
 - An agent that takes a task up itself right after your start can choose or replace its role, model and place without a
