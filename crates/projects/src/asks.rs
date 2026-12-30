@@ -1070,7 +1070,8 @@ pub fn go_on<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
         .into_iter()
         .find(|(_, task, waits)| *waits == Waits::GoOn && task.session.as_deref() == Some(session));
     let card = card(s, held.as_ref()?.0, held.as_ref()?.1, true).shrink().min_h(0.0);
-    let least = space::S + 2.0 * space::M + bits::low(s.look(), size::LOW) + MORE;
+    // One line of what scrolls stays, or nobody could come to its end.
+    let least = space::S + 2.0 * space::M + bits::low(s.look(), size::LOW) + space::XS + text::BODY.line_px() + MORE;
     let place = col().key(format!("go-on-{session}")).w_full().min_h(least).shrink_by(GIVES_WAY);
     Some(place.px(space::S).pt(space::S).child(card))
 }
@@ -1304,7 +1305,8 @@ pub fn scrolls<H: ProjectsHost>(s: &H, key: String, most: f32, what: El) -> El {
         true => bits::note(look, "The end"),
         false => bits::note(look, "More below, scroll to read it").color(look.waits),
     });
-    let area = col().key(key.clone()).w_full().max_h(most).min_h(0.0).shrink().scroll(rune::ScrollSpec::default());
+    let area = col().key(key.clone()).w_full().max_h(most).min_h(text::BODY.line_px()).shrink();
+    let area = area.scroll(rune::ScrollSpec::default());
     let area = area.on_at_bottom(move |s: &mut H, end| {
         let asks = &mut s.projects_mut().asks;
         // What fits is at its end from the start, and has no line under it.
