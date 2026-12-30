@@ -46,6 +46,8 @@ pub struct File {
     unsure: Option<String>,
     /// Only a part of it is there.
     half: bool,
+    /// The last save was refused, because somebody changed the file. Whether that is so shows when it is read.
+    refused: bool,
     /// The last save failed, and when it is tried again. The user is told that it isn't saved until it is.
     failed: bool,
     again: Option<f64>,
@@ -175,6 +177,7 @@ impl File {
             first: None,
             unsure: None,
             half: false,
+            refused: false,
             failed: false,
             again: None,
             busy: false,
@@ -655,7 +658,7 @@ impl File {
             }
             Update::Refused { ticket, why } if self.answers(*ticket) => {
                 match (self.asked.take(), why) {
-                    (Some(Asked::Write(..)), Refusal::Changed(_)) => self.stale = true,
+                    (Some(Asked::Write(..)), Refusal::Changed(_)) => (self.stale, self.refused) = (true, true),
                     // Whether it was written shows when it is read.
                     (Some(Asked::Write(_, text)), Refusal::Unsure(_)) => {
                         (self.stale, self.unsure) = (true, Some(text));
@@ -726,6 +729,7 @@ impl File {
         let checked = self.editor.check(&theirs);
         let unsure = self.unsure.take();
         self.half = false;
+        let refused = std::mem::take(&mut self.refused);
         if unsure.as_ref() == Some(&theirs) {
             // It was written after all.
             self.base.0.clone_from(&theirs);
@@ -738,16 +742,30 @@ impl File {
             self.base = (theirs, Some(version));
             return;
         }
-        if let Stands::Torn { theirs: known, version: at, .. } = &mut self.stands
+        if let Stands::Torn { why, theirs: known, version: at } = &mut self.stands
             && *known == self.base.0
         {
             // The user's text wasn't made from what is on disk, so only they can say what becomes of it.
             (*known, *at) = (theirs.clone(), Some(version.clone()));
-            self.theirs_opens = checked.is_ok();
+            let opened = std::mem::replace(&mut self.theirs_opens, checked.is_ok());
+            match checked {
+                Err(problem) => *why = problem,
+                // What was wrong with it isn't any more.
+                Ok(()) if !opened => {
+                    *why = "Somebody else changed this file too, so only one of the two can stay.".to_owned();
+                }
+                Ok(()) => {}
+            }
             self.base = (theirs, Some(version));
             return;
         }
         if self.base.0 == theirs {
+            // Saving it at once again would be refused again, and so on.
+            if refused && self.base.1.as_ref() == Some(&version) {
+                self.failed = true;
+                self.failed(types::REFUSED_UNCHANGED.to_owned());
+                return;
+            }
             self.base.1 = Some(version);
             self.stands = Stands::Open;
             return;
@@ -1572,6 +1590,27 @@ mod tests {
             assert!(disk.file.is_saved(), "run {run}");
         }
         assert!(halves > 3000, "{halves}");
+    }
+
+    #[test]
+    fn a_save_that_is_refused_for_nothing_rests_and_is_said() {
+        let mut disk = opened();
+        let new = TEXT.replace("one", "eins");
+        disk.typed(&new);
+        disk.now += REST;
+        let (_, ticket) = disk.ask().unwrap();
+        disk.file.hear(&Update::Refused { ticket, why: Refusal::Changed("it was changed".into()) });
+        let read = disk.ask().unwrap();
+        disk.answer(read);
+        assert!(disk.ask().is_none(), "not at once again");
+        assert_eq!(disk.file.stands(), &Stands::Unsaved(types::REFUSED_UNCHANGED.into()));
+        assert_eq!(disk.file.text(), new);
+        // Somebody did change it while it rested.
+        let theirs = TEXT.replace("three", "drei");
+        disk.others(&theirs);
+        disk.run();
+        let both = new.replace("three", "drei");
+        assert_eq!((disk.both(), disk.file.is_saved()), ((&*both, &*both), true));
     }
 
     #[test]

@@ -344,6 +344,15 @@ mod tests {
         let drawn = host::draw(stage, SIZE, board);
         assert!(drawn.find(&format!("mine-{FOLDER}/{BOARD}")).is_some());
         assert!(drawn.find(&format!("theirs-{FOLDER}/{BOARD}")).is_none());
+        // Once it is whole it is, and nobody says any more what was wrong with it.
+        let mut stage = drawn.state;
+        hear(&mut stage, &Update::FileChanged { directory: FOLDER.into(), path: BOARD.into() }, &mut Tx::default());
+        arrives(&mut stage, r#"{"type": "excalidraw", "elements": [], "a": 1}"#);
+        let mut drawn = host::draw(stage, SIZE, board);
+        let offered = drawn.find(&format!("theirs-{FOLDER}/{BOARD}")).is_some();
+        let is_open = matches!(drawn.state.part.file(FOLDER, BOARD).unwrap().stands(), Stands::Open);
+        assert!(offered || is_open);
+        assert!(!host::words(&mut drawn).contains("valid JSON"));
     }
 
     #[test]

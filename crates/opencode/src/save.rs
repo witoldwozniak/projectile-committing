@@ -29,7 +29,8 @@ pub(crate) enum Saved {
 }
 
 /// Prints one word and what belongs to it, a line each. `$1` is the file, `$2` the name beside it, `$3` how large the new one
-/// is. `beside` comes with the file itself and the new one, which is empty and has its rights already.
+/// is, and `$4` says `place` when it has to be written in place. `beside` comes with the file itself and the new one, which is
+/// empty and has its rights already. Both are written as numbers: `echo` makes other letters out of a backslash in some shells.
 const PREPARE: &str = r#"
 t=$(printf "$1") || exit 1
 if [ -L "$t" ]; then t=$(readlink -f "$t") || exit 1; fi
@@ -47,10 +48,12 @@ room() {
   [ $((free * 1024 + old)) -ge "$3" ]
 }
 place() { echo; if room "$@"; then echo place; else echo full; fi; exit; }
+numbers() { printf "%s" "$1" | od -An -v -to1 | tr -d " \t\n"; echo; }
 [ -w "$d" ] || place "$@"
 if [ -e "$t" ]; then
   if [ ! -f "$t" ]; then echo; echo no; exit; fi
   if [ ! -w "$t" ]; then echo; echo locked; exit; fi
+  [ "$4" != place ] || place "$@"
   about() { stat -c "%h %u:%g" "$1" 2>/dev/null || stat -f "%l %u:%g" "$1"; }
   was=$(about "$t")
   case $was in "1 "*) ;; *) place "$@";; esac
@@ -58,7 +61,7 @@ if [ -e "$t" ]; then
   if [ "$(about "$n")" != "$was" ]; then rm -f "$n"; place "$@"; fi
 fi
 if ! : > "$n"; then rm -f "$n"; echo; echo full; exit; fi
-echo; echo beside; echo "$t"; echo "$n"
+echo; echo beside; numbers "$t"; numbers "$n"
 "#;
 
 /// Moves the new file `$2` into the place `$1`. `$3` is how large it has to be, and `$4` the sum of the file that is there, or
@@ -70,7 +73,7 @@ gone() { rm -f "$n"; echo; echo "$1"; exit; }
 sync "$n" 2>/dev/null
 if [ -n "$4" ]; then
   [ ! -L "$t" ] && [ "$(echo $(cksum < "$t"))" = "$4" ] || gone changed
-  mv -f "$n" "$t" || gone no
+  mv -f "$n" "$t" 2>/dev/null || gone no
 else
   if [ -e "$t" ] || [ -L "$t" ]; then gone changed; fi
   ln "$n" "$t" 2>/dev/null && rm -f "$n" || mv -n "$n" "$t"
@@ -89,32 +92,37 @@ pub(crate) async fn save(
 ) -> Result<Saved, Refusal> {
     let size = bytes.len().to_string();
     let run = async |script: &str, args: &[&str]| shell(server, directory, &command(script, args)).await;
+    let in_place = async {
+        let place = format!("{}/{path}", directory.trim_end_matches('/'));
+        let wrote = write(server, directory, &place, bytes).await?;
+        Ok(wrote.map_or_else(Saved::Unclear, |()| Saved::Done))
+    };
     // OpenCode's client has names that nobody has twice.
     let name = format!("{BESIDE}{}", client::message_id().replace('_', "-"));
     // A shell takes away the breaks at the end of a name.
     let said = if path.contains('\n') {
         None
     } else {
-        run(PREPARE, &[&numbers(&format!("./{path}")), &name, &size]).await.map_err(|error| refusal(&error))?
+        run(PREPARE, &[&numbers(&format!("./{path}")), &name, &size, ""]).await.map_err(|error| refusal(&error))?
     };
     let said: Vec<&str> = said.iter().flat_map(|said| said.lines()).collect();
     let (place, new) = match said[..] {
-        [.., "beside", place, new] if new.ends_with(&name) => (place, new),
+        [.., "beside", place, new] => {
+            let names = from_numbers(place).zip(from_numbers(new)).filter(|(_, new)| new.ends_with(&name));
+            names
+                .ok_or_else(|| Refusal::Failed(format!("{path} wasn't written: OpenCode's shell said an odd name.")))?
+        }
         [.., "full"] => return Ok(Saved::Not(FULL.into())),
         [.., "locked"] => return Ok(Saved::Not("it can only be read".into())),
         [.., "no"] => return Ok(Saved::Not(COULD_NOT.into())),
         // It can't be made beside it, or the shell didn't understand.
-        _ => {
-            let place = format!("{}/{path}", directory.trim_end_matches('/'));
-            let wrote = write(server, directory, &place, bytes).await?;
-            return Ok(wrote.map_or_else(Saved::Unclear, |()| Saved::Done));
-        }
+        _ => return in_place.await,
     };
     let clean = async || {
         // What stays is taken away by a later save.
-        run("rm -f \"$(printf \"$1\")\"", &[&numbers(new)]).await.ok();
+        run("rm -f \"$(printf \"$1\")\"", &[&numbers(&new)]).await.ok();
     };
-    match write(server, directory, new, bytes).await {
+    match write(server, directory, &new, bytes).await {
         Ok(Ok(())) => {}
         Ok(Err(why)) => {
             clean().await;
@@ -127,12 +135,22 @@ pub(crate) async fn save(
         }
     }
     let sum = before.map(sum).unwrap_or_default();
-    let placed = run(PLACE, &[&numbers(place), &numbers(new), &size, &sum]).await;
+    let placed = run(PLACE, &[&numbers(&place), &numbers(&new), &size, &sum]).await;
     let unclear = || Saved::Unclear("OpenCode didn't say whether it is in its place".into());
     Ok(match placed.ok().flatten().as_deref().and_then(|said| said.lines().last()) {
         Some("done") => Saved::Done,
         Some("changed") => Saved::Changed,
         Some("short") => Saved::Not("only a part of it arrived".into()),
+        // Nothing can take the place of a file that is mounted there by itself, as in some containers.
+        Some("no") if before.is_some() => {
+            let args = [&*numbers(&format!("./{path}")), &name, &size, "place"];
+            let said = run(PREPARE, &args).await.map_err(|error| refusal(&error))?;
+            return match said.as_deref().and_then(|said| said.lines().last()) {
+                Some("place") => in_place.await,
+                Some("full") => Ok(Saved::Not(FULL.into())),
+                _ => Ok(Saved::Not("it couldn't be put in its place".into())),
+            };
+        }
         Some("no") => Saved::Not("it couldn't be put in its place".into()),
         _ => unclear(),
     })
@@ -151,6 +169,12 @@ fn command(script: &str, args: &[&str]) -> String {
 /// `text` as `printf` takes it. A name can be an agent's words, so nothing of it stands in a command.
 fn numbers(text: &str) -> String {
     text.bytes().map(|byte| format!("\\{byte:03o}")).collect()
+}
+
+/// The other way round, as a script says it. `None`: it isn't that.
+fn from_numbers(said: &str) -> Option<String> {
+    let bytes = said.as_bytes().chunks(3).map(|byte| u8::from_str_radix(std::str::from_utf8(byte).ok()?, 8).ok());
+    String::from_utf8(bytes.collect::<Option<Vec<_>>>()?).ok().filter(|name| name.starts_with('/'))
 }
 
 /// What `cksum` says about `bytes`: it is on every computer, unlike what makes better ones, and only has to notice a change
@@ -270,7 +294,11 @@ mod tests {
         std::fs::create_dir(folder.at("docs")).unwrap();
         std::fs::write(folder.at("docs/it's a.md"), "one").unwrap();
         std::os::unix::fs::symlink("docs/it's a.md", folder.at("link.md")).unwrap();
-        let prepare = |path: &str, size: &str| folder.run(PREPARE, &[&numbers(path), ".projectile-saving-1", size]);
+        let prepare = |path: &str, size: &str| {
+            let said = folder.run(PREPARE, &[&numbers(path), ".projectile-saving-1", size, ""]);
+            let names = said[1..].iter().map(|name| from_numbers(name).expect("a name"));
+            [said[0].clone()].into_iter().chain(names).collect::<Vec<_>>()
+        };
         let beside = folder.at("docs/.projectile-saving-1");
         assert_eq!(prepare("./link.md", "9"), ["beside", &folder.at("docs/it's a.md"), &beside]);
         assert_eq!(std::fs::read_to_string(&beside).unwrap(), "", "nobody else reads the old one there");
@@ -287,5 +315,13 @@ mod tests {
         std::fs::hard_link(folder.at("docs/it's a.md"), folder.at("twin.md")).unwrap();
         assert_eq!(prepare("./twin.md", "9"), ["place"]);
         assert_eq!(prepare("./twin.md", "9000000000000000"), ["full"]);
+        // The person's own names, as they are.
+        for name in [r"back\temp.txt", r"trail\\two.txt", "dir\\t\\0101/x\r", " a  b ", "%s$(x)", "-n", "*"] {
+            let path = folder.at(name);
+            std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+            std::fs::write(&path, "one").unwrap();
+            assert_eq!(prepare(&format!("./{name}"), "9")[1], path);
+            assert_eq!(folder.place(name, Some("one"), "two", 3), ("done".to_owned(), Some("two".to_owned())));
+        }
     }
 }
