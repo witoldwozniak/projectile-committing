@@ -52,6 +52,8 @@ pub struct Shared {
     deleted: bool,
     /// The user said so, and it isn't there yet.
     makes: bool,
+    /// The last save was refused, because somebody changed the file. Whether that is so shows when it is read.
+    refused: bool,
     /// Why it wasn't saved. The next key tries again, and so does time.
     failed: Option<String>,
     again: Option<Time>,
@@ -89,6 +91,7 @@ impl Shared {
             writing: None,
             wrote: None,
             half: false,
+            refused: false,
             old: false,
             reading: false,
             clash: None,
@@ -294,7 +297,7 @@ impl Shared {
     /// Somebody else had changed the file, so nothing was written.
     pub fn refused(&mut self) {
         self.writing = None;
-        self.old = true;
+        (self.old, self.refused) = (true, true);
     }
 
     /// It wasn't written, or nobody knows. Reading the file says which.
@@ -323,6 +326,14 @@ impl Shared {
     /// The file as it is now. Returns whether the text that the user sees changed.
     pub fn arrived(&mut self, text: String, version: String) -> bool {
         (self.reading, self.unread) = (false, None);
+        // Saving it at once again would be refused again, and so on.
+        if std::mem::take(&mut self.refused)
+            && self.version.as_ref() == Some(&version)
+            && text == self.base
+            && self.unsaved()
+        {
+            (self.failed, self.again) = (Some(types::REFUSED_UNCHANGED.to_owned()), None);
+        }
         self.take(text, Some(version))
     }
 
@@ -676,6 +687,18 @@ mod tests {
         shared.type_in("door".into(), 3 * REST);
         disk.serve(&mut shared, 4 * REST);
         assert_eq!((shared.failed(), disk.text()), (None, "door"));
+    }
+
+    #[test]
+    fn a_save_that_is_refused_for_nothing_rests_and_is_said() {
+        let (mut disk, mut shared) = opened();
+        shared.type_in("door\n".into(), 0);
+        while !matches!(shared.next(REST), Some(Next::Write { .. })) {}
+        shared.refused();
+        disk.serve(&mut shared, REST);
+        assert_eq!((disk.text(), shared.failed()), (TEXT, Some(types::REFUSED_UNCHANGED)));
+        disk.serve(&mut shared, REST + LATER);
+        assert_eq!((disk.text(), shared.failed()), ("door\n", None));
     }
 
     #[test]

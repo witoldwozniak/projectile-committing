@@ -1,5 +1,8 @@
 //! What is left of a save that broke off.
 
+/// What the user hears when a save is refused because the file was changed, and it wasn't.
+pub const REFUSED_UNCHANGED: &str = "it was refused because the file had changed, and the file is as it was";
+
 /// Whether a file that holds `there` is what is left of our own save of `wrote`, which broke off: its beginning, alone or
 /// over what stood there `before`. OpenCode's server gives the file its new length first, so the old text can also be cut
 /// off there, or go on with zeros. Then nobody else has changed anything, and the end that is missing isn't deleted.

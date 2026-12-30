@@ -3268,14 +3268,16 @@ fn as_root(program: &str, args: &[&str], at: &std::path::Path) -> bool {
 #[test]
 fn a_saved_file_keeps_its_rights_and_its_links() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-    let files = [("a.sh", "old\n"), ("docs/there.md", "old\n"), ("twin.md", "old\n")];
+    // Some shells make other letters out of a backslash.
+    let odd = r"dir\t\0101/back\temp.txt";
+    let files = [("a.sh", "old\n"), ("docs/there.md", "old\n"), ("twin.md", "old\n"), (odd, "old\n")];
     let mut live = Live::start(&json!({"rules": []}), "project", &files);
     let at = |live: &Live, path: &str| live.project.join(path);
     std::fs::set_permissions(at(&live, "a.sh"), std::fs::Permissions::from_mode(0o750)).unwrap();
     symlink("docs/there.md", at(&live, "link.md")).unwrap();
     std::fs::hard_link(at(&live, "twin.md"), at(&live, "other twin.md")).unwrap();
     let directory = live.folder();
-    for path in ["a.sh", "link.md", "twin.md"] {
+    for path in ["a.sh", "link.md", "twin.md", odd] {
         let watch = live.send(Command::Watch { directory: directory.clone(), path: path.into() });
         live.answer(watch);
         for text in ["new\n", "newer\n"] {
@@ -3297,6 +3299,8 @@ fn a_saved_file_keeps_its_rights_and_its_links() {
     assert!(std::fs::symlink_metadata(at(&live, "link.md")).unwrap().is_symlink());
     assert_eq!(std::fs::read_to_string(at(&live, "docs/there.md")).unwrap(), "newer\n");
     assert_eq!(std::fs::read_to_string(at(&live, "other twin.md")).unwrap(), "newer\n", "both names have it");
+    let beside = std::fs::read_dir(at(&live, odd).parent().unwrap()).unwrap().count();
+    assert_eq!(beside, 1, "nothing is left beside it");
     // It has another file under its name now, and what others do to it is still heard.
     live.told.clear();
     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -3339,7 +3343,22 @@ fn a_full_disk_leaves_the_file_as_it_was() {
         assert!(matches!(answer, Update::Refused { why: Refusal::Failed(_), .. }), "{room}: {answer:?}");
         assert_eq!(names(), ["a.md"]);
     }
+    // Nothing can take the place of a file that is mounted by itself, so it is written over, when there is room.
+    let (alone, real) = (live.project.join("mounted.md"), disk.0.join("a.md"));
+    std::fs::write(&alone, "").unwrap();
+    assert!(as_root("mount", &["--bind", real.to_str().unwrap()], &alone));
+    disk.fill(0);
+    let full = write(&mut live, "mounted.md", &new, Some(&version));
+    let kept = std::fs::read_to_string(&real).unwrap().len();
     std::fs::remove_file(disk.0.join("filler")).unwrap();
+    let written = write(&mut live, "mounted.md", &format!("{old}!"), Some(&version));
+    let now = std::fs::read_to_string(&real).unwrap();
+    std::fs::write(&real, &old).unwrap();
+    assert!(as_root("umount", &[], &alone));
+    assert!(matches!(full, Update::Refused { why: Refusal::Failed(_), .. }), "{full:?}");
+    assert_eq!(kept, old.len());
+    assert!(matches!(written, Update::Written { .. }), "{written:?}");
+    assert_eq!(now, format!("{old}!"));
     assert!(matches!(write(&mut live, "small/a.md", &new, Some(&version)), Update::Written { .. }));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), new);
 }
