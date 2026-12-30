@@ -7,7 +7,9 @@ use std::rc::Rc;
 
 use look::unseen::spelled;
 use look::{Look, Ringed, space, text};
-use rune::{Color, Drag, El, GridRow, Key, KeyEvent, Phase, Span, TextStyle, Tx, WheelEvent, col, el, row};
+use rune::{
+    Color, Drag, El, GridRow, Key, KeyEvent, Phase, PopupItem, PopupMenu, Span, TextStyle, Tx, WheelEvent, col, el, row,
+};
 use terminal::{
     CellFlags, GhosttyKey, GridPoint, KeyAction, KeyInput, MouseBtn, MouseInput, MouseKind, Rgb, ScrollOp, SelectionOp,
     SessionStatus, TerminalConfig, TerminalRow, TerminalSession, TerminalSnapshot, TerminalTheme, UnderlineKind,
@@ -274,7 +276,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
         .child(end);
     let screen = open.map(|open| screen(look, open));
     let at = |id: &str| id.to_owned();
-    let (typed, dragged, wheeled) = (at(&id), at(&id), at(&id));
+    let (typed, dragged, wheeled, menued) = (at(&id), at(&id), at(&id), at(&id));
     let area = el()
         .w_full()
         .grow(1.0)
@@ -304,6 +306,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
             });
             true
         })
+        .on_secondary_press(move |s: &mut H, press, tx: &mut Tx| menu(s, &menued, (press.x, press.y), tx))
         .children(screen);
     col().w_full().h_full().child(bar).children(question(s, &id)).child(crate::measured::<H>(area, key(&id)))
 }
@@ -425,6 +428,36 @@ fn select(open: &Open, drag: &Drag) {
         }
     };
     open.session.select(what);
+}
+
+/// The menu of the other mouse button on a terminal: copy what is marked, paste, or end it. A program that is using the
+/// mouse gets the right button itself instead — there is no way to read Shift on a press to ask for the menu over it, so
+/// the menu is for when the program isn't using the mouse.
+fn menu<H: DisplayHost>(s: &mut H, id: &str, at: (f32, f32), tx: &mut Tx) {
+    if with(s, id, |open| open.session.snapshot().mouse_tracking) == Some(true) {
+        with(s, id, |open| {
+            open.session.send_mouse(mouse_at(at.0, at.1, MouseKind::Press, MouseBtn::Right, rune::Mods::NONE));
+            open.session.send_mouse(mouse_at(at.0, at.1, MouseKind::Release, MouseBtn::Right, rune::Mods::NONE));
+        });
+        return;
+    }
+    let marked = with(s, id, |open| open.session.selected_text()).flatten();
+    let mut menu = PopupMenu::new();
+    if marked.is_some() {
+        menu = menu.item(PopupItem::new("copy", "Copy"));
+    }
+    menu = menu.item(PopupItem::new("paste", "Paste")).separator().item(PopupItem::new("end", "End it"));
+    let id = id.to_owned();
+    tx.popup_menu(menu, at, move |s: &mut H, picked, tx: &mut Tx| match picked {
+        Some("copy") => marked.into_iter().for_each(|words| tx.copy(words)),
+        Some("paste") => {
+            tx.read_clipboard(move |s: &mut H, held, _: &mut Tx| paste(s, &id, held.text()));
+        }
+        Some("end") => {
+            s.send(Command::EndTerminal { terminal: id });
+        }
+        _ => {}
+    });
 }
 
 /// Whether the key means to paste, as in other terminals: Ctrl+Shift+V or Shift+Insert.
