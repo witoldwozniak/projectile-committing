@@ -38,13 +38,13 @@ pub fn offers<H: DisplayHost>(s: &H) -> Option<String> {
 }
 
 /// Asks for what the rows say, once they are on screen: how much has changed, and what runs in terminals.
-pub fn need<H: DisplayHost>(s: &mut H) {
+pub fn need<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     let Some(session) = offers(s) else { return };
     if s.store().offline.is_some() {
         return;
     }
     if let Some(directory) = s.directory(&session) {
-        changes::need(s, &changes::Id::Since(directory, Since::LastCommit));
+        changes::need(s, &changes::Id::Since(directory, Since::LastCommit), tx);
     }
     #[cfg(not(target_arch = "wasm32"))]
     if s.display_mut().terminals.asks(&session) {

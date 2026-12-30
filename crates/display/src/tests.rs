@@ -326,6 +326,46 @@ fn only_terminals_that_run_are_offered_by_a_short_name() {
     );
 }
 
+/// Nobody tells the window what the user does in their own editor or in a terminal.
+#[test]
+fn what_changed_is_asked_for_again_while_it_is_on_screen_and_when_it_is_opened() {
+    let count = |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Changes { .. }))).count();
+    let after = |s: &mut Window, seconds: f64| {
+        s.clock += seconds;
+        poll(s, &mut Tx::default());
+        count(s)
+    };
+    let answers = |s: &mut Window, added: u32| {
+        let last = s.done.iter().rposition(|done| matches!(done, Done::Sent(Command::Changes { .. }))).unwrap();
+        let change = types::Change {
+            path: "note.rs".into(),
+            change: types::ChangeKind::Modified,
+            added,
+            removed: 0,
+            patch: None,
+        };
+        let changes = vec![change];
+        hear(s, &Update::Changes { ticket: Ticket(last as u64 + 1), changes }, &mut Tx::default());
+    };
+    for mut stage in [shows(Look::dark(), &[]), shows(Look::dark(), &[&[(changes(), true)]])] {
+        assert_eq!(count(&stage), 1);
+        assert_eq!(after(&mut stage, 4.0), 1);
+        assert_eq!(after(&mut stage, 2.0), 2);
+        assert_eq!(after(&mut stage, 60.0), 2, "it has no answer yet");
+        answers(&mut stage, 7);
+        // It took a minute, so it rests for ten.
+        assert_eq!(after(&mut stage, 500.0), 2);
+        assert!(words(&mut drawn(stage, LONE)).contains('7'));
+    }
+    // The first click doesn't wait for that.
+    let mut stage = shows(Look::dark(), &[]);
+    show(&mut stage, ROOT, changes(), Beside::Tab, &mut Tx::default());
+    assert_eq!(after(&mut stage, 0.0), 2);
+    // Nobody sees them.
+    let mut stage = shows(Look::dark(), &[&[(a("docs/guide.md"), true)]]);
+    assert_eq!(after(&mut stage, 60.0), 0);
+}
+
 /// Nobody asked for it, so nobody hears that it didn't work.
 #[test]
 fn what_the_rows_say_is_asked_once_and_quietly() {

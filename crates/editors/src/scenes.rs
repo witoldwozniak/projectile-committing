@@ -957,8 +957,9 @@ mod tests {
         assert!(host::words(&mut drawn).contains("The trash is empty"));
         host::click(&mut drawn, "trash");
         assert!(!host::words(&mut drawn).contains("The trash is empty"));
-        // It stays as long as there are new files, and goes with the last one.
+        // It stays as long as there are new files, and goes with the last one, also when the row is open.
         assert!(drawn.find("trash").is_some());
+        host::click(&mut drawn, "trash");
         look_again(&mut drawn.state.part);
         poll(&mut drawn.state, &mut Tx::default());
         answers(&mut drawn.state, Ok(json!({"folder": "/work", "days": 7, "files": [], "new": []})));
