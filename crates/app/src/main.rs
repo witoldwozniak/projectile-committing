@@ -44,6 +44,8 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn main() -> ExitCode {
     // SAFETY: nothing ran before this, so there is no other thread.
     unsafe { opencode::take_password() };
+    // SAFETY: there is still no other thread, and nothing opened a file.
+    let line = unsafe { team::take_line() };
     // This program is also the process that reads a PDF, and then it does nothing else.
     if pdf::is_reader() {
         return pdf::read_for_the_window();
@@ -92,7 +94,7 @@ fn main() -> ExitCode {
     };
     let mut app = App::new(launch);
     app.larger = larger::by_plasma();
-    app.opened_by(team::Team::new(), team::says());
+    app.opened_by(team::Team::new(line), team::says());
     no_github::begin(&mut app, no_github::says());
     let size = updating::begin(&mut app).unwrap_or((1400.0, 900.0));
     let spec = AppSpec {

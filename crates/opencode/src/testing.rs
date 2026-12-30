@@ -118,6 +118,7 @@ fn call_words(what: &What) -> String {
         What::File(files::What::StartTerminal { session, name, command, .. }) => {
             format!("terminal {session} {name}: {}", command.as_deref().unwrap_or_default())
         }
+        What::File(files::What::Background) => "background".to_owned(),
         _ => "other call".to_owned(),
     }
 }

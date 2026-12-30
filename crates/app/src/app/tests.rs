@@ -3919,6 +3919,29 @@ fn a_window_that_closes_waits_for_a_message_on_its_way() {
     assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close);
 }
 
+/// The adapter takes them out of the queue and puts them back. Without the window they would stay out.
+#[test]
+fn a_window_that_closes_waits_for_changes_to_the_queue() {
+    let tx = &mut Tx::default();
+    for refused in [false, true] {
+        let (session, message) = (ROOT.to_owned(), "msg_1".to_owned());
+        for command in [
+            Command::Rewrite { session: session.clone(), message: message.clone(), text: "Red".into() },
+            Command::Order { session: session.clone(), messages: vec!["msg_2".into(), message.clone()] },
+        ] {
+            let mut app = app();
+            exists(&mut app);
+            let ticket = app.ask(command);
+            assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+            assert!(!closing::ends(&app));
+            let why = types::Refusal::Failed("No.".into());
+            app.know(if refused { Update::Refused { ticket, why } } else { Update::Done(ticket) });
+            app.hear_news(tx);
+            assert!(closing::ends(&app));
+        }
+    }
+}
+
 #[test]
 fn a_window_closes_at_once_when_all_is_saved() {
     assert_eq!(closing::asked(&mut app(), &mut Tx::default()), rune::CloseResponse::Close);
@@ -3984,6 +4007,88 @@ fn closes_with_the_team() -> (App, Ticket) {
     assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Defer);
     let ticket = app.asked.iter().find(|(_, asked)| *asked == Command::Running).expect("it asks what runs").0;
     (app, ticket)
+}
+
+/// "Stop the team" in the icon's menu, or Ctrl+C in its terminal.
+#[test]
+fn a_team_that_stops_asks_the_window_to_close_and_hears_when_the_person_keeps_it() {
+    use std::io::{BufRead as _, Write as _};
+    let tx = &mut Tx::default();
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let control = folder.join("control.sock");
+    let team = std::os::unix::net::UnixListener::bind(&control).unwrap();
+    // What the window tells the team, which gives this answer.
+    let hears = |answer: &'static str| {
+        let team = team.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let (mut window, _) = team.accept().unwrap();
+            let mut said = String::new();
+            std::io::BufReader::new(&window).read_line(&mut said).unwrap();
+            window.write_all(answer.as_bytes()).unwrap();
+            said
+        })
+    };
+    let me = |kind: &str| format!("{{\"kind\":\"{kind}\",\"window\":{}}}\n", std::process::id());
+    let (line, mut asks) = std::io::pipe().unwrap();
+    let mut app = app();
+    let line = std::fs::File::from(std::os::fd::OwnedFd::from(line));
+    app.opened_by(Some(crate::team::Team::asking(control, line)), None);
+    let woken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let wakes = woken.clone();
+    app.attach(std::sync::Arc::new(move || {
+        wakes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }));
+    app.poll(0.0, tx);
+    assert!(app.leaves.is_none() && app.closing.is_none(), "nobody asked yet");
+
+    let asked = hears("yes\n");
+    // Other things wake the window too.
+    let before = woken.load(std::sync::atomic::Ordering::Relaxed);
+    asks.write_all(b"something else\nclose\n").unwrap();
+    until(|| woken.load(std::sync::atomic::Ordering::Relaxed) > before);
+    app.poll(0.0, tx);
+    assert_eq!(asked.join().unwrap(), me("ends"), "it asks as if the person had closed it");
+    let ticket = app.asked.iter().find(|(_, asked)| *asked == Command::Running).expect("it asks what runs").0;
+    app.hear(&Update::Running { ticket, programs: vec![runs("Terminal 1", "bun")] }, tx);
+
+    // It is asked again while its question stands there. That is no second "×".
+    let before = woken.load(std::sync::atomic::Ordering::Relaxed);
+    asks.write_all(b"close\n").unwrap();
+    until(|| woken.load(std::sync::atomic::Ordering::Relaxed) > before);
+    app.poll(0.0, tx);
+    assert!(matches!(app.leaves, Some(closing::Leaves::Runs(_))) && app.closing.is_none());
+
+    let stays = hears("ok\n");
+    let mut drawn = host::draw(app, (900.0, 700.0), crate::view::view);
+    closing::is_read(&drawn.state);
+    host::click(&mut drawn, "closing-stay");
+    assert_eq!(stays.join().unwrap(), me("stays"));
+    assert!(drawn.state.leaves.is_none() && drawn.state.problem.is_none());
+
+    // The next time the team is gone when the person answers.
+    drop(team);
+    let before = woken.load(std::sync::atomic::Ordering::Relaxed);
+    asks.write_all(b"close\n").unwrap();
+    until(|| woken.load(std::sync::atomic::Ordering::Relaxed) > before);
+    drawn.frame(1.0 / 60.0);
+    drawn.update(|s, tx| {
+        s.poll(0.0, tx);
+        s.leaves = Some(closing::Leaves::Runs(None));
+    });
+    drawn.frame(1.0 / 60.0);
+    closing::is_read(&drawn.state);
+    host::click(&mut drawn, "closing-stay");
+    let said = drawn.state.problem.clone().expect("it says so");
+    assert!(said.starts_with("The app may still end"), "{said}");
+    // The person closed and kept it themselves, so there is nobody to tell.
+    drawn.state.problem = None;
+    drawn.update(|s, _| s.leaves = Some(closing::Leaves::Runs(None)));
+    drawn.frame(1.0 / 60.0);
+    closing::is_read(&drawn.state);
+    host::click(&mut drawn, "closing-stay");
+    assert_eq!(drawn.state.problem, None);
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 fn runs(terminal: &str, program: &str) -> types::agents::Running {
