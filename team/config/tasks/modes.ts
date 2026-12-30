@@ -2,6 +2,7 @@
 // crates/opencode/src/permissions.rs, which explains them, and modes.test.ts compares both. A task never gets more than who
 // started it: see `granted`.
 
+import { allowsMore } from "../setups/compare.ts"
 import { last, type Rule } from "../setups/denied.ts"
 
 /** The one that allows the least first. */
@@ -18,7 +19,24 @@ const rule = (action: string, resource: string, effect: Rule["effect"]): Rule =>
 export const END: Rule = rule("projectile-committing", "what comes after this is somebody else's", "deny")
 
 export const OWN: Record<Mode, Rule[]> = {
-	ask_first: [rule("*", "*", "ask"), rule("question", "*", "allow")],
+	ask_first: [
+		rule("*", "*", "ask"),
+		rule("question", "*", "allow"),
+		rule("read", "*", "allow"),
+		rule("read", "*.env", "ask"),
+		rule("read", "*.env.*", "ask"),
+		rule("read", "*.env.example", "allow"),
+		rule("glob", "*", "allow"),
+		rule("grep", "*", "allow"),
+		rule("edit", "*", "ask"),
+		rule("edit", "*.git", "ask"),
+		rule("edit", "*.git/*", "ask"),
+		rule("edit", "*.opencode/*", "ask"),
+		rule("edit", "*.claude/*", "ask"),
+		rule("edit", "*.agents/*", "ask"),
+		rule("edit", "*opencode.json", "ask"),
+		rule("edit", "*opencode.jsonc", "ask"),
+	],
 	accept_edits: [
 		rule("*", "*", "ask"),
 		rule("question", "*", "allow"),
@@ -32,6 +50,13 @@ export const OWN: Record<Mode, Rule[]> = {
 		rule("edit", "*.env", "ask"),
 		rule("edit", "*.env.*", "ask"),
 		rule("edit", "*.env.example", "allow"),
+		rule("edit", "*.git", "ask"),
+		rule("edit", "*.git/*", "ask"),
+		rule("edit", "*.opencode/*", "ask"),
+		rule("edit", "*.claude/*", "ask"),
+		rule("edit", "*.agents/*", "ask"),
+		rule("edit", "*opencode.json", "ask"),
+		rule("edit", "*opencode.jsonc", "ask"),
 	],
 	full_access: [rule("*", "*", "allow")],
 }
@@ -121,11 +146,15 @@ export function modeOf(metadata: Record<string, unknown> | undefined): Mode | un
 	return MODES.includes(kept as Mode) ? (kept as Mode) : "ask_first"
 }
 
+/** Whether an agent with the rules `agents` may do more in "ask first" than its rules alone let it: they can ask about reading too,
+ * which that mode doesn't. Where the patterns can't tell, the answer is yes. */
+export const loosens = (agents: readonly Rule[]) => allowsMore([...agents, ...rules("ask_first", agents)], agents, "ask")
+
 /** The mode for a task that an agent starts, or why it can't have the one that was asked for. `own` is the mode of that
- * agent's session, which the user chose. */
+ * agent's session, which the user chose. Without one, the first mode still needs a look at the rules: `loosens`. */
 export function granted(asked: Mode | undefined, own: Mode | undefined): { mode?: Mode } | { refused: string } {
 	if (own === undefined) {
-		// What the settings allow holds for both, and only a mode that asks for everything can't allow more than that.
+		// What the settings allow holds for both, and only the mode that allows the least can keep to that.
 		if (asked === undefined || asked === "ask_first") return asked ? { mode: asked } : {}
 		return { refused: `The user gave this conversation no permission mode, so a task can't get "${asked}": it may allow more than the user's settings do. Leave \`permissions\` out, and the settings hold for the Worker too. Only the user can pick a mode for this conversation, or make a task that has one.` }
 	}

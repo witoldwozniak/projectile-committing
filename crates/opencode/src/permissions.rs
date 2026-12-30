@@ -35,11 +35,32 @@ const ALL: &str = "*";
 type Rules = &'static [(&'static str, &'static str, &'static str)];
 
 /// An agent's question to the person needs no approval of its own.
-const ASK_FIRST: Rules = &[(ALL, ALL, "ask"), ("question", ALL, "allow")];
+///
+/// Looks inside the project's folder. Another folder is an action of its own, `external_directory`. Files with secrets ask, as
+/// OpenCode's own rules have it. They are named here so that the team's plugin has them asked about each time, whatever was
+/// allowed for good (`team/config/links`). So are the files from which Git or OpenCode takes programs, settings or skills for
+/// agents: a change there would do more than it looks like. Reading them stays free.
+const ASK_FIRST: Rules = &[
+    (ALL, ALL, "ask"),
+    ("question", ALL, "allow"),
+    ("read", ALL, "allow"),
+    ("read", "*.env", "ask"),
+    ("read", "*.env.*", "ask"),
+    ("read", "*.env.example", "allow"),
+    ("glob", ALL, "allow"),
+    ("grep", ALL, "allow"),
+    ("edit", ALL, "ask"),
+    ("edit", "*.git", "ask"),
+    ("edit", "*.git/*", "ask"),
+    ("edit", "*.opencode/*", "ask"),
+    ("edit", "*.claude/*", "ask"),
+    ("edit", "*.agents/*", "ask"),
+    ("edit", "*opencode.json", "ask"),
+    ("edit", "*opencode.jsonc", "ask"),
+];
 
-/// Looks and edits inside the project's folder. Another folder is an action of its own, `external_directory`. Files with
-/// secrets ask: for looking, as OpenCode's own rules have it, and for changes, which would tell what is in them or put it
-/// under another name.
+/// The same, and edits there, but not of those files. Files with secrets ask for changes too, which would tell what is in
+/// them or put it under another name.
 const ACCEPT_EDITS: Rules = &[
     (ALL, ALL, "ask"),
     ("question", ALL, "allow"),
@@ -53,6 +74,13 @@ const ACCEPT_EDITS: Rules = &[
     ("edit", "*.env", "ask"),
     ("edit", "*.env.*", "ask"),
     ("edit", "*.env.example", "allow"),
+    ("edit", "*.git", "ask"),
+    ("edit", "*.git/*", "ask"),
+    ("edit", "*.opencode/*", "ask"),
+    ("edit", "*.claude/*", "ask"),
+    ("edit", "*.agents/*", "ask"),
+    ("edit", "*opencode.json", "ask"),
+    ("edit", "*opencode.jsonc", "ask"),
 ];
 
 const FULL_ACCESS: Rules = &[(ALL, ALL, "allow")];
@@ -560,6 +588,39 @@ mod tests {
         }
         for file in ["src/a.rs", ".env.example"] {
             assert_eq!(decide(&now, "edit", file), "allow", "{file}");
+        }
+    }
+
+    #[test]
+    fn asking_first_looks_around_by_itself_also_in_older_sessions() {
+        let mode = PermissionMode::AskFirst;
+        let agents = [rule("shell", "rm *", "deny"), rule("read", "closed/*", "deny")];
+        // It asked about everything once.
+        let older = [rule(ALL, ALL, "ask"), rule("question", ALL, "allow")];
+        let older: Vec<Value> = older.into_iter().chain(agents.clone()).chain([rule(WHOSE, END, "deny")]).collect();
+        let info = json!({"permissions": older, "metadata": keep(&Value::Null, mode)});
+        assert_eq!(replaced(&info, mode, &agents), rules(mode, &agents), "the next look brings it up to date");
+        let kept = replaced_beside(&info, mode, &agents);
+        for (action, resource, now) in [
+            ("read", "src/a.rs", "allow"),
+            ("read", ".env.example", "allow"),
+            ("glob", "*.rs", "allow"),
+            ("grep", "lamp", "allow"),
+            ("question", "x", "allow"),
+            ("read", ".env", "ask"),
+            ("read", "app/.env.local", "ask"),
+            ("edit", "src/a.rs", "ask"),
+            ("shell", "ls", "ask"),
+            ("external_directory", "/etc/*", "ask"),
+            ("webfetch", "https://example.com", "ask"),
+            ("something_new", "x", "ask"),
+            ("read", "closed/a", "deny"),
+            ("shell", "rm x", "deny"),
+        ] {
+            assert_eq!(decide(&rules(mode, &agents), action, resource), now, "{action} {resource}");
+            // While the settings can't be read whole, it is never freer than that.
+            let strict = |effect: &str| ["deny", "ask", "allow"].iter().position(|known| *known == effect).unwrap();
+            assert!(strict(&decide(&kept, action, resource)) <= strict(now), "{action} {resource}");
         }
     }
 

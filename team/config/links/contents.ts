@@ -1,5 +1,5 @@
 // What a search may give back. OpenCode asks about a search by the words that are looked for, not by the files it goes through, so
-// "accept edits" gave out the lines of an `.env`, while reading that file is asked about.
+// "ask first" and "accept edits" gave out the lines of an `.env`, while reading that file is asked about.
 
 import { statSync } from "node:fs"
 import { join, relative, resolve, sep } from "node:path"
@@ -16,15 +16,22 @@ export interface Place {
 	rules: readonly Rule[]
 }
 
-/** What the rules say about a file, under the name it has and under the one it really is. `named`: they say it about files like
- * this one, and not about all. */
-export function judged(action: string, path: string, { folder, project, rules }: Place): { effect: Effect; named: boolean } {
+/** The name that a file has for the rules, and that of what it really is. Nothing when that can't be told. */
+function namesOf(path: string, { folder, project }: Place): string[] | undefined {
 	const named = written(folder, path)
 	const to = real(named)
-	if (to === undefined) return { effect: "ask", named: false }
+	if (to === undefined) return undefined
 	const nameIn = (roots: string[], place: string) => (roots.some((root) => inside(root, place)) ? relative(roots[0]!, place) : place)
 	const roots = rootsOf(folder, project)
-	const names = [nameIn(roots, named), nameIn(roots.map((root) => real(root) ?? root), to)]
+	return [nameIn(roots, named), nameIn(roots.map((root) => real(root) ?? root), to)]
+}
+
+/** What the rules say about a file, under the name it has and under the one it really is. `named`: they say it about files like
+ * this one, and not about all. */
+export function judged(action: string, path: string, place: Place): { effect: Effect; named: boolean } {
+	const names = namesOf(path, place)
+	if (!names) return { effect: "ask", named: false }
+	const { rules } = place
 	const say = names.map((name) => last(rules, action, name)).map((rule) => ({ effect: rule?.effect ?? ("ask" as const), named: rule !== undefined && rule.resource !== "*" }))
 	const effect = say.map((one) => one.effect).reduce(stricter)
 	return { effect, named: say.some((one) => one.effect === effect && one.named) }
@@ -87,6 +94,13 @@ export function moved(metadata: Record<string, unknown> | undefined, folder: str
  * there: format/each-time.json. */
 export const EACH = "This is asked about each time, so “Always allow” isn't offered."
 
+/** Files that make a program run, or say what agents may do, when somebody only opens the project or asks Git about it. The modes name the same, with
+ * capital letters as they stand there. Some disks take ".GIT" for the same folder. */
+const RUNS = [
+	{ is: /\.git(\/|$)/i, why: "Git runs programs that are named here." },
+	{ is: /\.(opencode|claude|agents)\/|opencode\.jsonc?$/i, why: "OpenCode takes settings, programs or skills for agents from here." },
+]
+
 interface Asked {
 	action: string
 	paths: readonly string[]
@@ -95,7 +109,7 @@ interface Asked {
 	before: Effect
 }
 
-/** Why a step isn't free that is about a file whose reading the rules ask about by its name, such as an `.env`. OpenCode keeps an "always" for
+/** Why a step isn't free that is about a file whose reading the rules ask about by its name, such as an `.env`, or that changes one of `RUNS`. OpenCode keeps an "always" for
  * one file as one for all files, so it doesn't count for these. */
 export function protects({ action, paths, metadata, before }: Asked, place: Place): { effect: Effect; why: string }[] {
 	const plain = (path: string) => relative(place.folder, written(place.folder, path)) || "."
@@ -104,6 +118,15 @@ export function protects({ action, paths, metadata, before }: Asked, place: Plac
 		for (const path of paths) {
 			const { effect, named } = judged("read", path, place)
 			if (named && effect === "ask" && judged(action, path, place).effect === "ask") found.push({ effect, why: `“${plain(path)}” may have secrets in it.` })
+		}
+	if (action === "edit")
+		for (const { is, why } of RUNS) {
+			const names = paths.flatMap((path) => namesOf(path, place) ?? []).map((name) => name.replaceAll("\\", "/")).filter((name) => is.test(name))
+			const asks = (name: string) => {
+				const rule = last(place.rules, "edit", name.replace(is, (part) => part.toLowerCase()))
+				return rule?.effect === "ask" && rule.resource !== "*"
+			}
+			if (names.some(asks)) found.push({ effect: "ask" as const, why })
 		}
 	// What gives out a file as reading it does counts like that. Where all reading is a question, the one about this step is enough.
 	const like = (path: string, why: string) => {

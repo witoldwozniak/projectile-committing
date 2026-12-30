@@ -5,13 +5,12 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 
 ## Requests and tasks
 
-- In "accept edits", a link inside the project that leads out is asked about like the place it leads to. That is a help and no
+- In "ask first" and "accept edits", a link inside the project that leads out is asked about like the place it leads to. That is a help and no
   wall: somebody can change the link right after the look, a hard link can't be told from the file, and a server without the
   team's plugins goes by the path as it is written ([more](../team/config/links/README.md)).
-- In "accept edits", a search leaves out files such as `.env`, and one in such a file by its name is asked about, like each
-  change to them. A conversation without a mode lets an agent change them, and an edit tells whether the text that it replaces
-  is in them. "Always allow" for another file doesn't free them, except in "ask first". Whoever has secrets in
-  such a file picks "ask first", and no "Always allow" for reading, editing or searching there.
+- In "ask first" and "accept edits", a search leaves out files such as `.env`, and one in such a file by its name is asked about, like
+  each change to them. "Always allow" for another file doesn't free them there. A conversation without a mode lets an agent
+  change them, and an edit tells whether the text that it replaces is in them. Whoever has secrets in such a file picks a mode.
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
 - An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a

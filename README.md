@@ -78,7 +78,8 @@ You can also leave the team out and only talk with one agent.
   to the command, and the password that your desktop asks for.
 - **"Always allow" allows more than the command you see,** for every agent in the project, and can't be taken back in the app. The card shows
   the rule. It doesn't offer it when it isn't known what the rule covers or what will run. For one file it covers all files,
-  except those with secrets such as `.env`: those are asked about each time, but not in "ask first".
+  except those with secrets such as `.env`, and a change of those from which Git or OpenCode takes programs or settings, such as
+  `.git/config` and `opencode.json`: these are asked about each time.
 - **What you write goes to the provider of the model** that you picked, as in any other program for agents. Who that is stands in the list
   of models.
 - **A page from the web** in the built-in browser can send requests to programs on this computer. Those of this app give away nothing
