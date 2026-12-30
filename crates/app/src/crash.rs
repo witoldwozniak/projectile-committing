@@ -705,6 +705,38 @@ mod tests {
     }
 
     #[test]
+    fn only_fields_stay_when_the_window_closes_and_what_was_taken_over_waits_for_them() {
+        let dead = |writes: &Writes| {
+            let folder = writes.folder.join("dead");
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("one.json"), "{}").unwrap();
+            let lock = File::create(folder.join(LOCK)).unwrap();
+            Dead { files: vec![folder.join("one.json")], folder, _lock: lock }
+        };
+        let (mut writes, _) = writes();
+        put(&mut writes, "editors a", Some(json!(1)));
+        writes.write(Instant::now());
+        put(&mut writes, "editors b", Some(json!(2)));
+        put(&mut writes, "fields c", Some(json!(3)));
+        writes.dead = Some(vec![dead(&writes)]);
+        writes.end(false);
+        assert_eq!(writes.there.iter().collect::<Vec<_>>(), ["fields c"]);
+        assert_eq!(
+            (files(&writes, "").len(), writes.folder.join("dead").exists()),
+            (2, false),
+            "the lock and the field"
+        );
+        // It can't be written, so it may only be where it came from.
+        let (mut writes, said) = self::writes();
+        fs::create_dir_all(&writes.folder).unwrap();
+        fs::write(writes.folder.join(FOLDER), "").unwrap();
+        put(&mut writes, "fields c", Some(json!(3)));
+        writes.dead = Some(vec![dead(&writes)]);
+        writes.end(false);
+        assert!(writes.folder.join("dead").join("one.json").exists() && said.lock().unwrap().len() == 1);
+    }
+
+    #[test]
     fn a_full_disk_is_tried_again_and_nothing_taken_over_goes_before() {
         let (mut writes, said) = writes();
         fs::create_dir_all(&writes.folder).unwrap();

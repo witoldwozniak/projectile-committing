@@ -165,8 +165,18 @@ pub fn take_field(state: &mut State, field: Field) -> Result<(), String> {
             *edit = TextEdit::new(field.before(&edit.text));
         }
         [start::GOAL | start::CHECK | start::KIND, of, _] => {
-            let of = of.to_owned();
-            state.left.entry(of).or_default().push(field);
+            // Somebody may have opened the dialog and written in it already.
+            let mut forms = state.start.iter_mut().chain(state.kept.values_mut());
+            if let Some(form) = forms.find(|form| form.has(&field)) {
+                form.join(&field);
+                return Ok(());
+            }
+            let left = state.left.entry(of.to_owned()).or_default();
+            // Two windows can have left something for the same one.
+            match left.iter_mut().find(|other| other.of == field.of) {
+                Some(other) => other.words = other.before(&field.words),
+                None => left.push(field),
+            }
         }
         _ => return Err(format!("nobody knows the field {:?}", field.of)),
     }

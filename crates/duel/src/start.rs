@@ -287,14 +287,30 @@ impl Form {
         self.given.iter().map(u64::to_string).collect::<Vec<_>>().join("-")
     }
 
-    /// Puts back what an earlier window left in one of the texts, in place of what the agent wrote there.
-    fn take(&mut self, field: &Field) {
-        let edit = match &*field.of[0] {
+    /// Whether `field` is one of this dialog's.
+    pub(crate) fn has(&self, field: &Field) -> bool {
+        field.of[1] == *self.from.as_ref().unwrap_or(&self.home) && field.of[2] == self.revisions()
+    }
+
+    fn text(&mut self, field: &Field) -> &mut TextEdit {
+        match &*field.of[0] {
             GOAL => &mut self.goal,
             CHECK => &mut self.check,
             _ => &mut self.kind,
-        };
-        *edit = TextEdit::new(field.words.clone());
+        }
+    }
+
+    /// Puts back what an earlier window left in one of the texts, in place of what the agent wrote there.
+    fn take(&mut self, field: &Field) {
+        *self.text(field) = TextEdit::new(field.words.clone());
+    }
+
+    /// The same when the user wrote something here since.
+    pub(crate) fn join(&mut self, field: &Field) {
+        let text = self.text(field);
+        let is_focused = text.focused;
+        *text = TextEdit::new(field.before(&text.text));
+        text.focused = is_focused;
     }
 
     /// Whether the user left nothing in it. A suggestion that was emptied opens as the agent wrote it, whatever rights are set.

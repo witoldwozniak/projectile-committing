@@ -997,3 +997,34 @@ fn what_is_written_is_there_in_the_next_window() {
     assert!(!texts(&next.state).starts_with("Mine"));
     assert!(take_field(&mut next.state.part.state, Field::new(&["goal"], "x").unwrap()).is_err());
 }
+
+/// Nothing of what two windows left, or of what is typed before the older words are back, takes the place of the other.
+#[test]
+fn two_texts_for_the_dialog_are_both_there() {
+    let goal = |words: &str| Field::new(&["goal", scenes::HOME, ""], words).unwrap();
+    let words = |s: &Window| s.part.state.start.as_ref().unwrap().goal.text.clone();
+    let mut drawn = draw(runs(Look::dark()), SIZE, one);
+    drawn.update(|s, tx| {
+        take_field(&mut s.part.state, goal("newer")).unwrap();
+        take_field(&mut s.part.state, goal("older")).unwrap();
+        assert_eq!(fields(&s.part.state), [goal("newer\n\nolder")]);
+        start::open(s, tx);
+    });
+    assert_eq!(words(&drawn.state), "newer\n\nolder");
+    // The dialog is open, or was closed, when they come.
+    for closed in [false, true] {
+        let mut drawn = draw(runs(Look::dark()), SIZE, one);
+        drawn.update(start::open);
+        change(&mut drawn, |form| form.goal = rune::TextEdit::new("typed now"));
+        if closed {
+            drawn.update(start::close);
+        }
+        drawn.update(|s, _| take_field(&mut s.part.state, goal("from before")).unwrap());
+        let both = "from before\n\ntyped now";
+        assert_eq!(fields(&drawn.state.part.state), [goal(both)], "closed: {closed}");
+        if closed {
+            drawn.update(start::open);
+        }
+        assert_eq!(words(&drawn.state), both, "closed: {closed}");
+    }
+}

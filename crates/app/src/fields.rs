@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 
-/// Every field with something in it, by a name that no other one has. `closes`: see `conversation::fields`.
+/// Every field with something in it, by a name that no other one has. A part can have two texts for one field, such as what
+/// two windows left for a question that isn't here yet: both count. `closes`: see `conversation::fields`.
 pub fn written(s: &App, closes: bool) -> BTreeMap<String, Field> {
     let conversation = conversation::fields(s.conversation(), closes);
     let parts = [
@@ -21,7 +22,12 @@ pub fn written(s: &App, closes: bool) -> BTreeMap<String, Field> {
     let named = |(part, fields): (&str, Vec<Field>)| -> Vec<(String, Field)> {
         fields.into_iter().map(|field| (format!("{part} {}", json!(field.of)), field)).collect()
     };
-    parts.into_iter().flat_map(named).collect()
+    let mut all = BTreeMap::<String, Field>::new();
+    for (name, field) in parts.into_iter().flat_map(named) {
+        let words = all.get(&name).map_or(field.words.clone(), |there| there.before(&field.words));
+        all.insert(name, Field { words, ..field });
+    }
+    all
 }
 
 /// Puts back what an earlier window left under `name`.

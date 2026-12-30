@@ -4054,6 +4054,26 @@ fn what_is_written_in_fields_is_in_the_next_window_whether_this_one_closes_or_cr
     }
 }
 
+/// Each of two windows has an answer to the same question, which the next one doesn't know yet.
+#[test]
+fn what_two_windows_left_in_the_same_field_is_all_there() {
+    let folder = app().kept.folder().to_owned();
+    let window = || next_window(&folder);
+    let name = r#"approvals ["answer","ses_root","question_1","q1"]"#;
+    let of = json!(["answer", "ses_root", "question_1", "q1"]);
+    let mut both = [window(), window()];
+    for (app, words) in both.iter_mut().zip(["the first", "the second"]) {
+        crate::fields::take_over(app, name, json!({"of": of, "words": words})).unwrap();
+    }
+    both.into_iter().for_each(|mut app| app.quit());
+    for _ in 0..2 {
+        let mut next = window();
+        let words = crate::fields::written(&next, false).into_values().map(|field| field.words).collect::<Vec<_>>();
+        assert!(words.len() == 1 && words[0].contains("the first") && words[0].contains("the second"), "{words:?}");
+        next.quit();
+    }
+}
+
 /// Those that read a file whole. The other two write each change into the file at once.
 #[test]
 fn every_editor_gets_back_what_was_done_before_a_crash() {
