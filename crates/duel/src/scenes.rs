@@ -26,6 +26,7 @@ pub(crate) struct Duels {
     pub state: State,
     pub blind: Blind,
     pub opened: Vec<String>,
+    pub whole: Option<String>,
     revision: u64,
 }
 
@@ -43,6 +44,12 @@ impl DuelHost for Window {
     }
     fn open_duel(&mut self, duel: &str, _: &str, _: &mut Tx) {
         self.part.opened.push(duel.to_owned());
+    }
+    fn compare_duel(&mut self, duel: &str, _: &mut Tx) {
+        self.part.whole = Some(duel.to_owned());
+    }
+    fn is_whole(&self, duel: &str) -> bool {
+        self.part.whole.as_deref() == Some(duel)
     }
     fn project(&self) -> Option<String> {
         Some(HOME.into())
@@ -329,6 +336,20 @@ pub(crate) fn decided(look: Look) -> Window {
     window
 }
 
+/// The winner's agent couldn't bring its work to the review.
+pub(crate) fn stuck(look: Look) -> Window {
+    let mut window = decided(look);
+    let id = attempt("lamp", 0);
+    let Some(Content::Task(task)) = window.store.records.get(&id).map(|record| record.content.clone()) else {
+        unreachable!("it was made before")
+    };
+    let task = Task { state: TaskState::Failed, ..*task };
+    record(&mut window, &id, Author::Agent("tasks".into()), Content::Task(Box::new(task)));
+    let why = "The server refuses the branch, because it is protected.";
+    says(&mut window, "lamp", 0, Happened::Failed, "The pull request couldn't be opened.", Some(why));
+    window
+}
+
 /// Several that were decided, one that waits and one that is suggested.
 pub(crate) fn home(look: Look) -> Window {
     let mut window = empty(look);
@@ -396,6 +417,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("duel/runs", runs_about, WIDE, runs, one),
         Scene::new("duel/waits", "All are through, and nobody knows whose they are", WIDE, waits, one),
         Scene::new("duel/decided", "After the choice: whose they were, their time and cost", WIDE, decided, one),
+        Scene::new("duel/stuck", "What the winner said stays, and its work didn't get to the review", WIDE, stuck, one),
         Scene::new(
             "duel/table",
             "The start screen: a suggestion, two duels, and the table",

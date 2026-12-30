@@ -369,6 +369,17 @@ pub fn chats<H: DisplayHost>(s: &H) -> Vec<String> {
     seen(s).into_iter().filter_map(chat).collect()
 }
 
+/// The duels that are on screen: in the dialog, or in front on the display when that `is_drawn`.
+pub fn duels<H: DisplayHost>(s: &H, is_drawn: bool) -> Vec<String> {
+    let front = if is_drawn { seen(s) } else { Vec::new() };
+    let over = s.display().over.iter().map(|(_, item)| item.clone());
+    let duel = |item: Item| match item {
+        Item::Duel { duel } => Some(duel),
+        _ => None,
+    };
+    front.into_iter().map(|seen| seen.item).chain(over).filter_map(duel).collect()
+}
+
 /// Shows `item`, which stands in the chat of `session`, where the user sees it: on the display that is on screen, also when
 /// the chat is a thread's on that display. A thread can work in a folder of its own, and there the same path is another
 /// file, so that comes in the dialog.
@@ -461,6 +472,11 @@ impl State {
     /// Whether the dialog lies over the window, and what is under it can't be read.
     pub fn has_dialog(&self) -> bool {
         self.over.is_some()
+    }
+
+    /// Whether that dialog shows this duel, which has the whole page then.
+    pub fn shows_whole(&self, duel: &str) -> bool {
+        matches!(&self.over, Some((_, Item::Duel { duel: shown })) if shown == duel)
     }
 
     /// The address that a tab with `item` opens: where its page was last. `None`: another window knows it.

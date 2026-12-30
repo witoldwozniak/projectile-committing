@@ -79,6 +79,56 @@ fn before_the_choice_no_view_names_a_model_and_after_it_all_do() {
 }
 
 #[test]
+fn without_a_result_there_is_no_tie() {
+    let offered = |ends: [TaskState; 3]| {
+        let mut window = runs(Look::dark());
+        ends.into_iter().enumerate().for_each(|(at, ends)| state(&mut window, "lamp", at, "Make it turn", ends));
+        let drawn = draw(window, SIZE, one);
+        ["duel-tie", "duel-none"].map(|key| drawn.find(key).is_some())
+    };
+    assert_eq!(offered([TaskState::Failed; 3]), [false, true]);
+    assert_eq!(offered([TaskState::Failed, TaskState::Done, TaskState::Failed]), [true, true]);
+}
+
+/// The winner's task goes on after the choice. What it said as an attempt stays, and the rest stands for itself.
+#[test]
+fn what_becomes_of_the_winner_is_said_apart_from_its_attempt() {
+    use TaskState::{Done, Failed, NeedsUser, Working};
+    type Goes<'a> = &'a [(TaskState, Option<Happened>)];
+    let shown = |goes: Goes| {
+        let mut window = decided(Look::dark());
+        for (now, says) in goes {
+            state(&mut window, "lamp", 0, "Make the lamp turn", *now);
+            if let Some(what) = says {
+                crate::scenes::says(&mut window, "lamp", 0, *what, "It went on.", Some("The branch is protected."));
+            }
+        }
+        let mut drawn = draw(window, SIZE, one);
+        let shown = words(&mut drawn);
+        assert_eq!(shown.matches("didn't finish").count(), 1, "only the second attempt failed: {goes:?}\n{shown}");
+        assert_eq!(shown.matches("says it is done").count(), 2, "{goes:?}\n{shown}");
+        (shown, drawn.find("duel-next").is_some())
+    };
+    let cases: [(Goes, &str, bool); 6] = [
+        (&[], "You chose A. Its work goes on to review.", false),
+        (&[(Working, None)], "You chose A. Its agent prepares the work for the review now.", false),
+        (&[(NeedsUser, None)], "prepares the work for the review and needs you.", true),
+        (&[(Failed, Some(Happened::Failed))], "couldn't bring the work to the review: The branch is protected.", true),
+        (&[(Done, Some(Happened::Finished))], "the work waits for the review and the merge.", false),
+        (
+            &[(Done, Some(Happened::Finished)), (Done, Some(Happened::Merged))],
+            "You chose A. Its work is merged.",
+            false,
+        ),
+    ];
+    for (goes, wanted, leads) in cases {
+        let (shown, next) = shown(goes);
+        assert!(shown.contains(wanted), "{wanted}: {shown}");
+        assert_eq!(next, leads, "{wanted}");
+    }
+}
+
+#[test]
 fn a_name_in_a_change_is_hidden_until_the_choice() {
     let window = waits(Look::dark());
     let crate::Changes::Here(state, _) = &window.part.state.changes[&attempt("lamp", 0)] else { panic!("not here") };
@@ -156,6 +206,24 @@ fn a_choice_takes_two_clicks_that_were_meant_and_is_made_once() {
     for key in ["duel-sure", "duel-tie", "duel-best-A"] {
         assert!(drawn.find(key).is_none(), "{key}");
     }
+}
+
+/// Each click comes sooner than the half second after the one before, and none was meant for the question.
+#[test]
+fn many_clicks_in_a_row_choose_nobody() {
+    let mut drawn = draw(waits(Look::dark()), SIZE, one);
+    read(&mut drawn);
+    click(&mut drawn, "duel-best-A");
+    look(&mut drawn);
+    for _ in 0..8 {
+        drawn.state.clock += 0.2;
+        click(&mut drawn, "duel-sure");
+        look(&mut drawn);
+    }
+    assert_eq!(choices(&drawn.state), []);
+    read(&mut drawn);
+    click(&mut drawn, "duel-sure");
+    assert_eq!(choices(&drawn.state).len(), 1);
 }
 
 #[test]
@@ -753,7 +821,7 @@ fn whoever_opens_the_dialog_writes_what_to_do_and_sees_it() {
             press(&mut drawn, rune::Key::Text("!".into()), rune::Mods::NONE);
             let form = drawn.state.part.state.start.as_ref().unwrap();
             assert!(
-                form.goal.text.ends_with('!') && form.kind.text == "bug",
+                form.goal.text.ends_with('!') && form.kind_of_work() == "bug",
                 "{} | {}",
                 form.goal.text,
                 form.kind.text
@@ -817,6 +885,36 @@ fn a_duel_starts_with_two_models_at_least_and_says_so() {
             assert_eq!(saved(&drawn.state), []);
         }
     }
+}
+
+/// It was the one thing that kept a duel from starting without saying what it is for.
+#[test]
+fn the_kind_of_work_can_be_left_as_it_is() {
+    let mut drawn = draw(empty(Look::dark()), SIZE, page);
+    drawn.update(crate::open_start);
+    read(&mut drawn);
+    assert!(words(&mut drawn).contains("Home counts which model wins at what"));
+    change(&mut drawn, |form| {
+        form.goal = rune::TextEdit::new("Paint the lamp");
+        form.models = vec![crate::scenes::choice(0), crate::scenes::choice(1)];
+    });
+    read(&mut drawn);
+    click(&mut drawn, "duel-begin");
+    let [(_, Content::Duel(duel), _)] = &saved(&drawn.state)[..] else { panic!("{:?}", saved(&drawn.state)) };
+    assert_eq!(duel.kind_of_work, "other");
+
+    // Their own words count before what is picked, and picking something else takes them away.
+    let mut form = draw(empty(Look::dark()), SIZE, page);
+    form.update(crate::open_start);
+    let kind = |form: &rune::Runtime<Window>| form.state.part.state.start.as_ref().unwrap().kind_of_work().to_owned();
+    read(&mut form);
+    click(&mut form, "duel-kind-tests");
+    assert_eq!(kind(&form), "tests");
+    change(&mut form, |form| form.kind = rune::TextEdit::new("a color"));
+    assert_eq!(kind(&form), "a color");
+    read(&mut form);
+    click(&mut form, "duel-kind-bug");
+    assert_eq!(kind(&form), "bug");
 }
 
 #[test]

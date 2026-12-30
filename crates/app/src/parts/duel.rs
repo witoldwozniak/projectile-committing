@@ -30,6 +30,12 @@ impl DuelHost for App {
         }
         self.show(item, Beside::Tab, tx);
     }
+    fn compare_duel(&mut self, duel: &str, tx: &mut Tx) {
+        self.show(Item::Duel { duel: duel.to_owned() }, Beside::Over, tx);
+    }
+    fn is_whole(&self, duel: &str) -> bool {
+        self.display.state.shows_whole(duel)
+    }
     fn project(&self) -> Option<String> {
         (self.page != Page::Start).then(|| self.home().to_owned())
     }
@@ -230,6 +236,88 @@ mod tests {
             press(&mut drawn, Key::Text("finished".into()));
             assert_eq!(drawn.state.text_box.state.draft(HERE).unwrap().edit.text, "Not finished", "{how}");
             assert_eq!(sent(&drawn), [""; 0], "{how}");
+        }
+    }
+
+    fn wide(drawn: &Runtime<App>) -> Option<f32> {
+        drawn.presented("over").map(|([_, _, wide, _], _)| wide)
+    }
+
+    /// With a tab's room three attempts are cut off.
+    #[test]
+    fn what_came_out_is_compared_on_the_whole_page_and_escape_leads_back() {
+        let (mut drawn, _) = window("done");
+        assert_eq!(wide(&drawn), None);
+        host::click(&mut drawn, "duel-whole");
+        frames(&mut drawn);
+        assert!(wide(&drawn).unwrap() > SIZE.0 - 100.0, "{:?}", wide(&drawn));
+        press(&mut drawn, Key::Escape);
+        assert_eq!(wide(&drawn), None);
+
+        // Somebody who is on Home stays there.
+        drawn.update(|s, tx| s.go(Place::Home, tx));
+        frames(&mut drawn);
+        drawn.update(|s, tx| ::duel::open(s, "duel_lamp", tx));
+        frames(&mut drawn);
+        assert!(wide(&drawn).is_some() && drawn.find("duel-whole").is_none());
+        press(&mut drawn, Key::Escape);
+        assert!(wide(&drawn).is_none() && drawn.state.page == Page::Start);
+    }
+
+    /// There is nothing to compare yet, and it would cover everything for as long as they work.
+    #[test]
+    fn while_the_attempts_work_a_duel_stands_beside_the_chat() {
+        let (mut drawn, _) = window("working");
+        assert!(drawn.find("duel-whole").is_none());
+        // Several can stand there, each for another task.
+        let said = host::words(&mut drawn);
+        assert!(said.contains("Duel: Paint the lamp"), "{said}");
+        drawn.update(|s, tx| ::duel::open(s, "duel_lamp", tx));
+        frames(&mut drawn);
+        assert_eq!(wide(&drawn), None);
+    }
+
+    /// It would lie over the duel that it is about.
+    #[test]
+    fn no_note_tells_of_a_duel_that_is_on_screen() {
+        use delivery::notices::{Kind, Notice, Opens};
+        for (sees, notes) in [(true, 0), (false, 1)] {
+            let (mut drawn, _) = window("done");
+            let event = types::tracker::Event {
+                project: "project_work".into(),
+                task: Some("task_lamp".into()),
+                who: Author::User,
+                what: types::tracker::Happened::Asked,
+                text: "3 of 3 attempts have a result".into(),
+                why: None,
+                asks: None,
+                leads_to: None,
+                at: 1,
+            };
+            let event = sample("event_through", Author::User, 1, Content::Event(event));
+            drawn.update(move |s, tx| {
+                s.store.records.apply(Update::Record(Box::new(event)));
+                if !sees {
+                    s.go(Place::Home, tx);
+                }
+            });
+            frames(&mut drawn);
+            let notice = Notice {
+                key: "event event_through".into(),
+                kind: Kind::Question,
+                title: "Waits for you".into(),
+                text: "3 of 3 attempts have a result".into(),
+                text_when_locked: String::new(),
+                opens: Opens::Usage,
+                session: None,
+                home: None,
+                choices: Vec::new(),
+            };
+            let told = delivery::windows::Told::Note(notice);
+            drawn.update(move |s, tx| crate::parts::projects::delivery::says(s, Some(told), tx));
+            frames(&mut drawn);
+            let shown = usize::from(drawn.find("close-note-event event_through").is_some());
+            assert_eq!(shown, notes, "{sees}");
         }
     }
 

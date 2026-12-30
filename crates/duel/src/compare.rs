@@ -6,7 +6,7 @@ use rune::{El, TextEdit, Tx, col, row, spacer};
 use rune_kit::TextArea;
 use rune_kit::diff::DiffView;
 use types::blind::is_open;
-use types::tracker::{Duel, Happened, Task, TaskState, Verdict};
+use types::tracker::{self, Content, Duel, Happened, Task, TaskState, Verdict};
 
 use crate::{Changes, DuelHost, bits, event, stands, task, was_read};
 
@@ -52,6 +52,12 @@ pub fn view<H: DuelHost>(s: &H, id: &str) -> El {
         .gap(space::XS)
         .child(rune::text(goal.to_owned()).font(text::NAME).color(look.text).max_lines(3).wrap_anywhere())
         .child(about);
+    let whole = ((through || !open) && !s.is_whole(id)).then(|| {
+        let id = id.to_owned();
+        let button = look::button(look, "duel-whole", "Compare on the whole page");
+        let button = button.on_press(move |s: &mut H, tx: &mut Tx| s.compare_duel(&id, tx));
+        row().w_full().shrink_by(0.0).px(space::L).pb(space::M).child(button)
+    });
     let columns = duel.attempts.iter().enumerate().map(|(at, task)| attempt(s, id, duel, open, through, at, task));
     let columns = row().key(format!("duel-columns-{id}")).w_full().grow(1.0).min_h(0.0).scroll_x().children(columns);
     let foot = if open { choice(s, id, duel, through) } else { verdict(s, duel) };
@@ -64,6 +70,7 @@ pub fn view<H: DuelHost>(s: &H, id: &str) -> El {
         .h_full()
         .fill(look.chat)
         .child(head)
+        .children(whole)
         .child(look::line_across(look))
         .children(all)
         .child(columns)
@@ -95,7 +102,12 @@ fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool
     let letter = bits::letter(at);
     let found = task(s, id).map(|(_, task)| task);
     let won = matches!(&all.choice, Some(Verdict::Winner(winner)) if winner == id);
-    let (mark, words) = match found.map(|task| task.state) {
+    // After the choice that stays as it was. What becomes of the winner's work is said below.
+    let ended = first_end(s, id).filter(|_| !open).map(|event| match event.what {
+        Happened::Finished => TaskState::Done,
+        _ => TaskState::Failed,
+    });
+    let (mark, words) = match ended.or(found.map(|task| task.state)) {
         None => (Mark::Quiet, "is being written down"),
         Some(TaskState::Next) => (Mark::Quiet, "hasn't begun"),
         Some(TaskState::Working) => (Mark::Works, "works"),
@@ -179,20 +191,25 @@ fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool
         .children(choose)
 }
 
-/// What the attempt said when it was through, and how its check went.
-fn result<H: DuelHost>(s: &H, id: &str) -> Vec<El> {
-    let look = s.look();
-    let ended = |event: &types::tracker::Event| matches!(event.what, Happened::Finished | Happened::Failed);
-    // The first one: a winner ends its task once more after the choice.
+fn ends(event: &tracker::Event) -> bool {
+    matches!(event.what, Happened::Finished | Happened::Failed)
+}
+
+/// What the attempt `id` wrote when it was through. A winner ends its task once more after the choice.
+fn first_end<'a, H: DuelHost>(s: &'a H, id: &str) -> Option<&'a tracker::Event> {
     let ends = s.store().records.iter().filter_map(|record| match &record.content {
-        types::tracker::Content::Event(event)
-            if event.task.as_deref() == Some(id) && ended(event) && types::blind::is_told(record) =>
-        {
-            Some(event)
+        Content::Event(event) if event.task.as_deref() == Some(id) && ends(event) && types::blind::is_told(record) => {
+            Some((record.revision, event))
         }
         _ => None,
     });
-    let Some(event) = ends.min_by_key(|event| event.at) else { return vec![bits::note(look, "It said nothing.")] };
+    ends.min_by_key(|(revision, event)| (event.at, *revision)).map(|(_, event)| event)
+}
+
+/// What the attempt said when it was through, and how its check went.
+fn result<H: DuelHost>(s: &H, id: &str) -> Vec<El> {
+    let look = s.look();
+    let Some(event) = first_end(s, id) else { return vec![bits::note(look, "It said nothing.")] };
     let mut said = vec![bits::said(look, &event.text)];
     if let Some(why) = &event.why {
         let words = if event.what == Happened::Finished { "Its check" } else { "Why" };
@@ -343,9 +360,12 @@ fn choice<H: DuelHost>(s: &H, id: &str, duel: &Duel, through: bool) -> El {
         let bar = foot(look).child(words).child(button("duel-give-up", "Give up the duel", Verdict::None));
         return stands::<H>(bar, format!("runs-{id}"));
     }
+    // With nothing to compare there is no tie, which would count for the models.
+    let done = duel.attempts.iter().any(|id| task(s, id).is_some_and(|(_, task)| task.state == TaskState::Done));
+    let words = if done { "Pick the best one above, or:" } else { "No attempt has a result." };
     let bar = foot(look)
-        .child(bits::note(look, "Pick the best one above, or:").wrap())
-        .child(button("duel-tie", "It's a tie", Verdict::Tie))
+        .child(bits::note(look, words).wrap())
+        .children(done.then(|| button("duel-tie", "It's a tie", Verdict::Tie)))
         .child(button("duel-none", "None is good enough", Verdict::None));
     stands::<H>(bar, format!("results-{id}"))
 }
@@ -398,13 +418,38 @@ fn sure<H: DuelHost>(s: &H, id: &str, duel: &Duel, verdict: &Verdict) -> El {
     stands::<H>(foot(look).role("alert").child(words).child(back).child(yes), name)
 }
 
+/// What became of the winner's work after the choice.
+fn went<H: DuelHost>(s: &H, winner: &str) -> String {
+    let goes_on = "Its work goes on to review.".to_owned();
+    if event(s, winner, |event| event.what == Happened::Undone).is_some() {
+        return "Its work was merged, and taken back later.".into();
+    }
+    if event(s, winner, |event| event.what == Happened::Merged).is_some() {
+        return "Its work is merged.".into();
+    }
+    // Until the program for tasks has told its Worker, the task still stands as the attempt ended it.
+    let again = event(s, winner, ends).filter(|last| first_end(s, winner).is_some_and(|first| *last != first));
+    match (task(s, winner).map(|(_, task)| task.state), again) {
+        (Some(TaskState::Working), _) => "Its agent prepares the work for the review now.".into(),
+        (Some(TaskState::NeedsUser), _) => "Its agent prepares the work for the review and needs you.".into(),
+        (Some(TaskState::Failed), Some(last)) => {
+            format!("But its agent couldn't bring the work to the review: {}", last.why.as_ref().unwrap_or(&last.text))
+        }
+        (Some(TaskState::Failed), None) => "But its agent couldn't bring the work to the review.".into(),
+        (Some(TaskState::Done), Some(_)) => {
+            "Its agent is done, and the work waits for the review and the merge.".into()
+        }
+        _ => goes_on,
+    }
+}
+
 /// What the user chose, and what becomes of the others.
 fn verdict<H: DuelHost>(s: &H, duel: &Duel) -> El {
     let look = s.look();
     let words = match &duel.choice {
         Some(Verdict::Winner(winner)) => {
             let letter = duel.attempts.iter().position(|id| id == winner).map_or('?', bits::letter);
-            format!("You chose {letter}. Its work goes on to review.")
+            format!("You chose {letter}. {}", went(s, winner))
         }
         Some(Verdict::Tie) => "You called it a tie. Nobody's work goes on.".to_owned(),
         Some(Verdict::None) => "None was good enough. Nobody's work goes on.".to_owned(),
@@ -425,6 +470,22 @@ fn verdict<H: DuelHost>(s: &H, duel: &Duel) -> El {
         kept
     };
     let lines = kept.into_iter().map(|words| bits::note(look, words).selectable(true).wrap());
+    // Where the user can answer it, or tell it how to go on.
+    let next = match &duel.choice {
+        Some(Verdict::Winner(winner)) => task(s, winner).map(|(_, task)| task),
+        _ => None,
+    };
+    let next = next.and_then(|task| {
+        let words = match task.state {
+            TaskState::NeedsUser => "Look at what it needs",
+            TaskState::Failed => "Tell it how to go on",
+            _ => return None,
+        };
+        let session = task.session.clone()?;
+        let button = look::button(look, "duel-next", words).fill(look.accent);
+        Some(button.on_press(move |s: &mut H, tx: &mut Tx| s.go(host::Place::Session(session.clone()), tx)))
+    });
     let radius = corner::ROW;
-    foot(look).child(col().w_full().gap(space::XS).radius(radius).child(bits::body(look, words).wrap()).children(lines))
+    let said = col().grow(1.0).min_w(0.0).gap(space::XS).radius(radius);
+    foot(look).child(said.child(bits::body(look, words).wrap()).children(lines)).children(next)
 }
