@@ -35,6 +35,8 @@ const MOST = 16 * 1024 * 1024
 const NEW = 200
 /** Lines around a change, as the window asks OpenCode for them. */
 const AROUND = 3
+/** The Git in front sees to this too. Two locks would have to fail. */
+const QUIET = ["--no-ext-diff", "--no-textconv"]
 
 export async function within(directory: string, path: string, whole: boolean, env: Env): Promise<Within> {
 	const git = async (folder: string, words: string[], most = MOST, fine = [0]) => {
@@ -63,9 +65,9 @@ export async function within(directory: string, path: string, whole: boolean, en
 	// Before the first commit everything is new, also what was added already.
 	const since = base || (await git(inner, ["hash-object", "-t", "tree", "/dev/null"])).out.trim()
 	const [counts, kinds, text] = [
-		await git(inner, ["diff", "--numstat", "-z", "--no-renames", since]),
-		await git(inner, ["diff", "--name-status", "-z", "--no-renames", since]),
-		await git(inner, ["diff", ...prefixes, since]),
+		await git(inner, ["diff", ...QUIET, "--numstat", "-z", "--no-renames", since]),
+		await git(inner, ["diff", ...QUIET, "--name-status", "-z", "--no-renames", since]),
+		await git(inner, ["diff", ...QUIET, ...prefixes, since]),
 	]
 	const letters = kinds.out.split("\0")
 	// A line of a file never stands at the very beginning of a line here, so this is a heading.
@@ -82,7 +84,7 @@ export async function within(directory: string, path: string, whole: boolean, en
 		// One that ends like this is another repository.
 		if (at < NEW && !name.endsWith("/")) {
 			// It ends with 1 when they differ, which they do unless the file is empty.
-			const told = await git(inner, ["diff", "--no-index", ...prefixes, "--", "/dev/null", name], MOST, [0, 1])
+			const told = await git(inner, ["diff", ...QUIET, "--no-index", ...prefixes, "--", "/dev/null", name], MOST, [0, 1])
 			if (!told.cut && told.out) {
 				row.patch = told.out
 				const hunks = told.out.indexOf("\n@@ ")
