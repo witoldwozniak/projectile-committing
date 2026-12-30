@@ -133,6 +133,8 @@ pub fn scenes() -> Vec<Scene> {
             held_long,
             draw,
         ),
+        Scene::new("projects/renaming", "The name of a thread is written in place", (1300.0, 520.0), renaming, draw),
+        Scene::new("projects/channel-menu", "The menu of a thread", (1300.0, 520.0), channel_menu, draw),
         Scene::new("projects/moved", "Words of a conversation that was deleted", (1300.0, 700.0), moved, draw),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
         Scene::new("projects/away", "Home while the work tracker is away", (1300.0, 700.0), away, draw),
@@ -252,6 +254,19 @@ pub(crate) fn start(look: Look) -> Window {
 }
 
 /// The user wrote something in a conversation of the project Garden, which was deleted while they were elsewhere.
+fn renaming(look: Look) -> Window {
+    let mut stage = project(look);
+    crate::rename::begin(&mut stage, "ses_player_guide", crate::rename::At::Channels, None, &mut Tx::default());
+    stage
+}
+
+fn channel_menu(look: Look) -> Window {
+    let mut stage = project(look);
+    let of = crate::menu::Of::Channel("ses_player_guide".into());
+    crate::menu::open(&mut stage, of, "channel-ses_player_guide".into(), rune::Side::Bottom, &mut Tx::default());
+    stage
+}
+
 pub(crate) fn moved(look: Look) -> Window {
     let mut stage = start(look);
     stage.drafts.push(types::Draft {
@@ -410,8 +425,8 @@ pub(crate) fn work(look: Look) -> Window {
     });
     stage.hear_tracker(tracker::Update::All(few.collect()));
     let command = types::Shortcut {
-        id: format!("command:{UPDATE_NOW}"),
-        name: UPDATE_NOW.into(),
+        id: format!("command:{REPORT}"),
+        name: REPORT.into(),
         description: "Writes a report".into(),
         kind: types::ShortcutKind::Command,
         from: types::ShortcutFrom::User,

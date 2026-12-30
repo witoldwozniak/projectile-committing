@@ -5,6 +5,7 @@ use look::{Ringed, motion, size, space, text};
 use rune::{Cursor, El, Key, Phase, Tx, col, el, row, spacer};
 
 use crate::finder::{self, Mode};
+use crate::rename::{self, At};
 use crate::{ProjectsHost, bits, keep};
 
 /// A window with less room than this shows the chat or the display, not both.
@@ -198,7 +199,13 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
         let short = folder.trim_end_matches('/').rsplit('/').next().unwrap_or(folder);
         bits::note(look, format!("in {short}")).truncate().help(folder.to_owned()).key("works-in")
     });
-    let name = rune::text(s.name(session)).font(text::HEADING).color(look.text).truncate();
+    let renamed = session.to_owned();
+    let name = rename::field(s, session, At::Heading).unwrap_or_else(|| {
+        let name = rune::text(rename::name(s, session)).font(text::HEADING).color(look.text).truncate();
+        row().key("name").min_w(0.0).child(name).on_double_press(move |s: &mut H, tx: &mut Tx| {
+            rename::begin(s, &renamed, At::Heading, None, tx);
+        })
+    });
     let bar = row()
         .key("heading")
         .w_full()

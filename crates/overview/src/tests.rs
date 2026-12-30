@@ -641,6 +641,54 @@ fn a_click_goes_on_after_a_stop() {
     assert_eq!(asked(&stage).len(), 3);
 }
 
+/// Whoever stops it to save money and looks at another program still wants it stopped.
+#[test]
+fn a_stop_stays_when_another_window_is_in_front_for_a_while() {
+    let mut stage = three();
+    looks(&mut stage);
+    stage.clock += 1.0;
+    stop(&mut stage);
+    assert!(stage.part.wanted.is_empty());
+    answer(&mut stage, "It stands.");
+    stage.part.behind = true;
+    pass(&mut stage, 2);
+    stage.part.behind = false;
+    looks(&mut stage);
+    pass(&mut stage, 600);
+    assert_eq!(asked(&stage).len(), 1, "it is still stopped");
+    stage.place = Place::Usage;
+    pass(&mut stage, 1);
+    stage.place = Place::Home;
+    looks(&mut stage);
+    assert_eq!(asked(&stage).len(), 2, "whoever comes back to the start screen wants it again");
+}
+
+/// The buttons that begin and stop stand in the same place, and a click can come just after they changed.
+#[test]
+fn a_click_that_comes_just_after_the_buttons_changed_is_meant_for_the_one_before() {
+    // A second click on "Sum up now" doesn't stop.
+    let mut stage = three();
+    sum_up_by_itself(&mut stage, false);
+    looks(&mut stage);
+    want(&mut stage);
+    stop(&mut stage);
+    assert!(!stage.part.stopped && stage.part.wanted.len() == 3);
+    stage.clock += 1.0;
+    stop(&mut stage);
+    assert!(stage.part.stopped && stage.part.wanted.is_empty());
+
+    // One on "Summing up…" between two projects doesn't ask about all of them.
+    let mut stage = three();
+    looks(&mut stage);
+    stage.clock += 10.0;
+    answer(&mut stage, "It stands.");
+    want(&mut stage);
+    assert!(stage.part.stopped && stage.part.wanted.is_empty());
+    stage.clock += 1.0;
+    want(&mut stage);
+    assert!(!stage.part.stopped && stage.part.wanted.len() == 2);
+}
+
 /// The settings page can be opened before the start screen, and by a window that never shows it.
 #[test]
 fn what_the_user_chose_before_is_known_at_once_and_stays() {
@@ -703,7 +751,7 @@ fn nothing_waits_does_not_stand_beside_what_waits() {
         "Nic nie czeka.",
     ] {
         let said = wrote(text, "Which map?");
-        assert!(!said.contains("A model wrote") && said.contains("it isn't shown"), "{said}");
+        assert!(!said.contains("A model wrote") && said.contains("words aren't shown"), "{said}");
         assert!(wrote(text, "").contains("A model wrote"), "nothing does");
     }
     // A task that needs the user counts too, when no report names anything.
@@ -712,7 +760,7 @@ fn nothing_waits_does_not_stand_beside_what_waits() {
     tell(&mut stage, tracker::Update::Record(Box::new(task)));
     looks(&mut stage);
     answer(&mut stage, "Nothing waits.");
-    assert!(shown(stage).contains("it isn't shown"));
+    assert!(shown(stage).contains("words aren't shown"));
     assert!(wrote("Nothing needs fixing in the lamp.", "Which map?").contains("A model wrote"));
     let said = wrote("Beds.", "Which map?");
     assert!(said.find("says that something needs you").unwrap() < said.find("A model wrote").unwrap(), "{said}");
@@ -785,6 +833,9 @@ fn many_projects_cost_little_too() {
     click(&mut drawn, "overview-now");
     pass(&mut drawn.state, 1);
     assert_eq!(asked(&drawn.state).len(), 2, "a click is no question by itself");
+    let mut drawn = host::draw(drawn.state, (880.0, 900.0), draw);
+    let said = words(&mut drawn);
+    assert!(said.contains("Summing up\u{2026}") && !said.contains("enough for this hour"), "{said}");
     answer(&mut drawn.state, "It stands.");
     pass(&mut drawn.state, 1);
     answer(&mut drawn.state, "It stands.");

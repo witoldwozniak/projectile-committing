@@ -271,6 +271,7 @@ pub(crate) struct New {
     pub session: String,
     pub place: Place,
     pub parent: Option<String>,
+    pub title: Option<String>,
     pub permissions: Option<PermissionMode>,
     pub prompt: TheirPrompt,
 }
@@ -1089,7 +1090,7 @@ async fn create(
     new: New,
     made: &mut Made,
 ) -> Result<(theirs::SessionInfo, Option<Looked>, Option<Heard>), Stopped> {
-    let New { session, place, parent, permissions, mut prompt } = new;
+    let New { session, place, parent, title, permissions, mut prompt } = new;
     let id = prompt.id.clone().expect("every message has one");
     // Before anything is made, because a worktree takes its time. Only one of another branch can have agents of its own.
     let of_branch = matches!(&place, Place::NewWorktree { branch: Some(_), .. });
@@ -1116,6 +1117,10 @@ async fn create(
     let mut body = json!({"id": session, "location": {"directory": directory}});
     if let Some(parent) = &parent {
         body["parentID"] = parent.as_str().into();
+    }
+    // OpenCode names only what has no title.
+    if let Some(title) = title {
+        body["title"] = title.into();
     }
     if let Some(mode) = permissions {
         let (rules, now) = guard::for_new(server, shared, &directory, mode, prompt.agent.as_deref(), &id).await?;
@@ -1965,7 +1970,7 @@ pub(crate) mod tests {
             let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
             let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
             let (place, parent) = (Place::Folder("/work".into()), parent.map(str::to_owned));
-            let new = New { session: "s".into(), place, parent, permissions: None, prompt };
+            let new = New { session: "s".into(), place, parent, title: None, permissions: None, prompt };
             let began = Instant::now();
             calls(Call { ticket: None, what: What::Start(Box::new(new)) });
             let told = loop {
@@ -2037,7 +2042,7 @@ pub(crate) mod tests {
             let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
             let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
             let place = Place::Folder("/work".into());
-            let new = New { session: "s".into(), place, parent: None, permissions: None, prompt };
+            let new = New { session: "s".into(), place, parent: None, title: None, permissions: None, prompt };
             calls(Call { ticket: None, what: What::Start(Box::new(new)) });
             loop {
                 match heard.recv_timeout(Duration::from_secs(20)).unwrap() {
@@ -2059,7 +2064,8 @@ pub(crate) mod tests {
         };
         let place = Place::Folder("/work".into());
         let gone = prompt(Some("gone"));
-        let new = New { session: "s".into(), place, parent: None, permissions: None, prompt: gone.clone() };
+        let new =
+            New { session: "s".into(), place, parent: None, title: None, permissions: None, prompt: gone.clone() };
         let send = |prompt: TheirPrompt| {
             let prompt = Box::new(prompt);
             What::Send { session: "s".into(), permissions: None, prompt, unnamed: false }
@@ -2106,7 +2112,7 @@ pub(crate) mod tests {
             let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
             let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
             let place = Place::Folder("/work".into());
-            let new = New { session: "s".into(), place, parent: None, permissions: None, prompt };
+            let new = New { session: "s".into(), place, parent: None, title: None, permissions: None, prompt };
             calls(Call { ticket: None, what: What::Start(Box::new(new)) });
             is_waiting.recv_timeout(Duration::from_secs(20)).unwrap();
             if stops {
@@ -2161,7 +2167,7 @@ pub(crate) mod tests {
             let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
             let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
             let place = Place::Folder("/work".into());
-            let new = New { session: "s".into(), place, parent: None, permissions: None, prompt };
+            let new = New { session: "s".into(), place, parent: None, title: None, permissions: None, prompt };
             calls(Call { ticket: None, what: What::Start(Box::new(new)) });
             let told = heard.recv_timeout(Duration::from_secs(20)).unwrap();
             assert!(matches!(told, Heard::Incoming(Incoming::SendFailed { .. })), "{case}");
@@ -2244,7 +2250,7 @@ pub(crate) mod tests {
             let prompt = TheirPrompt { id, text: "Go".into(), agent, ..TheirPrompt::default() };
             let place = Place::NewWorktree { of: "/work".into(), branch: Some("lamps".into()) };
             let permissions = Some(PermissionMode::AcceptEdits);
-            let new = New { session: "s".into(), place, parent: None, permissions, prompt };
+            let new = New { session: "s".into(), place, parent: None, title: None, permissions, prompt };
             calls(Call { ticket: None, what: What::Start(Box::new(new)) });
             let told = until_done(&mut calls, &heard);
             let sent = told.iter().any(|told| matches!(told, Heard::Incoming(Incoming::PromptAccepted { .. })));
@@ -2862,8 +2868,14 @@ pub(crate) mod tests {
             let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
             let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
             let permissions = Some(PermissionMode::FullAccess);
-            let new =
-                New { session: "s".into(), place: Place::Folder("/work".into()), parent: None, permissions, prompt };
+            let new = New {
+                session: "s".into(),
+                place: Place::Folder("/work".into()),
+                parent: None,
+                title: None,
+                permissions,
+                prompt,
+            };
             calls(Call { ticket: None, what: What::Start(Box::new(new)) });
             let why = match heard.recv_timeout(Duration::from_secs(20)).unwrap() {
                 Heard::NotSent { why, .. } => Some(why.words().to_owned()),
@@ -2897,7 +2909,7 @@ pub(crate) mod tests {
         let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
         let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
         let (place, parent) = (Place::Folder("/work".into()), Some("p".into()));
-        let new = New { session: "s".into(), place, parent, permissions: None, prompt };
+        let new = New { session: "s".into(), place, parent, title: None, permissions: None, prompt };
         calls(Call { ticket: None, what: What::Start(Box::new(new)) });
         heard.recv_timeout(Duration::from_secs(20)).unwrap();
         let asked = asked.lock().unwrap();

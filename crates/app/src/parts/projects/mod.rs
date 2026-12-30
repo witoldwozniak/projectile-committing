@@ -237,7 +237,7 @@ pub fn ask_for_a_report(s: &mut App, wanted: Wanted) {
     let directory = s.store.session(&session).map_or_else(|| home.clone(), |info| info.directory.clone());
     // The conversation may not have been opened in this window yet.
     s.send(Command::Open { session: session.clone(), directory });
-    let shortcut = Some(format!("command:{}", projects::UPDATE_NOW));
+    let shortcut = Some(format!("command:{}", projects::REPORT));
     let prompt = Prompt { id: s.agents.message_id(), shortcut, ..Prompt::default() };
     projects::report_asked(s, &home, prompt.id.clone());
     s.send(Command::Send { session, prompt, when: When::Queued });

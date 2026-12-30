@@ -151,7 +151,7 @@ fn fails(failed: &Failed, now: Time, only_on_click: bool) -> String {
 /// What is to be said about a project beside its statement. `reads`: a model reads its reports right now.
 fn about(source: &Source, said: Option<&Said>, need: &Need, hushed: bool, reads: bool) -> Option<String> {
     let hushed =
-        hushed.then(|| "The model wrote that nothing needs you. That isn't so, and it isn't shown.".to_owned());
+        hushed.then(|| "The model's words aren't shown, because they may say that nothing needs you.".to_owned());
     let new = match need {
         _ if reads && said.is_some() => Some("A newer report is being summed up\u{2026}".to_owned()),
         _ if reads => Some("Being summed up\u{2026}".to_owned()),
@@ -212,6 +212,7 @@ fn project<H: OverviewHost>(
         named.then(|| NAMED.to_owned()),
         wrote,
         Some(below.clone()).filter(|words| !words.is_empty()),
+        reported.clone(),
         failed.clone(),
     ];
     let says = says.into_iter().flatten().collect::<Vec<_>>().join("\n");

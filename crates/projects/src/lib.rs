@@ -17,6 +17,7 @@ pub mod kept;
 mod list;
 mod menu;
 mod notes;
+mod rename;
 mod sample;
 mod scenes;
 mod settings;
@@ -35,7 +36,7 @@ use rune::{El, Key, KeyEvent, Tx, row};
 use types::{Command, Update, tracker};
 
 pub use asks::{
-    UPDATE_NOW, Wanted, need_catalogs, ours as is_ours, removed as record_removed, sent as report_asked, stops_again,
+    REPORT, Wanted, need_catalogs, ours as is_ours, removed as record_removed, sent as report_asked, stops_again,
     wanted as wanted_reports, without_record,
 };
 pub use channels::view as channels;
@@ -71,6 +72,7 @@ pub struct State {
     page: Page,
     drag: Option<strip::Drag>,
     menu: Option<menu::Menu>,
+    rename: rename::State,
     finder: Option<finder::Finder>,
     /// The system's window for a folder is open.
     picks: bool,
@@ -210,6 +212,20 @@ pub fn waiting_words<H: ProjectsHost>(s: &H) -> Option<String> {
         (n, false) => Some(format!("{n} wait for you")),
         (n, true) => Some(format!("{n} or more wait for you")),
     }
+}
+
+/// What the first conversation of a project is called.
+const FIRST: &str = "general";
+
+/// What the conversation `session` will be called, when nothing was sent from it yet and it is the first of its project. Those
+/// that the user put away don't count.
+pub fn starts_as<H: ProjectsHost>(s: &H, session: &str) -> Option<String> {
+    let store = s.store();
+    if !s.listed() || store.session(session).is_some() {
+        return None;
+    }
+    let others = store.conversations(doing::home_of(s, session)?);
+    others.iter().all(|info| doing::was_put_away(s, info)).then(|| FIRST.to_owned())
 }
 
 /// The conversation that stands on top of the channels of the project in the folder `home`, and the others below it.
@@ -464,6 +480,7 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
     usage::hear(s, update);
     settings::hear(s, update);
     asks::hear(s, update);
+    rename::hear(s, update);
     if let Update::Gone(session) = update {
         finder::gone(s, session);
     }
