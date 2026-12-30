@@ -731,6 +731,39 @@ fn what_is_known_of_a_conversation_stands_there_at_once() {
     assert!(matches!(session(&stage, "ses_copy"), Whence::From(None, Some(name)) if name == "#copy"));
 }
 
+/// Neither a request without a conversation nor a duel takes a folder for a project while the projects aren't listed.
+#[test]
+fn a_folder_that_is_not_listed_waits_for_the_list() {
+    use crate::whence::{Whence, folder};
+    let mut stage = start(Look::dark());
+    stage.part.unlisted = true;
+    assert!(matches!(folder(&stage, Some("/elsewhere/deep"), None), Whence::Loading));
+    let known = sample::folder("Lighthouse");
+    assert!(matches!(folder(&stage, Some(&known), None), Whence::From(Some(_), None)));
+    stage.part.unlisted = false;
+    assert!(matches!(folder(&stage, Some("/elsewhere/deep"), None), Whence::From(Some("/elsewhere/deep"), None)));
+}
+
+/// The conversation of its agent isn't there, but the task says which project it belongs to.
+#[test]
+fn a_question_about_a_task_says_the_project_of_the_task() {
+    use crate::whence::{Whence, task};
+    let mut drawn = drawn_in(start(Look::dark()), (1300.0, 3000.0));
+    let mut record = drawn.state.store.records.get("task_next_0").unwrap().clone();
+    let tracker::Content::Task(of) = &mut record.content else { unreachable!("it is a task") };
+    (of.state, of.session) = (tracker::TaskState::NeedsUser, Some("ses_nowhere".into()));
+    record.revision += 1;
+    let shown = record.clone();
+    drawn.update(move |s, _| s.hear_tracker(tracker::Update::Record(Box::new(shown))));
+    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    assert!(matches!(task(&drawn.state, &record, "ses_nowhere"), Whence::Loading));
+    (0..300).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let home = folder("Lighthouse");
+    assert!(matches!(task(&drawn.state, &record, "ses_nowhere"), Whence::From(Some(at), None) if at == home));
+    let row = drawn.elements().into_iter().find(|one| one.key.as_deref() == Some("waits-task_next_0")).unwrap();
+    assert!(row.label.unwrap().ends_with("Lighthouse"));
+}
+
 /// Before the projects are listed, a folder inside one looks like a project of its own.
 #[test]
 fn a_request_does_not_take_a_folder_for_a_project_before_the_projects_are_listed() {

@@ -44,6 +44,13 @@ pub fn scenes() -> Vec<Scene> {
             |look| window(look, too_much_text()),
             draw,
         ),
+        Scene::new(
+            "pdf/copy-waits",
+            "A copy that doesn't replace what was copied meanwhile, in a narrow display",
+            NARROW,
+            |look| window(look, copy_waits()),
+            draw,
+        ),
         scene("pdf/cut", "A file whose end is missing", |look| window(look, cut())),
         scene("pdf/ended", "A file that took too long to open", |look| window(look, ended_early())),
         scene("pdf/unprotected", "A system that can't shut in what reads a PDF", |look| window(look, unprotected())),
@@ -114,6 +121,14 @@ fn too_much_text() -> Pdf {
     let mut pdf = opened(samples::long(40));
     pdf.settle((NARROW.0, NARROW.1 - size::HEADING - size::LINE), SCALE);
     pdf.viewer_mut().expect("it opens").tell_of_copy(Some(Copied::TooMuch));
+    pdf
+}
+
+fn copy_waits() -> Pdf {
+    let mut pdf = opened(samples::long(40));
+    pdf.settle((NARROW.0, NARROW.1 - size::HEADING - size::LINE), SCALE);
+    let waits = Copied::Waits { pages: 1200, without: 0 };
+    pdf.viewer_mut().expect("it opens").tell_of_copy(Some(waits));
     pdf
 }
 

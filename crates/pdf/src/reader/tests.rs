@@ -385,6 +385,29 @@ fn the_document_can_be_used_while_it_copies() {
 }
 
 #[test]
+fn a_long_copy_does_not_replace_what_was_copied_meanwhile() {
+    for answer in ["copy-now", "copy-known"] {
+        let mut drawn = copies_long();
+        viewer(&drawn).copies_elsewhere();
+        until(&mut drawn, "it ends", |drawn| !viewer(drawn).is_copying());
+        assert!(drawn.take_copy_request().is_none(), "it isn't on the clipboard");
+        let words = host::words(&mut drawn);
+        assert!(words.contains("400 pages are ready to copy. The clipboard changed"), "{words}");
+        // Nor does it go away with its tab.
+        drawn.update(|s, _| s.pdf_mut(KEY).unwrap().is_seen(false));
+        assert!(pdf_of(&drawn).unseen().is_none());
+        host::click(&mut drawn, &format!("pdf-{answer}-{KEY}"));
+        let request = drawn.take_copy_request();
+        assert_eq!(request.is_some(), answer == "copy-now");
+        if let Some(copied) = request {
+            assert_eq!(copied.content().text().matches("The beacon on the north rock").count(), 80);
+        }
+        assert!(!host::words(&mut drawn).contains("ready to copy"));
+        assert!(pdf_of(&drawn).unseen().is_some(), "nothing holds it any more");
+    }
+}
+
+#[test]
 fn too_much_text_is_not_copied_and_the_document_stays() {
     let mut drawn = shown(samples::long(700));
     read(&mut drawn);
@@ -442,7 +465,7 @@ fn a_file_without_its_end_says_so() {
 fn only_what_is_lost_is_called_damaged() {
     let whole = samples::long(3);
     let behind = |more: &[u8]| [&whole[..], more].concat();
-    let page = "<html><p>This object is about nothing</p></html>\n".repeat(90);
+    let page = "<html><p>This obj is about nothing</p></html>\n".repeat(90);
     let later = "9 0 obj\n<< /Type /Font >>\nendobj\n".repeat(90);
     let good = [0x78, 0x9c, 0x03, 0, 0, 0, 0, 1];
     let garbage: Vec<u8> = (0..500_u32).map(|at| (at * 7919 % 251) as u8).collect();
@@ -450,9 +473,14 @@ fn only_what_is_lost_is_called_damaged() {
     let mut packer = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
     std::io::Write::write_all(&mut packer, &commands).unwrap();
     let packed = packer.finish().unwrap();
-    let flate = |bytes| samples::contents("C0", &[("/Filter /FlateDecode", bytes)]);
+    let mut packer = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut packer, &commands).unwrap();
+    std::io::Write::flush(&mut packer).unwrap();
+    // The line behind it is counted too.
+    let flushed = [&packer.get_ref()[..], b"\n"].concat();
+    let flate = |bytes: &[u8]| samples::contents("C0", &[("/Filter /FlateDecode", bytes)]);
     let (file, here) = ("its end is missing", "something is missing on this page");
-    let cases: [(&str, Vec<u8>, Option<&str>); 14] = [
+    let cases: [(&str, Vec<u8>, Option<&str>); 16] = [
         ("whole", whole.clone(), None),
         ("with zeros behind its end", behind(&[0; 3000]), None),
         ("with a web page behind its end", behind(page.as_bytes()), None),
@@ -462,6 +490,8 @@ fn only_what_is_lost_is_called_damaged() {
         ("with an empty content that is packed", flate(&good), None),
         ("with a content that isn't there", samples::contents("99 0 R", &[]), Some(here)),
         ("with one of two that isn't there", samples::contents("[C0 99 0 R]", &[("", b"0 0 9 9 re f")]), Some(here)),
+        ("with nothing that is packed", flate(b""), None),
+        ("without an end, but complete", flate(&flushed), None),
         ("with garbage", flate(&garbage), Some(here)),
         ("with a content that is packed", flate(&packed), None),
         ("without the sum behind it", flate(&packed[..packed.len() - 4]), None),
