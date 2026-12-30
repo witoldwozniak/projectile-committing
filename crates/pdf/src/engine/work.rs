@@ -1,17 +1,19 @@
 //! What the engine does with a document, one page at a time.
 
-use hayro_syntax::object::Stream;
+use hayro_syntax::Filter;
+use hayro_syntax::object::{Array, MaybeRef, Object, Stream};
 use reader_core::{
     CancelToken, Document, ErrorKind, Granularity, LinkTarget, NamedAction, PageKind, PixelRect, Point, Query, Rect,
-    RenderRequest, SearchOptions, Selection, TextPage, TextPos,
+    RenderRequest, Repair, SearchOptions, Selection, TextPage, TextPos,
 };
 
-use crate::wire::{LINKS, Link, MARKS, Say, TILE, Tile, To, Wants, Why};
+use crate::wire::{LINKS, Link, MARKS, Missing, Say, TILE, Tile, To, Wants, Why};
 
 /// No page is this wide or tall, in points: a kilometer. Larger numbers can't be laid out.
 const LARGEST: f32 = 2_834_646.0;
 
-type Opened = Result<(Document, Vec<[f32; 2]>), Why>;
+/// The document, the size of each page, and whether the end of the file is missing.
+type Opened = Result<(Document, Vec<[f32; 2]>, bool), Why>;
 
 pub fn open(bytes: Vec<u8>) -> Opened {
     let doc = Document::from_bytes(bytes, None).map_err(|problem| match problem.kind {
@@ -26,7 +28,11 @@ pub fn open(bytes: Vec<u8>) -> Opened {
         return Err(Why::Cut);
     }
     let fits = |side: &f32| (0.0..LARGEST).contains(side);
-    if sizes.iter().flatten().all(fits) { Ok((doc, sizes)) } else { Err(Why::TooWide) }
+    if !sizes.iter().flatten().all(fits) {
+        return Err(Why::TooWide);
+    }
+    let cut = is_cut(&doc);
+    Ok((doc, sizes, cut))
 }
 
 /// A tile and its colors. `None` when the page can't be drawn or doesn't reach that far.
@@ -53,7 +59,7 @@ pub fn page(doc: &Document, page: usize) -> Say {
         Link { place, to: to(link.target), words }
     });
     let picture = doc.analyze(page).is_ok_and(|page| page.kind == PageKind::ImageOnly);
-    Say::Page { page, links: links.collect(), picture, cut: too_large(doc, page) }
+    Say::Page { page, links: links.collect(), picture, missing: missing(doc, page) }
 }
 
 /// The text in `place`.
@@ -88,22 +94,97 @@ fn to(target: LinkTarget) -> To {
     }
 }
 
-/// Whether the content of `page` can't be unpacked, or one of its pictures says that it has more points than fit. The
-/// engine leaves both out without a word.
-fn too_large(doc: &Document, page: usize) -> bool {
+/// Whether the end of the file is missing. The engine also thinks so when much else follows on it, as some servers and
+/// programs leave it, and then nothing is lost.
+fn is_cut(doc: &Document) -> bool {
+    let pdf = doc.engine_pdf().expect("it was opened with this engine");
+    doc.repairs().contains(&Repair::Truncated) && !has_end(pdf.data().as_ref())
+}
+
+/// Whether a file has its whole end, and no object of a later version behind it.
+fn has_end(file: &[u8]) -> bool {
+    const START: &[u8] = b"startxref";
+    let Some(at) = file.windows(START.len()).rposition(|words| words == START) else { return false };
+    let rest = file[at + START.len()..].trim_ascii_start();
+    let number = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+    let Some(behind) = rest[number..].trim_ascii_start().strip_prefix(b"%%EOF") else { return false };
+    number > 0
+        && !behind
+            .windows(5)
+            .any(|words| words == b" obj\n" || words == b" obj\r" || words == b" obj " || words == b" obj<")
+}
+
+/// Whether something of what `stream` packs can't be read. The engine takes what comes before that, without a word.
+fn is_broken(stream: &Stream<'_>) -> bool {
+    match stream.filters().first() {
+        Some(Filter::FlateDecode) => breaks_off(&stream.raw_data()),
+        _ => stream.decoded_data().is_err(),
+    }
+}
+
+/// Whether what is packed in `packed` has an error in it, or ends too early. A sum that is wrong or missing behind it loses
+/// nothing.
+fn breaks_off(packed: &[u8]) -> bool {
+    // Two bytes say how it is packed, and some programs leave them out.
+    let has_head = matches!(packed, [first, second, ..]
+        if first & 0x0f == 8 && (u16::from(*first) << 8 | u16::from(*second)) % 31 == 0);
+    let packed = if has_head { &packed[2..] } else { packed };
+    let mut unpacks = flate2::Decompress::new(false);
+    let mut out = vec![0; 1 << 16];
+    while unpacks.total_out() < hayro_syntax::max_decoded_len() as u64 {
+        let before = (unpacks.total_in(), unpacks.total_out());
+        // It never takes more than there is.
+        let rest = &packed[before.0 as usize..];
+        match unpacks.decompress(rest, &mut out, flate2::FlushDecompress::None) {
+            Ok(flate2::Status::StreamEnd) => return false,
+            // Some programs write no end, but only this mark of a part that is complete.
+            Ok(_) if (unpacks.total_in(), unpacks.total_out()) == before => {
+                return !packed.ends_with(&[0, 0, 0xff, 0xff]);
+            }
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
+/// Why something of `page` isn't drawn, if that is so. The engine leaves it out without a word.
+fn missing(doc: &Document, page: usize) -> Option<Missing> {
     let limit = hayro_syntax::max_decoded_len();
     let pdf = doc.engine_pdf().expect("it was opened with this engine");
-    let Some(page) = pdf.pages().get(page) else { return true };
-    let content = match page.page_stream() {
-        Some(content) => content.len() >= limit,
-        None => page.raw().contains_key(b"Contents"),
+    let Some(page) = pdf.pages().get(page) else { return Some(Missing::Damaged) };
+    let raw = page.raw();
+    // Several streams can make up the content, and those that can't be read are skipped.
+    let lost = |parts: Array<'_>| {
+        let named = parts.raw_iter().filter(|part| part.as_obj_ref().is_some()).count();
+        named != parts.iter::<Stream<'_>>().count() || parts.iter::<Stream<'_>>().any(|part| is_broken(&part))
+    };
+    let damaged = match page.page_stream() {
+        Some(content) if content.len() >= limit => return Some(Missing::Large),
+        Some(_) => match raw.get::<Array<'_>>(b"Contents") {
+            Some(parts) => lost(parts),
+            None => raw.get::<Stream<'_>>(b"Contents").is_some_and(|only| is_broken(&only)),
+        },
+        // Nothing is meant to be there when it says "null".
+        None => {
+            raw.get_raw::<Object<'_>>(b"Contents").is_some_and(|it| !matches!(it, MaybeRef::NotRef(Object::Null(_))))
+        }
     };
     let pictures = &page.resources().x_objects;
-    content
-        || pictures.keys().filter_map(|name| pictures.get::<Stream<'_>>(&*name)).any(|picture| {
-            let side = |name: &[u8]| picture.dict().get::<u32>(name).unwrap_or(0) as usize;
-            side(b"Width").saturating_mul(side(b"Height")) >= limit
-        })
+    let mut gone = false;
+    for name in pictures.keys() {
+        match pictures.get::<Stream<'_>>(&*name) {
+            Some(picture) => {
+                let side = |name: &[u8]| picture.dict().get::<u32>(name).unwrap_or(0) as usize;
+                if side(b"Width").saturating_mul(side(b"Height")) >= limit {
+                    return Some(Missing::Large);
+                }
+            }
+            None => gone = true,
+        }
+    }
+    // A page may name pictures that it doesn't draw, so one that isn't there says something only in a file that is cut.
+    (damaged || gone && is_cut(doc)).then_some(Missing::Damaged)
 }
 
 pub fn select(doc: &Document, page: usize, [x, y]: [f32; 2], clicks: u32) -> Option<Selection> {

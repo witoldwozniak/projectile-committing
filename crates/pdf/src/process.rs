@@ -48,6 +48,7 @@ enum Matter {
     Pages,
     Search,
     Text,
+    Copy,
 }
 
 enum Event {
@@ -166,7 +167,9 @@ impl Process {
             Ask::Pages(pages) => wants(Matter::Pages, !pages.is_empty()),
             Ask::Find { .. } => wants(Matter::Search, true),
             Ask::StopFinding => wants(Matter::Search, false),
-            Ask::Select { .. } | Ask::Copy => wants(Matter::Text, true),
+            Ask::Select { .. } => wants(Matter::Text, true),
+            Ask::Copy { .. } => wants(Matter::Copy, true),
+            Ask::StopCopying => wants(Matter::Copy, false),
             // Places of words from before aren't answered, and opening has a limit of its own.
             Ask::Open { .. } | Ask::Places { .. } => None,
         };
@@ -445,7 +448,7 @@ pub mod tests {
                 use std::io::Write;
                 std::io::stdout().write_all(wire::HELLO).unwrap();
                 let (job, sizes) = (Job::Open, vec![[595.0, 842.0]]);
-                for say in [Say::Begins(job), Say::Ends(job), Say::Opened(sizes)] {
+                for say in [Say::Begins(job), Say::Ends(job), Say::Opened { sizes, cut: false }] {
                     wire::write(&mut std::io::stdout(), &say, &[]).unwrap();
                 }
                 std::thread::sleep(Duration::from_secs(60));
@@ -664,7 +667,7 @@ pub mod tests {
     #[test]
     fn a_process_that_is_asked_and_never_begins_is_ended() {
         let mut process = other("silent", Duration::from_millis(400));
-        assert!(matches!(next(&mut process), Heard::Say(Say::Opened(_), _)));
+        assert!(matches!(next(&mut process), Heard::Say(Say::Opened { .. }, _)));
         process.ask(Ask::Pages(vec![0]));
         assert!(matches!(next(&mut process), Heard::Ended(End::Slow, jobs) if jobs.is_empty()));
     }
@@ -672,13 +675,13 @@ pub mod tests {
     #[test]
     fn a_process_that_nothing_is_asked_of_any_more_may_be_silent() {
         let mut process = other("silent", Duration::from_millis(300));
-        assert!(matches!(next(&mut process), Heard::Say(Say::Opened(_), _)));
+        assert!(matches!(next(&mut process), Heard::Say(Say::Opened { .. }, _)));
         let tile = wire::Tile { page: 0, scale: 256, part: None };
         let find = Ask::Find { id: 1, words: "a".into(), from: 0 };
-        for ask in [Ask::Tiles(vec![tile]), Ask::Pages(vec![0]), find] {
+        for ask in [Ask::Tiles(vec![tile]), Ask::Pages(vec![0]), find, Ask::Copy { id: 1 }] {
             process.ask(ask);
         }
-        for ask in [Ask::Tiles(Vec::new()), Ask::Pages(Vec::new()), Ask::StopFinding] {
+        for ask in [Ask::Tiles(Vec::new()), Ask::Pages(Vec::new()), Ask::StopFinding, Ask::StopCopying] {
             process.ask(ask);
         }
         std::thread::sleep(Duration::from_millis(900));
@@ -686,6 +689,23 @@ pub mod tests {
         // And then it counts again.
         process.ask(Ask::Pages(vec![0]));
         assert!(matches!(next(&mut process), Heard::Ended(End::Slow, _)));
+    }
+
+    /// The window hears nothing of a copy that it stopped either way, so only here it shows whether the work ends.
+    #[test]
+    fn a_copy_that_is_stopped_ends_its_work() {
+        let bytes = crate::reader::samples::long(400).into();
+        let mut process = Process::start(bytes, BTreeSet::new(), false, Arc::new(|| {}));
+        assert!(matches!(next(&mut process), Heard::Say(Say::Opened { .. }, _)));
+        process.ask(Ask::Select { pick: wire::Pick::All, seen: (0, 0) });
+        process.ask(Ask::Copy { id: 1 });
+        assert!(matches!(next(&mut process), Heard::Say(Say::Selected { any: true, .. }, _)));
+        assert!(matches!(next(&mut process), Heard::Say(Say::Copying { id: 1, of: 400, .. }, _)));
+        process.ask(Ask::StopCopying);
+        std::thread::sleep(Duration::from_millis(1500));
+        while let Some(heard) = process.hear() {
+            assert!(matches!(heard, Heard::Say(Say::Copying { .. }, _)), "it goes on: {heard:?}");
+        }
     }
 
     /// A window that is killed can't end anything, but its pipes close.
