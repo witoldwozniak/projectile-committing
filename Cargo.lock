@@ -636,6 +636,8 @@ dependencies = [
  "look",
  "rune",
  "rune-kit-core",
+ "serde",
+ "serde_json",
  "types",
 ]
 
@@ -2127,6 +2129,7 @@ dependencies = [
  "duel",
  "editors",
  "host",
+ "libc",
  "look",
  "opencode",
  "overview",

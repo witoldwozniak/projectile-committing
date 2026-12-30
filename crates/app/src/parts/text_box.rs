@@ -65,6 +65,7 @@ impl TextBoxHost for App {
         if from_field {
             ::display::sent(self, session);
             self.problem = None;
+            self.earlier.clear();
             // The message flies to its place, and the messages scroll to their end.
             super::conversation::sent(self, session, message, &format!("text-box-{session}/prompt"));
         }
