@@ -24,6 +24,7 @@ mod requests;
 #[cfg(not(target_arch = "wasm32"))]
 mod running;
 mod runs;
+mod save;
 mod server;
 mod sessions;
 mod talk;

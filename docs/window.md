@@ -38,7 +38,7 @@ become in the [plan](plan.md).
   and each conversation and thread has a display of its own. Markdown, web pages, tables, drawings and pictures show formatted,
   code shows at the lines the agent names, and a file that changes on disk changes on screen. You can close a pane, drag
   the dividers (a double-click centers one), switch to a file's source, and follow a link to another file of the project.
-  Chat and display swap places with a button or `Ctrl+\`. In a narrow window the list of conversations folds
+  Chat and display swap places with a button or a key. In a narrow window the list of conversations folds
   behind a button, and a narrower one shows the chat or the display, with a button to switch.
 - **Comments on lines.** In a file and in the changes, a plus beside the line under the pointer begins a comment, and so do a click on
   the number of a line and a drag over several. You write it below these lines, and "Add to message" puts it into the text box. What
@@ -62,7 +62,7 @@ become in the [plan](plan.md).
 - **Editors.** Documents, sheets, whiteboards, slides, tables of data, designs and 3D builds open on the display and can be
   changed there, by you and by an agent at the same time. Each is an ordinary file, and `+` on the display makes a new one.
 - **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists
-  the app's commands with what each does. Ctrl+S puts a draft aside for later, and the up arrow brings back earlier
+  the app's commands with what each does. A key puts a draft aside for later, and the up arrow brings back earlier
   messages. What you wrote and didn't send is still there after the window was closed or crashed, and so is what you
   typed in a file that isn't saved. The microphone dictates through [Hex](https://anoma.ly/hex/), when that runs on this
   computer.
@@ -74,9 +74,9 @@ become in the [plan](plan.md).
 - **Pointing.** Record the screen with Hex's Annotate while you speak and draw on it. A card above the text box then shows
   the words, the marked pictures, and the file and line of each mark where that is known. You decide whether it goes into
   the message, and nothing is sent before you send that.
-- **Search and commands.** Ctrl+K opens the command palette, which has the text box's commands too. Ctrl+F searches
-  channels and the messages of the conversations that you opened since the window started. F6 moves the keyboard between
-  the areas of the window, and Alt+Up and Alt+Down go from channel to channel.
+- **Search and commands.** The command palette has the text box's commands too. The search finds
+  channels and the messages of the conversations that you opened since the window started. Their keys are [below](#keys). F6 moves
+  the keyboard between the areas of the window, and Alt+Up and Alt+Down go from channel to channel.
 - **Settings and usage** have pages of their own, behind the buttons at the bottom of the strip of projects and in the
   palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
   What nobody tells is "unknown". The settings page also shows new versions of OpenCode, Claude Code and Codex, and new
@@ -91,3 +91,30 @@ become in the [plan](plan.md).
   the conversation that started them.
 - **When something fails,** the window says so. If the server goes away, it reconnects by itself, and a message that
   wasn't sent comes back into the text box, or into a list above it while you write something else.
+
+## Keys
+
+They are those of VS Code where it has one for the same. The app has them in one list (`crates/host/src/keys.rs`).
+
+| Key | What it does |
+|---|---|
+| `Ctrl+Shift+G` | Opens the changes |
+| `Ctrl+Shift+E` | Opens the files |
+| `Ctrl+Shift+B` | Opens a web page: type its address |
+| ``Ctrl+` `` | Shows the terminal that you used last, or starts the first. Again, it leads back to where you were |
+| ``Ctrl+Shift+` `` | Starts a new terminal |
+| `Ctrl+Shift+P`, `Ctrl+K`, `F1` | Opens the command palette |
+| `Ctrl+P`, `Ctrl+F` | Searches |
+| `Ctrl+B` | Hides the list of channels, or shows it again |
+| `Ctrl+W` | Closes the tab in front on the display, and never the window |
+| `Ctrl+\` | Swaps the chat and the display |
+| `Ctrl+,` | Opens the settings |
+| `Ctrl+Shift+D` | In the text box: dictates |
+| `Ctrl+Shift+M` | In the text box: provider and model |
+| `Ctrl+Shift+L` | In the text box: effort |
+| `Ctrl+Shift+A` | In the text box: what the agent may do without asking |
+| `Ctrl+S` | In the text box: puts the message aside |
+
+The first six rows, but for `Ctrl+K` and `F1`, also work in a terminal and on a web page. The other keys go to the program or the
+page that has the keyboard, and to a text or an editor in which they mean something, such as `Ctrl+B` for bold in a
+document. The key of the terminal is the one left of 1, whatever is printed on it.
