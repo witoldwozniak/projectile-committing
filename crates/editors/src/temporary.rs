@@ -443,7 +443,7 @@ pub fn trash<H: EditorsHost>(s: &H, session: &str, directory: &str) -> Vec<El> {
         col().key(key.to_owned()).w_full().child(heading).children(files)
     };
     let new = (!new.is_empty()).then(|| part("not-kept", "New, and not kept yet", new.iter().map(fresh).collect()));
-    let words = if files.is_empty() { "The trash is empty" } else { "In the trash. Click one to take it back" };
+    let words = if files.is_empty() { "The trash is empty" } else { "In the trash. Click one to restore it" };
     let trash = part("in-the-trash", words, files.iter().map(file).collect());
     std::iter::once(button).chain(new).chain([trash]).collect()
 }
