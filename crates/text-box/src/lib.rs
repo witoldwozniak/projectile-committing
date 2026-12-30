@@ -726,7 +726,7 @@ fn send_button<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
             (None, When::Queued) => "Queue",
         };
         let send = glyph_button(look, &format!("send-{session}"), says, &icons::ARROW_UP, look.on_fill);
-        let send = send.fill(look.accent).hover(look.accent);
+        let send = look::main(look, send);
         return Some(send.on_press(move |s: &mut H, tx: &mut Tx| submit::submit(s, &session, false, tx)));
     }
     let stop = s.store().works(&session).then(|| {

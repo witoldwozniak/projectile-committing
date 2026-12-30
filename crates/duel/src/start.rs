@@ -419,7 +419,7 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
     };
     let start = look::button(look, "duel-begin", &words);
     let start = match missing(form) {
-        None if !begins => start.fill(look.accent).on_press(begin::<H>),
+        None if !begins => look::main(look, start).on_press(begin::<H>),
         _ => start.opacity(0.5).disabled(true),
     };
     let foot = row()
@@ -544,14 +544,13 @@ fn kind<H: DuelHost>(s: &H, form: &Form) -> El {
         .key("duel-kind");
     let options = KINDS.map(|kind| {
         let here = form.kind_of_work().eq_ignore_ascii_case(kind);
-        let button = look::button(look, &format!("duel-kind-{kind}"), kind).role("radio").checked(here);
-        let button = if here { button.fill(look.selected) } else { button };
-        button.on_press(move |s: &mut H, _: &mut Tx| {
+        look::choice(look, &format!("duel-kind-{kind}"), kind, here).on_press(move |s: &mut H, _: &mut Tx| {
             change(s, |form| (form.kind, form.picked) = (TextEdit::new(""), kind));
         })
     });
     let input = row().w(200.0).child(input.w_full());
-    row().w_full().flex_wrap().items_center().gap(space::XS).children(options).child(input)
+    let options = look::choices(look, "duel-kinds", "Kind of work").children(options);
+    row().w_full().flex_wrap().items_center().gap(space::S).child(options).child(input)
 }
 
 fn rights<H: DuelHost>(s: &H, form: &Form) -> El {
@@ -564,11 +563,10 @@ fn rights<H: DuelHost>(s: &H, form: &Form) -> El {
     ];
     let options = all.into_iter().enumerate().map(|(at, (mode, words))| {
         let here = form.permissions == mode;
-        let button = look::button(look, &format!("duel-mode-{at}"), words).role("radio").checked(here);
-        let button = if here { button.fill(look.selected) } else { button };
-        button.on_press(move |s: &mut H, _: &mut Tx| change(s, |form| form.permissions = mode))
+        look::choice(look, &format!("duel-mode-{at}"), words, here)
+            .on_press(move |s: &mut H, _: &mut Tx| change(s, |form| form.permissions = mode))
     });
-    let options = row().w_full().flex_wrap().gap(space::XS).children(options);
+    let options = row().w_full().child(look::choices(look, "duel-modes", "Permissions").children(options));
     let from = match &form.place {
         Place::NewWorktree { branch: Some(branch), .. } => format!(" Each begins at {}.", bits::line(branch)),
         _ => " Each begins at the commit that is checked out in the project's folder.".to_owned(),

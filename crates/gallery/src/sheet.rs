@@ -58,7 +58,13 @@ fn sheet(look: &Look, _: &mut Cx<Look>) -> El {
     let small = row()
         .items_center()
         .gap(space::M)
+        .child(look::main(look, look::button(look, "main", "The main one")))
         .child(look::button(look, "button", "Button"))
+        .child(
+            look::choices(look, "choices", "A few choices")
+                .child(look::choice(look, "choice-1", "This one", true))
+                .child(look::choice(look, "choice-2", "Another", false)),
+        )
         .child(look::icon_button(look, "icon", "Close", &rune_theme_opencode::icons::CLOSE_SMALL))
         .child(look::badge(look, "Opus"))
         .child(look::reaction(look, "👍", 1))

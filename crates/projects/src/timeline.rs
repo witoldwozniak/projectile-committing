@@ -422,7 +422,7 @@ fn chip<H: ProjectsHost>(s: &H, key: String, words: &str, on: bool) -> El {
         .px(space::S)
         .radius(corner::ROW)
         .child(words_el.nowrap());
-    chip.fill(if on { look.accent } else { look.raised })
+    if on { look::main(look, chip) } else { chip.fill(look.raised) }
 }
 
 /// What narrows the list: the words, the projects, the kinds and who did it. A click on one that is on takes it off.
@@ -523,7 +523,9 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
     let told: Vec<String> = told.map(str::to_owned).into_iter().chain(why).collect();
     let told = bits::note(look, bits::flat(&told.join(" "))).truncate().shrink();
     let state = rune::text(word(how)).font(text::SMALL).color(color(s, how)).nowrap();
-    let below = row().w_full().items_center().gap(space::S).child(state).child(person).child(told).children(steps);
+    let below = row().w_full().items_center().gap(space::S).child(state).child(person).child(told);
+    // Always at the same place, whatever is told.
+    let below = below.child(spacer()).children(steps);
     let mark = el().size(8.0, 8.0).radius(4.0).mt(6.0).shrink_by(0.0).fill(color(s, how));
     let words = col().grow(1.0).min_w(0.0).gap(2.0).child(head).child(below);
     let line = leads(s, last, format!("entry-{}", entry.key), title)

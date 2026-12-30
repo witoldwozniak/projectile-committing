@@ -249,7 +249,7 @@ fn picks<H: ProjectsHost, T: Copy + PartialEq + 'static>(
     picked: T,
     pick: fn(&mut Settings, T),
 ) -> Line {
-    let choice = bits::choice(s.look(), key, options, picked, move |s: &mut H, value, _| {
+    let choice = bits::choice(s.look(), (key, words), options, picked, move |s: &mut H, value, _| {
         change(s, |settings| pick(settings, value));
     });
     Line::new(key, words, note, choice).offers(options.iter().map(|(_, words)| *words))
