@@ -331,16 +331,22 @@ mod tests {
         go(&mut drawn, OTHER);
         go(&mut drawn, HERE);
         assert_eq!(button(&drawn), None);
+        // Where each message stands that is in sight.
+        let in_sight = |drawn: &Runtime<App>| {
+            let all = (0..60).filter_map(|at| Some((at, top(drawn, &format!("message-msg_{at:03}"))?)));
+            all.filter(|(_, y)| (100.0..500.0).contains(y)).collect::<Vec<_>>()
+        };
         for far in [300.0, 1234.0, 2000.0] {
             drawn.update(move |_, tx| tx.scroll_to_y(format!("messages-{HERE}"), far));
             run(&mut drawn, 90);
-            let row = "message-msg_020";
-            let was = top(&drawn, row);
+            let was = in_sight(&drawn);
+            assert!(was.len() > 2, "{was:?}");
             assert_eq!(button(&drawn).as_deref(), Some("Jump to the newest"));
             go(&mut drawn, OTHER);
             go(&mut drawn, HERE);
-            let is = top(&drawn, row);
-            assert!(was.zip(is).map_or(was == is, |(was, is)| (was - is).abs() < 1.0), "{far}: {was:?}, {is:?}");
+            let is = in_sight(&drawn);
+            let same = |((one, was), (other, is)): (&(i32, f32), &(i32, f32))| one == other && (was - is).abs() < 1.0;
+            assert!(was.len() == is.len() && was.iter().zip(&is).all(same), "{far}: {was:?}, {is:?}");
         }
         for at in 0..2 {
             go(&mut drawn, OTHER);
@@ -474,9 +480,13 @@ mod tests {
         let send = format!("send-{HERE}");
         host::click(&mut drawn, &send);
         let flying = format!("sent-{}", sent_id(&drawn));
-        drawn.update(|s, _| s.writing_mut().edit = TextEdit::new("And the pier."));
+        // The button to send stands beside the messages. The one before it doesn't, and is there while the agent works.
+        drawn.update(|s, _| {
+            s.store.apply(Update::Works { session: HERE.into(), works: true });
+            s.writing_mut().edit = TextEdit::new("And the pier.");
+        });
         drawn.frame(0.002);
-        let ([left, upper, wide, high], _) = drawn.presented(&send).unwrap();
+        let ([left, upper, wide, high], _) = drawn.presented(&format!("other-{HERE}")).unwrap();
         let ([x, y, w, h], _) = drawn.presented(&flying).unwrap();
         let (from, to) = ((left.max(x), upper.max(y)), ((left + wide).min(x + w), (upper + high).min(y + h)));
         assert!(

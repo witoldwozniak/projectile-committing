@@ -18,6 +18,8 @@ mod changes;
 mod comment;
 pub mod copies;
 mod discard;
+#[cfg(not(target_arch = "wasm32"))]
+mod engine;
 mod files;
 mod folder;
 mod frame;
@@ -33,9 +35,11 @@ mod scenes;
 mod shared;
 mod shortcuts;
 mod shown;
+mod tabs;
 #[cfg(not(target_arch = "wasm32"))]
 mod term;
 mod terminals;
+mod texts;
 #[cfg(not(target_arch = "wasm32"))]
 mod web;
 // The browser and the terminal need the computer. The phone gets a note in their place.
@@ -47,13 +51,17 @@ mod term;
 mod web;
 
 pub use canvas::{Ask, By, Canvas, Canvases, Missing, Question, Side, Tab};
+#[cfg(not(target_arch = "wasm32"))]
+pub use engine::count_window;
 pub use files::{Drawn, Id, Raw, typing};
 pub use frame::{layer, name_of, parts, view};
 pub use held::{poll as hold, sent, unfocus};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use offers::{More, offers};
-pub use opened::{Focus, is_opening, let_go, press};
+pub use opened::{
+    Focus, Leaves, Writable, closed_over, is_opening, leaves_keyboard, let_go, opens_page, press, writable,
+};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
 pub use shortcuts::{Pressed, press as shortcut};
@@ -80,9 +88,14 @@ pub struct State {
     /// Which terminal each name on a tab means.
     names: terminals::Names,
     opened: Option<opened::Opened>,
+    leaves_keyboard: Option<opened::Leaves>,
+    closes_over: Option<Vec<opened::Writable>>,
     /// The terminal that the user typed into last, by its id, in each session.
     used: HashMap<String, String>,
     before: shortcuts::Before,
+    /// What the user closed, by its session, the last one at the end.
+    closed: Vec<(String, Item)>,
+    dragged: tabs::Dragged,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
     comments: comment::Comments,
@@ -273,6 +286,11 @@ pub trait DisplayHost: Host {
 
     /// The user opened something on the display. A window with room for one column shows the display now.
     fn bring_forward(&mut self) {}
+
+    /// What the window puts at the right end of the row of tabs, such as a button that hides the display.
+    fn corner(&self) -> Vec<El> {
+        Vec::new()
+    }
 
     /// The size of the window's content in the last frame, in the points that things are drawn in.
     fn window(&self) -> Option<[f32; 2]>;
@@ -867,7 +885,7 @@ pub fn hear_tracker<H: DisplayHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     shown::note(s);
-    let changed = prepare(s, tx);
+    let changed = changes::poll(s) | prepare(s, tx);
     // After the terminals were attached to.
     opened::poll(s, tx);
     shown::keep(s);
