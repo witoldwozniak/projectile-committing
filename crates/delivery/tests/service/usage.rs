@@ -97,7 +97,7 @@ fn a_banked_reset_is_announced_a_week_and_a_day_before_it_ends_and_never_used() 
         }
         world.kill();
     }
-    let title = "Stand-in Max: a banked reset ends soon".to_owned();
+    let title = "Stand-in Max: a saved reset ends soon".to_owned();
     let text = |left: &str| format!("{left} left to use it. The app never uses one by itself.");
     assert_eq!(said, [(3, title.clone(), text("7 days")), (9, title, text("24 hours"))]);
     let harmless =

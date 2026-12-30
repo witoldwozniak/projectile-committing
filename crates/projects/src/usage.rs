@@ -405,8 +405,8 @@ fn banked<H: ProjectsHost>(s: &H, resets: &[BankedReset]) -> El {
     // One that expired is lost, and counts no more.
     let resets: Vec<&BankedReset> = resets.iter().filter(|reset| reset.until > s.now()).collect();
     let words = match resets.len() {
-        0 => "No banked resets".to_owned(),
-        n => format!("{}:", bits::count(n, "banked reset, lost on", "banked resets, lost on")),
+        0 => "No saved resets".to_owned(),
+        n => format!("{}:", bits::count(n, "saved reset, lost on", "saved resets, lost on")),
     };
     let dates = resets.into_iter().map(|reset| {
         let date = rune::text(bits::date(reset.until)).font(text::SMALL).color(look.text).nowrap();

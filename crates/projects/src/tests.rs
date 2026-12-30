@@ -1357,11 +1357,11 @@ fn banked_resets_are_those_that_a_provider_tells_and_that_can_still_be_used() {
     let kept = bits::date(resets[1].until);
     stage.hear(Update::Limits(vec![plan("Tells", Some(resets.to_vec()))]));
     let said = words(&mut drawn(stage));
-    assert!(said.contains("1 banked reset, lost on") && said.contains(&kept), "{said}");
+    assert!(said.contains("1 saved reset, lost on") && said.contains(&kept), "{said}");
     let mut stage = usage(Look::dark());
     stage.hear(Update::Limits(vec![plan("Silent", None)]));
     let said = words(&mut drawn(stage));
-    assert!(!said.to_lowercase().contains("banked"), "nobody can enter one: {said}");
+    assert!(!said.to_lowercase().contains("saved reset"), "nobody can enter one: {said}");
 }
 
 /// The bar, the number and the words all say what was used.
