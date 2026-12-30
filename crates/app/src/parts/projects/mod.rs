@@ -4,13 +4,14 @@
 use std::collections::HashSet;
 
 use look::space;
-use projects::{MoreSettings, Offered, Places, ProjectsHost, Provider, Wanted};
+use projects::{MoreSettings, Offered, OnDisk, Places, Plan, ProjectsHost, Provider, Wanted};
 use rune::{El, KeyEvent, Tx, Waker, col};
 use text_box::commands::{self, Own, What};
 use types::agents::When;
 use types::{Agents as _, Command, Prompt, State, Update, tracker};
 
 pub mod delivery;
+mod folders;
 mod icons;
 mod pictures;
 mod records;
@@ -40,6 +41,7 @@ pub struct Part {
     /// The conversation that is open, and whether its display was at the last frame.
     opened: Option<(String, bool)>,
     icons: icons::Files,
+    folders: folders::Folders,
     pictures: pictures::Pictures,
     pub delivery: delivery::Link,
     records: records::Records,
@@ -56,9 +58,18 @@ impl Part {
         self.state.attach(waker.clone());
         self.icons.attach(waker.clone());
     }
+
+    /// Looks at the folders of projects from now on. The answers come whenever the disk has them, so a test only does it when
+    /// it is about that.
+    pub fn look_after_folders(&mut self, waker: &Waker) {
+        self.folders.attach(waker.clone());
+    }
 }
 
 impl ProjectsHost for App {
+    fn marks(&mut self, query: &str) {
+        ::conversation::marks(self, query);
+    }
     fn projects(&self) -> &projects::State {
         &self.projects.state
     }
@@ -166,6 +177,24 @@ impl ProjectsHost for App {
     fn arrange(&mut self) {
         App::arrange(self);
     }
+    fn folder_is(&self, folder: &str) -> OnDisk {
+        self.projects.folders.known(folder)
+    }
+    fn has_permissions(&self) -> Vec<String> {
+        super::tools::projects_with_setups(self)
+    }
+    fn permissions_move(&mut self, plan: &Plan) -> Result<bool, String> {
+        super::tools::project_moves(self, plan)
+    }
+    fn folder_moved(&mut self, old: &str, new: &str, joins: bool) {
+        self.project_moved(old, new);
+        // Nothing of it left the old folder.
+        if joins || old == new {
+            return;
+        }
+        pictures::moved(self, old, new);
+        records::moved(self, old, new);
+    }
     fn take_picture(&mut self, home: &str, file: Option<&std::path::Path>) {
         pictures::take(self, home, file);
     }
@@ -244,7 +273,8 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let ours = ::projects::poll(s, tx);
     // Such as a task that nobody took in time, which can be started again.
     s.projects.look_for_tasks |= ours;
-    changed | ours | swap(s, tx)
+    let looked = folders::poll(s);
+    changed | ours | looked | swap(s, tx)
 }
 
 /// Follows which threads on screen have a text box, which comes with a question and goes with its answer.

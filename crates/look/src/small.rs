@@ -15,6 +15,8 @@ const LEAST: f32 = 16.0;
 const SHARP: f32 = 2.0;
 /// The most pixels that are read. A small file can unfold to far more, and a photo has fewer.
 const MOST: u64 = 64_000_000;
+/// After so many bytes the next frame goes on, because taking a large file out of its message stops the window.
+const AT_ONCE: usize = 2_000_000;
 /// The longest side of what is read.
 const LONGEST: u32 = 16_384;
 
@@ -24,7 +26,7 @@ const LONGEST: u32 = 16_384;
 pub struct Small {
     /// How wide and high whole pictures are at most.
     whole: Option<[f32; 2]>,
-    cache: Option<ImageCache>,
+    cache: Option<(ImageCache, Waker)>,
     known: HashMap<String, Known>,
 }
 
@@ -58,11 +60,24 @@ impl Small {
         if names.is_empty() {
             return false;
         }
-        let cache = self.cache.get_or_insert_with(|| ImageCache::new(waker()));
+        let (cache, waker) = self.cache.get_or_insert_with(|| {
+            let waker = waker();
+            (ImageCache::new(waker.clone()), waker)
+        });
         let side = self.whole.map_or(SIDE, |[wide, high]| wide.max(high));
+        let mut taken = 0;
         for name in names {
+            if self.known.contains_key(name) {
+                continue;
+            }
+            if taken > AT_ONCE {
+                waker();
+                break;
+            }
             self.known.entry(name.clone()).or_insert_with(|| {
-                let content = content(name).filter(|content| is_picture(content));
+                let content = content(name);
+                taken += content.as_ref().map_or(0, Vec::len);
+                let content = content.filter(|content| is_picture(content));
                 let limits = ImageLimits::new().with_first_frame_only(true);
                 let limits = limits.with_max_source_pixels(MOST).with_max_source_side(LONGEST);
                 let read = |content| cache.load_scaled_with_limits(content, side, SHARP, limits);
@@ -91,7 +106,9 @@ impl Small {
                 let scale = (most[0] / wide).min(most[1] / high).min(1.0);
                 // One that is only a line can still be clicked.
                 let [wide, high] = [wide * scale, high * scale].map(|side| side.max(LEAST));
-                square.size(wide, high).max_w_full().shrink_by(1.0).pixels_fit(image.pixels(), SurfaceFit::Fit)
+                // The height follows, so that no bars stand around it where there is less room.
+                let place = place(look).w(wide).aspect_ratio(wide / high).max_w_full().shrink_by(1.0).self_start();
+                place.pixels_fit(image.pixels(), SurfaceFit::Fit)
             }
         })
     }
@@ -99,7 +116,11 @@ impl Small {
 
 /// The place of a picture that isn't read yet.
 pub fn empty(look: &Look) -> El {
-    el().size(SIDE, SIDE).shrink_by(0.0).radius(corner::ROW).fill(look.selected)
+    place(look).size(SIDE, SIDE).shrink_by(0.0)
+}
+
+fn place(look: &Look) -> El {
+    el().radius(corner::ROW).fill(look.selected)
 }
 
 /// Whether `content` begins like one of the pictures that are shown small. An SVG is a program for drawing, and isn't.
@@ -176,7 +197,32 @@ mod tests {
             drawn.frame(0.0);
             let [_, _, wide, high] = drawn.presented("it").expect("it is drawn").0;
             assert_eq!((wide, high), (wanted, wanted), "{side}");
+            // Where there is less room it gets lower too.
+            drawn.set_viewport((60.0, 400.0), 1.0);
+            drawn.frame(0.0);
+            let [_, _, wide, high] = drawn.presented("it").expect("it is drawn").0;
+            assert_eq!((wide, high), (f32::min(wanted, 60.0), f32::min(wanted, 60.0)), "{side}");
         }
+    }
+
+    /// Twenty photos in one message stopped the window for half a second.
+    #[test]
+    fn large_files_are_taken_one_in_each_frame() {
+        use std::cell::Cell;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let names: Vec<String> = (0..5).map(|at| at.to_string()).collect();
+        let (taken, woken) = (Cell::new(0), Arc::new(AtomicU32::new(0)));
+        let mut small = Small::default();
+        for frame in 1..=6 {
+            let wakes = Arc::clone(&woken);
+            let waker = || -> Waker { Arc::new(move || _ = wakes.fetch_add(1, Ordering::Relaxed)) };
+            small.need(&names, waker, |_| {
+                taken.set(taken.get() + 1);
+                Some(vec![0; 3_000_000])
+            });
+            assert_eq!(taken.get(), frame.min(5));
+        }
+        assert_eq!(woken.load(Ordering::Relaxed), 4, "it asks for the next frame until all are there");
     }
 
     #[test]

@@ -15,7 +15,7 @@ use types::tracker::{
 use types::{Attachment, Command, Message, Prompt, Store, Ticket, Time, naming};
 
 use crate::page::{Marks, Page, count, place, said};
-use crate::state::{Kind, Menu, Saving, Sending, Step, Toggle, Way, Writing, source, thread_fold};
+use crate::state::{Kind, Menu, Picked, Saving, Sending, Step, Toggle, Way, Writing, source, thread_fold};
 use crate::{ConversationHost, dense, for_fingers, icons, offset, when};
 
 /// The emoji of the first button.
@@ -92,7 +92,7 @@ fn message<'a, H: ConversationHost>(s: &'a H, on: &On) -> Option<&'a Message> {
 }
 
 /// What the message says now. `None` when it was deleted or isn't here.
-fn words<H: ConversationHost>(s: &H, on: &On) -> Option<String> {
+pub(crate) fn words<H: ConversationHost>(s: &H, on: &On) -> Option<String> {
     let said = said(message(s, on)?);
     marks(s, on).edit.map_or(Some(said), |(_, words)| words).filter(|words| !words.is_empty())
 }
@@ -363,7 +363,7 @@ fn open_at<H: ConversationHost>(s: &mut H, on: &On, kind: Kind, at: Option<[f32;
     if kind == Kind::Forward {
         state.room_mut(&session).notes.entry(message.clone()).or_default();
     }
-    state.menu = Some(Menu { session, message, kind, at });
+    state.menu = Some(Menu { session, message, kind, at, picked: Picked::default() });
 }
 
 fn close<H: ConversationHost>(s: &mut H) {
@@ -373,6 +373,12 @@ fn close<H: ConversationHost>(s: &mut H) {
 /// Opens everything that can be done with the message: at the point of a right click, or for the keyboard at the bar.
 pub(crate) fn open_all<H: ConversationHost>(s: &mut H, on: &On, at: Option<[f32; 2]>) {
     open_at(s, on, Kind::More, at);
+}
+
+/// The same after a right click on a link or on selected words, which can be copied too.
+pub(crate) fn open_on<H: ConversationHost>(s: &mut H, on: &On, at: [f32; 2], picked: Picked) {
+    open_at(s, on, Kind::More, Some(at));
+    s.conversation_mut().menu.as_mut().expect("it was just opened").picked = picked;
 }
 
 /// The buttons over the message under the pointer.
@@ -546,13 +552,29 @@ fn more<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
     };
     let (reply, keep, copy, edit, gone) = (on.clone(), on.clone(), on.clone(), on.clone(), on.clone());
     let keeps = if !marks.bookmarks.is_empty() { "Remove the bookmark" } else { "Bookmark" };
-    let mut items = vec![
+    let copies = |name: &str, says: &str, what: Option<&String>| {
+        let what = what?.clone();
+        Some(item(look, on.key(name), Some(&shared::COPY), says, move |_: &mut H, tx| tx.copy(what.clone())))
+    };
+    let picked = s.conversation().menu.as_ref().map(|menu| &menu.picked);
+    let link = picked.and_then(|picked| picked.link.as_ref());
+    // A file that an agent names leads there too.
+    let is_path = link.is_some_and(|link| !link.contains("://") && !link.starts_with("mailto:"));
+    let mut items = Vec::new();
+    // In a link, these two of its letters are written in another way ([`crate::files::Files::link`]).
+    let path = link.filter(|_| is_path).map(|link| link.replace("%23", "#").replace("%25", "%"));
+    items.extend(match path {
+        Some(path) => copies("do-copy-link", "Copy the path", Some(&path)),
+        None => copies("do-copy-link", "Copy the link", link),
+    });
+    items.extend(copies("do-copy-words", "Copy the selected words", picked.and_then(|picked| picked.words.as_ref())));
+    items.extend([
         opens("do-react", &icons::SMILE, "React", Kind::Emoji),
         item(look, on.key("do-reply"), Some(&icons::REPLY), "Reply", move |s: &mut H, _| begin_reply(s, &reply)),
         opens("do-forward", &icons::FORWARD, "Forward", Kind::Forward),
         item(look, on.key("do-bookmark"), Some(&icons::BOOKMARK), keeps, move |s: &mut H, _| bookmark(s, &keep)),
         opens("do-remind", &icons::CLOCK, "Remind me", Kind::Remind),
-    ];
+    ]);
     if words(s, on).is_some() {
         items.push(item(look, on.key("do-copy"), Some(&shared::COPY), "Copy", move |s: &mut H, tx| {
             words(s, &copy).into_iter().for_each(|words| tx.copy(words));

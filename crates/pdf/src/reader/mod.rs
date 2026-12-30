@@ -1,7 +1,7 @@
 //! Opens a PDF and draws it with its bar and its search.
 
 pub mod elsewhere;
-mod samples;
+pub(crate) mod samples;
 mod scenes;
 #[cfg(test)]
 mod tests;
@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use look::{Look, motion, size, space, text};
+use look::{Look, corner, motion, size, space, text};
 use reader_core::Size;
 use rune::{El, KeyEvent, TextEdit, Tx, Waker, el, row};
 use rune_kit::{FindBar, FindBarAppearance};
@@ -19,7 +19,7 @@ use rune_theme_opencode::icons;
 
 use crate::open::pages_of;
 use crate::process::{End, Heard, Process};
-use crate::viewer::{self, Fit, Spot, Viewer};
+use crate::viewer::{self, Copied, Fit, Spot, Viewer};
 use crate::wire::{Link, Say, To, Why};
 use crate::{PdfHost, address, broken, frame, name, note};
 pub use elsewhere::Copies;
@@ -58,6 +58,8 @@ pub struct Pdf {
     bytes: Option<Arc<[u8]>>,
     /// A newer version, while the one before is still on screen.
     newer: Option<Process>,
+    /// The end of the file is missing, and the person hasn't closed what says so.
+    cut: bool,
     /// Where the view was, for the next version of the file.
     spot: Option<Spot>,
     /// The size and scale it was drawn in.
@@ -87,6 +89,7 @@ impl Pdf {
             content: Content::Waiting,
             bytes: None,
             newer: None,
+            cut: false,
             spot: None,
             room: None,
             finding: false,
@@ -183,7 +186,7 @@ impl Pdf {
         };
         let Some(heard) = opening.hear() else { return false };
         let content = match heard {
-            Heard::Say(Say::Opened(sizes), _) if is_document(&sizes) => {
+            Heard::Say(Say::Opened { sizes, cut }, _) if is_document(&sizes) => {
                 let newer = self.newer.take();
                 let process = match newer {
                     Some(process) => process,
@@ -193,6 +196,7 @@ impl Pdf {
                     },
                 };
                 self.show(process, sizes);
+                self.cut = cut;
                 return true;
             }
             Heard::Say(Say::Refused(Why::Unprotected), _) => Content::Unprotected,
@@ -214,10 +218,14 @@ impl Pdf {
     }
 
     fn show(&mut self, process: Process, sizes: Vec<[f32; 2]>) {
+        let copied = self.viewer_mut().is_some_and(|viewer| viewer.holds_copy());
         self.put(Content::Waiting);
         let sizes = sizes.into_iter().map(|[w, h]| Size::new(w, h)).collect();
         let bytes = self.bytes.clone().expect("it was opened from them");
         let mut viewer = Box::new(Viewer::new(process, bytes, sizes, self.spot, self.waker.clone()));
+        if copied {
+            viewer.tell_of_copy(Some(Copied::Lost));
+        }
         if self.unseen.is_some() {
             viewer.show(false);
         }
@@ -231,8 +239,11 @@ impl Pdf {
         self.content = Content::Open(viewer);
     }
 
-    /// How long nobody has seen it, if nobody does.
+    /// How long nobody has seen it, if nobody does and it does nothing for the person.
     pub fn unseen(&self) -> Option<Duration> {
+        if matches!(&self.content, Content::Open(viewer) if viewer.holds_copy()) {
+            return None;
+        }
         self.unseen.map(|since| since.elapsed())
     }
 
@@ -287,7 +298,9 @@ fn is_document(sizes: &[[f32; 2]]) -> bool {
 fn refused(why: Why) -> &'static str {
     match why {
         Why::NoPdf => "It isn't a PDF, or it is damaged.",
-        Why::Cut => "There is no whole page in it. It may be cut short.",
+        Why::Cut => {
+            "It is damaged: its end is missing, and there is no whole page in the rest. Try to get the file again."
+        }
         Why::Locked => "It is locked, and there is no way to enter a password here yet. Another program may open it.",
         Why::Key => "Its encryption is damaged, or of a kind that can't be read here.",
         Why::Unprotected => unreachable!("it has a page of its own"),
@@ -351,7 +364,9 @@ pub fn view<H: PdfHost>(s: &H, key: &str) -> El {
                 .child(look::line_across(look).key("line"))
                 .children(find)
                 .children(question::<H>(look, pdf, key))
+                .children(pdf.cut.then(|| cut::<H>(look, key)))
                 .child(pages)
+                .children(copying::<H>(look, viewer, key))
                 .children(viewer.over_link().map(|link| {
                     let words = |words: String, color| rune::text(words).font(text::SMALL).color(color).min_w(0.0);
                     let (host, address) = address::parts(&link.to);
@@ -433,6 +448,8 @@ fn find_bar<H: PdfHost>(look: &Look, pdf: &Pdf, viewer: &Viewer, key: &str) -> E
         bar.status_text("This is a scan: its pages are pictures without text")
     } else if viewer.searching() && count == 0 {
         bar.status_text("Searching …")
+    } else if viewer.searching() {
+        bar.status_text(format!("{} of {count} so far", nth.map_or(0, |nth| nth + 1)))
     } else if viewer.unsearched() > 0 {
         let (nth, without) = (nth.map_or(0, |nth| nth + 1), viewer.unsearched());
         let pages = if without == 1 { "page" } else { "pages" };
@@ -441,6 +458,9 @@ fn find_bar<H: PdfHost>(look: &Look, pdf: &Pdf, viewer: &Viewer, key: &str) -> E
         bar.matches(nth, count)
     };
     let (edit, change, step, close) = (key.to_owned(), key.to_owned(), key.to_owned(), key.to_owned());
+    let again = key.to_owned();
+    // A key in a text field doesn't come to what is around it.
+    let bar = bar.on_key(move |s: &mut H, pressed: &KeyEvent, tx| self::key(s, &again, pressed, tx));
     bar.on_edit_opt(move |s: &mut H| s.pdf_mut(&edit).map(|pdf| &mut pdf.words))
         .on_change(move |s: &mut H, _| s.pdf_mut(&change).into_iter().for_each(Pdf::find))
         .on_step(move |s: &mut H, forward, _| {
@@ -547,6 +567,73 @@ fn question<H: PdfHost>(look: &Look, pdf: &Pdf, key: &str) -> Option<El> {
         .child(words(&address, look.muted))
         .child(row().w_full().gap(space::S).child(el().grow(1.0)).child(open).child(stay));
     Some(bar.transition(motion::arrive()))
+}
+
+/// What says that the end of the file is missing. Its pages that are left look like a whole document.
+fn cut<H: PdfHost>(look: &Look, key: &str) -> El {
+    let mine = key.to_owned();
+    let close = look::icon_button(look, &format!("pdf-cut-known-{key}"), "Close", &icons::CLOSE_SMALL)
+        .on_press(move |s: &mut H, _: &mut Tx| s.pdf_mut(&mine).into_iter().for_each(|pdf| pdf.cut = false));
+    let words = "This file is damaged: its end is missing, and pages may be missing too. Try to get the file again.";
+    let bar = row().key(format!("pdf-cut-{key}")).role("status").label(words).w_full().shrink_by(0.0).items_center();
+    let bar = bar.gap(space::S).px(space::M).py(space::XS).fill(look.raised);
+    bar.child(rune::text(words).font(text::SMALL).color(look.text).wrap().grow(1.0).shrink().min_w(0.0)).child(close)
+}
+
+/// What says how far a copy is that takes a while, or how it ended. It is over the pages, so that they don't move.
+fn copying<H: PdfHost>(look: &Look, viewer: &Viewer, key: &str) -> Option<El> {
+    let button = |part: &str, says: &str, act: fn(&mut Viewer)| {
+        let mine = key.to_owned();
+        look::button(look, &format!("pdf-{part}-{key}"), says).fill(look.selected).on_press(
+            move |s: &mut H, _: &mut Tx| {
+                s.pdf_mut(&mine).and_then(Pdf::viewer_mut).into_iter().for_each(act);
+            },
+        )
+    };
+    let (words, button) = if let Some((done, of)) = viewer.copying() {
+        (format!("Copying … {done} of {of} pages"), button("stop-copying", "Stop", Viewer::stop_copying))
+    } else {
+        let words = match viewer.copy_ended()? {
+            Copied::Without(1) => "Copied without 1 page that couldn't be read.".to_owned(),
+            Copied::Without(pages) => format!("Copied without {pages} pages that couldn't be read."),
+            Copied::Waits { pages, without } => {
+                let without = match without {
+                    0 => String::new(),
+                    1 => ", without 1 that couldn't be read".to_owned(),
+                    without => format!(", without {without} that couldn't be read"),
+                };
+                format!("{pages} pages are ready to copy{without}. The clipboard changed in the meantime.")
+            }
+            Copied::TooMuch => "Nothing was copied: it is too much text at once. Select fewer pages.".to_owned(),
+            Copied::Lost => "Nothing was copied: it was interrupted. Select the text and copy it again.".to_owned(),
+        };
+        (words, button("copy-known", "Close", |viewer| viewer.tell_of_copy(None)))
+    };
+    let now = matches!(viewer.copy_ended(), Some(Copied::Waits { .. })).then(|| {
+        let mine = key.to_owned();
+        let now = look::button(look, &format!("pdf-copy-now-{key}"), "Copy now").fill(look.selected).shrink_by(0.0);
+        now.on_press(move |s: &mut H, tx: &mut Tx| {
+            let words = s.pdf_mut(&mine).and_then(Pdf::viewer_mut).and_then(Viewer::take_waiting);
+            words.into_iter().for_each(|words| tx.copy(words));
+        })
+    });
+    let strip = row()
+        .key(format!("pdf-copying-{key}"))
+        .role("status")
+        .label(words.clone())
+        .max_w(480.0)
+        .shrink()
+        .min_w(0.0)
+        .items_center();
+    // In a narrow display the buttons stand below the words.
+    let strip = strip.flex_wrap().gap(space::M).px(space::M).py(space::S).radius(corner::ROW).fill(look.raised);
+    let strip = strip
+        .child(rune::text(words).font(text::SMALL).color(look.text).wrap().shrink().min_w(150.0))
+        .children(now)
+        .child(button.shrink_by(0.0));
+    // Above where a link says where it leads, and as wide as it needs to be.
+    let place = row().key("copying").child(strip);
+    Some(place.pin(Some(space::L), None, Some(space::L), Some(space::XL * 2.0)).transition(motion::arrive()))
 }
 
 /// Opens the document in the user's own program: the file itself when it is on this computer, or else a copy.

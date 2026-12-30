@@ -19,8 +19,10 @@ mod icons;
 pub mod kept;
 mod list;
 mod menu;
+mod moves;
 mod next;
 mod notes;
+mod paths;
 mod rename;
 mod sample;
 mod scenes;
@@ -59,6 +61,7 @@ pub use icons::{
 };
 pub use kept::PART;
 pub use list::{add as add_project, undo as bring_back};
+pub use moves::{Goes, Move, Part, Plan, Step, finish as finish_move, folder_note, looks_at};
 pub use notes::{
     Choice, Chosen, Note, ask_on_home, asks as asks_in_a_note, choose, chosen as chosen_in_notes, not_passed_on,
     questions, questions_gone, show as show_note, take_back as take_back_note,
@@ -88,8 +91,11 @@ pub struct State {
     menu: Option<menu::Menu>,
     rename: rename::State,
     finder: Option<finder::Finder>,
+    paths: paths::Paths,
     /// The system's window for a folder is open.
     picks: bool,
+    /// Where the user started Git, until the answer comes.
+    gits: std::collections::HashMap<types::agents::Ticket, String>,
     timeline: timeline::State,
     usage: usage::State,
     versions: settings::Versions,
@@ -127,6 +133,10 @@ pub struct State {
     /// How far the strip and the channels are scrolled.
     strip_at: Option<bits::Scrolled>,
     channels_at: Option<bits::Scrolled>,
+    /// How folders are, in a scene.
+    folders: std::collections::HashMap<String, OnDisk>,
+    /// The folders of projects with rules of their own for agents, in a scene.
+    rules: Vec<String>,
     /// Something has the place of the text box, in a scene.
     no_text_box: bool,
     /// The user of a test is somewhere else.
@@ -157,8 +167,20 @@ impl State {
 
     /// `waker` is called when something is ready that was read beside the window.
     pub fn attach(&mut self, waker: rune::Waker) {
-        self.pictures.attach(waker);
+        self.pictures.attach(waker.clone());
+        self.paths.attach(waker);
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnDisk {
+    /// Nobody looked yet, or nobody can: it may be on another computer.
+    #[default]
+    Unknown,
+    There {
+        git: bool,
+    },
+    Gone,
 }
 
 /// How wide the list of the channels is. The window says with each frame how much room there is.
@@ -222,12 +244,35 @@ pub trait ProjectsHost: Host {
     /// says so when it can't.
     fn take_picture(&mut self, home: &str, file: Option<&std::path::Path>);
 
+    /// How the folder of a project or a conversation is, as far as it was looked at.
+    fn folder_is(&self, _folder: &str) -> OnDisk {
+        OnDisk::Unknown
+    }
+
+    /// The folders of the projects that have rules of their own for what agents may do.
+    fn has_permissions(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Has what agents may do in a project hold in its new folder too, before any of them works there. `Ok(false)`: that is
+    /// being saved, and [`finish_move`] is called afterwards. An error says why nothing may move.
+    fn permissions_move(&mut self, _plan: &Plan) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    /// The project in the folder `old` is in `new` from now on: its record and its picture go with it, unless it `joins`
+    /// another project there.
+    fn folder_moved(&mut self, old: &str, new: &str, joins: bool);
+
     /// What the text box offers after a `/` in `session` right now, for the palette.
     fn commands(&self, session: &str) -> Vec<Offered>;
 
     /// Carries out the one with this [`Offered::id`], or puts it into the text box when more has to be written behind it.
     /// Since it was offered, the session may be gone, or something may have taken the text box's place.
     fn run_command(&mut self, session: &str, id: &str, tx: &mut Tx);
+
+    /// Has the words of the search `query` marked in the message that opens next.
+    fn marks(&mut self, query: &str);
 
     /// Whether projects are summed up without a click. `None`: this window has no overview, so nothing is set there.
     fn sums_up(&self) -> Option<bool> {
@@ -376,16 +421,17 @@ impl Places {
 /// The window shows something else now: see [`comes`]. It has to call this each time, once [`Host::place`] says where.
 pub use travel::went;
 
-/// Lets `page` come into sight from the side where its button lies on the strip.
+/// Lets `page` come into sight from the side where its button lies on the strip. A conversation has [`messages_come`].
 pub fn comes<H: ProjectsHost>(s: &H, page: El) -> El {
     motion::comes(page, travel::now(s).and_then(|travel| travel.from))
 }
 
-/// The same for the messages of a conversation, when another one of the same project was there before.
+/// The same for the messages of a conversation. Only they glide: around them stands what the user aims at right away, such as
+/// the text box, the buttons and the list of the channels, and nothing of that moves under the pointer.
 pub fn messages_come<H: ProjectsHost>(s: &H, messages: El) -> El {
     match travel::now(s) {
-        Some(travel) if travel.within => motion::comes(messages, travel.from),
-        _ => messages,
+        Some(travel) => motion::comes(messages, travel.from),
+        None => messages,
     }
 }
 
@@ -483,9 +529,9 @@ pub fn side<H: ProjectsHost>(s: &H) -> El {
     let look = s.look();
     let mut side = row().h_full().shrink_by(0.0).child(strip::view(s)).child(look::line_down(look));
     if open(s).is_some() && !s.projects().narrow.get() {
-        // Its ground is there at once, or it would lie over the strip while it glides.
-        let list =
-            motion::comes(col().key("channels-come").h_full().child(channels::view(s)), Some(motion::From::Left));
+        // Its ground is there at once, or it would lie over the strip while it glides. With a conversation all of it is.
+        let list = col().key("channels-come").h_full().child(channels::view(s));
+        let list = if travel::now(s).is_some() { list } else { motion::comes(list, Some(motion::From::Left)) };
         let ground = col().key("channels-side").h_full().shrink_by(0.0).fill(look.side).clip_x();
         side = side.child(ground.child(list)).child(look::line_down(look).child(edge::<H>(look)));
     }
@@ -630,6 +676,7 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
     asks::hear(s, update);
     background::hear(s, update);
     rename::hear(s, update);
+    list::hear(s, update);
     if let Update::Gone(session) = update {
         finder::gone(s, session);
     }
@@ -642,7 +689,7 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
 /// Whether `update` refuses something that this part asked by itself, or that a page shows in its place. Then the window
 /// needn't say it too.
 pub fn shows_itself<H: ProjectsHost>(s: &H, update: &Update) -> bool {
-    matches!(update, Update::Refused { ticket, .. } if s.projects().usage.asked_for(*ticket) || s.projects().versions.asked_for(*ticket))
+    matches!(update, Update::Refused { ticket, .. } if s.projects().usage.asked_for(*ticket) || s.projects().versions.asked_for(*ticket) || s.projects().gits.contains_key(ticket))
 }
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already.

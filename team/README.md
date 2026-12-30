@@ -53,8 +53,8 @@ On the computer where you'll use it, Linux with an x64 processor:
 
 Open **Projectile Committing** from the app menu. When a program is missing that the team needs, or Git doesn't know your name, the page
 **Set up** comes first: it says what is missing and gets it with a click, on Fedora with your desktop asking for the password. Elsewhere
-it shows the command. Later the settings have that page under **This computer**. The app starts the team and opens the start screen, with the team's project in the
-taskbar. Right-click the icon for **New conversation** and **Stop the team**. In KDE, the same menu pins it to the
+it shows the command. Later the settings have that page under **This computer**. The app starts the team and opens the start screen.
+Right-click the icon for **New conversation** and **Stop the team**. In KDE, the same menu pins it to the
 taskbar, and System Settings › Keyboard › Shortcuts gives it a key.
 
 Pick a model under the text box, then write what you want done. The coordinator shows you what it talks about on the
@@ -150,7 +150,7 @@ agents the one for voice with `cargo install --path ../crates/voice --locked`. B
 ([tracker/README.md](../tracker/README.md)) into a folder of your `PATH`, and start the team in a terminal:
 
 ```sh
-bun start          # the start screen, with the team's project in the taskbar
+bun start          # the start screen
 bun start --new    # a new conversation with the coordinator
 bun start stop     # stops the team, also one that was started from the app menu
 ```

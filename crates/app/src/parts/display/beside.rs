@@ -218,6 +218,39 @@ fn a_line_that_comes_above_the_text_box_moves_none_of_its_buttons() {
     assert!(drawn.find(&line()).is_some(), "the line of the thread");
 }
 
+/// The card of a thread goes from above the text box, and messages move into its place. One can have something to click there.
+#[test]
+fn what_moves_into_the_place_of_a_threads_card_takes_no_second_click() {
+    let (mut drawn, _) = window(THERE, "/work");
+    event(&mut drawn, THREAD, "permission.asked", approval(THREAD));
+    click(&mut drawn, &line());
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    frame(&mut drawn);
+    let buttons = ["reject", "once"].map(|key| drawn.find(&format!("{key}-per_{THREAD}")).unwrap());
+    let replied = json!({"sessionID": THREAD, "requestID": format!("per_{THREAD}")});
+    drawn.state.agents.hear_event("permission.replied", &replied);
+    let now = drawn.state.frame.0 + 0.1;
+    drawn.update(|s, tx| {
+        s.poll(now, tx);
+    });
+    drawn.frame(0.1);
+    assert!(drawn.find(&line()).is_none());
+    let under = |drawn: &mut Runtime<App>, (x, y): (f32, f32)| {
+        drawn.pointer_move(x, y);
+        let mut key = None;
+        drawn.update(|_, tx| key = tx.hovered().map(str::to_owned));
+        key.unwrap_or_default()
+    };
+    for at in buttons {
+        assert!(under(&mut drawn, at).starts_with("cover-"), "{}", under(&mut drawn, at));
+    }
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    frame(&mut drawn);
+    for at in buttons {
+        assert!(!under(&mut drawn, at).starts_with("cover-"), "{}", under(&mut drawn, at));
+    }
+}
+
 /// They write in one chat and answer in the other with a double click. The second click means nothing, also not where to write.
 #[test]
 fn the_second_click_on_a_card_that_went_leaves_the_keyboard_where_it_was() {
@@ -461,6 +494,21 @@ fn show_pdf(drawn: &mut Runtime<App>, revision: u64) -> String {
     drawn.state.display.pdfs.get_mut(&key).into_iter().for_each(|pdf| pdf.stand_in(9));
     frame(drawn);
     format!("pdf-pages-{key}")
+}
+
+/// Ctrl+F means the document as long as somebody reads or searches it, also in the field of its own search.
+#[test]
+fn whoever_searches_in_a_pdf_stays_in_it() {
+    let (mut drawn, _) = window(THERE, "/work");
+    let pages = show_pdf(&mut drawn, 2);
+    click(&mut drawn, &pages);
+    for time in 1..=3 {
+        let mods = rune::Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..rune::Mods::NONE };
+        drawn.key(KeyEvent { key: Key::Command('f'), mods });
+        frame(&mut drawn);
+        assert!(!::projects::covers(&drawn.state), "time {time}");
+        assert!(drawn.find(&pages.replacen("pages", "words", 1)).is_some());
+    }
 }
 
 /// A space pages on only in what has the keyboard, so it says where that is. A button would be pressed by it.
@@ -837,7 +885,9 @@ fn a_picture_of_a_chat_that_is_not_open_has_its_messages_read() {
     drawn.update(|s, _| s.store.apply(types::Update::Messages { session: THREAD.into(), messages, older: false }));
     frame(&mut drawn);
     let words = host::words(&mut drawn);
-    assert!(words.contains("Plan.svg") && !words.contains("can't be"), "{words}");
+    // The folder "/work" can't be found on this computer, and the window says that too.
+    let fails = ["can't be shown", "can't be read"].iter().any(|says| words.contains(says));
+    assert!(words.contains("Plan.svg") && !fails, "{words}");
     drawn.state.agents.hear_event("session.deleted", &json!({"sessionID": THREAD}));
     canvas(&mut drawn, 3, json!([]));
     canvas(&mut drawn, 4, sides);

@@ -72,6 +72,11 @@ impl Search {
         !self.words.trim().is_empty() && (self.next.is_some() || !self.shown.done)
     }
 
+    /// As if it weren't through, for a picture.
+    pub fn seem_to_go_on(&mut self) {
+        self.shown.done = false;
+    }
+
     /// Whether it is still looking up where the marked match is.
     pub fn looks_up(&self) -> bool {
         self.awaits

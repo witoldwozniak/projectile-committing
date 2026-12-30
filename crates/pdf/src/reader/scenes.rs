@@ -35,6 +35,23 @@ pub fn scenes() -> Vec<Scene> {
             window(look, strip())
         }),
         scene("pdf/given-up", "A page that ended its process, among others", |look| window(look, given_up())),
+        scene("pdf/searching", "Its search, while it goes on", |look| window(look, searching())),
+        scene("pdf/copying", "A copy of many pages, which can be stopped", |look| window(look, copying())),
+        Scene::new(
+            "pdf/too-much-text",
+            "A copy that was too much, in a narrow display",
+            NARROW,
+            |look| window(look, too_much_text()),
+            draw,
+        ),
+        Scene::new(
+            "pdf/copy-waits",
+            "A copy that doesn't replace what was copied meanwhile, in a narrow display",
+            NARROW,
+            |look| window(look, copy_waits()),
+            draw,
+        ),
+        scene("pdf/cut", "A file whose end is missing", |look| window(look, cut())),
         scene("pdf/ended", "A file that took too long to open", |look| window(look, ended_early())),
         scene("pdf/unprotected", "A system that can't shut in what reads a PDF", |look| window(look, unprotected())),
         scene("pdf/broken", "A file that isn't a PDF any more", |look| window(look, broken())),
@@ -87,6 +104,45 @@ fn searched() -> Pdf {
     pdf.settle(inside(true), SCALE);
     pdf
 }
+
+fn searching() -> Pdf {
+    let mut pdf = searched();
+    pdf.viewer_mut().expect("it opens").seem_to_search();
+    pdf
+}
+
+fn copying() -> Pdf {
+    let mut pdf = long();
+    pdf.viewer_mut().expect("it opens").seem_to_copy(12, 40);
+    pdf
+}
+
+fn too_much_text() -> Pdf {
+    let mut pdf = opened(samples::long(40));
+    pdf.settle((NARROW.0, NARROW.1 - size::HEADING - size::LINE), SCALE);
+    pdf.viewer_mut().expect("it opens").tell_of_copy(Some(Copied::TooMuch));
+    pdf
+}
+
+fn copy_waits() -> Pdf {
+    let mut pdf = opened(samples::long(40));
+    pdf.settle((NARROW.0, NARROW.1 - size::HEADING - size::LINE), SCALE);
+    let waits = Copied::Waits { pages: 1200, without: 0 };
+    pdf.viewer_mut().expect("it opens").tell_of_copy(Some(waits));
+    pdf
+}
+
+fn cut() -> Pdf {
+    let mut pdf = opened(samples::cut());
+    let size = (SIZE.0, inside(false).1 - CUT);
+    pdf.settle(size, SCALE);
+    pdf.viewer_mut().expect("it opens").go_to(usize::MAX);
+    pdf.settle(size, SCALE);
+    pdf
+}
+
+/// How tall the bar about a file without its end is.
+const CUT: f32 = 40.0;
 
 fn scan() -> Pdf {
     let mut pdf = opened(samples::scanned(2));
@@ -168,6 +224,7 @@ mod tests {
         for (what, pdf, size, pages) in [
             ("a long one", long(), SIZE, height(false)),
             ("the search", searched(), SIZE, height(true)),
+            ("a file without its end", cut(), SIZE, height(false) - CUT),
             ("a link", link(), SIZE, height(false) - QUESTION),
             ("a link in a narrow display", link_narrow(), NARROW, long_question),
         ] {
