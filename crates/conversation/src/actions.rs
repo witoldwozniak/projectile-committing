@@ -92,7 +92,7 @@ fn message<'a, H: ConversationHost>(s: &'a H, on: &On) -> Option<&'a Message> {
 }
 
 /// What the message says now. `None` when it was deleted or isn't here.
-fn words<H: ConversationHost>(s: &H, on: &On) -> Option<String> {
+pub(crate) fn words<H: ConversationHost>(s: &H, on: &On) -> Option<String> {
     let said = said(message(s, on)?);
     marks(s, on).edit.map_or(Some(said), |(_, words)| words).filter(|words| !words.is_empty())
 }

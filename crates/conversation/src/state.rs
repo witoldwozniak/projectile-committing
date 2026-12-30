@@ -10,10 +10,11 @@ use look::small::Small;
 use look::{motion, size, space, text};
 use rune::{PresentedOutcome, TextEdit, Tx};
 use rune_kit::diff::DiffState;
+use rune_kit::markdown;
 use types::tracker::{self, MessageRef, RuleState};
 use types::{Attachment, Command, Item, Message, Part, Refusal, Store, Talk, Ticket, Time, Update};
 
-use crate::actions::{agent_reads, corrected, remove};
+use crate::actions::{self, agent_reads, corrected, remove};
 use crate::files::Files;
 use crate::links::Leads;
 use crate::pace::Pace;
@@ -41,6 +42,10 @@ pub struct State {
     blank: Room,
     no_diff: DiffState,
     pub(crate) menu: Option<Menu>,
+    /// What somebody looked for in the search, until the message is opened in which it was found.
+    looked_for: Vec<String>,
+    /// The message where that is marked.
+    pub(crate) marked: Option<Marked>,
     pub(crate) pictures: Pictures,
     /// The files that the agents worked with, by the session, until its messages change. The view is made for each letter
     /// that somebody types, and a long day has many steps.
@@ -569,8 +574,26 @@ fn sweep<H: ConversationHost>(s: &mut H) {
     }
 }
 
+/// Words that are marked in a message.
+pub(crate) struct Marked {
+    pub on: MessageRef,
+    pub words: Vec<String>,
+}
+
+/// Has the words of the search `query` marked in the message that [`seek`] goes to next.
+pub fn marks<H: ConversationHost>(s: &mut H, query: &str) {
+    s.conversation_mut().looked_for = query.split_whitespace().map(str::to_owned).collect();
+}
+
+/// Takes the marks away: somebody clicked or typed, so they have seen them.
+pub fn unmark<H: ConversationHost>(s: &mut H) {
+    s.conversation_mut().marked = None;
+}
+
 /// Goes to a message of `session`, and loads older ones until it is there.
 pub fn seek<H: ConversationHost>(s: &mut H, message: &MessageRef) {
+    let words = std::mem::take(&mut s.conversation_mut().looked_for);
+    s.conversation_mut().marked = (!words.is_empty()).then(|| Marked { on: message.clone(), words });
     s.conversation_mut().room_mut(&message.session).seek = Some(message.message.clone());
 }
 
@@ -1109,6 +1132,20 @@ fn returns<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     is_there
 }
 
+/// Where the `words` stand in the Markdown `source` of a message as it is drawn, in bytes, the first one first.
+pub(crate) fn found_in(source: &str, words: &[String]) -> Vec<Vec<std::ops::Range<usize>>> {
+    let source = &*crate::bounds::within(source.trim());
+    let case = markdown::Case::Folded(<_>::default());
+    let as_drawn = markdown::Dialect::new().hard_breaks(true).html_as_text(true);
+    let mut found: Vec<_> = words
+        .iter()
+        .flat_map(|word| markdown::find_with(source, word, case, as_drawn))
+        .filter(|at| !at.is_empty())
+        .collect();
+    found.sort_by_key(|at| at[0].start);
+    found
+}
+
 /// Goes to the message that is looked for, or loads more.
 fn sought<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     let Some(message) = s.conversation().room(session).seek.clone() else { return false };
@@ -1133,6 +1170,11 @@ fn sought<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
         folds.push(row.key.clone());
     }
     let key = around.key.clone();
+    let flashes = message.clone();
+    let on = actions::On::new(session, &message);
+    let marked = s.conversation().marked.as_ref().filter(|marked| marked.on == on.0);
+    let first_mark = marked
+        .is_some_and(|marked| actions::words(s, &on).is_some_and(|says| !found_in(&says, &marked.words).is_empty()));
     let root = thread.map(str::to_owned);
     let clock = s.clock();
     let room = s.conversation_mut().room_mut(session);
@@ -1142,6 +1184,8 @@ fn sought<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     });
     room.flash = Some((message, clock));
     room.seek = None;
+    // In a long message the word can stand far from the middle.
+    let key = if first_mark { format!("{key}/{}", crate::view::first_mark(&flashes)) } else { key };
     tx.scroll_center_in(crate::view::list_key(session), key);
     tx.wake_after(std::time::Duration::from_secs_f64(FLASH + 0.1));
     true

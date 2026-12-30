@@ -74,6 +74,9 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 
 ## The server
 
+- The search finds messages only in the channels that you opened since the window started. OpenCode has an index of the words in all
+  messages, but it is built only with OpenCode's flag `sqlite_fts`, and only a tool for agents asks it. A window can ask OpenCode only
+  for conversations by their titles.
 - Hooks and filters that only a repository itself names don't run when the app looks at changes or makes a worktree, so a new
   worktree has such files as they were committed. What a worktree needs can run from the project's setup. Git LFS works also when
   only the repository has it. When a repository inside of the project names a program, what isn't committed in it isn't shown.

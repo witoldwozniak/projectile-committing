@@ -28,6 +28,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     };
     let window = col()
         .key("phone")
+        .on_any_press(|s: &mut App, _, _, _: &mut Tx| conversation::unmark(s))
         .w_full()
         .h_full()
         .fill(look.side)

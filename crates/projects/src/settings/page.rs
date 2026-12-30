@@ -124,7 +124,7 @@ pub(crate) fn plainly(words: &str) -> String {
     words.chars().map(plain).collect()
 }
 
-fn sought(query: &str) -> Vec<String> {
+pub(crate) fn sought(query: &str) -> Vec<String> {
     query.split_whitespace().map(plainly).collect()
 }
 
@@ -149,8 +149,8 @@ fn found_in(words: &str, sought: &[String]) -> Vec<Range<usize>> {
     found
 }
 
-/// Words of the page with what was looked for marked.
-fn marked(look: &Look, words: &str, style: rune::TextStyle, sought: &[String]) -> El {
+/// Words with what was looked for marked.
+pub(crate) fn marked(look: &Look, words: &str, style: rune::TextStyle, sought: &[String]) -> El {
     let spans = found_in(words, sought);
     let spans = spans.into_iter().map(|at| Span::new(at.start, at.end).bg(look.waits.alpha(0.35), 2.0)).collect();
     rune::rich(words.to_owned(), spans).font(style)

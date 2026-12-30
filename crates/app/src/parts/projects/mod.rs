@@ -59,6 +59,9 @@ impl Part {
 }
 
 impl ProjectsHost for App {
+    fn marks(&mut self, query: &str) {
+        ::conversation::marks(self, query);
+    }
     fn projects(&self) -> &projects::State {
         &self.projects.state
     }

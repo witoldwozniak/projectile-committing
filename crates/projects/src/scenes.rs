@@ -10,6 +10,9 @@ use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
 pub(crate) type Window = Stage<State>;
 
 impl ProjectsHost for Window {
+    fn marks(&mut self, query: &str) {
+        self.kept.insert("marks".into(), query.into());
+    }
     // As the overview keeps it.
     fn sums_up(&self) -> Option<bool> {
         Some(self.kept.get("overview").is_none_or(|kept| kept["only_on_click"] != true))
