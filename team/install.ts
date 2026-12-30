@@ -8,21 +8,23 @@ import { launcher, menuEntry, START } from "./desktop/files.ts"
 import { HOME, moveOldHome } from "./home.ts"
 import { BLOOD, blood, computer, installer, INSTALLER, missing, noDownload, plan } from "./needs.ts"
 import { Problem } from "./problem.ts"
+import { intoMenu, places, started, type Built } from "./versions.ts"
 
 /** The window calls itself this (`APP_ID` in ../crates/app/src/main.rs), and the desktop finds its icon by it. */
 const ID = "dev.witoldwozniak.projectile-committing"
 const OLD_ID = "dev.witoldwozniak.command-center"
 
 const data = process.env.XDG_DATA_HOME || join(homedir(), ".local/share")
-const app = join(HOME, "app")
+const { app, next, old, returned } = places()
 /** Filled first and then put in place, so that a failure halfway leaves the installed app as it was. */
 const fresh = `${app}.new`
-const old = `${app}.old`
+/** The app in use stays, and takes the new version at its next start (`versions.ts`). */
+const waits = process.argv.includes("--next")
 /** The program for the phone and its page (`crates/phone-server`). Whoever has them keeps them with an update. */
 const phone = process.argv.includes("--phone") || existsSync(join(app, "bin/projectile-committing-phone"))
-const unknown = process.argv.slice(2).filter((word) => word !== "--phone")
+const unknown = process.argv.slice(2).filter((word) => word !== "--phone" && word !== "--next")
 if (unknown.length > 0) {
-	console.error(`${unknown.join(" ")} isn't understood. The only option is --phone, which installs what a phone needs too.`)
+	console.error(`${unknown.join(" ")} isn't understood. The options are --phone, which installs what a phone needs too, and --next, which leaves the new version to the next start of the app.`)
 	process.exit(1)
 }
 
@@ -45,6 +47,16 @@ async function run(command: string[], cwd: string, before = "") {
 	const why = noDownload(last) ?? `\`${command.join(" ")}\` failed. What it says is above.`
 	console.error(`\n${why}\n${before || unchanged()}`)
 	process.exit(1)
+}
+
+/** What stands in the folder that is built from. Asked first: somebody may change it while this builds. */
+function whatIsBuilt(): Built {
+	const git = (...args: string[]) => {
+		const { exitCode, stdout } = Bun.spawnSync(["git", ...args], { cwd: repository, stdio: ["ignore", "pipe", "ignore"] })
+		return exitCode === 0 ? stdout.toString().trim() : undefined
+	}
+	const commit = Bun.which("git") ? git("rev-parse", "HEAD") : undefined
+	return { commit, changed: commit === undefined || git("status", "--porcelain") !== "", from: repository }
 }
 
 const unchanged = () => (existsSync(app) ? "The app that was installed before is still there, unchanged." : "The app isn't installed.")
@@ -115,6 +127,7 @@ mkdirSync(team, { recursive: true, mode: 0o700 })
 
 // One build for all, because they share most of what is built. `cargo install` would build that each time, and warn of things
 // that nobody can do anything about here.
+const source = whatIsBuilt()
 step(1, "the window, the program that delivers to agents and the one for voice. The first time this takes 10 to 20 minutes, and nothing may move for a minute or two.")
 await run(["cargo", "build", "--release", "--locked", "--target-dir", built, "--package", "projectile-committing", "--package", "delivery", "--package", "voice", ...(phone ? ["--package", "phone-server"] : [])], repository)
 mkdirSync(join(fresh, "bin"))
@@ -142,19 +155,29 @@ const program = join(app, "projectile-committing")
 writeFileSync(join(fresh, "projectile-committing"), launcher(app, process.execPath))
 chmodSync(join(fresh, "projectile-committing"), 0o755)
 
-rmSync(old, { recursive: true, force: true })
-if (existsSync(app)) renameSync(app, old)
-renameSync(fresh, app)
-rmSync(old, { recursive: true, force: true })
+const icons = "icons/hicolor/scalable/apps"
+const applications = "applications"
+for (const folder of [icons, applications]) mkdirSync(join(fresh, "desktop", folder), { recursive: true })
+cpSync(join(import.meta.dir, "desktop/icon.svg"), join(fresh, "desktop", icons, `${ID}.svg`))
+writeFileSync(join(fresh, "desktop", applications, `${ID}.desktop`), menuEntry(ID, program))
+writeFileSync(join(fresh, "built.json"), JSON.stringify(source))
 
-const icons = join(data, "icons/hicolor/scalable/apps")
-const applications = join(data, "applications")
-for (const folder of [icons, applications]) mkdirSync(folder, { recursive: true })
-cpSync(join(import.meta.dir, "desktop/icon.svg"), join(icons, `${ID}.svg`))
-writeFileSync(join(applications, `${ID}.desktop`), menuEntry(ID, program))
-// The entry and the icon from before the program got its name.
-for (const old of [join(applications, `${OLD_ID}.desktop`), join(icons, `${OLD_ID}.svg`)]) rmSync(old, { force: true })
-console.log("Projectile Committing is in the app menu. If the team runs, stop it and open it again to get this version.")
+rmSync(next, { recursive: true, force: true })
+if (waits && existsSync(app)) {
+	renameSync(fresh, next)
+	console.log("The new version is there. It takes the place of this one when the app starts the next time.")
+} else {
+	rmSync(old, { recursive: true, force: true })
+	if (existsSync(app)) renameSync(app, old)
+	renameSync(fresh, app)
+	// Whatever was to be said about another version doesn't hold for this one.
+	started()
+	rmSync(returned, { force: true })
+	intoMenu(app, data)
+	// The entry and the icon from before the program got its name.
+	for (const old of [join(data, applications, `${OLD_ID}.desktop`), join(data, icons, `${OLD_ID}.svg`)]) rmSync(old, { force: true })
+	console.log("Projectile Committing is in the app menu. If the team runs, stop it and open it again to get this version.")
+}
 
 process.off("SIGINT", stop)
 

@@ -1,13 +1,17 @@
 // The two files that make the app menu start the team, and what the team's start needs beside them.
 
+import { dirname, join } from "node:path"
 import { REPOSITORY } from "../repository.ts"
+import { places } from "../versions.ts"
 
 /** What `start.ts` consists of. The installed app has a copy of each, and doesn't start when one is missing. */
-export const START = ["start.ts", "control.ts", "terminals.ts", "home.ts", "problem.ts", "repository.ts", "needs.ts", "setup/accounts.ts", "setup/agents.ts", "setup/git.ts", "setup/pass.ts", "setup/programs.ts", "setup/proton.ts", "setup/rows.ts", "setup/run.ts"]
+export const START = ["start.ts", "control.ts", "terminals.ts", "home.ts", "problem.ts", "repository.ts", "needs.ts", "versions.ts", "setup/accounts.ts", "setup/agents.ts", "setup/git.ts", "setup/pass.ts", "setup/programs.ts", "setup/proton.ts", "setup/rows.ts", "setup/run.ts"]
 
 /** The program behind the menu entry. It finds the window that was installed with it before any other. Last it looks where
  * programs go that belong to the user alone, such as `pass-cli`: not every desktop does. */
 export function launcher(app: string, bun: string) {
+	const home = dirname(app)
+	const versions = join(places(home).old, "team/versions.ts")
 	return `#!/bin/sh
 # Written by team/install.ts.
 PATH=${shell(`${app}/bin`)}:"$PATH":"$HOME/.local/bin"
@@ -17,6 +21,10 @@ if [ ! -x ${shell(bun)} ]; then
 fi
 # Bun reads settings in the folder where it starts, and those of the user's home aren't meant for this.
 cd /
+# The first start of this version wasn't finished, and nobody watches it. The version before knows what to do (versions.ts).
+if [ -z "$PROJECTILE_COMMITTING_FIRST_START" ] && [ -e ${shell(places(home).first)} ] && [ -e ${shell(versions)} ]; then
+	exec ${shell(bun)} ${shell(versions)} "$@"
+fi
 exec ${shell(bun)} ${shell(`${app}/team/start.ts`)} --desktop "$@"
 `
 }

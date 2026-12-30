@@ -1,0 +1,258 @@
+// The versions of the installed app: the one that is used, the one before it, and one that was built and waits. The waiting
+// one takes its place only between two starts, so a team never reads the files of two versions. README.md, "A new version
+// takes its place", says how.
+
+import { Database } from "bun:sqlite"
+import { constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { dirname, join } from "node:path"
+import { hold, teamName } from "./control.ts"
+import { HOME } from "./home.ts"
+
+/** What the installer wrote down about a version (`install.ts`). */
+export interface Built {
+	/** Nothing when it wasn't built from a clone. */
+	commit?: string
+	/** The folder had changes that are in no commit. */
+	changed: boolean
+	/** The folder that it was built from. */
+	from: string
+}
+
+/** Where everything about the versions is. */
+export const places = (home = HOME) => ({
+	app: join(home, "app"),
+	/** Complete, and waits for the next start. */
+	next: join(home, "app.next"),
+	/** The one before. */
+	old: join(home, "app.old"),
+	/** One that didn't start, until it is removed. */
+	failed: join(home, "app.failed"),
+	/** Stands there from before the new version takes its place until that one has started. */
+	first: join(home, "first-start.json"),
+	/** What the new version writes in its first start. */
+	log: join(home, "first-start.log"),
+	/** The databases as the version before left them, until another version comes. */
+	before: join(home, "before-first-start"),
+	/** The databases that a version left which didn't start. */
+	aside: join(home, "from-failed-start"),
+	/** Why the version before is back. */
+	returned: join(home, "returned.json"),
+})
+
+/** The version that didn't start, and why. */
+export interface Returned {
+	commit?: string
+	why: string
+	/** A database is as it was before that start. */
+	restored: boolean
+	/** The user was told. */
+	said?: true
+}
+
+/** Tells the launcher that the process that put the new version in place watches this start. */
+export const WATCHED = "PROJECTILE_COMMITTING_FIRST_START"
+/** How long the new version may give no sign of life in its first start. The tests don't wait as long. */
+const FIRST_MS = Number(process.env.PROJECTILE_COMMITTING_FIRST_MS ?? 60_000)
+/** How often it gives one. */
+const LIVES_MS = 1000
+/** What stays free beside the copy of the databases. */
+const ROOM = 500e6
+/** How long a version that didn't start may take to end when it is asked to. */
+const END_MS = 20_000
+/** How much of what it wrote is told. */
+const WORDS = 1500
+
+/** Holds the databases, with the table that says how far their layout has come. */
+const DATABASES = [
+	{ file: "tracker.sqlite", layout: "SELECT version FROM schema_migrations ORDER BY version" },
+	{ file: "data/opencode/opencode.db", layout: "SELECT id FROM migration ORDER BY id" },
+]
+/** SQLite's own files beside each. */
+const BESIDE = ["", "-wal", "-shm"]
+
+export function built(folder: string): Built | undefined {
+	const file = join(folder, "built.json")
+	return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Built) : undefined
+}
+
+/** Whether `team` is the folder of the installed app, and not of a clone. */
+export const isInstalled = (team: string, home = HOME) => team === join(places(home).app, "team")
+
+/** Puts the entry of `app` into the app menu. */
+export function intoMenu(app: string, data = process.env.XDG_DATA_HOME || join(homedir(), ".local/share")) {
+	const from = join(app, "desktop")
+	// A version from before this had none.
+	if (existsSync(from)) cpSync(from, data, { recursive: true })
+}
+
+const watching = (home: string) => `${teamName(join(home, "control.sock"))}-first-start`
+
+/** Puts the version that waits in place of `app`, starts it with `args`, and watches it. When it doesn't start, the one before
+ * comes back and is started. Nothing else of the app may run, and `release` lets the next team run.
+ *
+ * Returns why nothing was changed, or nothing once one of the two versions has started. */
+export async function putInPlace(args: string[], release: () => void, home = HOME): Promise<string | undefined> {
+	const { app, next, old, failed, first, before, aside, returned } = places(home)
+	const watch = await hold(watching(home))
+	if (!watch) return "Another start is putting it in place."
+	try {
+		try {
+			rmSync(before, { recursive: true, force: true })
+			copyDatabases(home, before)
+		} catch (problem) {
+			rmSync(before, { recursive: true, force: true })
+			return `The new version wasn't put in place, because what you have can't be copied first: ${(problem as Error).message}`
+		}
+		for (const path of [returned, aside, failed]) rmSync(path, { recursive: true, force: true })
+		rmSync(old, { recursive: true, force: true })
+		writeFileSync(first, JSON.stringify({ commit: built(next)?.commit }), { mode: 0o600 })
+		renameSync(app, old)
+		renameSync(next, app)
+		release()
+		await startAndWatch(args, home)
+	} finally {
+		watch.close()
+	}
+}
+
+/** Starts the new version. When it doesn't start, the one before comes back and is started. */
+async function startAndWatch(args: string[], home: string) {
+	const { app, first, log } = places(home)
+	const why = await firstStart(app, args, first, log)
+	if (why !== undefined) await goBack(why, home, args)
+}
+
+/** Starts the new version and returns why it didn't start, or nothing when it did. */
+async function firstStart(app: string, args: string[], first: string, log: string): Promise<string | undefined> {
+	const output = openSync(log, "w", 0o600)
+	let child: Bun.Subprocess
+	try {
+		// It outlives this process, so it writes into a file.
+		child = Bun.spawn([join(app, "projectile-committing"), ...args], { env: { ...process.env, [WATCHED]: "1" }, stdio: ["ignore", output, output], detached: true })
+	} catch (problem) {
+		return (problem as Error).message
+	}
+	const words = () => Bun.stripANSI(readFileSync(log, "utf8")).trim().slice(-WORDS)
+	// The new version touches the file as long as it runs. How long bringing the data along may take, only that one knows.
+	const livesUntil = () => (statSync(first, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) + FIRST_MS
+	utimesSync(first, new Date(), new Date())
+	while (Date.now() < livesUntil()) {
+		if (!existsSync(first)) {
+			child.unref()
+			return
+		}
+		if (child.exitCode !== null || child.signalCode !== null) {
+			// The user closed it before it said that it runs.
+			if (child.exitCode === 0) {
+				started(first)
+				return
+			}
+			return words() || `It ended with ${child.exitCode ?? child.signalCode}.`
+		}
+		await Bun.sleep(50)
+	}
+	child.kill()
+	const late = setTimeout(() => process.kill(-child.pid, "SIGKILL"), END_MS)
+	await child.exited
+	clearTimeout(late)
+	return `It gave no sign of life for ${FIRST_MS / 1000} seconds. ${words()}`.trim()
+}
+
+/** Has the first start last as long as it needs, while this process works. Returns what ends that. */
+export function lives(first = places().first) {
+	const sign = setInterval(() => existsSync(first) && utimesSync(first, new Date(), new Date()), LIVES_MS)
+	return () => clearInterval(sign)
+}
+
+/** The new version runs, so there is no going back any more. */
+export function started(first = places().first) {
+	rmSync(first, { force: true })
+}
+
+/** Puts the version before in its place again, and starts it. */
+async function goBack(why: string, home: string, args: string[]) {
+	const { app, old, failed, first, returned } = places(home)
+	// What the new one started ends with it, and holds this until then.
+	let held: Awaited<ReturnType<typeof hold>>
+	for (const end = Date.now() + END_MS; !(held = await hold(teamName(join(home, "control.sock")))); await Bun.sleep(50))
+		if (Date.now() > end) throw new Error("The new version of Projectile Committing didn't start, and doesn't end either.")
+	try {
+		const { commit } = JSON.parse(readFileSync(first, "utf8")) as { commit?: string }
+		const restored = restoreDatabases(home)
+		writeFileSync(returned, JSON.stringify({ commit, why, restored } satisfies Returned), { mode: 0o600 })
+		renameSync(app, failed)
+		renameSync(old, app)
+		started(first)
+		rmSync(failed, { recursive: true, force: true })
+	} finally {
+		held.close()
+	}
+	startsAnew(args, home)
+}
+
+/** Starts the app, which outlives this process. */
+export function startsAnew(args: string[] = [], home = HOME) {
+	Bun.spawn([join(places(home).app, "projectile-committing"), ...args], { env: { ...process.env, [WATCHED]: undefined }, stdio: ["ignore", "ignore", "ignore"], detached: true }).unref()
+}
+
+function files(home: string) {
+	return DATABASES.flatMap(({ file }) => BESIDE.map((end) => file + end)).filter((file) => existsSync(join(home, file)))
+}
+
+function copyDatabases(from: string, to: string) {
+	const { bavail, bsize } = statfsSync(from)
+	const needs = files(from).reduce((sum, file) => sum + statSync(join(from, file)).size, ROOM)
+	if (bavail * bsize < needs) throw new Error(`that needs ${Math.ceil(needs / 1e6)} MB, and only ${Math.floor((bavail * bsize) / 1e6)} MB are free.`)
+	mkdirSync(to, { recursive: true, mode: 0o700 })
+	for (const file of files(from)) {
+		mkdirSync(dirname(join(to, file)), { recursive: true, mode: 0o700 })
+		// On most desktops of Fedora this takes no time and no space: the disk keeps both as one until one changes.
+		copyFileSync(join(from, file), join(to, file), constants.COPYFILE_FICLONE)
+	}
+}
+
+/** Gives back each database whose layout the new version changed: the version before may not know it. In the others, what
+ * agents did in that start stays. Whether there was one. */
+function restoreDatabases(home: string) {
+	const { before, aside } = places(home)
+	let any = false
+	for (const { file, layout } of DATABASES) {
+		const [now, then] = [join(home, file), join(before, file)]
+		if (!existsSync(then) || layoutOf(now, layout) === layoutOf(then, layout)) continue
+		any = true
+		mkdirSync(dirname(join(aside, file)), { recursive: true, mode: 0o700 })
+		for (const end of BESIDE) if (existsSync(now + end)) renameSync(now + end, join(aside, file) + end)
+		// The database itself comes last: until then this starts again after a cut.
+		for (const end of BESIDE.toReversed()) if (existsSync(then + end)) renameSync(then + end, now + end)
+	}
+	rmSync(before, { recursive: true, force: true })
+	return any
+}
+
+/** Nothing when it can't be read. */
+function layoutOf(file: string, layout: string) {
+	if (!existsSync(file)) return
+	try {
+		const database = new Database(file)
+		try {
+			return JSON.stringify(database.query(layout).all())
+		} finally {
+			database.close()
+		}
+	} catch {
+		return
+	}
+}
+
+// The launcher of a new version starts this from the version before, when its first start was never finished and it isn't
+// told that somebody watches: the computer went off in the middle, or the user clicked a second time.
+if (import.meta.main) {
+	const args = process.argv.slice(2)
+	const watch = await hold(watching(HOME))
+	if (watch) {
+		await startAndWatch(args, HOME)
+		watch.close()
+	} else await Bun.spawn([join(places().app, "projectile-committing"), ...args], { env: { ...process.env, [WATCHED]: "1" }, stdio: ["inherit", "inherit", "inherit"] }).exited
+	process.exit(0)
+}
