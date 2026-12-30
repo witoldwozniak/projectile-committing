@@ -60,7 +60,7 @@ pub fn page<H: DisplayHost>(s: &H, _: &str, _: &files::Id) -> El {
     frame::note(s.look(), "This page shows on the computer only", "Its source can be read here.")
 }
 
-pub fn focus<H: DisplayHost>(_: &H, _: &str, _: &str, _: Profile, _: &mut Tx) -> Focus {
+pub fn focus<H: DisplayHost>(_: &H, _: &str, _: &str, _: Profile, _: rune::time::SystemTime, _: &mut Tx) -> Focus {
     Focus::None
 }
 

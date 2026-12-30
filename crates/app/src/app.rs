@@ -414,11 +414,15 @@ impl App {
                 || text_box_part::key(self, ev, tx)
                 || conversation::key(self, ev, tx)
                 || display::key(self, ev, tx));
-        let taken = taken || projects::key(self, ev, tx);
-        if !taken && talks && approvals::types_words(ev) {
+        if taken || projects::key(self, ev, tx) {
+            return true;
+        }
+        let is_lost = talks && approvals::types_words(ev);
+        if is_lost {
             self.keyboard.loses_letter();
         }
-        taken
+        // The window is drawn again only for a key that did something, and now it says that.
+        is_lost
     }
 
     // What is heard

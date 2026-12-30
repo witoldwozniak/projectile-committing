@@ -11,9 +11,9 @@
 //! - **A page of another part of this app**, such as an editor, has a profile of its own that ends with it. Its address
 //!   holds a secret, so it isn't said, stored or sent anywhere.
 
+use rune::time::{SystemTime, UNIX_EPOCH};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use browser_pane::prompts::{DialogGate, PermissionDecision};
 use browser_pane::protocol::{DialogKind, RemoteProxyConfig};

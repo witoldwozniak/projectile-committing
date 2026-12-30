@@ -55,7 +55,7 @@ pub use held::{poll as hold, sent, unfocus};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use offers::{More, offers};
-pub use opened::{Focus, is_opening, let_go, opens_page, press};
+pub use opened::{Focus, Leaves, is_opening, leaves_keyboard, let_go, opens_page, press};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
 pub use shown::record;
@@ -78,6 +78,7 @@ pub struct State {
     attached: attached::Attached,
     looks: terminals::Looks,
     opened: Option<opened::Opened>,
+    leaves_keyboard: Option<opened::Leaves>,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
     comments: comment::Comments,

@@ -34,6 +34,8 @@ pub struct Keyboard {
     last: Option<(String, bool)>,
     /// The last that they did was a click: whether that was under the messages of a chat.
     clicked: Option<bool>,
+    /// They wrote in the message of this chat when they clicked last.
+    wrote_in: Option<String>,
     /// The parts of the window in which they clicked last, by their keys, the smallest one last.
     clicked_in: Vec<String>,
     /// They pressed a button, and it is gone. The first letter goes into the message of this chat, and nothing else does.
@@ -105,6 +107,9 @@ pub fn heard(window: El) -> El {
             ::display::let_go(s);
             let in_foot = s.chats().iter().any(|chat| tx.is_hovered(&foot_key(chat)));
             (s.keyboard.clicked, s.keyboard.presses, s.keyboard.looks) = (Some(in_foot), None, None);
+            // Also when they click through several tabs.
+            let waits = s.keyboard.waits_for_a_letter.take();
+            s.keyboard.wrote_in = s.keyboard.place.as_ref().and_then(message_of).or(waits);
             // What had the keyboard before says nothing about where they are now. A quick click is over before the next look.
             s.keyboard.last = None;
             s.keyboard.begins_a_line = false;
@@ -120,7 +125,7 @@ pub fn heard(window: El) -> El {
                 return true;
             }
             s.keyboard.told = false;
-            (s.keyboard.clicked, s.keyboard.looks) = (None, None);
+            (s.keyboard.clicked, s.keyboard.looks, s.keyboard.wrote_in) = (None, None, None);
             if hits_enter_again(s, pressed, tx) || hits_enter_unaware(s, pressed, tx) {
                 return true;
             }
@@ -128,6 +133,8 @@ pub fn heard(window: El) -> El {
                 return true;
             }
             if pressed.key == Key::Tab {
+                // They leave the button on which they clicked, and with it the message before.
+                s.keyboard.waits_for_a_letter = None;
                 // To see where the keyboard is then, for the ring of a link.
                 tx.wake_after(Duration::from_millis(16));
             }
@@ -162,7 +169,6 @@ impl Keyboard {
     pub fn link(&self) -> Option<(&str, &str)> {
         self.link.as_ref().map(|(path, to)| (&**path, &**to))
     }
-
     /// The window is about to be drawn.
     pub fn draws(&self) {
         self.acts.set(false);
@@ -354,6 +360,9 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
         s.keyboard.place = None;
     }
     hold(s, tx);
+    if let Some(leaves) = ::display::leaves_keyboard(s) {
+        goes_back(s, leaves);
+    }
     if ::display::is_opening(s) && !covered(s) {
         // What they opened gets it, and until then nothing else does.
         s.keyboard.opens = true;
@@ -371,7 +380,9 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     }
     // What they opened didn't take the keyboard.
     let opened_nothing = std::mem::take(&mut s.keyboard.opens) && tx.focused_path().is_none();
-    if opened_nothing || lost && was_in_display(s, last.as_ref()) {
+    // Whoever was in a message before the click on a button of the display goes on in that.
+    let goes_on = s.keyboard.waits_for_a_letter.is_some();
+    if opened_nothing || lost && !goes_on && was_in_display(s, last.as_ref()) {
         goes_nowhere(s, tx);
     }
     if s.keyboard.was_on_display && tx.focused_path().is_none() {
@@ -581,6 +592,22 @@ fn hold(s: &mut App, tx: &mut Tx) {
         answers || s.text_box.state.draft(chat).is_some_and(|draft| !draft.edit.text.trim().is_empty())
     };
     ::display::hold(s, path.as_deref(), writes, unsent, tx);
+}
+
+/// The chat in whose message `place` is.
+fn message_of(place: &Place) -> Option<String> {
+    let is_message = !place.answers && !place.written && ::approvals::answer_field(&place.path).is_none();
+    let mut parts = place.path.split('/').filter(|_| is_message);
+    parts.find_map(|part| part.strip_prefix(&foot_key(""))).map(str::to_owned)
+}
+
+/// They looked at something else on the display, or closed it, in the middle of a message. They go on in that with the first
+/// letter. An Enter before it may be for the button once more, and sends nothing.
+fn goes_back(s: &mut App, leaves: ::display::Leaves) {
+    let Some(chat) = s.keyboard.wrote_in.take() else { return };
+    if s.chats().contains(&chat) && (leaves == ::display::Leaves::ToAnyChat || chat == s.here()) {
+        s.keyboard.waits_for_a_letter = Some(chat);
+    }
 }
 
 /// Whether the keyboard stays where it is although something came or went in the chats `swapped`: where one types or reads,

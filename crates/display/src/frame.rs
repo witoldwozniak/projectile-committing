@@ -263,6 +263,7 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
             }
             files::closes(s, &session, &item);
             crate::ask(s, &session, Ask::Close { tab: id.clone() });
+            opened::closed(s, &item);
         })
     };
     let label = row()

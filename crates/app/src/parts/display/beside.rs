@@ -1811,8 +1811,8 @@ fn an_enter_after_a_button_that_goes_sends_no_message() {
             frames(&mut drawn);
         }
         assert_eq!(text(&drawn, HERE), "Half a", "step {step}");
-        if step > 2 {
-            // The button was on the display, so what they type then isn't for a message by itself.
+        if step == 3 {
+            // Whoever went to the button with a key had left the message.
             types(&mut drawn, "x");
             clicks(&mut drawn, &in_text_box(HERE));
         }
@@ -2689,22 +2689,51 @@ fn goes_nowhere(drawn: &mut Runtime<App>, asked: &Asked, how: &str) {
     }
 }
 
-/// A message is half written, and a click on another tab takes the keyboard from it.
+/// A message is half written, and they look at another tab or close one.
 #[test]
-fn whoever_types_on_after_a_click_on_a_tab_is_told_that_it_goes_nowhere() {
+fn whoever_was_in_a_message_goes_on_in_it_after_a_click_on_a_tab() {
+    let tab =
+        |id: &str, path: &str| json!({"id": id, "item": {"kind": "file", "path": path}, "by": "user", "shown": 8});
+    let (first, second) = (tab("7", "notes.rs"), tab("9", "lamp.rs"));
+    for (clicks_on, left) in
+        [("tab-9", json!([first, second])), ("close-7", json!([second])), ("close-9", json!([first]))]
+    {
+        let (mut drawn, _asked) = window(THERE, "/work");
+        drawn.on_key = Some(crate::on_key);
+        drawn.poll = Some(App::poll);
+        canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [first, second]}]));
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "Half a");
+        clicks(&mut drawn, clicks_on);
+        // This one is for the button once more.
+        press(&mut drawn, Key::Enter);
+        assert_eq!(text(&drawn, HERE), "Half a", "{clicks_on}");
+        types(&mut drawn, "nd");
+        let open = left[0]["id"].as_str().unwrap();
+        canvas(&mut drawn, 9, json!([{"open": open, "tabs": left}]));
+        types(&mut drawn, " more");
+        assert_eq!(text(&drawn, HERE), "Half and more", "{clicks_on}");
+        clicks(&mut drawn, &format!("tab-{open}"));
+        clicks(&mut drawn, &format!("tab-{open}"));
+        types(&mut drawn, "!");
+        assert_eq!(text(&drawn, HERE), "Half and more!", "{clicks_on}, through several tabs");
+    }
+}
+
+/// They left the text box with the keys.
+#[test]
+fn whoever_types_on_a_tab_is_told_that_it_goes_nowhere() {
     let says = "What you type goes nowhere. Click where you want to type.";
     let (mut drawn, _asked) = window(THERE, "/work");
     drawn.on_key = Some(crate::on_key);
     drawn.poll = Some(App::poll);
     let tab =
         |id: &str, path: &str| json!({"id": id, "item": {"kind": "file", "path": path}, "by": "user", "shown": 8});
-    canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [tab("7", "notes.md"), tab("9", "lamp.md")]}]));
-    clicks(&mut drawn, &in_text_box(HERE));
-    types(&mut drawn, "Half a");
-    clicks(&mut drawn, "tab-9");
+    canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [tab("7", "notes.rs"), tab("9", "lamp.rs")]}]));
+    goes_to(&mut drawn, "tab-9");
     assert!(!host::words(&mut drawn).contains(says), "nothing is lost yet");
     types(&mut drawn, "x");
-    assert_eq!(text(&drawn, HERE), "Half a");
+    assert_eq!(text(&drawn, HERE), "");
     assert!(host::words(&mut drawn).contains(says), "{:?}", has_keyboard(&drawn));
     clicks(&mut drawn, &in_text_box(HERE));
     assert!(!host::words(&mut drawn).contains(says));

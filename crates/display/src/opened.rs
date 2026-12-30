@@ -1,8 +1,9 @@
 //! What the user opened has the keyboard as soon as it is there, and what an agent opened never takes it. Until then, what the
 //! user presses is held for it: a command that is typed right after "New terminal" would go to the agent as a message.
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
+use rune::time::SystemTime;
 use rune::{Key, KeyEvent, Tx};
 use types::Item;
 
@@ -53,7 +54,29 @@ pub fn by_user<H: DisplayHost>(s: &mut H, session: &str, item: &Item) {
         held: Vec::new(),
         ready: false,
     };
-    s.display_mut().opened = takes.then_some(opened);
+    let state = s.display_mut();
+    state.opened = takes.then_some(opened);
+    // Whoever looks at a conversation may mean to write in that.
+    let has_chats = matches!(item, Item::Chat { .. } | Item::Duel { .. });
+    state.leaves_keyboard = (!takes && !has_chats).then_some(Leaves::ToAnyChat);
+}
+
+/// They closed a tab with `item`.
+pub fn closed<H: DisplayHost>(s: &mut H, item: &Item) {
+    let has_chats = matches!(item, Item::Chat { .. } | Item::Duel { .. });
+    s.display_mut().leaves_keyboard = Some(if has_chats { Leaves::ToMainChat } else { Leaves::ToAnyChat });
+}
+
+/// The user just pressed something here that takes no keyboard, such as "×". It is still for the chat in which they wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaves {
+    ToAnyChat,
+    /// Those on the display may be gone with it.
+    ToMainChat,
+}
+
+pub fn leaves_keyboard<H: DisplayHost>(s: &mut H) -> Option<Leaves> {
+    std::mem::take(&mut s.display_mut().leaves_keyboard)
 }
 
 /// The user went on elsewhere, such as with a click.
