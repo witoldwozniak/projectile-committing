@@ -1,6 +1,11 @@
 //! What runs in the terminals of a conversation, and what to call them. The harness doesn't say when that changes, so the
 //! window looks again from time to time while a name of one is on screen.
+//!
+//! A tab goes by the terminal's id. One that has only a name, because an agent showed it or it was just started, finds its
+//! terminal once and keeps it: a program can call itself what it wants, and what somebody types for one terminal must not
+//! arrive in another.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use look::unseen::spelled;
@@ -8,19 +13,87 @@ use rune::Tx;
 use types::agents::Terminal;
 use types::{Command, Item};
 
-use crate::{Asked, DisplayHost, offers, request, term};
+use crate::canvas::Ask;
+use crate::{Asked, DisplayHost, Seen, offers, request, term};
 
 /// Seconds between two looks.
 const LOOK: f64 = 5.0;
 
 /// Whose terminals were asked for last, and when they are again.
 #[derive(Default)]
-pub struct Looks(Option<(String, f64)>);
+pub struct Looks {
+    last: Option<(String, f64)>,
+    /// Those of these sessions are known since the window is connected. The key for the terminal goes to one that runs, also
+    /// when nothing on screen says so.
+    known: HashSet<String>,
+}
 
 impl Looks {
     /// The connection was lost. What was asked before gets no answer.
     pub fn gap(&mut self) {
-        self.0 = None;
+        *self = Looks::default();
+    }
+}
+
+/// Which terminals the tabs mean that have only a name, by their session and that name.
+#[derive(Default)]
+pub struct Names {
+    ids: HashMap<(String, String), String>,
+    /// Those that were started here. The harness has their name as given.
+    started: HashSet<(String, String)>,
+}
+
+/// The user shows `item`. A terminal that nobody knows was just started, so nothing that calls itself so later is it.
+pub fn shows<H: DisplayHost>(s: &mut H, session: &str, item: &Item) {
+    let Item::Terminal { name, id: None } = item else { return };
+    if find(s, session, name, None).err() != Some(0) {
+        return;
+    }
+    let key = (session.to_owned(), name.to_owned());
+    let names = &mut s.display_mut().names;
+    names.ids.remove(&key);
+    names.started.insert(key);
+}
+
+/// The terminal that an item means. `Err`: how many it could be.
+pub fn find<'a, H: DisplayHost>(s: &'a H, session: &str, name: &str, id: Option<&str>) -> Result<&'a Terminal, usize> {
+    let all = s.store().talk(session).map(|talk| talk.terminals.as_slice()).unwrap_or_default();
+    let (names, key) = (&s.display().names, (session.to_owned(), name.to_owned()));
+    if let Some(id) = id.or(names.ids.get(&key).map(String::as_str)) {
+        return all.iter().find(|one| one.id == id).ok_or(0);
+    }
+    let has_name = || all.iter().filter(|one| one.name == name);
+    // What somebody named so comes before a program that says so.
+    let given = names.started.contains(&key) || has_name().any(|one| one.named);
+    let mut found = has_name().filter(|one| one.named || !given);
+    match (found.next(), found.count()) {
+        (Some(one), 0) => Ok(one),
+        (first, more) => Err(usize::from(first.is_some()) + more),
+    }
+}
+
+/// Whether two items are the same thing. One of them may not know the terminal's id yet.
+pub fn is_same(a: &Item, b: &Item) -> bool {
+    match (a, b) {
+        (Item::Terminal { name, id }, Item::Terminal { name: other, id: of_other }) => {
+            name == other && (id.is_none() || of_other.is_none() || id == of_other)
+        }
+        _ => a == b,
+    }
+}
+
+/// Keeps which terminals the tabs on screen mean, here and on the server.
+pub fn keep<H: DisplayHost>(s: &mut H, seen: &[Seen]) {
+    for seen in seen {
+        let Item::Terminal { name, id: None } = &seen.item else { continue };
+        let key = (seen.session.clone(), name.clone());
+        let Some(id) = find(s, &seen.session, name, None).ok().map(|one| one.id.clone()) else { continue };
+        if s.display_mut().names.ids.insert(key, id.clone()).as_ref() == Some(&id) {
+            continue;
+        }
+        if let Some(tab) = &seen.tab {
+            crate::ask(s, &seen.session, Ask::Terminal { tab: tab.clone(), id });
+        }
     }
 }
 
@@ -32,21 +105,28 @@ pub fn look<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     }
     let session = s.here().filter(|session| {
         let is_terminal = |canvas: &crate::Canvas| canvas.tabs().any(|tab| matches!(tab.item, Item::Terminal { .. }));
-        offers(s).is_some() || s.display().canvases.get(session).is_some_and(is_terminal)
+        !s.display().looks.known.contains(session)
+            || offers(s).is_some()
+            || s.display().canvases.get(session).is_some_and(is_terminal)
     });
     let Some(session) = session.filter(|_| s.store().offline.is_none()) else {
         // The next one asks at once.
-        return s.display_mut().looks.gap();
+        s.display_mut().looks.last = None;
+        if s.store().offline.is_some() {
+            s.display_mut().looks.gap();
+        }
+        return;
     };
     let now = s.clock();
-    if let Some((of, at)) = &s.display().looks.0
+    if let Some((of, at)) = &s.display().looks.last
         && *of == session
         && now < *at
     {
         return tx.wake_after(Duration::from_secs_f64(at - now));
     }
     tx.wake_after(Duration::from_secs_f64(LOOK));
-    s.display_mut().looks.0 = Some((session.clone(), now + LOOK));
+    s.display_mut().looks.last = Some((session.clone(), now + LOOK));
+    s.display_mut().looks.known.insert(session.clone());
     // One that takes long isn't asked twice.
     let asked = Asked::Terminals(session.clone());
     if !s.display().asked.values().any(|one| *one == asked) {

@@ -38,9 +38,17 @@ const LOOK: Duration = Duration::from_secs(2);
 /// The longest wait. A computer that slept doesn't count that time as waited, and a reminder may be due since.
 const WAIT: Duration = Duration::from_secs(30);
 
+/// Closes this program's memory to all others of the same user: it holds the server's password. The window isn't closed so, because
+/// what opens files for it may have to look at it.
+fn close_to_others() {
+    // SAFETY: it only changes what the system lets others see of this process.
+    assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) }, 0, "Linux has this since 2.4");
+}
+
 fn main() -> ExitCode {
     // SAFETY: nothing ran before this, so there is no other thread.
     unsafe { opencode::take_password() };
+    close_to_others();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => run(),
@@ -82,7 +90,8 @@ fn run() -> Result<(), String> {
     fs::create_dir_all(&folder).map_err(|problem| format!("{} can't be made: {problem}", folder.display()))?;
     let _alone = alone(&folder)?;
     let file = files::settings()?;
-    let settings: Settings = files::read(&file)?.unwrap_or_default();
+    // Whoever watches the file says what is wrong with it, and a mistake there doesn't keep everything else from running.
+    let settings: Settings = files::read(&file).ok().flatten().unwrap_or_default();
 
     let heard = next.clone();
     // At the end nobody listens any more.

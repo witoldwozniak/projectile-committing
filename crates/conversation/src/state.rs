@@ -1,15 +1,16 @@
 //! What the view keeps for itself, and how it changes with what the harness says.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use host::{Insert, Place};
+use host::{Field, Insert, Place};
 use look::{motion, size, space, text};
 use rune::{PresentedOutcome, TextEdit, Tx};
 use rune_kit::diff::DiffState;
 use types::tracker::{self, MessageRef, RuleState};
-use types::{Command, Item, Message, Part, Refusal, Store, Talk, Ticket, Time, Update};
+use types::{Attachment, Command, Item, Message, Part, Refusal, Store, Talk, Ticket, Time, Update};
 
-use crate::actions::remove;
+use crate::actions::{agent_reads, corrected, remove};
 use crate::links::Leads;
 use crate::pace::Pace;
 use crate::page::{Page, Source, is_after, is_older, is_quiet, place as place_of, running};
@@ -122,22 +123,28 @@ pub(crate) struct Step {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Way {
-    /// What a message of the user said goes into the text box once it is done.
+    /// What a message of the user said goes into the text box once it is done, with the files that were on it.
     Back {
         to: String,
         files: bool,
         words: Option<String>,
+        /// Shared, because a question about the step has it in each of its buttons.
+        attached: Arc<[Attachment]>,
     },
     Forth,
 }
 
-/// What a step would overwrite.
+/// What a step would overwrite, or leave as it is.
 pub(crate) struct Asks {
     pub step: Step,
-    /// Changed by hand.
+    /// Changed since.
     pub files: Vec<String>,
     /// Nobody can tell who changed them.
     pub unclear: Vec<String>,
+    /// The agent changed them, and they don't go back.
+    pub stays: Vec<String>,
+    /// No file goes back.
+    pub nothing: bool,
     /// The harness's words, for when the question goes without an answer.
     pub why: String,
     /// What the user had gone back over by then.
@@ -379,6 +386,52 @@ fn give_back<H: ConversationHost>(s: &mut H, session: &str, root: &str, text: &s
     room.open.insert(thread_fold(root));
 }
 
+/// What is written in this part and went nowhere yet, for the next window. `closes`: the window has time to hand on what is on
+/// its way to the tracker, so the next one sends that by itself.
+pub fn fields(state: &State, closes: bool) -> Vec<Field> {
+    let of_room = |(session, room): (&String, &Room)| -> Vec<Option<Field>> {
+        let on_its_way = |writing: &&Writing| closes && writing.saving;
+        let replies = room.drafts.iter().map(|(root, edit)| Field::new(&["reply", session, root], &edit.text));
+        let notes = room.notes.iter().map(|(message, edit)| Field::new(&["note", session, message], &edit.text));
+        let edits = room.edits.iter().filter(|(_, writing)| !on_its_way(writing));
+        let edits = edits.map(|(on, writing)| Field::new(&["edit", session, on], &agent_reads(&writing.edit)));
+        let wordings = room.wordings.iter().filter(|(_, writing)| !on_its_way(writing));
+        let wordings = wordings.map(|(rule, writing)| Field::new(&["wording", session, rule], &writing.edit.text));
+        replies.chain(notes).chain(edits).chain(wordings).collect()
+    };
+    state.rooms.iter().flat_map(of_room).flatten().collect()
+}
+
+/// Puts back what an earlier window left in a field. `Err`: this part has no such field.
+pub fn take_field(state: &mut State, field: &Field) -> Result<(), String> {
+    let [kind, session, on] = field.of()[..] else { return Err(format!("nobody knows the field {:?}", field.of)) };
+    let room = state.room_mut(session);
+    match kind {
+        "reply" => {
+            let edit = room.drafts.entry(on.to_owned()).or_default();
+            *edit = TextEdit::new(field.before(&edit.text));
+            room.open.insert(thread_fold(on));
+        }
+        "note" => {
+            let edit = room.notes.entry(on.to_owned()).or_default();
+            *edit = TextEdit::new(field.before(&edit.text));
+        }
+        "edit" => {
+            let there = room.edits.get(on).map_or_else(String::new, |writing| agent_reads(&writing.edit));
+            let mut edit = corrected(&field.before(&there));
+            edit.focused = false;
+            room.edits.insert(on.to_owned(), Writing { edit, saving: false });
+        }
+        "wording" => {
+            let there = room.wordings.get(on).map_or("", |writing| &writing.edit.text);
+            let edit = TextEdit::new(field.before(there));
+            room.wordings.insert(on.to_owned(), Writing { edit, saving: false });
+        }
+        _ => return Err(format!("nobody knows the field {:?}", field.of)),
+    }
+    Ok(())
+}
+
 /// Removes the record of a reply that wasn't sent.
 fn forget<H: ConversationHost>(s: &mut H, record: String) {
     s.conversation_mut().unwanted.insert(record);
@@ -489,9 +542,16 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     match update {
         Update::Messages { session, .. } => {
             let newest = newest(s.store(), session);
+            let messages = s.store().talk(session).map(|talk| talk.messages.iter().rev());
+            // The answer that goes on can have grown since the messages were read before.
+            let answer = messages.into_iter().flatten().find_map(|message| match message {
+                Message::Reply(reply) => Some((reply.id.clone(), reply.text())),
+                _ => None,
+            });
             let room = s.conversation_mut().room_mut(session);
             room.older = Older::Idle;
             room.newest = newest;
+            answer.into_iter().for_each(|(id, text)| room.pace.comes(&id, &text, clock));
         }
         Update::Message { session, message } => {
             let key = match &**message {
@@ -522,7 +582,7 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         Update::Text { session, message, text, .. } => {
             s.conversation_mut().room_mut(session).pace.comes(message, text, clock);
         }
-        // After a pause without a connection, all that was missed is in one of these.
+        // After a pause without a connection, what was missed can come in one of these.
         Update::Part { session, message, content, .. } => {
             if let Part::Text { text } = &**content {
                 s.conversation_mut().room_mut(session).pace.comes(message, text, clock);
@@ -532,7 +592,7 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         Update::Refused { ticket, why } => {
             let state = s.conversation_mut();
             let step = state.steps.remove(ticket);
-            if let Some((step, Refusal::Overwrites { why, files, unclear })) = step.zip(Some(why))
+            if let Some((step, Refusal::Overwrites { why, files, unclear, stays, nothing })) = step.zip(Some(why))
                 && s.on_screen(&step.session)
             {
                 let session = step.session.clone();
@@ -540,6 +600,8 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                     step,
                     files: files.clone(),
                     unclear: unclear.clone(),
+                    stays: stays.clone(),
+                    nothing: *nothing,
                     why: why.clone(),
                     rewound: rewound(s.store(), &session),
                     seen: Seen::NotYet,
@@ -561,8 +623,18 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         }
         Update::Done(ticket) => {
             let step = s.conversation_mut().steps.remove(ticket);
-            if let Some(Step { session, way: Way::Back { words: Some(words), .. }, .. }) = step {
-                s.insert(&session, Insert::Text(words), tx);
+            if let Some(Step { session, way: Way::Back { words, attached, .. }, .. }) = step {
+                words.into_iter().for_each(|words| s.insert(&session, Insert::Text(words), tx));
+                let (whole, named): (Vec<_>, Vec<_>) = attached.iter().cloned().partition(|file| file.data.is_some());
+                whole.into_iter().for_each(|file| s.insert(&session, Insert::Attachment(file), tx));
+                if !named.is_empty() {
+                    let names: Vec<String> = named.into_iter().map(|file| file.name).collect();
+                    s.say(format!(
+                        "{} couldn't be put back into the text box, because only the name is known. Bring the messages back \
+                         if you still need it.",
+                        names.join(", ")
+                    ));
+                }
             }
         }
         Update::NotSent { session, message, .. } => {

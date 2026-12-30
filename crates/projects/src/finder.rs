@@ -3,16 +3,16 @@
 
 use std::collections::HashMap;
 
-use host::{Beside, Place};
+use host::Place;
+use host::keys::{self, Shortcut};
 use look::{corner, motion, size, space, text};
 use rune::{Align, Color, El, FileDialogOptions, Key, ScrollSpec, TextEdit, Tx, col, row};
-use types::agents::Since;
 use types::tracker::{Content, MessageRef};
-use types::{Command, Item, Message, Time};
+use types::{Message, Time};
 
 use crate::bits;
 use crate::doing::{is_away, rests, whole_words, words};
-use crate::{ProjectsHost, channels, columns, home_open, menu, timeline, work};
+use crate::{ProjectsHost, channels, columns, home_open, list, menu, timeline, work};
 
 /// The most that is listed of one kind.
 const MOST: usize = 40;
@@ -85,12 +85,10 @@ pub enum Act {
     Go(Place),
     /// A command of the text box in this session, by [`Offered::id`].
     Run(String, String),
-    Swap,
+    /// What this key does.
+    Press(Shortcut),
     Put(String, bool),
     Mute(String, bool),
-    Show(Item),
-    /// Starts a terminal in the session, and shows it.
-    Terminal(String),
 }
 
 #[derive(Clone)]
@@ -265,31 +263,42 @@ pub fn found<H: ProjectsHost>(s: &H, mode: Mode, query: &str) -> Vec<Found> {
     Index::of(s, mode).find(mode, query)
 }
 
+/// The keys whose work stands in the palette while a conversation is open.
+const KEYS: [Shortcut; 8] = [
+    keys::CHANGES,
+    keys::FILES,
+    keys::ADDRESS,
+    keys::TERMINAL,
+    keys::NEW_TERMINAL,
+    keys::CLOSE,
+    keys::CHANNELS,
+    keys::SWAP,
+];
+
 fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
     let mut all = Vec::new();
     let mut add = |title: &str, note: &str, act: Act| {
         all.push(Found { group: "Commands", title: title.to_owned(), note: note.to_owned(), act, off: false });
     };
     if let Place::Session(here) = s.place() {
-        add("Swap the chat and the display", "Ctrl+\\", Act::Swap);
+        for (key, says, _) in keys::ALL.into_iter().filter(|(key, ..)| KEYS.contains(key)) {
+            add(says, &key.shown(), Act::Press(key));
+        }
         if let Some(info) = s.store().session(&here).filter(|info| info.parent.is_some() && rests(s, &info.id)) {
             let away = is_away(s, info);
             let words = if away { "Bring this thread back" } else { "Put this thread away" };
             add(words, "", Act::Put(here.clone(), !away));
         }
-        add("Open the changes", "/open changes", Act::Show(Item::Changes { since: Since::LastCommit }));
-        add("Open the files", "/open files", Act::Show(Item::Folder { path: String::new() }));
-        add("Open a terminal", "/open terminal", Act::Terminal(here.clone()));
     }
     if let Some(home) = home_open(s) {
         let muted = s.settings().muted.contains(&home);
         add("New conversation", "/clear", Act::Go(Place::New(home.clone())));
         add(if muted { "Unmute this project" } else { "Mute this project" }, "", Act::Mute(home, !muted));
     }
-    add("Home", "What waits for you", Act::Go(Place::Home));
+    add("Home", "What needs you", Act::Go(Place::Home));
     add("Usage", "/usage", Act::Go(Place::Usage));
     add("Accounts", "Sign in at services with models", Act::Go(Place::Accounts(None)));
-    add("Settings", "Ctrl+,", Act::Go(Place::Settings));
+    add("Settings", &keys::SETTINGS.shown(), Act::Go(Place::Settings));
     add("Set up", "What the app needs from this computer", Act::Go(Place::SetUp));
     if let Place::Session(here) = s.place() {
         // What stands above under a name of its own isn't there twice.
@@ -435,19 +444,14 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
     match act {
         Act::Go(place) => s.go(place, tx),
         Act::Run(session, id) => s.run_command(&session, &id, tx),
-        Act::Swap => columns::swap(s, tx),
         Act::Put(session, true) if !rests(s, &session) => {
-            s.say("This thread works or waits for you, so it can't be put away.".into());
+            s.say("This thread is working or needs you, so it can't be put away.".into());
         }
         Act::Put(session, away) => channels::put(s, &session, away, tx),
         Act::Mute(home, muted) => menu::mute(s, &home, muted),
-        Act::Show(item) => s.show(item, Beside::Tab, tx),
-        Act::Terminal(session) => {
-            let taken = s.store().talk(&session).map(|talk| talk.terminals.len()).unwrap_or_default();
-            let name = format!("Terminal {}", taken + 1);
-            s.send(Command::StartTerminal { session, name: name.clone(), command: None });
-            s.show(Item::Terminal { name }, Beside::Tab, tx);
-        }
+        Act::Press(keys::SWAP) => columns::swap(s, tx),
+        Act::Press(keys::CHANNELS) => crate::toggle_channels(s),
+        Act::Press(key) => s.press(key, tx),
     }
 }
 
@@ -480,6 +484,7 @@ fn open_folder<H: ProjectsHost>(s: &mut H, folder: String, tx: &mut Tx) {
         finder.fails(why);
         return tx.focus("finder-field", false);
     }
+    list::add(s, &folder);
     run(s, Act::Go(Place::New(folder)), tx);
 }
 

@@ -78,7 +78,7 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
         voice.agreeing = None;
     }));
     let to = session.to_owned();
-    let write = look::icon_button(look, &format!("voice-off-{session}"), "Write instead", &icons::PENCIL_LINE);
+    let write = look::button(look, &format!("voice-off-{session}"), "Switch to typing").fill(look.selected);
     buttons.push(write.on_press(move |s: &mut H, tx: &mut Tx| switch(s, &to, tx)));
 
     let bar = row()
@@ -169,7 +169,7 @@ fn words<H: VoiceHost>(s: &H, session: &str) -> (String, String) {
             ("Is this what you said?", "I was still speaking, so a word may be missing.".into())
         }
         Now::Off if voice.setup.as_ref().is_some_and(|setup| !setup.is_ready()) => {
-            ("Not ready yet", "Voice needs what listens and one voice. Download them above.".into())
+            ("Not ready yet", "Voice needs speech recognition and one voice. Download them above.".into())
         }
         Now::Off if voice.elsewhere == Some(None) => (
             "You dictate in another window",

@@ -60,13 +60,13 @@ fn broken<H: DuelHost>(s: &H, record: &Record) -> El {
     let look = s.look();
     let (id, name) = (record.id.clone(), format!("torn-{}", record.id));
     let seen = name.clone();
-    let away = look::button(look, &format!("duel-away-{id}"), "Take it away").on_press(move |s: &mut H, _: &mut Tx| {
+    let away = look::button(look, &format!("duel-away-{id}"), "Remove it").on_press(move |s: &mut H, _: &mut Tx| {
         if was_read(s, &seen) {
             remove(s, &id);
         }
     });
-    let about = "Not all of it could be written down, or a part was removed. Start another one.".to_owned();
-    stands::<H>(card(s, name.clone()).child(words(s, "A duel that isn't whole", about)).child(away), name)
+    let about = "Not all of it could be saved, or a part was removed. Start another one.".to_owned();
+    stands::<H>(card(s, name.clone()).child(words(s, "An incomplete duel", about)).child(away), name)
 }
 
 fn rank<H: DuelHost>(s: &H, record: &Record, duel: &Duel) -> u8 {
@@ -119,7 +119,7 @@ fn state<H: Host>(s: &H, record: &Record, duel: &Duel) -> (El, String) {
     let (mark, said) = if compare::are_through(s, duel) {
         (Mark::Waits, "Choose".to_owned())
     } else if states.is_empty() {
-        (Mark::Works, "works".to_owned())
+        (Mark::Works, "working".to_owned())
     } else {
         (Mark::Waits, states.join(", "))
     };
@@ -154,7 +154,7 @@ fn suggested<H: DuelHost>(s: &H, record: &Record, duel: &Duel) -> Option<El> {
     let (look_at, drop, seen) = (record.id.clone(), record.id.clone(), name.clone());
     let see = look::button(look, &format!("duel-see-{}", record.id), "Look at it").fill(look.accent);
     let see = see.on_press(move |s: &mut H, _: &mut Tx| start::from_suggestion(s, &look_at));
-    let no = look::button(look, &format!("duel-no-{}", record.id), "No").on_press(move |s: &mut H, _: &mut Tx| {
+    let no = look::button(look, &format!("duel-no-{}", record.id), "Dismiss").on_press(move |s: &mut H, _: &mut Tx| {
         if was_read(s, &seen) {
             remove(s, &drop);
         }

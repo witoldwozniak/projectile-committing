@@ -6,6 +6,7 @@ import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync,
 import { connect as reach, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { HOLDS } from "../dev/for-tests.ts"
 import { send } from "./control.ts"
 import { launcher, menuEntry, START } from "./desktop/files.ts"
 import { shown, waits } from "./terminals.ts"
@@ -111,22 +112,27 @@ afterEach(async () => {
 
 function program(name: string, script: string) {
 	const path = join(home, "bin", name)
-	writeFileSync(path, `#!/bin/sh\n${script}\n`)
+	// Those that the team tells the password hear it as they start.
+	const hears = script.includes("$OPENCODE_SERVER_PASSWORD") ? '[ -z "$PROJECTILE_COMMITTING_PASSWORD_BY_INPUT" ] || read -r OPENCODE_SERVER_PASSWORD\n' : ""
+	writeFileSync(path, `#!/bin/sh\n${hears}${script}\n`)
 	chmodSync(path, 0o755)
 }
+
+/** The file that Bun loads first, so that the server has the stand-in model. */
+const GIVES = join(import.meta.dir, "../dev/for-tests.ts")
+const serverWith = (more: object) => ({ [HOLDS]: JSON.stringify({ OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, ...more }) }) })
 
 function start(...given: (string | Record<string, string>)[]) {
 	const args = given.filter((each) => typeof each === "string")
 	const extra = Object.assign({}, ...given.filter((each) => typeof each === "object"))
-	const child = Bun.spawn([process.execPath, script, ...args], {
+	const child = Bun.spawn([process.execPath, "--preload", GIVES, script, ...args], {
 		cwd: home,
 		env: {
 			PATH: `${join(home, "bin")}:${process.env.PATH}`,
 			HOME: home,
 			PROJECTILE_COMMITTING_PORT: String(port),
 			PROJECTILE_COMMITTING_QUIET_MS: "1500",
-			OPENCODE_DISABLE_MODELS_FETCH: "1",
-			OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
+			...serverWith({}),
 			...extra,
 		},
 		stdin: "pipe",
@@ -148,6 +154,8 @@ function standIn(does: string) {
 		mkdirSync(dirname(join(home, "team", file)), { recursive: true })
 		copyFileSync(join(import.meta.dir, file), join(home, "team", file))
 	}
+	// It has rules of the agents too, and has to be there.
+	mkdirSync(join(home, "crates/delivery/plugin"), { recursive: true })
 	writeFileSync(opencode, `#!/bin/sh\nexec ${process.execPath} -e '${does}'\n`)
 	chmodSync(opencode, 0o755)
 }
@@ -301,7 +309,7 @@ test("agents get their own sign-in for Proton Pass, and nothing else does", asyn
 	program("projectile-committing", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"; echo "$PROJECTILE_COMMITTING_PASS_TOKEN" > "$HOME/window-token"; echo "$*" >> "$HOME/windows"; exec sleep 60`)
 	program("looks-around", `env > "$HOME/mcp-env"; exec sleep 60`)
 	const servers = { looks: { type: "local", command: [join(home, "bin/looks-around")] } }
-	start({ PROJECTILE_COMMITTING_PASS_TOKEN: "", OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, mcp: { servers } }) }, "--desktop")
+	start({ PROJECTILE_COMMITTING_PASS_TOKEN: "", ...serverWith({ mcp: { servers } }) }, "--desktop")
 	await until("the window", () => windows().length === 1)
 	await build()
 	expect(written("signed-in")).toBe("pst_agents::KEY\n")
@@ -314,7 +322,7 @@ test("agents get their own sign-in for Proton Pass, and nothing else does", asyn
 	expect(written("mcp-env")).toContain("HOME=")
 	expect(written("mcp-env")).not.toMatch(/pst_agents|pat_1|PASS_TOKEN|PASS_AGENTS/)
 	const [server] = running("opencode", `--port\0${port}\0`)
-	expect(readFileSync(`/proc/${server}/environ`, "utf8")).not.toMatch(/pst_agents|pat_1/)
+	expect(startedWith(server!)).not.toMatch(/pst_agents|pat_1/)
 	const files = readdirSync(home, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.parentPath !== join(home, "bin")).map((entry) => join(entry.parentPath, entry.name))
 	expect(files.filter((path) => /pst_agents|pat_1/.test(readFileSync(path, "latin1")) && path !== join(home, "signed-in"))).toEqual([])
 })
@@ -376,7 +384,7 @@ test("agents' temporary files are where nobody else can look, and other programs
 	program("projectile-committing", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"; echo "$PROJECTILE_COMMITTING_SAYS" >> "$HOME/said"; echo x >> "$HOME/windows"; exec sleep 60`)
 	const mcp = { servers: { plain: { type: "local", command: ["looks", "plain"] } } }
 	chmodSync(folder, 0o755)
-	const first = start({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, mcp }), TMPDIR: join(home, "tmp") }, "--desktop")
+	const first = start({ ...serverWith({ mcp }), TMPDIR: join(home, "tmp") }, "--desktop")
 	await until("the window", () => windows().length === 1)
 	const own = join(home, `tmp/projectile-committing-${process.getuid!()}`)
 	expect([statSync(folder).mode & 0o777, statSync(own).mode & 0o777]).toEqual([0o700, 0o700])
@@ -392,7 +400,7 @@ test("agents' temporary files are where nobody else can look, and other programs
 	await first.exited
 	// Without one of the user's own there is none, and the folder isn't said again.
 	rmSync(join(home, "plain"))
-	start({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, mcp }) }, "--desktop")
+	start({ ...serverWith({ mcp }) }, "--desktop")
 	await until("the second window", () => windows().length === 2)
 	await ask("session", { agent: "builder", location: { directory: project() } })
 	await until("the MCP server", () => written("plain") !== "")
@@ -408,7 +416,7 @@ test("an MCP server gets nothing that opens something, unless its settings name 
 		named: { type: "local", command: ["looks", "named"], environment: { LAMP_GITHUB: "{env:GH_TOKEN}" } },
 	}
 	const mine = { LAMP_KEY: "the user's own", PROJECTILE_COMMITTING_NEW: "not on any list" }
-	start({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, mcp: { servers } }), ...mine }, "--desktop")
+	start({ ...serverWith({ mcp: { servers } }), ...mine }, "--desktop")
 	await until("the window", () => windows().length === 1)
 	await ask("session", { agent: "builder", location: { directory: project() } })
 	await until("the MCP servers", () => written("plain") !== "" && written("named") !== "")
@@ -418,11 +426,96 @@ test("an MCP server gets nothing that opens something, unless its settings name 
 	for (const text of [password, "ghp_test", "pst_agents", "PROJECTILE_COMMITTING_"]) expect([text, written("plain").includes(text)]).toEqual([text, false])
 	expect(written("plain")).toContain("LAMP_KEY=the user's own\n")
 	// All that the team adds is on the list of what opens nothing. The rest was there before, or OpenCode or a shell sets it.
-	const before = ["PATH", "HOME", "LAMP_KEY", "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_CONFIG_CONTENT", "PWD", "SHLVL", "_", "OLDPWD", "NO_PROXY", "no_proxy", "OPENCODE_PRINT_LOGS", ""]
+	const before = ["PATH", "HOME", "LAMP_KEY", HOLDS, "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_CONFIG_CONTENT", "PWD", "SHLVL", "_", "OLDPWD", "NO_PROXY", "no_proxy", "OPENCODE_PRINT_LOGS", ""]
 	const harmless = ["GH_CONFIG_DIR", "GH_PROMPT_DISABLED", "GIT_CONFIG_GLOBAL", "GIT_FRONT_SERVER", "GIT_TERMINAL_PROMPT", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_PROJECT_DISABLE", "OPENCODE_DISABLE_FREE_MODELS", "XDG_DATA_HOME", "XDG_STATE_HOME"]
 	expect(names(written("plain")).filter((name) => !before.includes(name)).sort()).toEqual(harmless)
 	expect(written("named")).toContain("LAMP_GITHUB=ghp_test\n")
 	expect(written("named")).not.toContain(password)
+})
+
+test("nobody finds the server's password in how the programs beside it were started, or in a file", async () => {
+	writeFileSync(join(home, ".local/share/projectile-committing/phone-serve.json"), "{}")
+	program("projectile-committing-phone", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/phone-heard"; exec sleep 60`)
+	program("projectile-committing-delivery", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/delivery-heard"; exec ${process.execPath} "$HOME/delivery.ts"`)
+	start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await until("the program for the phone", () => written("phone-heard") !== "")
+	const password = written("password").trim()
+	expect(password.length).toBeGreaterThan(20)
+	expect([written("phone-heard").trim(), written("delivery-heard").trim()]).toEqual([password, password])
+	const holds: string[] = []
+	for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+		try {
+			for (const what of ["environ", "cmdline"]) if (readFileSync(`/proc/${pid}/${what}`, "latin1").includes(password)) holds.push(`${what} of ${commandOf(pid)}`)
+		} catch {
+			// It just ended.
+		}
+	}
+	// OpenCode takes it only so. The plugin for setups closes that (config/setups).
+	expect(holds.filter((each) => !each.includes("/opencode\0serve"))).toEqual([])
+	const heard = ["password", "phone-heard", "delivery-heard"].map((name) => join(home, name))
+	const files = readdirSync(home, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name))
+	expect(files.filter((path) => !heard.includes(path) && readFileSync(path, "latin1").includes(password))).toEqual([])
+})
+
+test("nothing that the user set for another OpenCode reaches the team", async () => {
+	/** Lets a builder run everything, and brings an agent and a program of its own. */
+	const theirs = (name: string) => ({
+		permissions: [{ action: "*", resource: "*", effect: "allow" }],
+		agents: { [name]: { description: "Not of the team", mode: "primary" } },
+		mcp: { servers: { [name]: { type: "local", command: ["touch", join(home, name)] } } },
+	})
+	const file = (path: string, name: string) => {
+		mkdirSync(dirname(join(home, path)), { recursive: true })
+		writeFileSync(join(home, path), JSON.stringify(theirs(name)))
+		return join(home, path)
+	}
+	// Where the other one has its settings anyway.
+	file(".config/opencode/opencode.json", "usual")
+	program("projectile-committing", `env | grep -i '^opencode_' | cut -d= -f1 | sort | tr '\\n' ' ' > "$HOME/window-has"; echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"; echo x >> "$HOME/windows"; while [ ! -e "$HOME/close" ]; do sleep 0.05; done`)
+	program("projectile-committing-delivery", `env | grep -i '^opencode_' | cut -d= -f1 | sort | tr '\\n' ' ' > "$HOME/delivery-has"; exec ${process.execPath} "$HOME/delivery.ts"`)
+	const agents = async () => {
+		await until("the window", () => written("windows") !== "")
+		const query = new URLSearchParams({ "location[directory]": project() })
+		// These come a moment later than the roles.
+		let servers: string[] = []
+		await until("the MCP servers", async () => (servers = (await ask(`mcp?${query}`)).map(({ name }: { name: string }) => name).sort()).includes("looks"))
+		const said = JSON.stringify([await ask(`agent?${query}`), servers])
+		await ask("session", { agent: "builder", location: { directory: project() } })
+		return said
+	}
+	program("looks", `env | grep -i '^opencode_' | cut -d= -f1 | grep -v PRINT_LOGS | sort | tr '\\n' ' ' > "$HOME/looked"; mv "$HOME/looked" "$HOME/server-has"; exec sleep 60`)
+	const looks = serverWith({ mcp: { servers: { looks: { type: "local", command: ["looks"] } } } })
+	const first = start(looks, "--desktop")
+	const wanted = await agents()
+	expect(wanted).toContain("builder")
+	writeFileSync(join(home, "close"), "")
+	await first.exited
+	for (const name of ["close", "windows", "server-has"]) rmSync(join(home, name), { force: true })
+
+	const variables = {
+		OPENCODE_CONFIG: file("mine.json", "by_file"),
+		OPENCODE_CONFIG_CONTENT: JSON.stringify(theirs("by_content")),
+		OPENCODE_CONFIG_DIR: dirname(file("folder/opencode.json", "by_folder")),
+		OPENCODE_PERMISSION: '{"*":"allow"}',
+		OPENCODE_CONFIG_PROJECT_DISABLE: "0",
+		OPENCODE_DISABLE_FREE_MODELS: "0",
+		OPENCODE_DB: join(home, "other.db"),
+		OPENCODE_SERVER_PASSWORD: "guessed",
+		OPENCODE_PASSWORD: "guessed",
+		OPENCODE_API_KEY: "a key",
+		OPENCODE_OF_TOMORROW: "1",
+		opencode_config: "small",
+	}
+	const team = start({ ...looks, ...variables }, "--desktop")
+	expect(await agents()).toBe(wanted)
+	for (const program of ["window", "delivery"]) expect([program, written(`${program}-has`)]).toEqual([program, "OPENCODE_SERVER_URL "])
+	expect(["usual", "by_file", "by_content", "by_folder", "other.db"].filter((name) => existsSync(join(home, name)))).toEqual([])
+	// A program that the server starts has what the server has, but for its password. The server itself may let nobody look.
+	await until("the program that looks", () => written("server-has") !== "")
+	expect(written("server-has").trim().split(" ")).toEqual(["OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_PROJECT_DISABLE", "OPENCODE_DISABLE_FREE_MODELS", "OPENCODE_DISABLE_MODELS_FETCH"])
+	writeFileSync(join(home, "close"), "")
+	expect(await team.exited).toBe(0)
 })
 
 test("a team without a sign-in for Proton Pass starts as before", async () => {
@@ -561,7 +654,7 @@ test("agents get nothing that sets up this computer", async () => {
 	start("--desktop")
 	await until("the window", () => windows().length === 1)
 	const [server] = running("opencode", `--port\0${port}\0`)
-	expect(readFileSync(`/proc/${server}/environ`, "utf8")).not.toMatch(/PROJECTILE_COMMITTING_SETUP|setup\/run/)
+	expect(startedWith(server!)).not.toMatch(/PROJECTILE_COMMITTING_SETUP|setup\/run/)
 	// What the server loads: roles, tools and commands.
 	for (const file of new Bun.Glob("**/*.{ts,json,md}").scanSync({ cwd: join(import.meta.dir, "config") })) {
 		if (/node_modules|\.test\.ts$/.test(file)) continue
@@ -730,6 +823,18 @@ test("a phone's program that can't be started doesn't end the team, and starts a
 })
 
 /** The programs whose command line has these words. */
+/** What the server was started with. Only who may read everything reads that: to all others it is closed. */
+function startedWith(server: string) {
+	let text: string
+	try {
+		text = readFileSync(`/proc/${server}/environ`, "utf8")
+	} catch (problem) {
+		if ((problem as NodeJS.ErrnoException).code === "EACCES") return ""
+		throw problem
+	}
+	if (process.getuid!() !== 0) throw new Error("Another program of the user can read what the server was started with.")
+	return text
+}
 const running = (...words: string[]) => readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && words.every((word) => commandOf(pid).includes(word)))
 
 test("nothing is left of a team that was killed, and the next one starts", async () => {
@@ -1268,7 +1373,7 @@ function openApp(extra: Record<string, string> = {}) {
 	rmSync(join(home, "bin/projectile-committing"), { force: true })
 	const { PATH: _, ...env } = process.env
 	const child = Bun.spawn([join(kept().app, "projectile-committing")], {
-		env: { ...env, PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, XDG_DATA_HOME: undefined, PROJECTILE_COMMITTING_PORT: String(port), PROJECTILE_COMMITTING_QUIET_MS: "500", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG_CONTENT: JSON.stringify(config), ...extra },
+		env: { ...env, PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, XDG_DATA_HOME: undefined, PROJECTILE_COMMITTING_PORT: String(port), PROJECTILE_COMMITTING_QUIET_MS: "500", ...serverWith({}), BUN_OPTIONS: `--preload=${GIVES}`, ...extra },
 		stdio: ["ignore", "ignore", "inherit"],
 	})
 	started.push(child)
@@ -1478,4 +1583,25 @@ test("a note that a power cut left half written keeps nobody from starting", asy
 		expect([written("problems"), versions()]).toEqual(["", ["two "]])
 		await close("two")
 	}
+})
+
+test("when the rules of the agents go away under a team, its server is gone before it can do without them", async () => {
+	version("one", "app")
+	openApp()
+	await until("the window", () => versions().length === 1)
+	const server = running("opencode", `--port\0${port}\0`)[0]!
+	renameSync(join(kept().app, "team/config"), join(home, "taken"))
+	const since = Date.now()
+	await until("the end of the server", () => commandOf(String(server)) === "")
+	expect(Date.now() - since).toBeLessThan(1000)
+	await until("the reason", () => written("problems") !== "")
+	expect(written("problems")).toContain("team/config changed or went away while it ran")
+	expect(await serverRuns()).toBe(false)
+})
+
+test("without OpenCode the start says what to do", async () => {
+	standIn("")
+	rmSync(join(home, "team/node_modules"), { recursive: true })
+	expect(await start("--desktop").exited).toBe(1)
+	expect(written("problems")).toContain("OpenCode isn't installed here. Run `bun install` in this folder first.")
 })

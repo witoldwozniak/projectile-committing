@@ -17,6 +17,8 @@ pub struct Session {
     pub title: String,
     /// The folder it works in, which can be a worktree of the project.
     pub directory: String,
+    #[serde(skip_serializing_if = "Checkout::is_own")]
+    pub checkout: Checkout,
     /// The agent (or role) that answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
@@ -42,12 +44,35 @@ pub struct Session {
     /// It stands still in the middle of its work.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub halted: Option<Halted>,
+    /// Its run waits because the service with its model can't be reached. It goes on by itself when that is back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_network: bool,
     /// The message it went back to. That one and all after it are hidden until the next message is sent or the step back
     /// is undone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rewound_to: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<String>,
+}
+
+/// The checkout that the folder of a session is in. Clones of one repository are one project for the harness, and the user
+/// works in each on its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Checkout {
+    /// The one in the project's own folder.
+    #[default]
+    Own,
+    /// Another one, by its main folder.
+    In(String),
+    /// The harness hasn't said it yet, or couldn't. An agent may work somewhere else than the user thinks.
+    Unknown,
+}
+
+impl Checkout {
+    fn is_own(&self) -> bool {
+        *self == Checkout::Own
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

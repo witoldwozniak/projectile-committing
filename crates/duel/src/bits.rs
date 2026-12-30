@@ -84,7 +84,7 @@ pub fn patch(change: &Change) -> String {
     let (kind, old, new) = match change.change {
         ChangeKind::Added => ("new file mode 100644\n", "/dev/null".to_owned(), format!("b/{path}")),
         ChangeKind::Deleted => ("deleted file mode 100644\n", format!("a/{path}"), "/dev/null".to_owned()),
-        ChangeKind::Modified => ("", format!("a/{path}"), format!("b/{path}")),
+        ChangeKind::Modified | ChangeKind::Repository { .. } => ("", format!("a/{path}"), format!("b/{path}")),
     };
     if hunks.is_empty() {
         return format!("diff --git a/{path} b/{path}\n{kind}Binary files {old} and {new} differ\n");

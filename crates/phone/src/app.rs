@@ -451,7 +451,7 @@ impl App {
             }
             self.questions.open.push(id.clone());
             let choice = |id: &str, label: &str| projects::Choice { id: id.into(), label: label.into() };
-            let choices = vec![choice(GO_ON, "Let them go on"), choice(STOP, "Stop")];
+            let choices = vec![choice(GO_ON, "Let them continue"), choice(STOP, "Stop them")];
             let opens = Place::Session(session);
             projects::ask_on_home(
                 self,
@@ -989,8 +989,12 @@ fn never(command: &Command) -> Option<&'static str> {
         Command::Rewind { .. } | Command::UndoRewind { .. } => {
             Some("Going back in a conversation can change files. Do it on the computer.")
         }
+        Command::StartGit { .. } => Some("Git can't be started from the phone. Do it on the computer."),
         Command::Write { .. } => Some("Files can't be changed from the phone. Do it on the computer."),
         Command::StartTerminal { .. } | Command::EndTerminal { .. } | Command::Running => Some(NO_TERMINALS),
+        Command::Display { method, .. } if method == "discard" => {
+            Some("Files can't be changed from the phone. Do it on the computer.")
+        }
         Command::Display { method, input, .. } if method == "show" => match input["item"]["kind"].as_str() {
             Some("web") => Some("The browser on the display can't be used from the phone. Do it on the computer."),
             Some("terminal") => Some(NO_TERMINALS),
@@ -1216,6 +1220,13 @@ impl projects::ProjectsHost for App {
     }
     fn open_duel(&mut self, _: &str, _: &mut Tx) {
         self.say("A duel is compared and decided on the computer.".into());
+    }
+    fn arrange(&mut self) {
+        self.heard.projects.decide(projects::decided(self));
+        self.heard.arrange(&[]);
+    }
+    fn take_picture(&mut self, _: &str, _: Option<&std::path::Path>) {
+        unreachable!("the menu offers it only beside the harness");
     }
     fn written_in(&self, home: &str) -> Vec<&str> {
         let new = |draft: &&Draft| self.store().session(&draft.session).is_none() && draft.summary().words.is_some();

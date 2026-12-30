@@ -48,9 +48,13 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     let files = outdated.files.join(", ");
     let names = card::plain(&files);
     // Its name as it is, also when it is long: a server for tools can name them as it likes.
-    let tool = card::code(look, &approval.action).shrink().px(space::XS).fill(look.selected).radius(corner::ROW);
-    let verb = if by_itself { "wants to set up something that runs by itself, with" } else { "wants to use" };
-    card.head(s, asks(s, session, request, verb, Some(tool)));
+    let tool = || card::code(look, &approval.action).shrink().px(space::XS).fill(look.selected).radius(corner::ROW);
+    let (verb, tool) = match (&approval.automation, types::wants(&approval.action)) {
+        (Some(automation), _) => (format!("wants to {}", automation.wants()), None),
+        (None, Some((_, alone))) => (format!("wants to {alone}"), None),
+        (None, None) => ("wants to use".to_owned(), Some(tool())),
+    };
+    card.head(s, asks(s, session, request, &verb, tool));
 
     // It is one text to scroll, so nothing of it can be missed.
     let made;
@@ -75,12 +79,12 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     let of_thread = request.session.as_deref().and_then(|asker| store.session(asker)).map(|asker| &*asker.directory);
     let (what, folder) = match (&approval.folder, of_thread) {
         (Some(folder), _) => ("Starts in", &**folder),
-        (None, Some(folder)) => ("Thread's folder", folder),
-        (None, None) => ("Folder", request.directory.as_deref().unwrap_or("Not known yet")),
+        (None, Some(folder)) => ("In the folder", folder),
+        (None, None) => ("In the folder", request.directory.as_deref().unwrap_or("Not known yet")),
     };
     let mut facts = vec![fact(what, card::note(look, card::plain(folder)).color(look.text))];
     if let Some(automation) = &approval.automation {
-        let when = automation.when.as_deref().map_or_else(|| "It isn't known when".to_owned(), card::plain);
+        let when = automation.when.as_deref().map_or_else(|| "Not known".to_owned(), card::plain);
         facts.push(fact("When", card::note(look, when).color(look.waits)));
     }
     let known = approval.step.is_some();
@@ -90,33 +94,36 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
         // What it runs has to be known to be allowed for good.
         Some(Automation { runs: None, .. }) => None,
         Some(Automation { unattended: true, .. }) => {
-            Some("All runs from now on. It doesn't ask again, and nobody watches".to_owned())
+            Some("All runs from now on. It doesn't ask again, and nobody watches it".to_owned())
         }
         Some(_) => Some("All runs from now on".to_owned()),
         None if is_outdated && !whole => {
-            Some(format!("The whole change, also what isn't shown. It undoes what changed in {names} since"))
+            Some(format!("The whole change, also what isn't shown. It undoes what was changed in {names} since"))
         }
-        None if is_outdated => Some(format!("What stands above. It undoes what changed in {names} since")),
-        None if !whole => Some("The whole change, this one time, also what isn't shown".to_owned()),
-        None if known && fits == Fits::No => Some("What OpenCode will run, this one time".to_owned()),
-        None if known && !sure => Some("What OpenCode reads in it, this one time".to_owned()),
-        None if known => Some("What stands above, this one time".to_owned()),
-        None => Some("The whole call, this one time, also what is missing above".to_owned()),
+        None if is_outdated => Some(format!("The change above. It undoes what was changed in {names} since")),
+        None if !whole => Some("The whole change, also what isn't shown, this one time".to_owned()),
+        None if known && fits == Fits::No => Some("What will run, this one time".to_owned()),
+        None if known && !sure => Some("The commands above, as far as the app can tell, this one time".to_owned()),
+        // The button says it.
+        None if known => Some(String::new()),
+        None => Some("All of it, also what is missing above, this one time".to_owned()),
     };
     let allow = match by_itself {
-        true => "Allow every run",
+        true => "Allow all runs",
         false if is_outdated => "Allow anyway",
         false => "Allow once",
     };
     let presses = match (by_itself, whole) {
         (_, true) => allow,
         (false, false) if is_outdated => "Allow anyway, also what isn't shown",
-        (true, false) => "Allow every run, shown or not",
+        (true, false) => "Allow all runs, shown or not",
         (false, false) => "Allow all, also what isn't shown",
     };
-    let allowed = says.as_deref().unwrap_or("Not offered here: it isn't known what it would run");
+    let allowed = says.as_deref().unwrap_or("Not offered: it isn't known what would run");
     let color = if by_itself || !known || !sure || !whole || is_outdated { look.waits } else { look.text };
-    facts.push(fact(allow, card::note(look, allowed).color(color)));
+    if !allowed.is_empty() {
+        facts.push(fact(allow, card::note(look, allowed).color(color)));
+    }
     // Nothing is allowed for good that can't be seen whole.
     let always = approval.can_always && known && sure && whole && !is_outdated && !by_itself;
     if always {
@@ -127,21 +134,20 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
             card::note(
                 look,
                 match fits {
-                    _ if !known => "Not offered here: the whole call isn't known",
-                    _ if is_outdated => "Not offered here: a file was changed after the agent asked",
-                    _ if !whole => "Not offered here: only a part of the change is shown",
-                    Fits::No => "Not offered here: the call isn't what will run",
-                    _ => "Not offered here: it isn't sure what will run",
+                    _ if !known => "Not offered: a part of the request is missing",
+                    _ if is_outdated => "Not offered: a file was changed after the agent asked",
+                    _ if !whole => "Not offered: only a part of the change is shown",
+                    Fits::No => "Not offered: something else will run than the agent asked for",
+                    _ => "Not offered: it isn't certain what will run",
                 },
             ),
         ));
     }
-    let rejects = "Also what else its message asks for. The agent stops";
+    let rejects = "With everything else it asked for. The agent stops";
     facts.push(fact("Reject", card::note(look, rejects).color(look.text)));
     if is_outdated {
-        let again =
-            "Rejects it, and what else its message asks for. The agent goes on, and is told to read the file again";
-        facts.push(fact("Look again", card::note(look, again).color(look.text)));
+        let again = "Rejects this and everything else the agent asked for with it. The agent reads the file again and continues";
+        facts.push(fact("Redo it", card::note(look, again).color(look.text)));
     }
     card.long(s, "covers", COVERS, "", col().w_full().shrink_by(0.0).gap(space::S).children(facts));
 
@@ -158,7 +164,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     let mut buttons = vec![answer("reject", "Reject", Answer::Reject)];
     if is_outdated {
         let words = format!("{} changed since you read it. Read it again before you change it.", files);
-        buttons.push(answer("again", "Let it look again", Answer::RejectWith(words)));
+        buttons.push(answer("again", "Ask to redo it", Answer::RejectWith(words)));
     }
     if always && !approval.always.is_empty() {
         buttons.push(answer("always", "Always allow", Answer::Always));
@@ -544,7 +550,7 @@ fn itself(approval: &Approval) -> bool {
 pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> {
     let mut lines = unseen(approval, outdated);
     if lacks_input(approval) {
-        lines.push(Line::Says("Only the beginning of what the agent gives to the tool stands here.".into()));
+        lines.push(Line::Says("Only the beginning of the request is shown here.".into()));
     }
     for name in missing(approval) {
         lines.push(Line::Says(cut(approval, name).into()));
@@ -553,13 +559,13 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> 
         }
     }
     if fits == Fits::Unsure {
-        lines.push(Line::Says("This app can't tell for sure what of this will run.".into()));
+        lines.push(Line::Says("The app can't tell for certain what of this will run.".into()));
     }
     if fits == Fits::No {
         // Another plugin can change a call after the model wrote it. So what will really run comes first.
-        lines.push(Line::Says("OpenCode will run this, which isn't what the agent's call says:".into()));
+        lines.push(Line::Says("This will run, which isn't what the agent asked for:".into()));
         lines.extend(approval.resources.iter().map(|resource| Line::Code(resource.clone())));
-        lines.push(Line::Note("The agent's call:"));
+        lines.push(Line::Note("What the agent asked for:"));
     }
     if !approval.message.is_empty() {
         lines.push(Line::Message(approval.message.clone()));
@@ -569,10 +575,10 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> 
         lines.push(match runs {
             Some(Runs::Command(command)) => Line::Code(command.clone()),
             Some(Runs::Code(script)) => Line::Code(script.clone()),
-            Some(Runs::Prompt(prompt)) => code("An agent is told", prompt),
+            Some(Runs::Prompt(prompt)) => code("Message", prompt),
             None => Line::Says("It isn't known what it runs.".into()),
         });
-        lines.push(code("Its name", name));
+        lines.push(code("Name", name));
     }
 
     let empty = Map::new();
@@ -588,15 +594,15 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> 
     lines.extend(written.map(|(_, indentation)| {
         Line::Says(match indentation {
             Indentation::Unknown if approval.input_cut => {
-                "OpenCode may leave out some of the indentation here. The beginning of the patch stands below.".into()
+                "Some of the indentation may be missing here. The beginning of the agent's own patch is below.".into()
             }
             Indentation::Unknown => {
-                "OpenCode may leave out some of the indentation here. The patch itself stands below.".into()
+                "Some of the indentation may be missing here. The agent's own patch is below.".into()
             }
             _ if approval.input_cut => {
-                "OpenCode leaves out some of the indentation here. The beginning of the patch stands below.".into()
+                "Some of the indentation is missing here. The beginning of the agent's own patch is below.".into()
             }
-            _ => "OpenCode leaves out some of the indentation here. The patch itself stands below.".into(),
+            _ => "Some of the indentation is missing here. The agent's own patch is below.".into(),
         })
     }));
     let missing = missing(approval);
@@ -605,7 +611,7 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> 
         let blanks = all_here && change.patch.as_deref().is_some_and(blanks_only);
         let blanks = blanks.then(|| {
             let path = card::plain(&change.path);
-            Line::Says(format!("In {path} only spaces, tabs or the ends of lines change.").into())
+            Line::Says(format!("In {path}, only spaces, tabs or line ends change.").into())
         });
         let mut lines: Vec<Line> = blanks.into_iter().collect();
         let Change { path, added, removed, patch, change } = change;
@@ -614,7 +620,7 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> 
             ChangeKind::Added if approval.replaces.contains(path) => "Replaces",
             ChangeKind::Added if may_be_there(approval, path) => "Writes",
             ChangeKind::Added => "New file",
-            ChangeKind::Modified => "Changes",
+            ChangeKind::Modified | ChangeKind::Repository { .. } => "Changes",
             ChangeKind::Deleted => "Deletes",
         };
         let patch = patch.as_ref().map_or_else(String::new, |patch| {
@@ -623,7 +629,7 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> 
         lines.push(Line::Code(format!("{what}: {path} (+{added} -{removed}){patch}")));
         if !all_here {
             let path = card::plain(path);
-            lines.push(Line::Says(format!("Here the change to {path} breaks off. The rest of it isn't shown.").into()));
+            lines.push(Line::Says(format!("The rest of the change to {path} isn't shown.").into()));
         }
         lines
     }));
@@ -632,8 +638,15 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> 
     let resources = || approval.resources.iter().filter(|resource| *resource != "*");
     if resources().next().is_some() && fits != Fits::No {
         let of_command = runs(approval).is_some() && itself(approval);
-        if step.is_some() || of_command {
-            lines.push(Line::Note(if of_command { "What OpenCode reads in it:" } else { "OpenCode asks for:" }));
+        // What says the same as the lines above doesn't stand here twice.
+        let asked: Vec<&str> = resources().map(String::as_str).collect();
+        let is_said = match runs(approval) {
+            Some(command) if of_command => asked == [command.trim()],
+            _ => whole && missing.is_empty() && asked.iter().copied().eq(changes.iter().map(|change| &*change.path)),
+        };
+        let resources = || resources().filter(|_| !is_said || fits == Fits::Unsure);
+        if resources().next().is_some() && (step.is_some() || of_command) {
+            lines.push(Line::Note(if of_command { "The commands in it:" } else { "It is about:" }));
         }
         let main = (step.is_none() && !of_command) || fits == Fits::Unsure;
         lines.extend(resources().map(|to| if main { Line::Code(to.clone()) } else { Line::Small(to.clone()) }));
@@ -653,9 +666,7 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> 
     let more = approval.input.iter().filter(|(name, _)| !given.contains_key(name));
     lines.extend(more.map(|(name, given)| code(name, given)));
     if step.is_none() {
-        lines.push(Line::Says(
-            "This is all that is known: the whole call didn't load, so something may be missing.".into(),
-        ));
+        lines.push(Line::Says("The request didn't load completely, so something may be missing here.".into()));
     }
     lines
 }
@@ -666,14 +677,14 @@ fn cut(approval: &Approval, name: &str) -> String {
     let parts: Vec<&Change> = changes(approval).iter().filter(|change| change.path == name).collect();
     let name = card::plain(name);
     if parts.is_empty() {
-        return format!("Only the beginning of what is written to {name} stands here.");
+        return format!("Only the beginning of what is written to {name} is shown here.");
     }
     let shown: usize = parts.iter().filter_map(|part| part.patch.as_ref()).map(String::len).sum();
     let (added, removed) =
         parts.iter().fold((0, 0), |(added, removed), part| (added + part.added, removed + part.removed));
     let (shown, lines) = (shown.div_ceil(1000), if added == 1 { "line" } else { "lines" });
     format!(
-        "Only the first {shown} KB of the change to {name} stand here. In all it adds {added} {lines} and removes {removed}."
+        "Only the first {shown} KB of the change to {name} are shown here. In all, it adds {added} {lines} and removes {removed}."
     )
 }
 
@@ -681,22 +692,29 @@ fn cut(approval: &Approval, name: &str) -> String {
 fn covers<H: ApprovalsHost>(s: &H, request: &Request, approval: &Approval) -> El {
     let (look, store) = (s.look(), s.store());
     if approval.always.is_empty() {
-        return card::note(look, "Not offered here: it isn't known what it would cover");
+        return card::note(look, "Not offered: it isn't known what it would allow");
     }
     let action = card::plain(&approval.action);
     let (says, patterns) = if approval.always.iter().any(|pattern| pattern == "*") {
-        (format!("Every use of {action}, whatever it is given"), None)
+        let says = match &*approval.action {
+            "shell" => "Every command".to_owned(),
+            "edit" => "Every change to a file".to_owned(),
+            _ => format!("Every use of {action}"),
+        };
+        (says, None)
     } else {
         // Two commands of one line can lead to the same one.
         let patterns: BTreeSet<String> = approval.always.iter().map(|pattern| card::plain(pattern)).collect();
         let patterns = patterns.into_iter().collect::<Vec<_>>().join("\n");
-        let says = format!("Every use of {action} that fits this, where * is anything:");
+        let every =
+            if approval.action == "shell" { "Every command".to_owned() } else { format!("Every use of {action}") };
+        let says = format!("{every} that fits this, where * is anything:");
         (says, Some(card::code(look, &patterns).w_full()))
     };
     let project = store.home_of_request(request).map(|home| store.projects.name(home));
     let project = project.map_or_else(|| "the project".to_owned(), |name| format!("the project {}", card::plain(name)));
     let whom = format!(
-        "For every agent in {project} and its clones, from now on, also what waits already. Can't be taken back here."
+        "For all agents in {project} and its clones, from now on, also requests that are open now. You can't undo this in the app."
     );
     // A command's pattern goes on to its end, and `>` belongs to it.
     let writes = patterns.is_some() && runs(approval).is_some() && itself(approval);

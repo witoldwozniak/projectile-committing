@@ -105,6 +105,8 @@ pub fn session(info: &theirs::SessionInfo, viewed: Option<i64>) -> Session {
         project: some(info.project.as_str()).filter(|id| id != "global"),
         title: info.title.to_string(),
         directory: info.directory.to_string(),
+        // The server has to be asked for it (checkouts.rs).
+        checkout: types::Checkout::Own,
         agent: some(info.agent.as_str()),
         model: info.model.as_deref().and_then(choice),
         cost: info.cost,
@@ -121,6 +123,7 @@ pub fn session(info: &theirs::SessionInfo, viewed: Option<i64>) -> Session {
         // OpenCode's client doesn't hand these on (halts.rs).
         permissions: None,
         halted: None,
+        no_network: false,
         rewound_to: info.revert().map(str::to_owned),
         forked_from: info.fork_source().map(str::to_owned),
     }

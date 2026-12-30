@@ -17,6 +17,7 @@ mod canvas;
 mod changes;
 mod comment;
 pub mod copies;
+mod discard;
 mod files;
 mod folder;
 mod frame;
@@ -30,6 +31,7 @@ mod offers;
 mod opened;
 mod scenes;
 mod shared;
+mod shortcuts;
 mod shown;
 #[cfg(not(target_arch = "wasm32"))]
 mod term;
@@ -54,6 +56,7 @@ pub use offers::{More, offers};
 pub use opened::{Focus, is_opening, let_go, press};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
+pub use shortcuts::{Pressed, press as shortcut};
 pub use shown::record;
 #[cfg(not(target_arch = "wasm32"))]
 pub use terminal::{TerminalConfig, TerminalSession};
@@ -71,9 +74,15 @@ pub struct State {
     files: files::Files,
     folders: folder::Folders,
     changes: changes::All,
+    discards: discard::Discards,
     attached: attached::Attached,
     looks: terminals::Looks,
+    /// Which terminal each name on a tab means.
+    names: terminals::Names,
     opened: Option<opened::Opened>,
+    /// The terminal that the user typed into last, by its id, in each session.
+    used: HashMap<String, String>,
+    before: shortcuts::Before,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
     comments: comment::Comments,
@@ -126,6 +135,12 @@ enum Asked {
     Write(files::Id),
     List(folder::Id),
     Changes(changes::Id),
+    /// What changed in a repository inside, by its path.
+    Within(changes::Id, String),
+    /// What the user does with a file of the changes, by its path.
+    Discard(changes::Id, String, discard::Ask),
+    /// Git was started in this folder.
+    StartGit(String),
     /// What runs in the terminals of this session.
     Terminals(String),
     /// The user opened a page of their own in this session.
@@ -362,6 +377,16 @@ pub fn takes_words(path: &str) -> bool {
     web::leads_here(path) || term::leads_here(path)
 }
 
+/// Whether Rune's path leads to a page of the browser, one of an editor's too.
+pub fn is_page(path: &str) -> bool {
+    web::leads_here(path)
+}
+
+/// Whether it leads to an editor's page.
+pub fn is_editor(path: &str) -> bool {
+    path.split('/').any(|part| part == "own-page")
+}
+
 /// The sessions whose chat is in front on the display that is on screen.
 pub fn chats<H: DisplayHost>(s: &H) -> Vec<String> {
     let chat = |seen: Seen| match seen.item {
@@ -409,6 +434,7 @@ pub fn show_from<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Besi
 /// Shows `item` for the user, on the display of `session` or in the dialog.
 pub fn show<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, _: &mut Tx) {
     if how != Beside::Over {
+        terminals::shows(s, session, &item);
         opened::by_user(s, session, &item);
     }
     put_there(s, session, item, how, false);
@@ -432,7 +458,8 @@ fn put_there<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, 
     s.bring_forward();
     let mine = matches!(item, Item::Web { profile: Profile::User, .. });
     let item = match item {
-        Item::Web { address, profile: Profile::User } => {
+        // One that has its name moves with it, such as to the other side.
+        Item::Web { address, profile: Profile::User } if !address.starts_with(NAME) => {
             let new = format!("{NAME}{}", s.message_id());
             let page = Mine { session: session.to_owned(), address, passing };
             Item::Web { address: s.display_mut().mine.name(page, new), profile: Profile::User }
@@ -610,7 +637,9 @@ impl Pages {
 
     /// The address that `name` stands for, or itself when it is one. `None`: another window knows it.
     fn address<'a>(&'a self, name: &'a str) -> Option<&'a str> {
-        if name.starts_with(NAME) { self.0.get(name).map(|page| &*page.address) } else { Some(name) }
+        let address = if name.starts_with(NAME) { &*self.0.get(name)?.address } else { name };
+        // A name is no address, and must not get to the web as one.
+        (!address.starts_with(NAME)).then_some(address)
     }
 
     /// Those that the next window may still show.
@@ -703,7 +732,11 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             if state.web.brought(*ticket, answer) {
                 return;
             }
-            let mine = state.asked.remove(ticket) == Some(Asked::Mine(session.clone()));
+            let asked = state.asked.remove(ticket);
+            if let Some(Asked::Discard(id, path, about)) = &asked {
+                return discard::answered(s, id, path, about, answer.as_ref().map_err(discard::why));
+            }
+            let mine = asked == Some(Asked::Mine(session.clone()));
             let problem = state.canvases.answered(*ticket, answer);
             // Newer than this answer, it can be empty again.
             let side = state.canvases.get(session).and_then(|canvas| canvas.sides.get(canvas.front));
@@ -742,10 +775,13 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
         }
         Update::Changes { ticket, changes } => {
             let now = s.clock();
-            if let Some(Asked::Changes(id)) = s.display_mut().asked.remove(ticket) {
-                s.display_mut().changes.answered(&id, now);
-                s.display_mut().changes.arrived(&id, changes);
-                changes::place_comments(s);
+            match s.display_mut().asked.remove(ticket) {
+                Some(Asked::Changes(id)) => {
+                    s.display_mut().changes.answered(&id, now);
+                    changes::came(s, &id, changes);
+                }
+                Some(Asked::Within(id, path)) => changes::came_inside(s, &id, &path, Ok(changes)),
+                _ => {}
             }
         }
         Update::AskedChange { request, path, patch } => {
@@ -776,16 +812,32 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             let asked = Asked::Terminals(session.clone());
             s.display_mut().asked.retain(|_, one| *one != asked);
         }
+        Update::Done(ticket) => {
+            let state = s.display_mut();
+            if let Some(Asked::StartGit(directory)) = state.asked.remove(ticket) {
+                // An answer from before that would say that there is none.
+                let there = |asked: &Asked| matches!(asked, Asked::Changes(changes::Id::Since(folder, _)) if *folder == directory);
+                state.asked.retain(|_, asked| !there(asked));
+                state.changes.started(&directory, None);
+            }
+        }
         Update::Refused { ticket, why } => refused(s, *ticket, why),
         _ => {}
     }
 }
 
 /// Whether `update` says that something didn't work which is said here, so that the window needn't: the changes say it in
-/// their place, and the list of what can be opened leaves out what isn't known.
+/// their place, the list of what can be opened leaves out what isn't known, and a file says that it still isn't saved.
 pub fn shows_itself(state: &State, update: &Update) -> bool {
-    let Update::Refused { ticket, .. } = update else { return false };
-    matches!(state.asked.get(ticket), Some(Asked::Changes(_) | Asked::Terminals(_)))
+    let Update::Refused { ticket, why } = update else { return false };
+    match state.asked.get(ticket) {
+        Some(Asked::Changes(_) | Asked::Within(..) | Asked::Discard(..) | Asked::StartGit(_) | Asked::Terminals(_)) => {
+            true
+        }
+        // It is tried again by itself, and the person has heard why it doesn't work.
+        Some(Asked::Write(id)) => state.files.stuck(id) == Some(why.words()),
+        _ => false,
+    }
 }
 
 fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
@@ -798,8 +850,13 @@ fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
         Some(Asked::List(id)) => state.folders.failed(&id, why.words()),
         Some(Asked::Changes(id)) => {
             state.changes.answered(&id, now);
-            state.changes.failed(&id, why.words());
+            state.changes.failed(&id, why);
         }
+        Some(Asked::Within(id, path)) => changes::came_inside(s, &id, &path, Err(why)),
+        Some(Asked::Discard(id, path, about)) => {
+            discard::answered(s, &id, &path, &about, Err(why.words().to_owned()));
+        }
+        Some(Asked::StartGit(directory)) => state.changes.started(&directory, Some(why)),
         Some(Asked::Mine(_) | Asked::Terminals(_)) | None => {}
     }
 }
@@ -830,6 +887,7 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     offers::need(s, tx);
     terminals::look(s, tx);
     let seen = seen(s);
+    terminals::keep(s, &seen);
     let mut unmarked = false;
     for seen in &seen {
         unmarked |= seen.tab.as_ref().is_some_and(|tab| s.display_mut().canvases.sees(&seen.session, tab));
@@ -1079,12 +1137,30 @@ fn left<H: DisplayHost>(s: &mut H) {
         return;
     }
     s.display_mut().files.left = false;
-    match s.display().files.stuck_names() {
+    match s.display().files.undecided() {
         names if names.is_empty() => {
             to_keep(s).into_iter().for_each(|(part, kept)| s.keep(part, kept));
         }
-        names => s.say(format!("What you typed last time isn't saved yet. Decide under \"+\": {}", names.join(", "))),
+        files => {
+            let words = undecided(s, &files);
+            s.say(words);
+        }
     }
+}
+
+/// Names the `files` that wait for the user, each with its project when that is another one: "+" lists only those of the project
+/// that is open.
+fn undecided<H: DisplayHost>(s: &H, files: &[files::Id]) -> String {
+    let projects = &s.store().projects;
+    let home = |directory: &str| projects.around(directory).to_owned();
+    let here = s.here().and_then(|session| s.directory(&session)).map(|directory| home(&directory));
+    let named = files.iter().map(|(directory, path)| {
+        let of = home(directory);
+        if here.as_ref() == Some(&of) { path.clone() } else { format!("{path} in the project {}", projects.name(&of)) }
+    });
+    let named: Vec<String> = named.collect();
+    let there = if named.iter().zip(files).any(|(name, (_, path))| name != path) { " of their project" } else { "" };
+    format!("What you typed last time isn't saved yet. Decide under \"+\"{there}: {}", named.join(", "))
 }
 
 /// Asks to be drawn again at `at`, for something that changes with time alone.

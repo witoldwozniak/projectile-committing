@@ -1,20 +1,22 @@
 //! The page of the accounts at services with models: who is signed in, and a way in at every service that the harness knows. A
 //! key is typed into a covered field, goes to the harness once, and is wiped here in the same moment.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use host::{Host as _, Place, Scene};
-use look::{Look, corner, size, space, text};
+use look::{Look, Mark, corner, size, space, text};
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, spacer};
 use rune_kit::TextInput;
-use types::accounts::{Account, Answers, Ask, Asked, From, Goes, Key, Service, SignIn, Told, Way, WayKind};
+use types::accounts::{Account, Answers, Ask, Asked, From, Goes, Key, KeyIs, Service, SignIn, Told, Way, WayKind};
 use types::{Command, Ticket, Update};
 
 use crate::page::{WIDTH, line, section, small_button, words};
 use crate::scenes::Window;
 use crate::{Run, ToolsHost};
 
+mod providers;
 mod report;
+use providers::{Named, apart, get_key, named, shown, sorted};
 use report::report;
 
 /// What most people have, in the order in which they are offered. The others show to who looks for one.
@@ -24,10 +26,12 @@ const FIRST: [&str; 8] =
 const CLAUDE: &str = "claude-agent";
 /// How many that were looked for show at once.
 const SHOWN: usize = 12;
+/// The square with the letters of a provider.
+const LETTERS: f32 = 26.0;
 /// Seconds between two looks at how a sign-in in the browser is going.
 const LOOK: f64 = 1.0;
-const KEPT: &str = "OpenCode keeps it unencrypted in a file that only your user can read. This app shows it nowhere, and agents \
-                    aren't given it.";
+const KEPT: &str =
+    "is then kept on this computer, unencrypted, in a file that only you can read. Agents aren't given it.";
 
 /// What the page keeps.
 #[derive(Default)]
@@ -45,6 +49,8 @@ pub(crate) struct State {
     removing: Option<String>,
     /// What was done last, for the user.
     done: Option<String>,
+    /// Services whose key was saved now, and nobody knows whether it works.
+    untried: BTreeSet<String>,
     /// What was asked for last, in words that anybody may read.
     tried: String,
     /// What to paste to somebody who helps, after that went wrong.
@@ -65,6 +71,10 @@ struct Open {
     /// Out of what there is to pick.
     picked: Answers,
     wrong: Option<String>,
+    /// The key that the service didn't know, for whoever wants it saved all the same.
+    refused: Option<Key>,
+    /// The ways that nobody needs at first show too.
+    others: bool,
     /// It is on its way to the harness, and closes with the answer. Another answer leaves it open.
     sent: bool,
     /// So many frames until its covered field gets the keyboard. An older field has the same key until this one is drawn.
@@ -78,6 +88,8 @@ const DRAWN: u8 = 2;
 enum Doing {
     /// Afterwards this is said.
     Change(String),
+    /// Saves this key.
+    Save(String, Key),
     Begin(String),
     HowIs,
     Code,
@@ -108,6 +120,16 @@ fn taken(edit: &mut TextEdit) -> Option<Key> {
 }
 
 impl State {
+    /// What the user opened last, or typed to find a provider.
+    pub(crate) fn closes(&mut self) -> bool {
+        let searches = !self.search.text.is_empty();
+        if self.removing.take().is_some() || self.open.take().is_some() || self.report.take().is_some() {
+            return true;
+        }
+        self.search = TextEdit::new("");
+        searches
+    }
+
     /// Forgets whatever was typed and not sent.
     fn close(&mut self) {
         self.open = None;
@@ -119,7 +141,7 @@ impl State {
     }
 
     fn name(&self, id: &str) -> String {
-        self.service(id).map_or_else(|| id.to_owned(), |one| one.name.clone())
+        self.service(id).map_or_else(|| id.to_owned(), |one| shown(one).name)
     }
 
     /// Names of services and of their ways in, and nothing that the user typed or is called.
@@ -168,7 +190,8 @@ pub fn open<H: ToolsHost>(s: &mut H, service: Option<&str>) {
     state.search.focused = false;
     if let Some(service) = service {
         state.search = TextEdit::new("");
-        state.open = Some(Open::new(service, 0));
+        let first = state.service(service).and_then(|one| sorted(one).first().map(|(at, _)| *at));
+        state.open = Some(Open::new(service, first.unwrap_or_default()));
     }
 }
 
@@ -182,6 +205,8 @@ impl Open {
             typed: BTreeMap::new(),
             picked: Answers::new(),
             wrong: None,
+            refused: None,
+            others: false,
             sent: false,
             fresh: DRAWN,
         }
@@ -289,6 +314,36 @@ fn answered(state: &mut State, doing: Doing, update: &Update, now: f64, tx: &mut
             state.done = Some(done);
             state.asked = false;
         }
+        (Doing::Save(service, key), Update::Accounts { told: Told::Key(is), .. }) => {
+            let name = state.name(&service);
+            if *is == KeyIs::Wrong {
+                // Whoever opened another one meanwhile sees it above.
+                let says = format!("{name} doesn't know this key, so it wasn't saved. Copy it again, all of it.");
+                match state.open.as_mut().filter(|open| open.sent) {
+                    Some(open) => {
+                        (open.sent, open.refused, open.fresh) = (false, Some(key), DRAWN);
+                        open.wrong = Some(says);
+                    }
+                    None => state.done = Some(says),
+                }
+                return;
+            }
+            state.open.take_if(|open| open.sent);
+            state.asked = false;
+            state.done = Some(match is {
+                KeyIs::NotTried { why } => {
+                    state.untried.insert(service);
+                    let why = if why.is_empty() { String::new() } else { format!(" {why}") };
+                    format!(
+                        "The key for {name} is saved, but not tried yet.{why} Whether it works shows with the first answer of one of its models."
+                    )
+                }
+                _ => {
+                    state.untried.remove(&service);
+                    format!("{name} is connected: the key works. Its models can be picked now.")
+                }
+            });
+        }
         (Doing::Begin(service), Update::Accounts { told: Told::SignIn(sign_in), .. }) => {
             state.open.take_if(|open| open.sent);
             // The page has its address too, for a browser that doesn't open.
@@ -356,11 +411,10 @@ fn go<H: ToolsHost>(s: &mut H) {
     match way.kind {
         WayKind::Key => match taken(&mut open.key) {
             Some(key) => {
-                let done = format!(
-                    "The key for {name} is saved. Whether {name} takes it shows with the first answer of one of its models."
-                );
+                open.refused = None;
                 sent(s);
-                send(s, Ask::Save { service, key, answers }, Doing::Change(done));
+                let doing = Doing::Save(service.clone(), key.clone());
+                send(s, Ask::Save { service, key, answers, anyway: false }, doing);
             }
             None => open.wrong = Some("The key is missing.".into()),
         },
@@ -378,6 +432,24 @@ fn go<H: ToolsHost>(s: &mut H) {
             send(s, Ask::Begin { service: service.clone(), way, answers }, Doing::Begin(service));
         }
     }
+}
+
+/// Saves the key that the service didn't know: a server of the user's own may stand in for it.
+fn save_anyway<H: ToolsHost>(s: &mut H) {
+    let state = &mut s.tools_mut().accounts;
+    if state.is_busy() {
+        return;
+    }
+    let Some(open) = &state.open else { return };
+    let Some(way) = state.service(&open.service).and_then(|one| one.ways.get(open.at)) else { return };
+    let Ok(answers) = way.answers(&open.answers()) else { return };
+    let open = state.open.as_mut().expect("it was there just now");
+    let Some(key) = open.refused.take() else { return };
+    open.wrong = None;
+    let service = open.service.clone();
+    sent(s);
+    let doing = Doing::Save(service.clone(), key.clone());
+    send(s, Ask::Save { service, key, answers, anyway: true }, doing);
 }
 
 /// The open form closes with the answer to what is sent now.
@@ -417,7 +489,7 @@ fn claude() -> Run {
 pub fn view<H: ToolsHost>(s: &H) -> El {
     let look = s.look();
     let state = &s.tools().accounts;
-    let title = words("Accounts".into(), text::HEADING, look.text).role("heading").truncate().shrink();
+    let title = words("AI providers".into(), text::HEADING, look.text).role("heading").truncate().shrink();
     let head = row().w_full().h(size::HEADING).items_center().px(space::XL).shrink_by(0.0).child(title);
     let done = state.done.clone().map(|done| {
         let done = words(done, text::BODY, look.text).w_full().wrap_anywhere();
@@ -429,6 +501,13 @@ pub fn view<H: ToolsHost>(s: &H) -> El {
             .fill(look.raised)
             .child(done)
     });
+    let back = state.done.is_some().then(|| {
+        let says = if s.store().all_conversations().is_empty() { "Back" } else { "Back to your conversation" };
+        look::button(look, "back-to-talk", says)
+            .fill(look.accent)
+            .self_start()
+            .on_press(|s: &mut H, tx: &mut Tx| s.back(tx))
+    });
     let failed = |why: String| words(why, text::BODY, look.failed).role("alert").w_full().wrap();
     // It has a key, so what stands below keeps its place when this comes or goes.
     let outdated = state.outdated.as_ref().map(|why| {
@@ -436,14 +515,20 @@ pub fn view<H: ToolsHost>(s: &H) -> El {
             .key("accounts-outdated")
     });
     let body = match &state.services {
-        None => vec![words("Asking OpenCode which services there are…".into(), text::BODY, look.muted)],
+        None => vec![words("Asking OpenCode which providers there are…".into(), text::BODY, look.muted)],
         Some(Err(why)) => {
-            vec![failed(format!("Which services there are can't be told now: {why}"))]
+            vec![failed(format!("Which providers there are can't be told now: {why}"))]
         }
         Some(Ok(all)) => vec![signed_in(s, all), others(s, all)],
     };
     let inside = col().w_full().max_w(WIDTH).px(space::XL).pt(space::L).pb(space::XL).gap(space::XL);
-    let inside = inside.children(outdated).children(done).children(to_paste(s)).children(waiting(s)).children(body);
+    let inside = inside
+        .children(outdated)
+        .children(done)
+        .children(back)
+        .children(to_paste(s))
+        .children(waiting(s))
+        .children(body);
     col()
         .key("accounts-page")
         .role("main")
@@ -533,11 +618,12 @@ fn signed_in<H: ToolsHost>(s: &H, all: &[Service]) -> El {
     let mut rows: Vec<El> =
         with.flat_map(|one| one.accounts.iter().enumerate().map(|(at, by)| account(s, one, by, at))).collect();
     if rows.is_empty() {
-        let none = "Nobody is signed in anywhere, so no agent can answer yet. Pick one below.";
+        let none = "None is connected, so no agent can answer yet. Connect one.";
         rows.push(words(none.into(), text::BODY, look.waits).w_full().wrap());
     }
-    let about = "Agents answer with the models of these services. Signing in and out works at any time, also while agents work.";
-    section(look, "Signed in", about, rows, None)
+    let about =
+        "Agents answer with the models of these. You can add and remove one at any time, also while agents work.";
+    section(look, "Connected", about, rows, None)
 }
 
 fn account<H: ToolsHost>(s: &H, service: &Service, by: &Account, at: usize) -> El {
@@ -551,12 +637,15 @@ fn account<H: ToolsHost>(s: &H, service: &Service, by: &Account, at: usize) -> E
         From::Variable => format!("with the variable {}", by.id),
     };
     let is_own = by.from != From::Variable;
-    let label = (is_own && by.label != service.name)
+    let Named { name: provider, .. } = shown(service);
+    let label = (is_own && by.label != service.name && by.label != provider)
         .then(|| words(by.label.clone(), text::BODY, look.muted).truncate().shrink());
+    let untried = (by.from == From::Key && at == 0 && state.untried.contains(&service.id))
+        .then(|| look::mark(look, Mark::Quiet, "not tried yet"));
     let used = (at == 0 && service.accounts.len() > 1).then(|| look::badge(look, "used"));
     let id = by.id.clone();
     let prefer = (at > 0 && is_own).then(|| {
-        let (id, name) = (id.clone(), format!("{} is used at {} from now on.", by.label, service.name));
+        let (id, name) = (id.clone(), format!("{} is used at {provider} from now on.", by.label));
         small_button(look, &format!("prefer-{id}"), "Use this one").on_press(move |s: &mut H, _: &mut Tx| {
             if !s.tools().accounts.is_busy() {
                 send(s, Ask::Prefer { account: id.clone() }, Doing::Change(name.clone()));
@@ -578,7 +667,7 @@ fn account<H: ToolsHost>(s: &H, service: &Service, by: &Account, at: usize) -> E
         })
     });
     let update = (is_claude && at == 0).then(|| {
-        let update = small_button(look, "claude-update", "Newer version…");
+        let update = small_button(look, "claude-update", "Update Claude Code…");
         let update = update.help("Newer Claude models come with a newer Claude Code.");
         update.on_press(|s: &mut H, tx: &mut Tx| s.go(Place::SetUp, tx))
     });
@@ -588,23 +677,23 @@ fn account<H: ToolsHost>(s: &H, service: &Service, by: &Account, at: usize) -> E
         small_button(look, &format!("remove-{id}"), "Remove…")
             .on_press(move |s: &mut H, _: &mut Tx| s.tools_mut().accounts.removing = Some(asks.clone()))
     });
-    let acts = row().flex_wrap().justify_end().gap(space::XS);
+    // Those of Claude need a line of their own.
+    let below =
+        is_claude.then(|| row().w_full().flex_wrap().gap(space::XS).children(signs).children(again).children(update));
     let line = line(look, &format!("account-{id}"))
-        .child(words(service.name.clone(), text::BODY, look.text).nowrap())
+        .child(look::project(look, &apart(&provider), LETTERS))
+        .child(words(provider.clone(), text::BODY, look.text).nowrap())
         .children(label)
         .child(words(how, text::SMALL, look.muted).truncate().shrink())
         .children(used)
-        .child(
-            acts.children(prefer)
-                .children(signs)
-                .children(again)
-                .children(update)
-                .children(remove)
-                .grow(1.0)
-                .min_w(0.0),
-        );
+        .children(untried)
+        .child(spacer())
+        .children(prefer)
+        .children(remove);
     let trouble = by.trouble.clone().map(|why| {
-        let tried = format!("an account at {} ({}) that is connected", service.name, service.id);
+        // There is a button for the command.
+        let why = if is_claude { why.replace(" Run `claude auth login`.", "") } else { why };
+        let tried = format!("an account at {provider} ({}) that is connected", service.id);
         let to_paste = report(&tried, &why);
         let help = small_button(look, &format!("help-{}", by.id), "Ask for help…")
             .on_press(move |s: &mut H, _: &mut Tx| s.tools_mut().accounts.report = Some(to_paste.clone()));
@@ -614,11 +703,10 @@ fn account<H: ToolsHost>(s: &H, service: &Service, by: &Account, at: usize) -> E
     let sure = leaving.then(|| {
         let still = match by.from {
             From::Key => format!(
-                "OpenCode forgets the key. It still counts at {}: delete it there too if nobody needs it.",
-                service.name
+                "OpenCode forgets the key. It still counts at {provider}: delete it there too if nobody needs it."
             ),
             From::Elsewhere => "OpenCode doesn't use that program any more. It stays signed in itself.".to_owned(),
-            _ => format!("OpenCode forgets the sign-in at {}.", service.name),
+            _ => format!("OpenCode forgets the sign-in at {provider}."),
         };
         let done = format!("{} is removed.", by.label);
         let yes =
@@ -633,10 +721,17 @@ fn account<H: ToolsHost>(s: &H, service: &Service, by: &Account, at: usize) -> E
         row().w_full().items_center().gap(space::S).child(says).child(no).child(yes)
     });
     // Tab goes on in here after a button that is gone.
-    col().key(format!("about-{}", by.id)).w_full().gap(space::XS).child(line).children(trouble).children(sure)
+    col()
+        .key(format!("about-{}", by.id))
+        .w_full()
+        .gap(space::XS)
+        .child(line)
+        .children(trouble)
+        .children(below)
+        .children(sure)
 }
 
-/// Every service that can be signed in to.
+/// Every provider that can be connected.
 fn others<H: ToolsHost>(s: &H, all: &[Service]) -> El {
     let look = s.look();
     let state = &s.tools().accounts;
@@ -650,10 +745,13 @@ fn others<H: ToolsHost>(s: &H, all: &[Service]) -> El {
     } else {
         let mut found: Vec<&Service> = offered
             .iter()
-            .filter(|one| one.name.to_lowercase().contains(&search) || one.id.contains(&search))
+            .filter(|one| {
+                let names = [shown(one).name, one.name.clone(), one.id.clone()];
+                names.iter().any(|name| name.to_lowercase().contains(&search))
+            })
             .copied()
             .collect();
-        found.sort_by_key(|one| !one.name.to_lowercase().starts_with(&search));
+        found.sort_by_key(|one| !shown(one).name.to_lowercase().starts_with(&search));
         found
     };
     let more = found.len().saturating_sub(SHOWN);
@@ -667,49 +765,84 @@ fn others<H: ToolsHost>(s: &H, all: &[Service]) -> El {
     let mut rows: Vec<El> = found.iter().map(|one| offer(s, one)).collect();
     let note = |says: String| words(says, text::SMALL, look.muted).w_full().wrap();
     if search.is_empty() {
-        rows.push(note(format!("OpenCode knows {} more. Type a name above to find one.", offered.len() - found.len())));
+        rows.push(note(format!("{} more. Type a name to find one.", offered.len() - found.len())));
     } else if found.is_empty() {
-        rows.push(note(format!("OpenCode knows no service called \"{}\".", state.search.text.trim())));
+        rows.push(note(format!("OpenCode knows no provider called \"{}\".", state.search.text.trim())));
     } else if more > 0 {
         rows.push(note(format!("{more} more have this in their name.")));
     }
     let field = TextInput::new(&state.search)
-        .label("Find a service")
-        .placeholder("Find a service")
+        .label("Find a provider")
+        .placeholder("Find a provider")
         .width(None)
         .on_edit(|s: &mut H| &mut s.tools_mut().accounts.search)
         .build(&look.kit())
         .key("find-service");
     rows.insert(0, el().w_full().child(field));
-    section(look, "Sign in", "", rows, None)
+    let about = "With a subscription that you have, or with a key that is paid by use.";
+    section(look, "Connect a provider", about, rows, None)
 }
 
-/// A service, and its ways in.
+/// A provider with one button. What it opens has the ways in.
 fn offer<H: ToolsHost>(s: &H, service: &Service) -> El {
     let look = s.look();
     let open = s.tools().accounts.open.as_ref().filter(|open| open.service == service.id);
-    let ways = service.ways.iter().enumerate().map(|(at, way)| {
-        let id = service.id.clone();
-        let says = match way.kind {
-            WayKind::Key if way.label == "API key" => "With a key…".to_owned(),
-            WayKind::Elsewhere if service.id == CLAUDE => "Use Claude Code…".to_owned(),
-            _ => format!("{}…", way.label),
-        };
-        let is_on = open.is_some_and(|open| open.at == at);
-        let button = small_button(look, &format!("way-{id}-{at}"), &says);
-        let button = if is_on { button.fill(look.selected) } else { button };
-        button.on_press(move |s: &mut H, _: &mut Tx| {
-            let state = &mut s.tools_mut().accounts;
-            state.done = None;
-            state.open = (!is_on).then(|| Open::new(&id, at));
-        })
+    let Named { name, about } = shown(service);
+    let first = sorted(service).first().map_or(0, |(at, _)| *at);
+    let id = service.id.clone();
+    let is_open = open.is_some();
+    let says = if is_open {
+        "Close"
+    } else if service.accounts.is_empty() {
+        "Connect"
+    } else {
+        "Connect another"
+    };
+    let connect = small_button(look, &format!("way-{id}-{first}"), says).label(format!("{says}: {name}"));
+    let connect = connect.on_press(move |s: &mut H, _: &mut Tx| {
+        let state = &mut s.tools_mut().accounts;
+        state.done = None;
+        state.open = (!is_open).then(|| Open::new(&id, first));
     });
-    let ways = row().flex_wrap().justify_end().gap(space::XS).children(ways);
-    let name = words(service.name.clone(), text::BODY, look.text).nowrap();
-    let line = line(look, &format!("service-{}", service.id)).child(name).child(ways.grow(1.0).min_w(0.0));
+    let line = line(look, &format!("service-{}", service.id))
+        .child(look::project(look, &apart(&name), LETTERS))
+        .child(words(name, text::BODY, look.text).nowrap())
+        .child(words(about, text::SMALL, look.muted).truncate().shrink())
+        .child(spacer())
+        .child(connect);
     let panel = open.and_then(|open| Some(way_in(s, service, service.ways.get(open.at)?, open)));
     // Tab goes on in here when a key is saved and its field goes.
     col().key(format!("ways-into-{}", service.id)).w_full().gap(space::XS).child(line).children(panel)
+}
+
+/// The ways into a provider with more than one: that with a subscription first, and what is old behind a button.
+fn ways<H: ToolsHost>(s: &H, service: &Service, open: &Open) -> Option<El> {
+    let look = s.look();
+    let all = sorted(service);
+    if all.len() < 2 {
+        return None;
+    }
+    let old = |at: usize| service.ways.get(at).is_some_and(|way| named(service, way).old);
+    let others = open.others || old(open.at);
+    let buttons = all.iter().filter(|(at, _)| others || !old(*at)).map(|(at, way)| {
+        let (id, at) = (service.id.clone(), *at);
+        let is_on = open.at == at;
+        let button = small_button(look, &format!("pick-way-{at}"), &named(service, way).says).a11y_selected(is_on);
+        let button = if is_on { button.fill(look.selected) } else { button };
+        button.on_press(move |s: &mut H, _: &mut Tx| {
+            if !is_on {
+                s.tools_mut().accounts.open = Some(Open { others, ..Open::new(&id, at) });
+            }
+        })
+    });
+    let more = (!others && all.iter().any(|(at, _)| old(*at))).then(|| {
+        small_button(look, "other-ways", "Other ways").on_press(|s: &mut H, _: &mut Tx| {
+            if let Some(open) = &mut s.tools_mut().accounts.open {
+                open.others = true;
+            }
+        })
+    });
+    Some(row().key("ways").w_full().flex_wrap().gap(space::XS).children(buttons).children(more))
 }
 
 /// What is typed for a way in, and the button that does it.
@@ -726,15 +859,18 @@ fn way_in<H: ToolsHost>(s: &H, service: &Service, way: &Way, open: &Open) -> El 
             }
         }
     }
-    let name = &service.name;
+    let Named { name, .. } = shown(service);
     let (about, does) = match way.kind {
-        WayKind::Key => (format!("The key goes to OpenCode on this computer, which uses it at {name}. {KEPT}"), "Save the key"),
+        WayKind::Key => (
+            format!("The key is tried at {name}, where that costs nothing. It {KEPT}"),
+            "Save the key",
+        ),
         WayKind::Browser => (
-            format!("Opens a page of {name} in your browser. After that, OpenCode has a sign-in of its own. {KEPT}"),
+            format!("Opens a page of {name} in your browser. Your sign-in {KEPT}"),
             "Open the page",
         ),
         WayKind::Elsewhere if service.id == CLAUDE => (
-            "Uses the Claude Code on this computer (2.1.248 or newer) and whoever is signed in there. This app and OpenCode never read \
+            "Uses your Claude subscription through the Claude Code on this computer (2.1.248 or newer), with whoever is signed in there. This app and OpenCode never read \
              that sign-in. If nobody is signed in yet, a button for it shows after this."
                 .to_owned(),
             "Use Claude Code",
@@ -754,10 +890,25 @@ fn way_in<H: ToolsHost>(s: &H, service: &Service, way: &Way, open: &Open) -> El 
             go,
         )
     });
+    // Where one gets a key, and for a wrong one what else can be done.
+    let page = (way.kind == WayKind::Key).then(|| get_key(&service.id)).flatten().map(|page| {
+        small_button(look, "get-key", &format!("Get a key at {name}")).on_press(move |s: &mut H, tx: &mut Tx| {
+            if let Err(why) = tx.open_url(page) {
+                s.say(format!("The browser doesn't open: {why}. The page is {page}."));
+            }
+        })
+    });
+    let anyway = open.refused.is_some().then(|| {
+        let help = "For a server of your own that stands in for this provider.";
+        small_button(look, "save-anyway", "Save it anyway").help(help).on_press(|s: &mut H, _: &mut Tx| save_anyway(s))
+    });
+    let has_more = page.is_some() || anyway.is_some();
+    let more = has_more.then(|| row().w_full().flex_wrap().gap(space::S).children(page).children(anyway));
     let wrong = open.wrong.clone().map(|wrong| words(wrong, text::SMALL, look.failed).role("alert").w_full().wrap());
     let busy = s.tools().accounts.is_busy();
-    let act =
-        look::button(look, "do-way", if busy { "One moment…" } else { does }).on_press(|s: &mut H, _: &mut Tx| go(s));
+    let act = look::button(look, "do-way", if busy { "One moment…" } else { does })
+        .fill(look.accent)
+        .on_press(|s: &mut H, _: &mut Tx| go(s));
     let last = row().w_full().items_center().gap(space::S);
     let last = match key {
         Some(key) => last.child(key).child(act),
@@ -772,7 +923,7 @@ fn way_in<H: ToolsHost>(s: &H, service: &Service, way: &Way, open: &Open) -> El 
         .gap(space::S)
         .radius(corner::ROW)
         .fill(look.sunken);
-    panel.child(about).children(fields).child(last).children(wrong)
+    panel.children(ways(s, service, open)).child(about).children(fields).child(last).children(wrong).children(more)
 }
 
 fn question<H: ToolsHost>(s: &H, asked: &Asked, open: &Open) -> El {
@@ -875,14 +1026,30 @@ pub(crate) fn services() -> Vec<Service> {
             vec![way(Some("device"), WayKind::Browser, "Login with GitHub Copilot", vec![hub, server])],
         ),
         one("google", "Gemini API key", vec![way(None, WayKind::Key, "Gemini API key", Vec::new())]),
-        one("openai", "OpenAI", vec![page("chatgpt", "Sign in with ChatGPT"), key()]),
+        one(
+            "openai",
+            "OpenAI",
+            vec![
+                page("chatgpt", "Sign in with ChatGPT"),
+                page("codex-browser", "Codex browser (legacy)"),
+                page("codex-device", "Codex device code (legacy)"),
+                key(),
+            ],
+        ),
         one(
             "opencode",
             "OpenCode",
             vec![page("device", "OpenCode account"), way(None, WayKind::Key, "API key (service account)", Vec::new())],
         ),
         one("openrouter", "OpenRouter", vec![key()]),
-        one("xai", "xAI", vec![page("device", "SuperGrok Subscription"), key()]),
+        one(
+            "xai",
+            "xAI",
+            vec![
+                page("device", "SuperGrok Subscription"),
+                way(None, WayKind::Key, "Manually enter API Key", Vec::new()),
+            ],
+        ),
     ];
     all.extend(
         ["Alibaba", "Azure", "Cerebras", "Cohere", "DeepInfra", "Groq", "Mistral"]
@@ -925,6 +1092,36 @@ fn typing(look: Look) -> Window {
     let mut open = Open::new("anthropic", 0);
     open.key.insert("sk-lamp-oil-4711");
     stage.tools_mut().accounts.open = Some(open);
+    stage
+}
+
+fn not_a_key(look: Look) -> Window {
+    let mut stage = typing(look);
+    let state = &mut stage.tools_mut().accounts;
+    let open = state.open.as_mut().expect("a key is typed");
+    let key = taken(&mut open.key).expect("a key is typed");
+    open.sent = true;
+    let told = Update::Accounts { ticket: Ticket(1), told: Told::Key(KeyIs::Wrong) };
+    answered(state, Doing::Save("anthropic".into(), key), &told, 0.0, &mut Tx::default());
+    stage
+}
+
+fn many_ways(look: Look) -> Window {
+    let mut stage = stage(look, services());
+    stage.tools_mut().accounts.open = Some(Open::new("openai", 0));
+    stage
+}
+
+fn connected(look: Look) -> Window {
+    let mut all = services();
+    all.iter_mut().find(|one| one.id == "anthropic").expect("it is there").accounts =
+        vec![account_of("cred_new", "Anthropic", From::Key)];
+    let mut stage = stage(look, all);
+    let key = Key::new("sk-lamp-oil-4711").expect("it isn't empty");
+    let told = Update::Accounts { ticket: Ticket(1), told: Told::Key(KeyIs::Works) };
+    let state = &mut stage.tools_mut().accounts;
+    answered(state, Doing::Save("anthropic".into(), key), &told, 0.0, &mut Tx::default());
+    state.asked = true;
     stage
 }
 
@@ -978,7 +1175,10 @@ pub(crate) fn scenes() -> Vec<Scene> {
     let scene = |name, about, size, stage: fn(Look) -> Window| Scene::new(name, about, size, stage, drawn);
     vec![
         scene("accounts/none", "Nobody is signed in anywhere yet", (900.0, 560.0), |look| stage(look, services())),
-        scene("accounts/key", "A key is typed for a service", (900.0, 680.0), typing),
+        scene("accounts/key", "A key is typed for a service", (900.0, 760.0), typing),
+        scene("accounts/key-wrong", "The provider doesn't know the key", (900.0, 760.0), not_a_key),
+        scene("accounts/ways", "A provider with several ways", (900.0, 820.0), many_ways),
+        scene("accounts/connected", "A key works, and the way back", (900.0, 620.0), connected),
         scene("accounts/outdated", "The same while a new look didn't work", (900.0, 720.0), outdated),
         scene("accounts/asks", "A service that wants to know more first", (900.0, 760.0), asking),
         scene("accounts/browser", "A sign-in that waits for the browser", (900.0, 900.0), in_the_browser),
@@ -1023,6 +1223,10 @@ mod tests {
         drawn.frame(0.0);
     }
 
+    fn became(is: KeyIs) -> impl FnOnce(Ticket) -> Update {
+        move |ticket| Update::Accounts { ticket, told: Told::Key(is) }
+    }
+
     fn type_key(drawn: &mut Runtime<Window>, field: &str, text: &str) {
         click(drawn, field);
         drawn.paste_content(ClipboardContent::new(text));
@@ -1037,20 +1241,81 @@ mod tests {
         assert!(!said_on(&mut drawn).contains("lamp-oil"));
         assert_eq!(asked(&drawn), []);
         click(&mut drawn, "do-way");
-        let save = Ask::Save { service: "anthropic".into(), key: Key::new(KEY).unwrap(), answers: Answers::new() };
-        assert_eq!(asked(&drawn), [save]);
+        let save = |anyway| Ask::Save {
+            service: "anthropic".into(),
+            key: Key::new(KEY).unwrap(),
+            answers: Answers::new(),
+            anyway,
+        };
+        assert_eq!(asked(&drawn), [save(false)]);
         // It is gone from here before the harness said anything, and a second click sends nothing.
         assert_eq!(drawn.state.tools().accounts.open.as_ref().unwrap().key.text, "");
         click(&mut drawn, "do-way");
         assert_eq!(asked(&drawn).len(), 1);
         assert!(!format!("{:?}", drawn.state.done).contains("lamp-oil"));
-        answer(&mut drawn, Update::Done);
+        answer(&mut drawn, became(KeyIs::Works));
         let said = said_on(&mut drawn);
-        assert!(said.contains("The key for Anthropic is saved. Whether Anthropic takes it shows"), "{said}");
+        assert!(said.contains("Anthropic is connected: the key works."), "{said}");
         assert!(drawn.state.tools().accounts.open.is_none());
         // The list is read again.
         drawn.update(|s, tx| _ = poll(s, tx));
         assert_eq!(asked(&drawn)[1..], [Ask::Look]);
+        click(&mut drawn, "back-to-talk");
+        assert!(matches!(drawn.state.done.last(), Some(Done::Went(_))));
+    }
+
+    #[test]
+    fn a_key_that_the_provider_does_not_know_is_said_and_is_saved_only_when_the_user_insists() {
+        let mut drawn = page(stage(Look::dark(), services()));
+        click(&mut drawn, "way-anthropic-0");
+        type_key(&mut drawn, "service-key", KEY);
+        click(&mut drawn, "do-way");
+        answer(&mut drawn, became(KeyIs::Wrong));
+        let said = said_on(&mut drawn);
+        assert!(said.contains("Anthropic doesn't know this key, so it wasn't saved."), "{said}");
+        assert!(
+            said.contains("Get a key at Anthropic") && !said.contains("lamp-oil") && !said.contains("Back"),
+            "{said}"
+        );
+        // The list isn't read again, because nothing changed.
+        assert!(drawn.state.tools().accounts.asked);
+        click(&mut drawn, "save-anyway");
+        let key = Key::new(KEY).unwrap();
+        let save = Ask::Save { service: "anthropic".into(), key, answers: Answers::new(), anyway: true };
+        assert_eq!(asked(&drawn).last(), Some(&save));
+        answer(&mut drawn, became(KeyIs::NotTried { why: String::new() }));
+        assert!(said_on(&mut drawn).contains("The key for Anthropic is saved, but not tried yet. Whether it works"));
+        // It is said beside the account too, until another key works.
+        let mut all = services();
+        all[0].accounts = vec![account_of("cred_new", "Anthropic", From::Key)];
+        drawn.state.tools_mut().accounts.services = Some(Ok(all));
+        drawn.update(|s, _| s.tools_mut().accounts.done = None);
+        drawn.frame(0.0);
+        assert!(said_on(&mut drawn).contains("not tried yet"));
+        // Whoever closes it leaves no key behind.
+        for leave in ["way-openrouter-0", "way-anthropic-0"] {
+            click(&mut drawn, "way-anthropic-0");
+            type_key(&mut drawn, "service-key", KEY);
+            click(&mut drawn, "do-way");
+            answer(&mut drawn, became(KeyIs::Wrong));
+            click(&mut drawn, leave);
+            let open = drawn.state.tools().accounts.open.as_ref();
+            assert!(open.is_none_or(|open| open.refused.is_none()));
+        }
+    }
+
+    #[test]
+    fn old_ways_show_to_who_looks_for_them() {
+        let mut drawn = page(stage(Look::dark(), services()));
+        click(&mut drawn, "way-openai-0");
+        let said = said_on(&mut drawn);
+        assert!(said.contains("With your ChatGPT subscription") && !said.contains("Codex"), "{said}");
+        click(&mut drawn, "other-ways");
+        click(&mut drawn, "pick-way-2");
+        assert_eq!(drawn.state.tools().accounts.open.as_ref().unwrap().at, 2);
+        assert!(said_on(&mut drawn).contains("Codex device code"));
+        click(&mut drawn, "pick-way-3");
+        assert!(drawn.find("service-key").is_some());
     }
 
     #[test]
@@ -1163,7 +1428,8 @@ mod tests {
         let mut drawn = page(several(Look::dark()));
         click(&mut drawn, "help-cred_claude");
         let report = pasted(&drawn).expect("something to paste");
-        assert!(report.contains("Claude Agent (claude-agent)") && report.contains("isn't signed in"), "{report}");
+        assert!(report.contains("Claude (claude-agent)") && report.contains("isn't signed in"), "{report}");
+        assert!(!said_on(&mut drawn).contains("claude auth login"));
         click(&mut drawn, "close-report");
         assert_eq!(pasted(&drawn), None);
     }
@@ -1201,7 +1467,7 @@ mod tests {
         assert_eq!(drawn.state.tools().accounts.open.as_ref().expect("still open").key.text, KEY);
         // After its own answer it closes.
         click(&mut drawn, "do-way");
-        answer(&mut drawn, Update::Done);
+        answer(&mut drawn, became(KeyIs::Works));
         assert!(drawn.state.tools().accounts.open.is_none());
     }
 
@@ -1263,11 +1529,11 @@ mod tests {
     fn one_of_the_many_is_found_by_its_name() {
         let mut drawn = page(stage(Look::dark(), services()));
         assert!(drawn.presented("way-mistral-0").is_none());
-        assert!(said_on(&mut drawn).contains("OpenCode knows 7 more."));
+        assert!(said_on(&mut drawn).contains("7 more. Type a name"));
         type_key(&mut drawn, "find-service", "mist");
         assert!(drawn.presented("way-mistral-0").is_some() && drawn.presented("way-openai-0").is_none());
         type_key(&mut drawn, "find-service", "x");
-        assert!(said_on(&mut drawn).contains("no service called"));
+        assert!(said_on(&mut drawn).contains("no provider called"));
     }
 
     /// Letters, one after the other, for whatever has the keyboard.
@@ -1324,7 +1590,7 @@ mod tests {
         click(&mut drawn, "way-openrouter-0");
         click(&mut drawn, "service-key");
         writes(&mut drawn, "sk-lamp");
-        answer(&mut drawn, Update::Done);
+        answer(&mut drawn, became(KeyIs::Works));
         writes(&mut drawn, "-oil");
         let open = drawn.state.tools().accounts.open.as_ref().expect("it is still open");
         assert_eq!((&*open.service, &*open.key.text), ("openrouter", "sk-lamp-oil"));

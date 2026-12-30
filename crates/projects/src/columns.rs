@@ -1,6 +1,6 @@
 //! The chat and the display beside each other. Either can be in the center, and both glide to their new places.
 
-use host::Place;
+use host::{Place, keys};
 use look::{Ringed, motion, size, space, text};
 use rune::{Cursor, El, Key, Phase, Tx, col, el, row, spacer};
 
@@ -139,8 +139,9 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
 /// Lays the channels over the session, in a window without room for them beside it.
 fn to_channels<H: ProjectsHost>(s: &H) -> Option<El> {
     s.projects().narrow.get().then(|| {
-        look::icon_button(s.look(), "show-channels", "Show the conversations", &bits::CHANNELS)
-            .on_press(|s: &mut H, _: &mut Tx| s.projects_mut().channels_over = Some(s.place()))
+        let help = format!("Show the channels ({})", keys::CHANNELS.shown());
+        look::icon_button(s.look(), "show-channels", &help, &bits::CHANNELS)
+            .on_press(|s: &mut H, _: &mut Tx| crate::toggle_channels(s))
     })
 }
 
@@ -165,7 +166,7 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
     // A thread says whose it is, and that leads there.
     let from = (root != session).then(|| {
         let name = s.name(&root);
-        let words = bits::note(look, format!("from #{name}")).truncate();
+        let words = bits::note(look, format!("started by #{name}")).truncate();
         bits::pressable(look, "to-conversation", format!("Open {name}"))
             .h(bits::low(look, size::LOW))
             .px(space::XS)
@@ -178,10 +179,10 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
             .on_press(move |s: &mut H, tx: &mut Tx| show(s, tx))
     });
     let swap = (!alone).then(|| {
-        look::icon_button(look, "swap", "Swap the chat and the display (Ctrl+\\)", &bits::SWAP)
+        look::icon_button(look, "swap", &format!("Swap the chat and the display ({})", keys::SWAP.shown()), &bits::SWAP)
             .on_press(|s: &mut H, tx: &mut Tx| swap(s, tx))
     });
-    let search = bits::pressable(look, "search", "Search (Ctrl+F)")
+    let search = bits::pressable(look, "search", format!("Search ({})", keys::SEARCH.shown()))
         .h(bits::low(look, size::LOW))
         .w(if alone { size::LOW } else { 150.0 })
         .shrink_by(0.0)
@@ -192,6 +193,13 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
         .child(bits::glyph(look, &bits::SEARCH, size::SMALL_SIGN))
         .children((!alone).then(|| bits::note(look, "Search")))
         .on_press(|s: &mut H, tx: &mut Tx| finder::open(s, Mode::Search, tx));
+    // An agent changes the files of this folder, whatever the project beside it is called.
+    let works_in = s.store().session(session).map(|info| &*info.directory).or_else(|| s.folder(session));
+    let elsewhere = works_in.filter(|folder| s.store().home(session).is_some_and(|home| home != *folder));
+    let elsewhere = elsewhere.map(|folder| {
+        let short = folder.trim_end_matches('/').rsplit('/').next().unwrap_or(folder);
+        bits::note(look, format!("in {short}")).truncate().help(folder.to_owned()).key("works-in")
+    });
     let renamed = session.to_owned();
     let name = rename::field(s, session, At::Heading).unwrap_or_else(|| {
         let name = rune::text(rename::name(s, session)).font(text::HEADING).color(look.text).truncate();
@@ -211,6 +219,7 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
         .child(rune::text("#").font(text::HEADING).color(look.muted))
         .child(name)
         .children(from)
+        .children(elsewhere)
         .child(spacer())
         .children(to_display)
         .children(swap)

@@ -456,6 +456,41 @@ fn a_click_right_after_the_queue_moved_does_nothing() {
     assert_eq!(asked(&drawn), [Ask::Withdraw { session: HARBOR.into(), message: "msg_3".into() }]);
 }
 
+/// Nobody else has its words and its files. A message that this window holds back comes into the text box in the same way.
+#[test]
+fn what_is_removed_from_the_queue_comes_into_the_text_box() {
+    let removed = |typed: &str| {
+        let mut drawn = on(window(Look::dark(), HARBOR));
+        let mut waiting = drawn.state.store.talk(HARBOR).unwrap().waiting.clone();
+        let message = &mut waiting.iter_mut().find(|waiting| waiting.message.id == "msg_3").unwrap().message;
+        (message.text, message.files) = ("Paint it red.".into(), vec![picture()]);
+        hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting });
+        settle(&mut drawn);
+        if !typed.is_empty() {
+            drawn.update(|s, _| s.part.draft_mut(HARBOR).unwrap().edit = TextEdit::new(typed));
+        }
+        click(&mut drawn, "back-ses_harbor-msg_3");
+        assert_eq!(asked(&drawn).len(), 1);
+        assert_eq!(draft(&drawn).edit.text, typed, "not before it is out of the queue");
+        drawn
+    };
+    let mut drawn = removed("");
+    hear(&mut drawn, Update::Done(Ticket(1)));
+    let written = draft(&drawn).written();
+    assert_eq!((&*written.text, written.files.len()), ("Paint it red.", 1));
+    // What stands there stays, and it waits beside that.
+    let mut drawn = removed("half a thought");
+    hear(&mut drawn, Update::Done(Ticket(1)));
+    assert_eq!(draft(&drawn).edit.text, "half a thought");
+    let beside: Vec<_> = draft(&drawn).listed().iter().map(|unsent| unsent.written.clone()).collect();
+    assert!(beside.iter().any(|written| written.text == "Paint it red." && written.files.len() == 1), "{beside:?}");
+    // The agent has read it in this moment.
+    let mut drawn = removed("");
+    let why = Refusal::Failed("It isn't there.".into());
+    hear(&mut drawn, Update::Refused { ticket: Ticket(1), why });
+    assert_eq!(draft(&drawn).edit.text, "");
+}
+
 /// The keyboard stays on the arrow while the message moves.
 #[test]
 fn a_message_moves_as_often_as_its_arrow_is_pressed() {
@@ -488,7 +523,7 @@ fn what_was_thrown_away_can_be_taken_back_for_a_while() {
     click(&mut drawn, "discard-ses_lighthouse-0");
     settle(&mut drawn);
     assert_eq!((beside(&drawn), beside(&next_window(&drawn))), (vec!["two".to_owned()], vec![]));
-    assert!(words(&mut drawn).contains("Thrown away"));
+    assert!(words(&mut drawn).contains("Discarded"));
     wait(&mut drawn, 5.0);
     click(&mut drawn, "undo-ses_lighthouse-0");
     assert_eq!(beside(&drawn), ["one", "two"], "in its old place");
@@ -496,7 +531,7 @@ fn what_was_thrown_away_can_be_taken_back_for_a_while() {
     click(&mut drawn, "discard-ses_lighthouse-0");
     settle(&mut drawn);
     wait(&mut drawn, 10.0);
-    assert!(drawn.find("undo-ses_lighthouse-0").is_none() && !words(&mut drawn).contains("Thrown away"));
+    assert!(drawn.find("undo-ses_lighthouse-0").is_none() && !words(&mut drawn).contains("Discarded"));
 }
 
 /// Nobody confirmed it, so it goes out again only when the person says so knowing that.
@@ -524,7 +559,7 @@ fn a_message_that_may_have_arrived_is_not_sent_twice_by_accident() {
         let tree = drawn.accessibility_tree();
         let mut nodes = tree.nodes.iter().map(|(_, node)| node);
         let why = nodes.find(|node| {
-            node.value().or(node.label()).is_some_and(|words| words.starts_with("The server didn't confirm it"))
+            node.value().or(node.label()).is_some_and(|words| words.starts_with("It isn't known whether this was sent"))
         });
         let bounds = why.expect("the reason is drawn").bounds().unwrap();
         assert!(bounds.x1 - bounds.x0 > width as f64 * 0.7 && bounds.x1 <= width as f64, "{bounds:?}");
@@ -611,9 +646,9 @@ fn enter_does_what_the_setting_says_and_ctrl_and_enter_the_other() {
         stage.settings.enter = enter;
         let mut drawn = on(stage);
         let said = words(&mut drawn);
-        let (steers, queues) = ("sends into the work that goes on", "keeps the message until the work is finished");
+        let (steers, queues) = ("send now", "send when it's done");
         let (first, second) = if enter == Now { (steers, queues) } else { (queues, steers) };
-        assert!(said.contains(&format!("Enter {first}. Ctrl+Enter {second}.")), "{said}");
+        assert!(said.contains(&format!("Enter: {first}. Ctrl+Enter: {second}.")), "{said}");
         press_with(&mut drawn, Key::Enter, mods);
         assert_eq!(sent(&drawn).1, wanted, "Enter is set to {enter:?}, held: {mods:?}");
     }
@@ -774,8 +809,8 @@ fn a_message_with_another_model_waits_here_until_the_turn_is_over() {
     queues(&mut drawn, "two");
     assert_eq!((asked(&drawn).len(), texts(&drawn)), (0, vec!["one".to_owned(), "two".to_owned()]));
     let shown = words(&mut drawn);
-    assert!(shown.contains("4 messages wait"), "{shown}");
-    assert!(shown.contains("Goes out when this is done, with Wide"), "{shown}");
+    assert!(shown.contains("4 queued messages"), "{shown}");
+    assert!(shown.contains("Sent when the agent is done, with Wide"), "{shown}");
     assert!(!draft(&drawn).unsent(), "nothing is wrong with it");
     // The agent still has to read others.
     turn_ends(&mut drawn, Outcome::Succeeded, false);
@@ -883,14 +918,14 @@ fn a_message_as_set_up_asks_first_when_another_is_moved_before_it() {
         change(&mut drawn, |draft| draft.pick.permissions = Some(PermissionMode::FullAccess));
         queues(&mut drawn, "full");
         assert_eq!(draft(&drawn).later()[0].pick.permissions, None, "nothing before it names a mode");
-        assert!(!words(&mut drawn).contains("asks first"));
+        assert!(!words(&mut drawn).contains("Ask first"));
         let id = kept_here(&drawn)[usize::from(up)].0.clone();
         let button = if up { "up" } else { "down" };
         settle(&mut drawn);
         drawn.frame(1.0);
         click(&mut drawn, &format!("{button}-ses_harbor-{id}"));
         assert_eq!(texts(&drawn), ["full", "as set up"]);
-        assert!(words(&mut drawn).contains("asks first"), "its row says so before it goes out");
+        assert!(words(&mut drawn).contains("Ask first"), "its row says so before it goes out");
         for (text, mode) in [("full", PermissionMode::FullAccess), ("as set up", PermissionMode::AskFirst)] {
             turn_ends(&mut drawn, Outcome::Succeeded, true);
             let prompt = sent(&drawn).0;
@@ -913,14 +948,14 @@ fn a_message_as_set_up_asks_first_when_the_conversation_gets_more_rights() {
             press(&mut drawn, Key::Enter);
             let prompt = sent(&drawn).0;
             assert_eq!((&*prompt.text, prompt.permissions), ("full", Some(PermissionMode::FullAccess)));
-            assert!(words(&mut drawn).contains("asks first"), "its row says so at once");
+            assert!(words(&mut drawn).contains("Ask first"), "its row says so at once");
             takes_on(&mut drawn, &prompt);
         } else {
             let known = drawn.state.store.session(HARBOR).unwrap().clone();
             let permissions = Some(PermissionMode::FullAccess);
             hear(&mut drawn, Update::Session(Box::new(Session { permissions, ..known })));
             works(&mut drawn);
-            assert!(words(&mut drawn).contains("asks first"), "its row says so");
+            assert!(words(&mut drawn).contains("Ask first"), "its row says so");
         }
         turn_ends(&mut drawn, Outcome::Succeeded, true);
         let prompt = sent(&drawn).0;
@@ -966,7 +1001,7 @@ fn go_on_leaves_a_message_alone_that_is_being_changed() {
     type_in(&mut drawn, " more");
     click(&mut drawn, "go-on-ses_harbor");
     assert_eq!((asked(&drawn).len(), text(&drawn).as_str()), (0, "one more"));
-    assert!(matches!(last(&drawn), Done::Said(why) if why.contains("Finish the change")));
+    assert!(matches!(last(&drawn), Done::Said(why) if why.contains("Finish editing")));
     // Even when something else takes it out, the change goes with it.
     let id = kept_here(&drawn)[0].0.clone();
     change(&mut drawn, |draft| assert_eq!(draft.take_later(&id).unwrap().written.text, "one more"));
@@ -1005,7 +1040,7 @@ fn a_kept_message_that_comes_back_still_has_its_choice() {
         hear(&mut drawn, Update::NotSent { session: HARBOR.into(), message, text: "one".into(), files, why: refusal });
         assert_eq!((text(&drawn).as_str(), beside(&drawn)), ("", vec!["one".to_owned()]));
         assert_eq!(draft(&drawn).listed()[0].pick.permissions, Some(PermissionMode::AskFirst));
-        assert!(words(&mut drawn).contains("asks first"));
+        assert!(words(&mut drawn).contains("Ask first"));
     }
 }
 
@@ -1225,7 +1260,7 @@ fn a_message_as_set_up_that_was_taken_back_asks_first_too() {
         change(&mut drawn, |draft| draft.pick = Picked::default());
         let id = kept_here(&drawn)[0].0.clone();
         change(&mut drawn, |draft| draft.take_back_later(&id).unwrap());
-        assert!(!words(&mut drawn).contains("asks first"));
+        assert!(!words(&mut drawn).contains("Ask first"));
         let full = Some(PermissionMode::FullAccess);
         if from_here {
             change(&mut drawn, |draft| draft.pick.permissions = full);
@@ -1234,7 +1269,7 @@ fn a_message_as_set_up_that_was_taken_back_asks_first_too() {
             hear(&mut drawn, Update::Session(Box::new(Session { permissions: full, ..known })));
         }
         let shown = words(&mut drawn);
-        assert!(shown.contains("asks first") && shown.contains("Goes out with"), "its row says so: {shown}");
+        assert!(shown.contains("Ask first") && shown.contains("Will be sent with"), "its row says so: {shown}");
         settle(&mut drawn);
         drawn.frame(1.0);
         let unsent = draft(&drawn).listed()[0].id;
@@ -1327,8 +1362,8 @@ fn after_a_stop_an_error_or_a_limit_it_waits_until_the_person_goes_on() {
         }
         assert_eq!((asked(&drawn), texts(&drawn)), (vec![], vec!["one".to_owned()]));
         let shown = words(&mut drawn);
-        assert!(shown.contains("The queue waits until you go on"), "{shown}");
-        assert!(shown.contains("Goes out when you go on, with Large through Garden API"), "{shown}");
+        assert!(shown.contains("1 queued message, paused"), "{shown}");
+        assert!(shown.contains("Sent when you send the queue, with Large through Garden API"), "{shown}");
         click(&mut drawn, "go-on-ses_harbor");
         let went = matches!(asked(&drawn).last(), Some(Ask::Send { .. }));
         assert_eq!((went, texts(&drawn).is_empty()), (by_us, by_us), "{:?}", asked(&drawn));
@@ -1401,11 +1436,11 @@ fn more_rights_hold_only_from_the_next_turn_on() {
         works(&mut drawn);
         change(&mut drawn, |draft| draft.pick.permissions = Some(PermissionMode::FullAccess));
         type_in(&mut drawn, "Go on");
-        assert!(words(&mut drawn).contains("What you picked counts from the next turn."));
+        assert!(words(&mut drawn).contains("Your choice starts with the next answer."));
         press(&mut drawn, Key::Enter);
         assert_eq!((asked(&drawn).len(), text(&drawn).as_str()), (0, "Go on"));
         let shown = words(&mut drawn);
-        assert!(shown.contains("Then with full access"), "{shown}");
+        assert!(shown.contains("With Full access"), "{shown}");
         settle(&mut drawn);
         click(&mut drawn, &format!("pick-ses_harbor-{row}"));
         assert_eq!(text(&drawn), "");
@@ -1438,7 +1473,10 @@ fn a_message_that_was_kept_does_not_go_out_in_the_next_window() {
     wait(&mut next, 5.0);
     assert_eq!((asked(&next).len(), beside(&next)), (0, vec!["one".to_owned()]));
     let shown = words(&mut next);
-    assert!(shown.contains("the window closed before that") && shown.contains("Goes out with Wide"), "{shown}");
+    assert!(
+        shown.contains("the window closed before the agent was done") && shown.contains("Will be sent with Wide"),
+        "{shown}"
+    );
 }
 
 #[test]
@@ -1477,7 +1515,7 @@ fn a_change_that_comes_too_late_becomes_a_message() {
     assert_eq!((text(&drawn).as_str(), beside(&drawn)), ("Then the crane.!", vec!["half a thought".to_owned()]));
     let notice = draft(&drawn).notice.clone().unwrap();
     // The agent may have it, or somebody took it back.
-    assert!(notice.contains("no longer waits") && draft(&drawn).changing().is_none(), "{notice}");
+    assert!(notice.contains("isn't queued any more") && draft(&drawn).changing().is_none(), "{notice}");
 }
 
 #[test]
@@ -1519,7 +1557,7 @@ fn commands_do_what_they_say() {
         ("/fork", Done::Sent(Ask::Fork { session: here(), before: None })),
         ("/clear", Done::Went(Place::New("/work/lighthouse".into()))),
         ("/usage", Done::Went(Place::Usage)),
-        ("/open terminal", Done::Showed(Item::Terminal { name: "terminal".into() }, Beside::Tab)),
+        ("/open terminal", Done::Showed(Item::Terminal { name: "terminal".into(), id: None }, Beside::Tab)),
         ("/open mend", Done::Showed(Item::Chat { session: "ses_stairs".into() }, Beside::Tab)),
         (
             "/open https://example.org/Lamp",
@@ -1560,7 +1598,13 @@ fn going_back_asks_before_it_overwrites_files() {
         click(&mut drawn, "pick-ses_lighthouse-files");
         let ticket = Ticket(drawn.state.done.len() as u64);
         let (files, unclear) = (vec!["src/lamp.rs".into()], vec!["notes.md".into()]);
-        hear(&mut drawn, Update::Refused { ticket, why: Refusal::Overwrites { why: "?".into(), files, unclear } });
+        hear(
+            &mut drawn,
+            Update::Refused {
+                ticket,
+                why: Refusal::Overwrites { why: "?".into(), files, unclear, stays: Vec::new(), nothing: false },
+            },
+        );
         drawn
     };
     let still = || {
@@ -1572,7 +1616,7 @@ fn going_back_asks_before_it_overwrites_files() {
     let mut drawn = still();
     let shown = words(&mut drawn);
     let at = |words: &str| shown.find(words).unwrap_or_else(|| panic!("{words} is missing: {shown}"));
-    assert!(at("You changed these since") < at("src/lamp.rs"), "{shown}");
+    assert!(at("Changed since") < at("src/lamp.rs"), "{shown}");
     assert!(at("src/lamp.rs") < at("You or the agent changed these since"), "{shown}");
     assert!(at("You or the agent changed these since") < at("notes.md"), "{shown}");
     // With Shift and Tab the keyboard goes over the + to the last answer, and on to the one before it.
@@ -1611,7 +1655,13 @@ fn a_question_that_comes_up_takes_no_key_from_who_writes() {
     let ticket = Ticket(drawn.state.done.len() as u64);
     type_in(&mut drawn, "I am wri");
     let (files, unclear) = (vec!["src/lamp.rs".into()], Vec::new());
-    hear(&mut drawn, Update::Refused { ticket, why: Refusal::Overwrites { why: "?".into(), files, unclear } });
+    hear(
+        &mut drawn,
+        Update::Refused {
+            ticket,
+            why: Refusal::Overwrites { why: "?".into(), files, unclear, stays: Vec::new(), nothing: false },
+        },
+    );
     type_in(&mut drawn, "ting");
     drawn.frame(1.0);
     type_in(&mut drawn, " on");
@@ -1637,7 +1687,11 @@ fn a_long_path_is_shown_whole_and_a_strange_name_is_one_line() {
     let long = format!("src/{}/lamp.rs", "a_folder_with_a_long_name".repeat(6));
     let mut stage = window(Look::dark(), SESSION);
     let files = vec![long.clone(), "one\nsrc/two.rs".into()];
-    crate::menu::ask(&mut stage, SESSION, crate::Kind::Overwrites { to: "msg_1".into(), files, unclear: Vec::new() });
+    crate::menu::ask(
+        &mut stage,
+        SESSION,
+        crate::Kind::Overwrites { to: "msg_1".into(), files, unclear: Vec::new(), stays: Vec::new(), nothing: false },
+    );
     let mut drawn = draw(stage, (340.0, 700.0), crate::scenes::draw);
     drawn.frame(1.0);
     let tree = drawn.accessibility_tree();
@@ -1714,7 +1768,7 @@ fn a_task_says_what_its_chips_stand_for_and_takes_no_files() {
     writes.attach(picture().into());
     let mut drawn = on(stage);
     press(&mut drawn, Key::Enter);
-    assert!(matches!(last(&drawn), Done::Said(why) if why.contains("can't hold files")));
+    assert!(matches!(last(&drawn), Done::Said(why) if why.contains("can't have files")));
     assert_eq!((text(&drawn).as_str(), draft(&drawn).files.len()), ("/task Read @guide.md", 1));
     click(&mut drawn, "remove-ses_lighthouse-0");
     press(&mut drawn, Key::Enter);
@@ -1767,7 +1821,7 @@ fn a_task_and_a_reminder_go_to_the_tracker() {
 #[test]
 fn a_task_for_a_project_that_the_tracker_does_not_know_is_not_lost() {
     let drawn = command(SESSION, "/task Draw the map");
-    assert!(draft(&drawn).problem.as_ref().is_some_and(|why| why.contains("doesn't know this project")));
+    assert!(draft(&drawn).problem.as_ref().is_some_and(|why| why.contains("this project isn't in the list")));
     assert_eq!(text(&drawn), "/task Draw the map");
 }
 
@@ -1807,16 +1861,20 @@ fn an_answer_changes_nothing_about_who_works_there() {
         assert!(drawn.find(&format!("{button}-{THREAD}")).is_none(), "{button}");
     }
     // The keys for the model, the effort and the mode.
-    for key in ['m', 'e', 'a'] {
+    for key in ['m', 'l', 'a'] {
         press_with(&mut drawn, Key::Command(key), CTRL_SHIFT);
-        assert!(matches!(last(&drawn), Done::Said(why) if why.contains("only answer")), "{key}: {:?}", last(&drawn));
+        assert!(
+            matches!(last(&drawn), Done::Said(why) if why.contains("only when this agent asks")),
+            "{key}: {:?}",
+            last(&drawn)
+        );
         assert!(drawn.state.part.menu.is_none());
         drawn.state.done.clear();
     }
     for command in ["/model wide", "/effort low", "/rewind"] {
         type_in(&mut drawn, command);
         press(&mut drawn, Key::Enter);
-        assert!(matches!(last(&drawn), Done::Said(why) if why.contains("only answer")), "{command}");
+        assert!(matches!(last(&drawn), Done::Said(why) if why.contains("only when this agent asks")), "{command}");
         assert_eq!((asked(&drawn), text(&drawn)), (vec![], command.to_owned()));
         change(&mut drawn, |draft| draft.edit = TextEdit::new(""));
         click(&mut drawn, &format!("text-box-{THREAD}/prompt"));
@@ -1991,6 +2049,106 @@ fn files_are_dropped_and_pasted_and_go_out_with_the_message() {
     read(&mut drawn);
     assert!(matches!(last(&drawn), Done::Said(why) if why.contains("missing.txt")));
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// A folder for the files of one test.
+fn folder(name: &str) -> std::path::PathBuf {
+    let folder = std::env::temp_dir().join(format!("text-box-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn paste_files(drawn: &mut Drawn, files: Vec<std::path::PathBuf>) {
+    drawn.paste_content(ClipboardContent::new("").with_files(files));
+    drawn.frame(FRAME);
+}
+
+fn attached(drawn: &Drawn) -> Vec<String> {
+    draft(drawn).files.iter().map(|file| file.name.clone()).collect()
+}
+
+#[test]
+fn files_that_are_added_together_keep_their_order() {
+    let folder = folder("order");
+    let names: Vec<String> = (0..40).map(|at| format!("{at}.txt")).collect();
+    let files: Vec<_> = names.iter().map(|name| folder.join(name)).collect();
+    // The first ones are the largest, so they are read last.
+    files.iter().enumerate().for_each(|(at, file)| std::fs::write(file, "a".repeat((40 - at) * 50_000)).unwrap());
+    let mut drawn = on(window(Look::dark(), SESSION));
+    paste_files(&mut drawn, files);
+    read(&mut drawn);
+    assert_eq!(attached(&drawn), names);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn every_file_that_is_refused_is_named() {
+    let folder = folder("refused");
+    let file = |name: &str| folder.join(name);
+    std::fs::write(file("good.txt"), "good").unwrap();
+    std::fs::File::create(file("large.bin")).unwrap().set_len((20 << 20) + 1).unwrap();
+    std::fs::create_dir_all(file("inside")).unwrap();
+    let mut drawn = on(window(Look::dark(), SESSION));
+    paste_files(&mut drawn, ["large.bin", "gone.txt", "good.txt", "inside"].map(file).to_vec());
+    read(&mut drawn);
+    assert_eq!(attached(&drawn), ["good.txt"]);
+    let Done::Said(why) = last(&drawn) else { panic!("nothing was said") };
+    for part in ["large.bin is larger than 20 MB", "gone.txt can't be read", "inside is a folder"] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    // Not a whole page of them.
+    paste_files(&mut drawn, (0..30).map(|at| file(&format!("gone-{at}.txt"))).collect());
+    read(&mut drawn);
+    assert!(matches!(last(&drawn), Done::Said(why) if why.ends_with("And 25 more weren't added.")));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Nobody writes into the pipe, so reading it would never end.
+#[cfg(unix)]
+#[test]
+fn only_ordinary_files_are_read() {
+    let folder = folder("pipe");
+    let pipe = folder.join("pipe");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let mut drawn = on(window(Look::dark(), SESSION));
+    paste_files(&mut drawn, vec![pipe, "/dev/zero".into()]);
+    read(&mut drawn);
+    let Done::Said(why) = last(&drawn) else { panic!("nothing was said") };
+    assert!(why.contains("pipe is not an ordinary file") && why.contains("zero is not an ordinary file"), "{why}");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_file_that_never_arrives_is_given_up() {
+    let mut drawn = on(with(Look::dark(), SESSION, "See"));
+    drawn.update(|s, _| s.part.reading = crate::files::Reading::stuck(SESSION));
+    poll(&mut drawn);
+    drawn.state.clock += 29.0;
+    poll(&mut drawn);
+    assert_eq!(drawn.state.part.reading.of(SESSION), 1);
+    drawn.state.clock += 2.0;
+    poll(&mut drawn);
+    assert!(matches!(last(&drawn), Done::Said(why) if why.contains("stuck took too long")));
+    // When it comes after all, nobody waits for it any more.
+    drawn.update(|s, _| s.part.reading.ends(picture().into()));
+    poll(&mut drawn);
+    assert_eq!(attached(&drawn), [""; 0]);
+    press(&mut drawn, Key::Enter);
+    assert_eq!(sent(&drawn).0.text, "See");
+}
+
+#[test]
+fn reading_can_be_stopped() {
+    let mut drawn = on(with(Look::dark(), SESSION, "See"));
+    drawn.update(|s, _| {
+        s.part.reading = crate::files::Reading::stuck(SESSION);
+        crate::files::stop_reading(s, SESSION);
+        s.part.reading.ends(picture().into());
+    });
+    poll(&mut drawn);
+    assert_eq!((drawn.state.part.reading.of(SESSION), attached(&drawn).len()), (0, 0));
+    press(&mut drawn, Key::Enter);
+    assert_eq!(sent(&drawn).0.text, "See");
 }
 
 #[test]
@@ -2422,7 +2580,7 @@ fn a_draft_from_another_window_never_gives_the_agent_more_rights() {
     for written in ["mine", ""] {
         let mut here = here(&full, written);
         let shown = words(&mut here);
-        assert!(shown.contains("asks first") && !shown.contains("full access"), "{shown}");
+        assert!(shown.contains("Ask first") && !shown.contains("Full access"), "{shown}");
         if written.is_empty() {
             assert_eq!(text(&here), "theirs");
         }
@@ -2439,7 +2597,7 @@ fn a_draft_from_another_window_never_gives_the_agent_more_rights() {
     let plan = other(Some(PermissionMode::AskFirst));
     let mut here = here(&plan, "mine");
     let shown = words(&mut here);
-    assert!(shown.contains("Goes out with") && shown.contains("Wide"), "{shown}");
+    assert!(shown.contains("Will be sent with") && shown.contains("Wide"), "{shown}");
     assert_eq!(draft(&here).pick, Picked::default());
     settle(&mut here);
     click(&mut here, "again-ses_lighthouse-0");
@@ -2466,9 +2624,9 @@ fn send_again_never_gives_the_agent_more_rights_either() {
     drawn.state.kept.insert("text-box".into(), serde_json::json!({ "drafts": { "a": draft } }));
     drawn_again(&mut drawn);
     settle(&mut drawn);
-    assert!(words(&mut drawn).contains("Goes out with"));
+    assert!(words(&mut drawn).contains("Will be sent with"));
     may(&mut drawn, PermissionMode::AskFirst);
-    assert!(!words(&mut drawn).contains("Goes out with"));
+    assert!(!words(&mut drawn).contains("Will be sent with"));
     click(&mut drawn, "again-ses_lighthouse-0");
     let prompt = sent(&drawn).0;
     assert_eq!((&*prompt.text, prompt.permissions), ("theirs", None));
@@ -2660,7 +2818,7 @@ fn one_model_can_be_picked_through_either_provider() {
     };
     assert!(searched(&mut drawn, "orch").contains("Orchard · signed out"));
     let nothing = searched(&mut drawn, "zebra");
-    assert!(nothing.contains("Nothing fits.") && !nothing.contains("Connect one"), "{nothing}");
+    assert!(nothing.contains("Nothing found.") && !nothing.contains("Connect one"), "{nothing}");
     searched(&mut drawn, "");
     pick(&mut drawn, "all:garden/large");
     assert!(words(&mut drawn).contains("Large, Garden API"));
@@ -2723,26 +2881,26 @@ fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
     };
     later(&mut drawn, 0.0);
     later(&mut drawn, 1.5);
-    assert!(!words(&mut drawn).contains("no model provider is connected"));
+    assert!(!words(&mut drawn).contains("no AI provider is connected"));
     // Whoever wants to send something is told at once.
     let mut sends = with(Look::dark(), SESSION, "Light the harbor.");
     hear(&mut sends, Vec::new());
     let mut sends = on(sends);
     press(&mut sends, Key::Enter);
-    assert!(words(&mut sends).contains("no model provider is connected") && text(&sends) == "Light the harbor.");
+    assert!(words(&mut sends).contains("no AI provider is connected") && text(&sends) == "Light the harbor.");
     later(&mut sends, 0.0);
-    assert!(words(&mut sends).contains("no model provider is connected"));
+    assert!(words(&mut sends).contains("no AI provider is connected"));
     later(&mut drawn, 1.0);
-    assert!(words(&mut drawn).contains("no model provider is connected"));
+    assert!(words(&mut drawn).contains("no AI provider is connected"));
     // They were there, and are gone for a moment.
     drawn.update(|s, _| hear(s, known.models.clone()));
     later(&mut drawn, 1.0);
     drawn.update(|s, _| hear(s, Vec::new()));
     later(&mut drawn, 1.0);
-    assert!(!words(&mut drawn).contains("no model provider is connected"));
+    assert!(!words(&mut drawn).contains("no AI provider is connected"));
     later(&mut drawn, 2.5);
     let shown = words(&mut drawn);
-    assert!(shown.contains("no model provider is connected"), "{shown}");
+    assert!(shown.contains("no AI provider is connected"), "{shown}");
     press(&mut drawn, Key::Enter);
     assert_eq!(draft(&drawn).edit.text, "Light the harbor.");
     assert!(
@@ -2782,7 +2940,7 @@ fn a_running_thread_gets_another_model_effort_and_permissions_with_the_next_mess
     works(&mut drawn);
     press_with(&mut drawn, Key::Command('m'), CTRL_SHIFT);
     let shown = words(&mut drawn);
-    assert!(shown.contains("Small Holds 100k, and this thread has 148k"), "{shown}");
+    assert!(shown.contains("Small Too small for this conversation (148k of 100k)"), "{shown}");
     type_in(&mut drawn, "wide");
     press(&mut drawn, Key::Enter);
     drawn.frame(1.0);
@@ -2791,7 +2949,7 @@ fn a_running_thread_gets_another_model_effort_and_permissions_with_the_next_mess
     assert!(shown.contains("Low") && !shown.contains("Medium"), "only what the model has: {shown}");
     pick(&mut drawn, "Low");
     click(&mut drawn, "permissions-ses_harbor");
-    pick(&mut drawn, "full access");
+    pick(&mut drawn, "Full access");
     click(&mut drawn, "send-ses_harbor");
     // Not in the middle of the work, and the person says what else.
     assert_eq!((asked(&drawn).len(), text(&drawn).as_str()), (0, "Go on"));
@@ -2849,9 +3007,9 @@ fn how_full_a_thread_is_follows_the_model_that_is_picked() {
     let context = Context { used: 100_000, holds: Some(1_000_000) };
     stage.hear(Update::Context { session: SESSION.into(), context });
     let mut drawn = on(stage);
-    assert!(words(&mut drawn).contains("100k of 1M tokens used"));
+    assert!(words(&mut drawn).contains("100k of 1M context used"));
     change(&mut drawn, |draft| draft.pick.model = Some(model("garden", "wide")));
-    assert!(words(&mut drawn).contains("100k of 200k tokens used"));
+    assert!(words(&mut drawn).contains("100k of 200k context used"));
 }
 
 // Dictation
@@ -3035,7 +3193,7 @@ fn a_finger_finds_everything() {
     }
     assert!(seen > 30, "only {seen} were looked at");
     let said = words(&mut drawn);
-    assert!(said.contains("Queue keeps the message") && !said.contains("Ctrl+Enter keeps"), "{said}");
+    assert!(said.contains("Queue: send when it's done") && !said.contains("Ctrl+Enter"), "{said}");
 }
 
 #[test]
@@ -3065,7 +3223,7 @@ fn what_comes_in_for_a_deleted_conversation_goes_to_the_one_in_its_place() {
         s.place = Place::Session("ses_new".into());
     });
     // Whoever reads this file knows only the old name.
-    drawn.update(|s, _| s.part.reading.ends(SESSION, picture().into()));
+    drawn.update(|s, _| s.part.reading.ends(picture().into()));
     hears(&mut drawn, Heard::All("Light it.".into()));
     assert_eq!((text(&drawn).as_str(), draft(&drawn).files.len()), ("About the lamp: Light it.", 1));
     assert!(!draft(&drawn).listens);
@@ -3338,4 +3496,30 @@ fn the_line_stays_while_a_message_of_the_deleted_conversation_is_here() {
     moved.edit = TextEdit::new("");
     assert!(!moved.forget_deleted());
     assert_eq!(moved.summary().was_in, Some(was));
+}
+
+/// Without Git, or for a file that it ignores, the server has no older version. Whoever goes back hears that first.
+#[test]
+fn what_does_not_go_back_is_said_before_the_step() {
+    let shown = |files: &[&str], nothing: bool| {
+        let mut stage = window(Look::dark(), SESSION);
+        let files = files.iter().map(|file| (*file).to_owned()).collect();
+        let stays = vec!["local.env".to_owned()];
+        let kind = crate::Kind::Overwrites { to: "msg_1".into(), files, unclear: Vec::new(), stays, nothing };
+        crate::menu::ask(&mut stage, SESSION, kind);
+        let mut drawn = draw(stage, (560.0, 700.0), crate::scenes::draw);
+        drawn.frame(1.0);
+        words(&mut drawn)
+    };
+    let some = shown(&[], false);
+    for words in
+        ["Some file changes can't be undone", "Undo the other files", "These files stay as they are now", "local.env"]
+    {
+        assert!(some.contains(words), "{words}: {some}");
+    }
+    assert!(!some.contains("Overwrite the files"), "{some}");
+    assert!(shown(&["a.rs"], false).contains("Overwrite the files"));
+    let none = shown(&[], true);
+    assert!(none.contains("The file changes can't be undone") && none.contains("Keep the files as they are"), "{none}");
+    assert!(!none.contains("Undo the other files") && !none.contains("Overwrite the files"), "{none}");
 }

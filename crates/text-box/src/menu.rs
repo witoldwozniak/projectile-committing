@@ -38,6 +38,10 @@ pub enum Kind {
         to: String,
         files: Vec<String>,
         unclear: Vec<String>,
+        /// The agent changed these, and they don't go back.
+        stays: Vec<String>,
+        /// No file goes back.
+        nothing: bool,
     },
     /// Whether a message goes to the agent now, although what was picked for it counts only from the next turn.
     Steer,
@@ -294,7 +298,7 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
             let compact = What::Own(Own::Compact);
             let all = commands::all(s, session).into_iter().any(|command| command.what == compact);
             let compact =
-                all.then(|| Row::new("compact", "Make room", "Sums up what was said so far", Does::Run(compact)));
+                all.then(|| Row::new("compact", "Make room", "Sums up the conversation so far", Does::Run(compact)));
             [Row::note("used", used, "")].into_iter().chain(compact).collect()
         }
         Kind::RewindFiles(to) => {
@@ -302,11 +306,11 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
                 Row::new(key, title, says, Does::Rewind(to.clone(), files, false))
             };
             vec![
-                row("messages", "Only the messages", "The files stay as they are now", false),
-                row("files", "The messages and the files", "The files go back to what they were then", true),
+                row("messages", "Keep the files as they are", "Only the messages are removed", false),
+                row("files", "Also undo its file changes", "The files go back to what they were then", true),
             ]
         }
-        Kind::Overwrites { to, files, unclear } => {
+        Kind::Overwrites { to, files, unclear, stays, nothing } => {
             let does = |files, overwrite| Does::Rewind(to.clone(), files, overwrite);
             let list = |key: &str, head: &str, files: &[String]| -> Vec<Row> {
                 let row = |(nth, file): (usize, &String)| Row {
@@ -317,23 +321,27 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
                 files.iter().enumerate().map(row).collect()
             };
             let mut rows = vec![
-                Row::new("leave", "Leave everything as it is", "", Does::Nothing),
-                Row::new("messages", "Only the messages", "The files stay as they are now", does(false, false)),
-                Row {
-                    warns: true,
-                    ..Row::new("overwrite", "Overwrite the files", "What is in them now is lost", does(true, true))
-                },
+                Row::new("leave", "Cancel", "", Does::Nothing),
+                Row::new("messages", "Keep the files as they are", "Only the messages are removed", does(false, false)),
             ];
-            rows.extend(list("yours", "You changed these since", files));
+            let warns = !files.is_empty() || !unclear.is_empty();
+            let (title, says) = match warns {
+                true => ("Overwrite the files", "What is in them now is lost"),
+                false => ("Undo the other files", "They go back to what they were then"),
+            };
+            let rest = (!nothing).then(|| Row { warns, ..Row::new("overwrite", title, says, does(true, true)) });
+            rows.extend(rest);
+            rows.extend(list("yours", "Changed since", files));
             rows.extend(list("unclear", "You or the agent changed these since", unclear));
+            rows.extend(list("stays", "These files stay as they are now", stays));
             rows
         }
         Kind::Steer => {
             let picked = choice::words(s, session, &choice::changed(s, session));
             vec![
-                Row::new("later", "Keep it until this is done", format!("Then with {picked}"), Does::Steer(false)),
-                Row::new("now", "Send it now", "The agent goes on as it works now", Does::Steer(true)),
-                Row::new("leave", "Leave it in the text box", "", Does::Nothing),
+                Row::new("later", "Send when it's done", format!("With {picked}"), Does::Steer(false)),
+                Row::new("now", "Send now", "With what the agent uses now", Does::Steer(true)),
+                Row::new("leave", "Don't send yet", "", Does::Nothing),
             ]
         }
         Kind::Broken(broken) => aside::broken_rows(s, broken),
@@ -604,15 +612,19 @@ fn title(kind: &Kind) -> &'static str {
         Kind::Add => "Add",
         Kind::Model => "Model",
         Kind::Effort => "Effort",
-        Kind::Permissions => "What the agent may do",
-        Kind::Agent => "Who answers",
-        Kind::Aside => "Drafts put aside",
-        Kind::Earlier => "Write again",
-        Kind::Full => "How full this thread is",
-        Kind::Rewind => "Go back to before",
-        Kind::RewindFiles(_) => "What goes back",
+        Kind::Permissions => "Permissions",
+        Kind::Agent => "Agent",
+        Kind::Aside => "Saved drafts",
+        Kind::Earlier => "Earlier messages",
+        Kind::Full => "Context",
+        Kind::Rewind => "Rewind to before",
+        Kind::RewindFiles(_) => "What to rewind",
+        Kind::Overwrites { nothing: true, .. } => "The file changes can't be undone",
+        Kind::Overwrites { files, unclear, .. } if files.is_empty() && unclear.is_empty() => {
+            "Some file changes can't be undone"
+        }
         Kind::Overwrites { .. } => "Files would be overwritten",
-        Kind::Steer => "What you picked counts from the next turn",
+        Kind::Steer => "Your choice starts with the next answer",
         Kind::Broken(_) => "A draft that can't be read",
         Kind::Which(_) => "Several have this name",
     }
@@ -736,7 +748,7 @@ fn draw_row<H: TextBoxHost>(
         line = line.hover(look.hover).on_press(move |s: &mut H, tx: &mut Tx| picks(s, &session, does.clone(), tx));
     }
     if let (Some(favorite), Some(Does::Model(model))) = (row.star, &row.does) {
-        let says = if favorite { "Take off the favorites" } else { "Add to the favorites" };
+        let says = if favorite { "Remove from favorites" } else { "Add to favorites" };
         let color = if favorite { look.waits } else { look.muted };
         let model = model.clone();
         let star = el()
