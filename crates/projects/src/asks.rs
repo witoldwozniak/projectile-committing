@@ -1246,18 +1246,22 @@ pub fn proposals<H: ProjectsHost>(s: &H, agent: &str, tasks: &[(&Record, &Task)]
         .children(cards.into_iter().flatten())
 }
 
-/// Rejects all of them, unless one has just come or changed: then the click doesn't count. For a day they are among the
-/// tasks, with "Start again".
+/// Rejects all of them but those that have just come or changed: they stay, and it is said. For a day the others are among
+/// the tasks, with "Start again".
 fn reject_all<H: ProjectsHost>(s: &H, of: String, tasks: &[(&Record, &Task)]) -> El {
     let shown: Vec<(Record, Task)> = tasks.iter().map(|(record, task)| ((*record).clone(), (*task).clone())).collect();
     let key = format!("reject-{of}");
     let pressed = key.clone();
     let button = small(s.look(), &key, "Reject all").on_press(move |s: &mut H, _: &mut Tx| {
-        // One that has just come or changed is in `shown` too, and nobody has read it yet.
-        if !settled::settled(s, &pressed) || !shown.iter().all(|(record, _)| settled::read(s, &record.id)) {
+        if !settled::settled(s, &pressed) {
             return settled::miss(s, &of, &pressed);
         }
-        for (record, task) in &shown {
+        // One that has just come or changed is in `shown` too, and nobody has read it yet.
+        let (read, new): (Vec<_>, Vec<_>) = shown.iter().partition(|(record, _)| settled::read(s, &record.id));
+        if !new.is_empty() {
+            settled::miss(s, &of, &pressed);
+        }
+        for (record, task) in read {
             // Somebody may have been faster with this one, and deleted it.
             let same = s.store().records.get(&record.id).is_some_and(|now| now.revision == record.revision);
             if same && can_stop(s, record, task) {

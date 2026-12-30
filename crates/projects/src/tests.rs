@@ -552,6 +552,9 @@ fn a_thread_whose_task_failed_or_was_stopped_is_not_finished() {
     drawn.update(|s, _| s.hear(Update::Works { session: "ses_failed".into(), works: true }));
     settle(&mut drawn);
     assert_eq!(doing::words(&drawn.state, "ses_failed").1, "working");
+    drawn.update(|s, _| s.hear(Update::Works { session: "ses_failed".into(), works: false }));
+    settle(&mut drawn);
+    assert_eq!(doing::words(&drawn.state, "ses_failed").1, "failed");
 }
 
 #[test]
@@ -578,31 +581,50 @@ fn each_archiving_can_be_taken_back_on_its_own() {
 
 /// The row is drawn anew with each frame, so what came a moment ago is among what the click is about.
 #[test]
-fn a_click_on_reject_all_does_not_count_when_a_proposal_has_just_come_or_changed() {
-    for comes in [true, false] {
+fn a_click_on_reject_all_leaves_what_has_just_come_or_changed() {
+    let id = |at: usize| format!("task_proposed_{at:03}");
+    for (comes, new) in [(true, 1), (false, 1), (true, 4), (false, 4)] {
         let mut stage = start(Look::dark());
-        crate::scenes::proposes(&mut stage, 6);
-        let mut last = stage.store.records.get("task_proposed_005").unwrap().clone();
-        if comes {
-            stage.hear_tracker(tracker::Update::Removed { id: last.id.clone(), revision: 2 });
+        crate::scenes::proposes(&mut stage, 5 + new);
+        let mut late: Vec<_> = (5..5 + new).map(|at| stage.store.records.get(&id(at)).unwrap().clone()).collect();
+        for record in late.iter_mut() {
+            if comes {
+                stage.hear_tracker(tracker::Update::Removed { id: record.id.clone(), revision: 2 });
+            }
+            record.revision = 3;
+            let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+            task.goal = "Tear the lighthouse down".into();
         }
         let mut drawn = drawn_in(stage, (1300.0, 3000.0));
         settle(&mut drawn);
         let mut keys = drawn.elements().into_iter().filter_map(|one| one.key);
         let button = keys.find(|key| key.starts_with("reject-proposals-")).unwrap();
-        last.revision = 3;
-        let tracker::Content::Task(task) = &mut last.content else { unreachable!("it is a task") };
-        task.goal = "Tear the lighthouse down".into();
-        drawn.update(move |s, _| s.hear_tracker(tracker::Update::Record(Box::new(last))));
+        drawn.update(move |s, _| {
+            late.into_iter().for_each(|record| s.hear_tracker(tracker::Update::Record(Box::new(record))));
+        });
         drawn.frame(1.0 / 60.0);
         drawn.state.done.clear();
         click(&mut drawn, &button);
-        assert!(drawn.state.done.is_empty(), "comes: {comes}, {:?}", drawn.state.done);
-        assert!(words(&mut drawn).contains("it had just changed, click again"));
+        let rejected = |s: &Window| {
+            let tasks = s.done.iter().filter_map(|done| match done {
+                Done::Saved(tracker::Change::Save { id, content: tracker::Content::Task(_), .. }) => Some(id.clone()),
+                _ => None,
+            });
+            tasks.collect::<Vec<_>>()
+        };
+        assert_eq!(rejected(&drawn.state), (0..5).map(id).collect::<Vec<_>>(), "comes: {comes}, {new}");
+        assert_eq!(drawn.state.done.len(), 2 * 5, "no word of the user about the new ones");
+        if new == 1 {
+            // It is alone now, and has a card of its own.
+            assert!(drawn.find("start-task_proposed_005").is_some() && drawn.find(&button).is_none());
+            continue;
+        }
+        assert!(words(&mut drawn).contains("it had just changed, click again"), "comes: {comes}");
+        // Somebody read them by now.
         settle(&mut drawn);
+        drawn.state.done.clear();
         click(&mut drawn, &button);
-        let saved = drawn.state.done.iter().filter(|done| matches!(done, Done::Saved(_))).count();
-        assert_eq!(saved, 2 * 6, "a word of the user and the task, for each");
+        assert_eq!(rejected(&drawn.state), (5..9).map(id).collect::<Vec<_>>(), "comes: {comes}");
     }
 }
 
