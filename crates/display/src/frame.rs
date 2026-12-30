@@ -12,7 +12,7 @@ use types::tracker::{Content, Record};
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
 use crate::{
-    DisplayHost, State, attached, browse, changes, files, folder, offers, opened, shown, term, terminals, web,
+    DisplayHost, State, attached, browse, changes, files, filing, folder, offers, opened, shown, term, terminals, web,
 };
 
 /// The least width in which two things stand beside each other.
@@ -46,6 +46,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str) -> El {
         (Some(canvas), _) => sides(s, session, canvas),
     };
     let display = col().role("region").label("Display").w_full().h_full().fill(look.chat).child(content);
+    let display = display.children(filing::view(s));
     crate::measured::<H>(display, key(session))
 }
 

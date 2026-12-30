@@ -20,6 +20,7 @@ mod comment;
 pub mod copies;
 mod discard;
 mod files;
+mod filing;
 mod folder;
 mod frame;
 #[cfg(not(target_arch = "wasm32"))]
@@ -75,6 +76,7 @@ pub struct State {
     changes: changes::All,
     discards: discard::Discards,
     browse: browse::Browse,
+    filing: filing::Filing,
     attached: attached::Attached,
     looks: terminals::Looks,
     /// Which terminal each name on a tab means.
@@ -136,6 +138,8 @@ enum Asked {
     Changes(changes::Id),
     /// What changed in a repository inside, by its path.
     Within(changes::Id, String),
+    /// What the user does with a file or folder in the tree.
+    Filing(filing::Of, filing::Ask),
     /// What the user does with a file of the changes, by its path.
     Discard(changes::Id, String, discard::Ask),
     /// Git was started in this folder.
@@ -251,6 +255,12 @@ pub trait DisplayHost: Host {
     /// ones. "+" lists them, and opens them in the dialog.
     fn left(&self, _directory: &str) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Whether another part's editor has something of the user's that isn't saved, for the file `path` of the folder `directory` or
+    /// one below it.
+    fn is_unsaved(&self, _directory: &str, _path: &str) -> bool {
+        false
     }
 
     /// The pages that other parts serve on this computer for their views, as long as each lives. One opens when its file is
@@ -704,7 +714,7 @@ pub fn trouble<H: DisplayHost>(s: &H) -> Option<String> {
 }
 
 /// Takes in what the store doesn't keep: answers about files, and what the display's plugin says.
-pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
+pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     match update {
         Update::Connected => {
             let state = s.display_mut();
@@ -736,6 +746,9 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             if let Some(Asked::Discard(id, path, about)) = &asked {
                 return discard::answered(s, id, path, about, answer.as_ref().map_err(discard::why));
             }
+            if let Some(Asked::Filing(of, about)) = &asked {
+                return filing::answered(s, of, about, answer.as_ref().map_err(discard::why), tx);
+            }
             let mine = asked == Some(Asked::Mine(session.clone()));
             let problem = state.canvases.answered(*ticket, answer);
             // Newer than this answer, it can be empty again.
@@ -762,11 +775,11 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
                 s.display_mut().files.arrived(&id, file, version, another, waker);
             }
         }
-        Update::Written { ticket, version } => {
-            if let Some(Asked::Write(id)) = s.display_mut().asked.remove(ticket) {
-                s.display_mut().files.written(&id, version);
-            }
-        }
+        Update::Written { ticket, version } => match s.display_mut().asked.remove(ticket) {
+            Some(Asked::Write(id)) => s.display_mut().files.written(&id, version),
+            Some(Asked::Filing(of, about)) => filing::answered(s, &of, &about, Ok(&Value::Null), tx),
+            _ => {}
+        },
         Update::FileChanged { directory, path } => s.display_mut().files.changed(&(directory.clone(), path.clone())),
         Update::Found { ticket, paths } => {
             if let Some(Asked::Find(about)) = s.display_mut().asked.remove(ticket) {
@@ -827,7 +840,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
                 state.changes.started(&directory, None);
             }
         }
-        Update::Refused { ticket, why } => refused(s, *ticket, why),
+        Update::Refused { ticket, why } => refused(s, *ticket, why, tx),
         _ => {}
     }
 }
@@ -843,13 +856,14 @@ pub fn shows_itself(state: &State, update: &Update) -> bool {
                 | Asked::Find(_)
                 | Asked::Within(..)
                 | Asked::Discard(..)
+                | Asked::Filing(..)
                 | Asked::StartGit(_)
                 | Asked::Terminals(_)
         )
     )
 }
 
-fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
+fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal, tx: &mut Tx) {
     let now = s.clock();
     let state = s.display_mut();
     state.web.not_brought(ticket, why.words());
@@ -863,6 +877,10 @@ fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
             state.changes.failed(&id, why);
         }
         Some(Asked::Within(id, path)) => changes::came_inside(s, &id, &path, Err(why)),
+        Some(Asked::Filing(of, about)) => {
+            let why = filing::why(&of, why);
+            filing::answered(s, &of, &about, Err(why), tx);
+        }
         Some(Asked::Discard(id, path, about)) => {
             discard::answered(s, &id, &path, &about, Err(why.words().to_owned()));
         }

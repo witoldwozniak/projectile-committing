@@ -7,7 +7,7 @@ use rune_kit::{FileNode, Tree, TreeItem, TreeModel};
 use types::Command;
 use types::agents::Entry;
 
-use crate::{Asked, DisplayHost, browse, frame, request};
+use crate::{Asked, DisplayHost, browse, filing, frame, request};
 
 /// The session's folder, and the path of one in it, empty for itself.
 pub type Id = (String, String);
@@ -157,6 +157,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         return frame::note(look, if here { "This folder is empty" } else { "Reading the folder…" }, "");
     }
     let (get, get_mut, toggled, shown, session) = (id.clone(), id.clone(), id.clone(), id.clone(), session.to_owned());
+    let session_of = session.clone();
     let tree = Tree::new(
         move |s: &H| &s.display().folders.0[&get].tree,
         move |s: &mut H| &mut s.display_mut().folders.0.get_mut(&get_mut).expect("no folder is ever let go of").tree,
@@ -169,6 +170,21 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         // An agent may have shown this folder.
         s.display_mut().browse.looks(&session, &shown.1);
         browse::open(s, &session, path, tx);
+    })
+    .on_menu({
+        let (id, session) = (id.clone(), session_of.clone());
+        move |s: &mut H, path, at, _: &mut Tx| {
+            let is_folder = s.display().folders.0[&id].tree.get(path).is_some_and(|node| node.dir);
+            let (session, directory) = (session.clone(), id.0.clone());
+            filing::open(s, filing::Of { session, directory, path: path.to_owned(), is_folder }, [at.x, at.y]);
+        }
+    })
+    .on_background_menu({
+        let id = id.clone();
+        move |s: &mut H, at, _: &mut Tx| {
+            let (session, directory, path) = (session_of.clone(), id.0.clone(), id.1.clone());
+            filing::open(s, filing::Of { session, directory, path, is_folder: true }, [at.x, at.y]);
+        }
     })
     .on_toggle(move |s: &mut H, path, open, _: &mut Tx| {
         if open && let Some(folder) = s.display_mut().folders.0.get_mut(&toggled) {

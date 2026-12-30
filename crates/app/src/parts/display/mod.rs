@@ -94,6 +94,9 @@ impl DisplayHost for App {
     fn left(&self, directory: &str) -> Vec<String> {
         editors::left(self, directory)
     }
+    fn is_unsaved(&self, directory: &str, path: &str) -> bool {
+        editors::is_unsaved(self, directory, path)
+    }
     fn own_pages(&self) -> Vec<OwnPage> {
         editors::pages(self)
     }

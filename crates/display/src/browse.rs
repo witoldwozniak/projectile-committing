@@ -11,7 +11,7 @@ use types::{Command, Item};
 
 use crate::canvas::Tab;
 use crate::folder::Id;
-use crate::{Asked, DisplayHost, folder, frame, request, shown};
+use crate::{Asked, DisplayHost, filing, folder, frame, request, shown};
 
 /// How wide the column is before somebody drags it, and at least.
 const WIDTH: f32 = 220.0;
@@ -214,7 +214,8 @@ fn column<H: DisplayHost>(s: &H, session: &str, at: usize, id: &Id) -> El {
     } else {
         field.on_escape(|s: &mut H, _: &mut Tx| s.display_mut().browse.words = TextEdit::default())
     };
-    col().w_full().h_full().child(field).child(col().w_full().h(0.0).grow(1.0).min_h(0.0).child(below))
+    let column = col().w_full().h_full().child(field).children(filing::told(s, session, id));
+    column.child(col().w_full().h(0.0).grow(1.0).min_h(0.0).child(below))
 }
 
 fn found<H: DisplayHost>(s: &H, session: &str, words: &str) -> El {
@@ -235,7 +236,15 @@ fn found<H: DisplayHost>(s: &H, session: &str, words: &str) -> El {
     .name("Files that were found")
     .row(move |node, row| TreeItem::file(node, row).highlight(words.clone()))
     .open_on_click(true)
-    .on_open(move |s: &mut H, path, tx: &mut Tx| open(s, &session, path, tx))
+    .on_open({
+        let session = session.clone();
+        move |s: &mut H, path, tx: &mut Tx| open(s, &session, path, tx)
+    })
+    .on_menu(move |s: &mut H, path, at, _: &mut Tx| {
+        let is_folder = tree(&s.display().browse).get(path).is_some_and(|node| node.dir);
+        let (session, directory) = (session.clone(), s.directory(&session).unwrap_or_default());
+        filing::open(s, filing::Of { session, directory, path: path.to_owned(), is_folder }, [at.x, at.y]);
+    })
     .build(s, &s.look().kit());
     col().w_full().h_full().padding(space::S).child(tree.w_full().h_full())
 }

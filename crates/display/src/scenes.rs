@@ -703,6 +703,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/busy-narrow", "The same in a narrow window", NARROW, busy, draw),
         Scene::new("display/no-plugin", "A server without the plugin", ONE, no_plugin, draw),
         Scene::new("display/files-beside", "The files stay beside the one that is open", ONE, beside_files, draw),
+        Scene::new("display/files-menu", "What can be done with a file in the tree", ONE, menu, draw),
         Scene::new("display/files-found", "A file is looked for by its name", ONE, finds, draw),
         Scene::new("display/moves", "What moves. The button does what an agent would", TWO, guide, moves),
         Scene::new("display/dialog", "A file that a link led to, over the window", TWO, dialog, draw),
@@ -724,6 +725,22 @@ fn beside_files(look: Look) -> Window {
     let id = ("/work/lighthouse".to_owned(), String::new());
     serve(&mut stage);
     stage.part.folders.open(&id, "src");
+    serve(&mut stage);
+    stage
+}
+
+/// What the right mouse button offers, after another file went to the trash.
+fn menu(look: Look) -> Window {
+    let mut stage = beside_files(look);
+    let of = |path: &str| filing::Of {
+        session: ROOT.into(),
+        directory: "/work/lighthouse".into(),
+        path: path.into(),
+        is_folder: false,
+    };
+    let gone = json!({ "id": "2099-12-31-0a1b2c3d4e5f" });
+    filing::answered(&mut stage, &of("src/old.rs"), &filing::Ask::Delete, Ok(&gone), &mut Tx::default());
+    filing::open(&mut stage, of("src/door.rs"), [110.0, 170.0]);
     serve(&mut stage);
     stage
 }
