@@ -594,7 +594,9 @@ fn words<H: ConversationHost>(s: &H, d: &Drawing, id: &str, original: &str, live
 
 fn markdown<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str, live: bool) -> El {
     let view = said_in::<H>(d, id, words).streaming(live);
-    drawn(d, s.conversation().room(&d.session).pace.fade(id, live, s.clock()).into_iter().fold(view, Markdown::reveal))
+    let Some(fade) = s.conversation().room(&d.session).pace.fade(id, live, s.clock()) else { return drawn(d, view) };
+    // A table opens downward, and that too would fall behind.
+    drawn(d, view.reveal(fade).streaming_motion(fade > 0.0))
 }
 
 /// Each text would be a selection of its own. Without that, one goes on across messages.
@@ -626,6 +628,7 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
         .html_as_text(true)
         .wrap_anywhere(true)
         .scroll_wide(true)
+        .windowed(crate::tables::is_cut(words))
         // For a pointer that rests on it, and for a screen reader.
         .link_help(|address| Some(format!("Leads to {address}")))
         .on_link_tx(move |s: &mut H, link, tx| {
