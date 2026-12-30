@@ -5284,6 +5284,25 @@ fn a_conversation_in_a_folder_of_the_project_never_becomes_its_main_channel() {
     assert_eq!((app.starts_as(&docs), text_box::choice(&app, &docs).agent), (None, some("build")));
 }
 
+/// In the first seconds after a server started, its lists are short: first nothing, then agents without those of the settings.
+#[test]
+fn a_list_of_agents_without_any_models_does_not_say_that_there_is_no_coordinator() {
+    for agents in [&[][..], &["build", "plan"]] {
+        let mut app = app();
+        let now = app.now();
+        arrive(&mut app, vec![talk(ROOT, "general", "coordinator", now)]);
+        let agent = |id: &&str| types::Agent { id: (*id).into(), for_people: true, ..Default::default() };
+        let catalog = types::Catalog { agents: agents.iter().map(agent).collect(), ..Default::default() };
+        app.store.apply(Update::Catalog { directory: "/work".into(), catalog: Ok(catalog) });
+        app.open(ROOT, &mut Tx::default());
+        app.store.apply(Update::Threads { session: ROOT.into(), note: None });
+        ::projects::ProjectsHost::run_command(&mut app, ROOT, "own clear", &mut Tx::default());
+        let new = app.here().to_owned();
+        let begins = (text_box::leads(&app, &new), text_box::choice(&app, &new).agent, app.name(&new));
+        assert_eq!(begins, (Some(true), some("coordinator"), "general".to_owned()), "{agents:?}");
+    }
+}
+
 #[test]
 fn before_the_list_is_here_no_new_conversation_takes_over_from_the_coordinator() {
     let mut app = app();
@@ -5543,6 +5562,31 @@ fn a_new_name_is_written_in_its_field_and_nowhere_else() {
             assert!(has(&drawn, &format!("text-box-{chat}")) && renamed(&drawn).is_empty(), "{chat} {between}");
             // So that the next click is a first one again.
             frames(&mut drawn, 60);
+        }
+    }
+    // While somebody writes in the list, the window gets too narrow for it, and wide again. It folds once the name is done.
+    for (chat, letter) in [(ROOT, "p"), ("ses_other", "q")] {
+        for width in [640.0, 1000.0] {
+            drawn.set_viewport((1300.0, 900.0), 1.0);
+            frames(&mut drawn, 60);
+            drawn.state.asked.clear();
+            for _ in 0..2 {
+                host::click(&mut drawn, &format!("channel-{chat}"));
+                frames(&mut drawn, 1);
+            }
+            for size in [1300.0, width, 1300.0, width] {
+                drawn.set_viewport((size, 900.0), 1.0);
+                press(&mut drawn, rune::Key::Text(letter.into()));
+                frames(&mut drawn, 20);
+                assert!(has(&drawn, &format!("rename-{chat}")), "{chat} {width} {size}");
+            }
+            press(&mut drawn, rune::Key::Text(format!("{width}")));
+            assert!(renamed(&drawn).is_empty(), "no half of it goes out");
+            press(&mut drawn, rune::Key::Enter);
+            frames(&mut drawn, 20);
+            assert_eq!(renamed(&drawn), [(chat.to_owned(), format!("{}{width}", letter.repeat(4)))]);
+            assert_eq!(texts(&drawn), ["half a thought", "the other one"], "{chat} {width}");
+            assert!(drawn.find(&format!("channel-{chat}")).is_none(), "the list folds now");
         }
     }
     // Without room for the channels they close with the first click, over the messages or over the text box.
