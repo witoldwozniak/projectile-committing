@@ -541,7 +541,8 @@ impl Turn {
         all
     }
 
-    /// The files it changed, each once, with all that was added to it and removed.
+    /// The files it changed, each once, with all that was added to it and removed. The harness only knows which files were
+    /// others after each reply than before. When no step can have changed one of them, somebody else did: mostly the person.
     pub fn changes(&self, talk: &Talk) -> Vec<Changed> {
         let mut all: Vec<Changed> = Vec::new();
         let mut add = |path: &str, change: Option<&Change>| {
@@ -554,11 +555,23 @@ impl Turn {
                 all[at].lines = Some((added + change.added, removed + change.removed));
             }
         };
+        let may_change_more = self.replies(talk).flat_map(Reply::steps).any(may_change_more);
         for reply in self.replies(talk) {
             reply.steps().flat_map(|step| &step.changes).for_each(|change| add(&change.path, Some(change)));
-            reply.changed.iter().for_each(|path| add(path, None));
+            reply.changed.iter().filter(|_| may_change_more).for_each(|path| add(path, None));
         }
         all
+    }
+}
+
+/// Whether `step` can have changed files that it doesn't name. So can every tool that isn't known here.
+fn may_change_more(step: &Step) -> bool {
+    match step.tool.as_str() {
+        "read" | "glob" | "grep" | "list" | "search" | "codesearch" | "webfetch" | "websearch" | "question"
+        | "skill" | "todowrite" | "todo" => false,
+        // One that failed may have done a part of it.
+        "write" | "edit" | "patch" | "apply_patch" | "multiedit" => step.changes.is_empty(),
+        _ => true,
     }
 }
 
