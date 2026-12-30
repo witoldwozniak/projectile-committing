@@ -234,6 +234,21 @@ test("what is wrong with a search is told, and a question about one shows what t
 	rmSync(join(folder, "long"))
 }, LIMIT)
 
+test("a role that may edit only one folder does so in accept edits, but for an .env there", async () => {
+	reset()
+	const role = [{ action: "edit", resource: "*", effect: "deny" }, { action: "edit", resource: "packages/*", effect: "allow" }] as const
+	const agent = [...(await world.rulesOf(folder, "builder")), ...role]
+	// What a role may do stands before the rules of its conversation.
+	const session = await world.session(folder, "builder", { model: { providerID: "first", id: "standin" }, metadata: { [MODE]: "accept_edits" }, permissions: [...role, ...rules("accept_edits", agent)] })
+	const write = async (path: string) => {
+		const asked = await asks(session, { name: "write", input: { path, content: "x" } })
+		return asked ? "asked" : (await world.steps(session)).at(-1)!.state.status
+	}
+	for (const [path, outcome] of [["packages/one/new", "completed"], ["packages/one/.env", "asked"], ["packages/.env.example", "completed"], ["new", "error"], [".env", "error"]]) expect([path, await write(path!)]).toEqual([path, outcome])
+	expect(readFileSync(join(folder, ".env"), "utf8")).toBe("lamp\n")
+	rmSync(join(folder, "packages/.env.example"))
+}, LIMIT)
+
 test("an always for one file doesn't free an .env", async () => {
 	const { folder: other } = await world.project("always")
 	for (const name of [".env", "notes"]) writeFileSync(join(other, name), "lamp\n")

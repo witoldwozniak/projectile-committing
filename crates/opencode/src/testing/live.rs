@@ -13,6 +13,7 @@ use types::agents::{PermissionMode, Place, Start, When};
 use types::recordings::Told;
 use types::{Agents, Command, Prompt, Store, Ticket, Update};
 
+use crate::computer::ThisComputer;
 use crate::engine::now;
 use crate::testing::own::{free_port, own_folder};
 use crate::{Computer, Opencode};
@@ -69,6 +70,10 @@ impl Computer for Recorded {
     fn keep(&self, name: &str, text: &str) -> Result<(), String> {
         self.0.lock().expect("nobody panics while holding it").insert(name.to_owned(), text.to_owned());
         Ok(())
+    }
+
+    fn started(&self, pid: u32, host: &str) -> Option<types::Time> {
+        ThisComputer.started(pid, host)
     }
 }
 

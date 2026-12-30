@@ -493,7 +493,10 @@ impl Opencode {
             Command::Rewrite { session, message, text } => {
                 self.requeue(ticket, session, Requeue::Text { message, text });
             }
-            Command::Withdraw { session, message } => self.call(Some(ticket), What::Withdraw { session, message }),
+            Command::Withdraw { session, message } => {
+                self.is_out(&session, &message);
+                self.call(Some(ticket), What::Withdraw { session, message })
+            }
             Command::Stop { session } => {
                 let is_known = self.halts.details.contains_key(&session);
                 self.forget_later(&session);
@@ -1370,6 +1373,7 @@ impl Opencode {
                     self.rests.insert(id, rest);
                 }
             }
+            Heard::Unread { left } => self.learn_unread(left),
             Heard::Failure { session, provider, failure } => self.learn_failure(&session, provider, failure),
             Heard::Resumed { session } => self.resumed(&session),
             Heard::WentOn { session, id, failed, asked_for } => self.went_on(&session, &id, failed, asked_for),
@@ -1605,6 +1609,9 @@ impl Opencode {
     }
 
     fn take_session_event(&mut self, session: &str, ty: &str, data: &Value) {
+        if let ("session.inbox.cancelled" | "session.inbox.delivered", Some(message)) = (ty, data["inboxID"].as_str()) {
+            self.is_out(session, message);
+        }
         match ty {
             "session.inbox.enqueued" | "session.inbox.cancelled" | "session.inbox.delivery.changed" => {
                 if let (Some(talk), Some(id), "session.inbox.enqueued") =

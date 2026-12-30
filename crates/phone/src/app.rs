@@ -104,6 +104,9 @@ const PARTS: &str = "parts";
 const KEEP_EVERY: f64 = 10.0;
 /// How long to wait for the harness to tell of a place, in seconds. A phone that was just unlocked is behind.
 const AHEAD: f64 = 10.0;
+/// What to say after that about a conversation. Only the harness can say that it is gone.
+pub(crate) const NO_ANSWER: &str =
+    "The computer hasn't answered about this conversation yet. It opens as soon as it does.";
 /// How long to wait before asking again for the color of a project that the window has only just heard of, in seconds.
 const GIVES: f64 = 5.0;
 /// How often a note that says how long ago something was is drawn again.
@@ -165,6 +168,8 @@ pub struct App {
     pub(crate) beside: bool,
     /// Where to go as soon as the harness has told of it, and since when it could have.
     ahead: Option<(Place, Option<f64>)>,
+    /// Whether the user was told that the harness doesn't answer about that place.
+    told_late: bool,
     /// The harness was asked for the messages of these.
     asked: HashSet<String>,
     /// And, since it last connected, for what can be picked in these folders.
@@ -236,6 +241,7 @@ impl App {
             open: None,
             beside: false,
             ahead: None,
+            told_late: false,
             asked: HashSet::new(),
             catalogs: HashSet::new(),
             problem: None,
@@ -716,7 +722,17 @@ impl App {
         }
         if here {
             self.ahead = None;
-            self.go(place, tx);
+            self.problem.take_if(|problem| problem == NO_ANSWER);
+            let late = since.is_some() && self.told_late;
+            let writes = |draft: &Draft| !draft.is_empty();
+            if late
+                && self.tab == Tab::Chat
+                && self.open.as_deref().and_then(|open| self.text_box.draft(open)).is_some_and(writes)
+            {
+                self.say("The conversation that you wanted to open is there now, under \"Projects\".".into());
+            } else {
+                self.go(place, tx);
+            }
             return true;
         }
         if self.unreachable().is_some() || !self.listed || self.heard.waits != Waits::Known {
@@ -724,6 +740,7 @@ impl App {
             return false;
         }
         if let Some(session) = session.filter(|_| since.is_none()) {
+            self.told_late = false;
             // One that is old or archived isn't on the harness's list.
             self.send(Command::LookUp { session: session.clone() });
         }
@@ -733,11 +750,17 @@ impl App {
             tx.wake_after(Duration::from_secs(1));
             return false;
         }
+        if session.is_some() {
+            // The harness asks its server again. It is told once.
+            let new = !std::mem::replace(&mut self.told_late, true);
+            self.ahead = Some((place, Some(since)));
+            if new {
+                self.say(NO_ANSWER.into());
+            }
+            return new;
+        }
         self.ahead = None;
-        self.say(match place {
-            Place::Request(_) => "This was answered already.".into(),
-            _ => "This conversation isn't there any more.".into(),
-        });
+        self.say("This was answered already.".into());
         true
     }
 
@@ -776,6 +799,9 @@ impl App {
     pub(crate) fn turn_to(&mut self, tab: Tab, tx: &mut Tx) {
         self.tab = tab;
         self.beside = false;
+        // Whoever goes somewhere doesn't wait for another place any more.
+        self.ahead = None;
+        self.problem.take_if(|problem| problem == NO_ANSWER);
         tx.blur();
     }
 

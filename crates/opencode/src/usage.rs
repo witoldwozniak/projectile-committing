@@ -513,6 +513,10 @@ mod tests {
         fn keep(&self, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
+
+        fn started(&self, _: u32, _: &str) -> Option<types::Time> {
+            None
+        }
     }
 
     #[test]

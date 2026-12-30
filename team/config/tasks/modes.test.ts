@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { match, type Rule } from "../setups/denied.ts"
-import { allows, END, granted, type Mode, MODES, modeOf, OWN, rules } from "./modes.ts"
+import { allows, END, granted, type Mode, MODES, modeOf, overlap, OWN, rules } from "./modes.ts"
 
 const rule = (action: string, resource: string, effect: Rule["effect"]): Rule => ({ action, resource, effect })
 const decide = (all: readonly Rule[], action: string, resource: string) => all.findLast((one) => match(action, one.action) && match(resource, one.resource))?.effect ?? "ask"
@@ -41,6 +41,56 @@ test("whatever an agent may not do stays denied in every mode", () => {
 			for (const action of ACTIONS)
 				for (const resource of ["a", "bc", "git push x"])
 					if (decide(agents, action, resource) === "deny") expect([mode, action, resource, agents, decide([...agents, ...rules(mode, agents)], action, resource)]).toEqual([mode, action, resource, agents, "deny"])
+	}
+})
+
+const PARTS = ["*", "?", "a", ".", "/", ".env", ".e", "env", "docs/", " "]
+test("two patterns together fit exactly what each of them fits", () => {
+	const next = numbers(5)
+	const pick = <T>(all: readonly T[]) => all[Math.floor(next.next().value! * all.length)]!
+	const some = (most: number, of = PARTS) => Array.from({ length: 1 + Math.floor(next.next().value! * most) }, () => pick(of)).join("")
+	let both = 0
+	for (let round = 0; round < 3000; round++) {
+		const [one, other] = [some(4), some(4)]
+		const together = overlap(one, other)
+		if (!together) continue
+		for (let look = 0; look < 30; look++) {
+			// Mostly one that fits the first, or both.
+			const from = look % 3 === 0 || together.length === 0 ? one : pick(together)
+			const name = look % 10 === 9 ? some(6, PARTS.slice(2)) : from.replace(/[*?]/g, (sign) => (sign === "?" ? pick(["a", "."]) : next.next().value! < 0.5 ? "" : some(2, PARTS.slice(2))))
+			const fits = match(name, one) && match(name, other)
+			both += Number(fits)
+			expect([one, other, name, together.some((pattern) => match(name, pattern))]).toEqual([one, other, name, fits])
+		}
+	}
+	expect(both).toBeGreaterThan(1000)
+	// One with very many ways to meet isn't worked out.
+	expect(overlap("*a*b*c*d*e*f*", "*f*e*d*c*b*a*")).toBeUndefined()
+})
+
+test("the window writes the same rules", async () => {
+	const examples = await Bun.file(new URL("../../../format/modes.json", import.meta.url)).json()
+	expect(examples.length).toBeGreaterThan(5)
+	for (const { mode, agent, rules: written } of examples) expect([mode, agent, rules(mode, agent)]).toEqual([mode, agent, written])
+})
+
+test("a role that may edit only some places edits there as the mode says, and nowhere else", () => {
+	const agents = (...places: string[]) => [rule("edit", "*", "deny"), ...places.map((place) => rule("edit", place, "allow"))]
+	const says = (mode: Mode, places: string[], file: string, action = "edit") => decide([...agents(...places).map((one) => ({ ...one, action })), ...rules(mode, agents(...places).map((one) => ({ ...one, action })))], action, file)
+	for (const action of ["edit", "read"]) {
+		for (const [places, free, asks] of [
+			[["docs/*"], ["docs/a", "docs/deep/b", "docs/.env.example"], ["docs/.env", "docs/deep/app.env", "docs/.env.local"]],
+			[["*.md"], ["a.md", "docs/b.md"], ["a.env.md"]],
+			[["docs/a.txt", "conf/.env"], ["docs/a.txt"], ["conf/.env"]],
+			[["*env*"], ["environment"], ["a.env", ".env.local"]],
+			[["conf.e*"], ["conf.exe"], ["conf.env"]],
+			[["*"], ["a"], [".env"]],
+		] as const) {
+			for (const file of free) expect([action, places, file, says("accept_edits", [...places], file, action)]).toEqual([action, places, file, "allow"])
+			for (const file of asks) expect([action, places, file, says("accept_edits", [...places], file, action)]).toEqual([action, places, file, "ask"])
+			for (const file of [...free, ...asks]) expect([says("ask_first", [...places], file, action), says("full_access", [...places], file, action)]).toEqual(["ask", "allow"])
+		}
+		for (const mode of MODES) for (const file of ["src/a", ".env", "src/.env", ".env.example", "docs"]) expect([mode, file, says(mode, ["docs/*"], file, action)]).toEqual([mode, file, "deny"])
 	}
 })
 

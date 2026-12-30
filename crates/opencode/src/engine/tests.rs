@@ -1564,6 +1564,50 @@ fn what_was_cut_off_waits_when_the_person_wants_that_or_when_it_is_old_or_fails_
 }
 
 #[test]
+fn an_archived_conversation_does_not_go_on_when_the_person_wants_that_later() {
+    let at = now();
+    for archived in [false, true] {
+        let (mut code, asked) = asking();
+        code.send(Command::GoOnAfterRestart(false));
+        let rows = vec![ran("ses_cut", at, None, json!({})), ran("ses_left", at - 9, Some(at - 5), json!({}))];
+        comes_back(&mut code, rows);
+        a_while_later(&mut code, &[]);
+        code.hear_call(Heard::Unread { left: vec![("ses_left".into(), "msg_a".into())] });
+        if archived {
+            for session in ["ses_cut", "ses_left"] {
+                let mut row = ran(session, at - 9, Some(at - 5), json!({}));
+                row["time"]["archived"] = at.into();
+                code.hear_info(theirs::parse_session(&row));
+            }
+        }
+        asked.take(&code);
+        code.send(Command::GoOnAfterRestart(true));
+        let went = asked.take(&code).iter().filter(|asked| asked.starts_with("go on")).count();
+        assert_eq!(went, if archived { 0 } else { 2 });
+    }
+}
+
+#[test]
+fn a_message_that_another_window_took_back_or_had_read_is_not_waited_for() {
+    let at = now();
+    for (ty, message, waits) in [
+        ("session.inbox.cancelled", "msg_a", false),
+        ("session.inbox.delivered", "msg_a", false),
+        ("session.inbox.cancelled", "msg_b", true),
+        ("session.inbox.delivery.changed", "msg_a", true),
+    ] {
+        let (mut code, _asked) = asking();
+        let mut window = Window::default();
+        code.send(Command::GoOnAfterRestart(false));
+        comes_back(&mut code, vec![ran("ses_a", at - 9, Some(at - 5), json!({}))]);
+        code.hear_call(Heard::Unread { left: vec![("ses_a".into(), "msg_a".into())] });
+        assert_eq!(halt(window.hear(&mut code), "ses_a"), Some(types::Halt::Restart));
+        event(&mut code, ty, json!({"sessionID": "ses_a", "inboxID": message}));
+        assert_eq!(halt(window.hear(&mut code), "ses_a").is_some(), waits, "{ty} {message}");
+    }
+}
+
+#[test]
 fn a_server_that_goes_on_by_itself_is_stopped_when_the_person_does_not_want_that() {
     for go_on in [true, false] {
         let (mut code, asked) = asking();
