@@ -107,6 +107,8 @@ export class Tracker {
 			if (there && !["issue", "task"].includes(kind) && !same(there.made.by, by)) return { refused: "You didn't make this record." }
 			if (kind === "event" && !fields.who?.agent) return { refused: "In an event, name an agent in who." }
 		}
+		// As `fits` in tracker/src/records.blood has it.
+		if (id.length > 128 || !new RegExp(`^${kind}_[A-Za-z0-9]+$`).test(id)) return { refused: `The id of a record is "${kind}_" and letters or digits.` }
 		if ((there?.revision ?? 0) !== revision) return { conflict: there ?? null, why: `${id} was changed since.` }
 		if (fields.project && !this.records.has(fields.project)) return { refused: `There is no project ${fields.project}.` }
 		const mark = { by, at: Date.now() }
@@ -543,6 +545,16 @@ export class World {
 		const response = await fetch(`${this.#url}/api/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
 		const text = await response.text()
 		return text === "" ? { status: response.status } : { status: response.status, ...JSON.parse(text) }
+	}
+
+	/** Sets what agents have to work with, as the window does: the file alone changes nothing. */
+	async setups(setups: object) {
+		const file = join(this.home, ".config/projectile-committing/setups.json")
+		const before = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {}
+		let answer: any
+		// The plugin starts for each folder when it's first used.
+		await until("the plugin for setups", async () => (answer = await this.call("POST", `rpc/projectile-committing.setups/take_setups?location%5Bdirectory%5D=${encodeURIComponent(this.home)}`, { input: { before, setups } })).type !== "rpc.unavailable")
+		if (!answer.output) throw new Error(`The setup wasn't taken: ${JSON.stringify(answer)}`)
 	}
 
 	async session(directory: string, agent = "coordinator", more: object = {}): Promise<string> {

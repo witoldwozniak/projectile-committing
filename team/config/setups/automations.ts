@@ -5,6 +5,7 @@
 // once, stays until the user lets it go on, and is looked up at every run, so it holds over a restart and for each server
 // that uses the same data. OpenCode's own list doesn't know of it and calls these runs failed.
 
+import { Pauses } from "./pauses.ts"
 import type { Rule } from "./denied.ts"
 import { wider } from "./threads.ts"
 
@@ -104,6 +105,9 @@ export const NOT_NOW = "This automation didn't run, because it can't be told whe
 export const forAutomations = (standing: Standing): Standing => (standing.now === "runs" && (standing.state === "done" || standing.state === "failed") ? { ...standing, now: "ended", why: "Its Worker ended the task." } : standing)
 
 export class Automations {
+	/** For what couldn't be told. */
+	readonly #pauses = new Pauses()
+
 	constructor(readonly around: Around) {}
 
 	/** A thread started another one with OpenCode's own tool, which doesn't write down who it was. */
@@ -191,8 +195,17 @@ export class Automations {
 			}
 			const automation = all.find(({ id }) => id === held.id)!
 			held = await this.#renew(automation, held, await this.#now(automation))
-			if ((await this.around.storage.get(`${TOLD}${held.id}`)) !== held.time) {
-				if (await this.around.tell(held)) await this.around.storage.set(`${TOLD}${held.id}`, held.time)
+			const which = `${held.id} ${held.time}`
+			if (this.#pauses.waits(which) || (await this.around.storage.get(`${TOLD}${held.id}`)) === held.time) continue
+			try {
+				if (await this.around.tell(held)) {
+					await this.around.storage.set(`${TOLD}${held.id}`, held.time)
+					this.#pauses.done(which)
+				}
+			} catch (problem) {
+				// The others are told all the same.
+				this.#pauses.tries(which)
+				console.error(`setups: the user isn't told yet that the automation ${held.id} is held back:`, problem instanceof Error ? problem.message : problem)
 			}
 		}
 	}

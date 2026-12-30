@@ -283,8 +283,8 @@ test("a restart doesn't have a task taken back twice", async () => {
 	const { id, pull, head } = await built("Hang it", "echo hung > hang.txt")
 	await reviewed(pull, head)
 	await world.use(coordinator, "merge_pull", { pull })
-	const [begun, go, setups] = [join(world.home, "begun"), join(world.home, "go"), join(world.home, ".config/projectile-committing/setups.json")]
-	writeFileSync(setups, JSON.stringify({ projects: { [folder]: { worktree_made: [`touch ${begun}; until [ -e ${go} ]; do sleep 0.1; done`] } } }))
+	const [begun, go] = [join(world.home, "begun"), join(world.home, "go")]
+	await world.setups({ projects: { [folder]: { worktree_made: [`touch ${begun}; until [ -e ${go} ]; do sleep 0.1; done`] } } })
 	try {
 		await world.say(coordinator, { tools: [{ name: "task_undo", input: { task: id, why: "x" } }] })
 		await until("the worktree", () => existsSync(begun))
@@ -293,7 +293,7 @@ test("a restart doesn't have a task taken back twice", async () => {
 		expect(await world.use(coordinator, "task_undo", { task: id, why: "x" })).toContain(`takes back ${id} already`)
 	} finally {
 		writeFileSync(go, "")
-		rmSync(setups)
+		await world.setups({})
 	}
 	const undos = async () => (await world.records<any>("task")).filter(({ fields }) => fields.goal.startsWith(`Take back the task ${id}`))
 	await until("the first one to begin", async () => (await undos()).length === 1 && (await world.events((await undos())[0]!.id)).some(({ what }) => what === "started"))

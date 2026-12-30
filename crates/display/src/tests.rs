@@ -1467,6 +1467,86 @@ fn escape_closes_a_comment_wherever_the_keyboard_is() {
     }
 }
 
+/// Nothing else says that lines can be commented on.
+#[test]
+fn a_plus_beside_the_line_under_the_pointer_begins_a_comment() {
+    let mut drawn = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+    let layout = drawn.state.part.files.layout(&id("src/lamp.rs"));
+    let [left, top, ..] = layout.text_rect().unwrap();
+    let row = layout.visual_row_for_line_col(8, 0).unwrap();
+    let middle = top + row.y + row.height / 2.0;
+    let pointed = |drawn: &Runtime<Window>| drawn.state.part.files.pointed(&id("src/lamp.rs"));
+    // Over the text, and over the numbers too, where the plus is.
+    for x in [left + 40.0, left - 20.0] {
+        drawn.pointer_move(x, middle);
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(pointed(&drawn), Some(8), "at {x}");
+    }
+    drawn.pointer_move(left - 45.0, middle);
+    drawn.frame(1.0 / 60.0);
+    drawn.pointer_down(left - 45.0, middle);
+    drawn.pointer_up(left - 45.0, middle);
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(drawn.state.part.comments.of(ROOT).map(|comment| comment.lines), Some((9, 9)));
+    drawn.pointer_move(left, 5.0);
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(pointed(&drawn), None);
+}
+
+/// Words are thrown away by a click and by nothing else.
+#[test]
+fn escape_leaves_the_words_of_a_comment() {
+    let mut drawn = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+    drawn.update(|s, tx| comment::begin(s, ROOT, "src/lamp.rs", (6, 6), tx));
+    drawn.frame(1.0 / 60.0);
+    click(&mut drawn, "comment-words");
+    drawn.key(KeyEvent { key: rune::Key::Text("Make it 15.".into()), mods: rune::Mods::NONE });
+    for _ in 0..2 {
+        drawn.frame(1.0 / 60.0);
+        drawn.key(KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+    }
+    drawn.frame(1.0 / 60.0);
+    let words =
+        |drawn: &Runtime<Window>| drawn.state.part.comments.of(ROOT).map(|comment| comment.words.text.to_string());
+    assert_eq!(words(&drawn).as_deref(), Some("Make it 15."));
+    click(&mut drawn, "comment-leave");
+    assert_eq!(words(&drawn), None);
+}
+
+/// In a file and in the changes, whoever writes sees what it is about.
+#[test]
+fn a_comment_stands_below_its_line() {
+    let gap = |drawn: &mut Runtime<Window>, line: f32| {
+        for _ in 0..30 {
+            drawn.frame(1.0 / 60.0);
+        }
+        // The button is in the first row of the box, and this is its middle.
+        drawn.find("comment-leave").expect("the box is there").1 - line
+    };
+    let mut file = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+    file.update(|s, tx| comment::begin(s, ROOT, "src/lamp.rs", (4, 6), tx));
+    let layout = file.state.part.files.layout(&id("src/lamp.rs"));
+    let line = layout.text_rect().unwrap()[1] + layout.y_for_line_col(6, 0).unwrap();
+    let below = gap(&mut file, line);
+    assert!((15.0..40.0).contains(&below), "{below} below line 6");
+
+    let mut changed = drawn(one(Look::dark(), Item::Changes { since: Since::LastCommit }), LONE);
+    let change = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    for old in [false, true] {
+        changed.update(|s, tx| comment::begin_on(s, ROOT, "src/lamp.rs", (6, 6), old, tx));
+        gap(&mut changed, 0.0);
+        let under: Vec<_> = changed.state.part.changes.state(&change).annotations().iter().map(|at| at.at).collect();
+        assert_eq!(
+            under.iter().map(|at| (at.side == rune_kit::diff::Side::Old, at.line)).collect::<Vec<_>>(),
+            [(old, 6)]
+        );
+    }
+    // A file that isn't among the changes: the box is at the end then, and not gone.
+    changed.update(|s, tx| comment::begin(s, ROOT, "docs/other.md", (3, 3), tx));
+    gap(&mut changed, 0.0);
+    assert!(changed.state.part.changes.state(&change).annotations().is_empty());
+}
+
 #[test]
 fn comments_collect_in_the_text_box_and_nothing_is_sent() {
     let mut drawn = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
