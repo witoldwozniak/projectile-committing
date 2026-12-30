@@ -193,10 +193,10 @@ test("a report is asked for on a phone that opened no conversation yet", async (
 	await world.say("Hello", "coordinator")
 	const { page, context } = await world.paired()
 	const before = world.model.calls.length
-	await says(page, "Update now")
+	await says(page, "Ask for a report")
 	await Bun.sleep(600)
-	await scroll(page, "Update now")
-	await touch(page, "button", "Update now")
+	await scroll(page, "Ask for a report")
+	await touch(page, "button", "Ask for a report")
 	await until("the request for a report", () => world.model.calls.slice(before).some(({ messages }) => messages.some(({ text }) => text.includes("Write a report."))))
 	await context.close()
 })
@@ -336,6 +336,9 @@ test("what nobody read and what was being written go on in a new conversation wh
 	const session = await world.say("Hello")
 	await open(page, session)
 	await says(page, "it works")
+	// OpenCode names it on the side, and nobody knows when. Without a name the line says "a conversation that was deleted".
+	expect((await world.opencode("PATCH", `/api/session/${session}`, { title: "Lighthouse keeper" })).ok).toBe(true)
+	await says(page, "Message #Lighthouse keeper", 30_000)
 	await world.tell(session, "slow")
 	await says(page, "One more line")
 	await write(page, "Also oil the hinges")
@@ -344,13 +347,15 @@ test("what nobody read and what was being written go on in a new conversation wh
 	await page.keyboard.insertText("Half a thought")
 	await until("the words", async () => (await drawn(page)).includes("Half a thought"))
 	expect((await world.opencode("DELETE", `/api/session/${session}`)).status).toBe(204)
-	const all = ["Also oil the hinges", "The conversation was deleted before the agent read it.", "Half a thought", "These words were in #Lamps, which was deleted."]
+	const all = ["Also oil the hinges", "The conversation was deleted before the agent read it.", "Half a thought", "These words were in #Lighthouse keeper, which was deleted."]
 	const missing = async () => ((now) => all.filter((words) => !now.includes(words)))(await drawn(page))
-	await until("all of it", async () => (await missing()).length === 0).catch(async () => expect(await missing()).toEqual([]))
+	/** Says what the page has in its place, too. */
+	const has = (when: string) => until(when, async () => (await missing()).length === 0).catch(async () => expect({ when, missing: await missing(), page: await drawn(page) }).toEqual({ when, missing: [], page: "all of it" }))
+	await has("after the deletion")
 	await Bun.sleep(1500)
 	await page.reload()
 	await world.opened(page)
-	await until("all of it after a new start", async () => (await missing()).length === 0).catch(async () => expect(await missing()).toEqual([]))
+	await has("after a new start")
 	await context.close()
 })
 

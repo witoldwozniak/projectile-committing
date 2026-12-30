@@ -162,7 +162,7 @@ fn projects_and_channels(s: &App) -> El {
 }
 
 fn empty(s: &App, words: &str) -> El {
-    let words = rune::text(words.to_owned()).font(text::BODY).color(s.look.muted);
+    let words = rune::text(words.to_owned()).key("empty").font(text::BODY).color(s.look.muted).wrap();
     col().w_full().h_full().center().padding(space::XL).child(words)
 }
 

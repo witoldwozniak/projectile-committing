@@ -10,6 +10,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
 import { mustRun, onFreePort, testPort } from "../../test-port.ts"
+import { WAKES } from "./harness.ts"
 import { type Author, type Kept, newId, type Task } from "./tracker.ts"
 import { quoted } from "./words.ts"
 
@@ -412,15 +413,20 @@ export class World {
 	}
 
 	/** What Delivery does after a restart for a Coordinator that was cut off before it got to its letters: it has the run go on, which
-	 * reads them (`go_on` in crates/opencode/src/calls.rs). OpenCode leaves them lying there. Delivery does it for everybody who was
-	 * cut off. Here the plugin alone looks after the Workers, so that the tests see what it does. */
+	 * reads them (`go_on` in crates/opencode/src/calls.rs). OpenCode leaves them lying there. When the run hadn't begun yet, it wakes
+	 * the Coordinator for a letter that is meant to (`left_unread` in halts.rs there). Delivery does it for everybody. Here the plugin
+	 * alone looks after the Workers, so that the tests see what it does. */
 	async #readsOn() {
 		const settings = join(this.home, ".config/projectile-committing/settings.json")
 		if (existsSync(settings) && JSON.parse(readFileSync(settings, "utf8")).go_on === false) return
 		for (const { id, agent, time } of await this.sessions()) {
-			if (agent !== "coordinator" || !(time.busy > (time.idle ?? 0))) continue
-			const unread = (await this.call("GET", `session/${id}/inbox`)).data ?? []
-			if (unread.length > 0 && !(await this.active()).includes(id)) await this.call("POST", `session/${id}/synthetic`, { text: "Your work was interrupted. Continue from where you left off, without repeating what is done." })
+			if (agent !== "coordinator") continue
+			const unread = ((await this.call("GET", `session/${id}/inbox`)).data ?? []) as { id: string; time: { created: number }; payload: { metadata?: object } }[]
+			if (unread.length === 0 || (await this.active()).includes(id)) continue
+			if (!(time.busy > (time.idle ?? 0))) {
+				const left = unread.find(({ time: { created }, payload }) => created > (time.idle ?? 0) && payload.metadata && WAKES in payload.metadata)
+				for (const delivery of left ? ["queue", "steer"] : []) await this.call("PATCH", `session/${id}/inbox/${left!.id}`, { delivery })
+			} else await this.call("POST", `session/${id}/synthetic`, { text: "Your work was interrupted. Continue from where you left off, without repeating what is done." })
 		}
 	}
 
@@ -439,7 +445,7 @@ export class World {
 				continue
 			}
 			if (this.#told.has(id)) continue
-			const { status } = await this.call("POST", `session/${to}/synthetic`, { id: `msg_${id.replace("post_", "f")}`, text: `From: the agent ${from}, not the user\nThat agent writes to you:\n${quoted(fields.text)}` })
+			const { status } = await this.call("POST", `session/${to}/synthetic`, { id: `msg_${id.replace("post_", "f")}`, text: `From: the agent ${from}, not the user\nThat agent writes to you:\n${quoted(fields.text)}`, metadata: { [WAKES]: true } })
 			if (status === 200) this.#told.add(id)
 		}
 	}
