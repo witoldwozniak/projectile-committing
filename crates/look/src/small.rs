@@ -9,6 +9,8 @@ use crate::{Look, corner};
 
 /// How wide and high a small picture is.
 pub const SIDE: f32 = 64.0;
+/// How wide and high a whole picture is at least.
+const LEAST: f32 = 16.0;
 /// Pixels for each point, for sharp screens.
 const SHARP: f32 = 2.0;
 /// The most pixels that are read. A small file can unfold to far more, and a photo has fewer.
@@ -16,9 +18,12 @@ const MOST: u64 = 64_000_000;
 /// The longest side of what is read.
 const LONGEST: u32 = 16_384;
 
-/// The small pictures that are on the screen, by names that the part chooses.
+/// The small pictures that are on the screen, by names that the part chooses. They are squares of [`SIDE`], or whole with
+/// [`Small::within`].
 #[derive(Default)]
 pub struct Small {
+    /// How wide and high whole pictures are at most.
+    whole: Option<[f32; 2]>,
     cache: Option<ImageCache>,
     known: HashMap<String, Known>,
 }
@@ -31,6 +36,16 @@ struct Known {
 }
 
 impl Small {
+    /// Pictures that are shown whole, at most `wide` and `high`, and never larger than they are.
+    pub fn within([wide, high]: [f32; 2]) -> Small {
+        Small { whole: Some([wide, high]), ..Small::default() }
+    }
+
+    /// Whether the picture `name` was asked for.
+    pub fn knows(&self, name: &str) -> bool {
+        self.known.contains_key(name)
+    }
+
     /// Reads the pictures with these `names`, and forgets the others. `content` gives what is in one, and is asked once.
     /// Returns whether one arrived, so that the view has to be drawn again. A part calls it before each frame.
     pub fn need(
@@ -44,12 +59,13 @@ impl Small {
             return false;
         }
         let cache = self.cache.get_or_insert_with(|| ImageCache::new(waker()));
+        let side = self.whole.map_or(SIDE, |[wide, high]| wide.max(high));
         for name in names {
             self.known.entry(name.clone()).or_insert_with(|| {
                 let content = content(name).filter(|content| is_picture(content));
                 let limits = ImageLimits::new().with_first_frame_only(true);
                 let limits = limits.with_max_source_pixels(MOST).with_max_source_side(LONGEST);
-                let read = |content| cache.load_scaled_with_limits(content, SIDE, SHARP, limits);
+                let read = |content| cache.load_scaled_with_limits(content, side, SHARP, limits);
                 Known { image: content.map(read), told: false }
             });
         }
@@ -62,17 +78,28 @@ impl Small {
         arrived
     }
 
-    /// The small picture `name`, whose sides are cut off to a square. It is an empty square until it was read. `None`: it
-    /// can't be shown, and its name has to do.
+    /// The small picture `name`, whole or with its sides cut off to a square. It is an empty square until it was read.
+    /// `None`: it can't be shown, and its name has to do.
     pub fn draw(&self, look: &Look, name: &str) -> Option<El> {
         let image = self.known.get(name)?.image.as_ref().filter(|image| image.error().is_none())?;
-        let square = el().size(SIDE, SIDE).shrink_by(0.0).radius(corner::ROW).fill(look.selected);
-        Some(if image.intrinsic_size().is_some() {
-            square.pixels_fit(image.pixels(), SurfaceFit::Fill)
-        } else {
-            square
+        let square = empty(look);
+        Some(match (image.intrinsic_size(), self.whole) {
+            (None, _) => square,
+            (Some(_), None) => square.pixels_fit(image.pixels(), SurfaceFit::Fill),
+            (Some(size), Some(most)) => {
+                let [wide, high] = size;
+                let scale = (most[0] / wide).min(most[1] / high).min(1.0);
+                // One that is only a line can still be clicked.
+                let [wide, high] = [wide * scale, high * scale].map(|side| side.max(LEAST));
+                square.size(wide, high).max_w_full().shrink_by(1.0).pixels_fit(image.pixels(), SurfaceFit::Fit)
+            }
         })
     }
+}
+
+/// The place of a picture that isn't read yet.
+pub fn empty(look: &Look) -> El {
+    el().size(SIDE, SIDE).shrink_by(0.0).radius(corner::ROW).fill(look.selected)
 }
 
 /// Whether `content` begins like one of the pictures that are shown small. An SVG is a program for drawing, and isn't.
@@ -129,6 +156,27 @@ mod tests {
         }
         let shows = small.draw(&Look::dark(), "one").is_some();
         (small, shows)
+    }
+
+    #[test]
+    fn a_whole_picture_keeps_its_shape_and_isnt_made_larger() {
+        for (side, wanted) in [(9, 16.0), (40, 40.0), (200, 100.0)] {
+            let mut small = Small::within([300.0, 100.0]);
+            let end = Instant::now() + Duration::from_secs(20);
+            assert!(!small.knows("one"));
+            while !small.need(&["one".into()], || Arc::new(|| {}), |_| Some(png(side, side))) {
+                assert!(Instant::now() < end, "it is read");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(small.knows("one"));
+            let view = move |small: &Small, _: &mut rune::Cx<Small>| {
+                rune::row().child(small.draw(&Look::dark(), "one").expect("it can be read").key("it"))
+            };
+            let mut drawn = rune::Runtime::new(small, view, (500.0, 400.0), rune::Env::new(true, 1.0));
+            drawn.frame(0.0);
+            let [_, _, wide, high] = drawn.presented("it").expect("it is drawn").0;
+            assert_eq!((wide, high), (wanted, wanted), "{side}");
+        }
     }
 
     #[test]
