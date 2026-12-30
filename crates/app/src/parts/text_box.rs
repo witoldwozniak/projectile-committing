@@ -33,6 +33,12 @@ impl TextBoxHost for App {
     fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
         self.kept.take(part, change)
     }
+    fn keep_file(&mut self, known: Option<&str>, content: &str) -> Option<Result<String, String>> {
+        Some(self.kept.keep_file(known, content))
+    }
+    fn kept_file(&self, name: &str) -> Result<String, String> {
+        self.kept.kept_file(name)
+    }
     fn chat_with_keyboard(&self) -> Option<String> {
         // An Escape that was for a program in a terminal would stop the agent.
         (self.page == Page::Talk && !crate::keyboard::types_for_nobody(self)).then(|| self.talks_in().to_owned())
