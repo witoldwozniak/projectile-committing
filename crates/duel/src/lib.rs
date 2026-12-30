@@ -188,7 +188,11 @@ pub fn take_field(state: &mut State, field: Field) -> Result<(), String> {
             let edit = state.answers.entry(task.to_owned()).or_insert_with(|| TextEdit::new(""));
             *edit = TextEdit::new(field.before(&edit.text));
         }
-        [start::GOAL | start::CHECK | start::KIND, of, _] => {
+        [kind @ (start::GOAL | start::CHECK | start::KIND | start::PICKS), of, _] => {
+            let is_picked = kind == start::PICKS;
+            if is_picked {
+                start::picks_in(&field)?;
+            }
             // Somebody may have opened the dialog and written in it already.
             let mut forms = state.start.iter_mut().chain(state.kept.values_mut());
             if let Some(form) = forms.find(|form| form.has(&field)) {
@@ -198,6 +202,8 @@ pub fn take_field(state: &mut State, field: Field) -> Result<(), String> {
             let left = state.left.entry(of.to_owned()).or_default();
             // Two windows can have left something for the same one.
             match left.iter_mut().find(|other| other.of == field.of) {
+                // One of two things that were picked counts: that of the window that was opened last, which comes first.
+                Some(_) if is_picked => {}
                 Some(other) => other.words = other.before(&field.words),
                 None => left.push(field),
             }
