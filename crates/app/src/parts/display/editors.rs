@@ -18,7 +18,19 @@ pub struct Part {
     /// Files that couldn't be closed, because something in them isn't saved. They stay open until they are seen again and
     /// closed once more.
     kept_open: BTreeSet<Id>,
+    /// The file whose page has the whole screen, and whether it was asked to end that.
+    presents: Option<(Id, bool)>,
+    /// Files that the display shows by itself, and that the user has opened in an editor all the same.
+    asked_for: BTreeSet<Id>,
+    /// The new file on each tab, by the session and the tab. `None`: what an earlier window kept of it wasn't read yet.
+    new: Option<New>,
 }
+
+type New = BTreeMap<String, BTreeMap<String, Id>>;
+
+/// The name under which the window keeps the new files on tabs. A file can be kept while no window is open, and what is left of
+/// it finds it by its tab then.
+const NEW: &str = "editors-new";
 
 impl EditorsHost for App {
     fn editors(&self) -> &State {
@@ -31,6 +43,16 @@ impl EditorsHost for App {
         App::waker(self)
     }
     fn has_clipboard(&self) -> bool {
+        true
+    }
+    fn present(&mut self, place: &Id, on: bool, tx: &mut Tx) -> bool {
+        let presents = &mut self.display.editors.presents;
+        if on {
+            *presents = Some((place.clone(), false));
+        } else if presents.as_ref().is_some_and(|(file, _)| file == place) {
+            *presents = None;
+        }
+        tx.set_full_screen(on);
         true
     }
     fn show_file(&mut self, session: Option<&str>, directory: &str, path: &str, tx: &mut Tx) {
@@ -67,8 +89,60 @@ impl EditorsHost for App {
     }
 }
 
+/// The page that has the whole screen, in place of the rest of the window.
+pub fn presented(s: &App) -> Option<El> {
+    let (file, _) = s.display.editors.presents.as_ref()?;
+    let address = s.display.editors.state.address(&file.0, &file.1)?;
+    Some(col().key("presents").w_full().h_full().child(s.page("", address)))
+}
+
+/// While a page has the whole screen, every key is for it, also when nobody clicked it yet. Only what the window asks
+/// before it closes stands over the page.
+pub fn presenting(s: &mut App, pressed: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if s.closing.is_some() {
+        return false;
+    }
+    let editors = &mut s.display.editors;
+    let Some((file, asked)) = &mut editors.presents else { return false };
+    let ends = pressed.key == rune::Key::Escape;
+    let address = editors.state.address(&file.0, &file.1).map(str::to_owned);
+    // The page ends it itself, and says so. One that doesn't answer is asked only once.
+    if !(ends && std::mem::replace(asked, ends))
+        && address.is_some_and(|address| display::own_key(s, &address, pressed, tx))
+    {
+        return true;
+    }
+    if ends {
+        s.display.editors.presents = None;
+        tx.set_full_screen(false);
+    }
+    true
+}
+
 pub fn shows_itself(s: &App, update: &Update) -> bool {
     editors::shows_itself(&s.display.editors.state, update)
+}
+
+pub fn edits(s: &App, file: &Id) -> bool {
+    editors::editor(&file.1).is_some() || s.display.editors.asked_for.contains(file)
+}
+
+pub fn go_to(s: &mut App, file: &Id, lines: (u32, u32)) -> bool {
+    editors::go_to(&mut s.display.editors.state, &file.0, &file.1, lines)
+}
+
+/// Between the text of a file and the editor that can open it too, such as a table for a list in JSON.
+pub fn other(s: &App, file: &Id) -> Option<El> {
+    let editor = editors::also(&file.1)?;
+    let words = if edits(s, file) { "Source".to_owned() } else { format!("Open as a {}", editor.name()) };
+    let file = file.clone();
+    let button = look::button(&s.look, &format!("other-{}/{}", file.0, file.1), &words).h(s.look.icon);
+    Some(button.on_press(move |s: &mut App, _: &mut Tx| {
+        let asked_for = &mut s.display.editors.asked_for;
+        if !asked_for.remove(&file) {
+            asked_for.insert(file.clone());
+        }
+    }))
 }
 
 /// `file` is on screen.
@@ -102,7 +176,8 @@ pub fn view(s: &App, session: &str, file: &Id, over: bool) -> El {
 pub fn left(s: &App, directory: &str) -> Vec<String> {
     let Part { state, kept_open, .. } = &s.display.editors;
     let waits = kept_open.iter().filter(|(one, path)| one == directory && state.is_open(one, path));
-    waits.map(|(_, path)| path.clone()).collect()
+    let waits = waits.map(|(_, path)| path.clone());
+    waits.chain(editors::words::left(state, directory)).collect()
 }
 
 pub fn pages(s: &App) -> Vec<OwnPage> {
@@ -116,6 +191,10 @@ pub fn buttons(s: &App, session: &str) -> Vec<El> {
     directory.map_or_else(Vec::new, |directory| editors::buttons(s, session, &directory))
 }
 
+pub fn notice(s: &App, session: &str) -> Option<El> {
+    editors::notice(s, session, &display::DisplayHost::directory(s, session)?)
+}
+
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
     editors::hear(s, update, tx);
     if let Update::Connected = update {
@@ -127,6 +206,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if s.closing.is_none() {
         editors::go_on(&mut s.display.editors.state);
     }
+    follow(s);
     close(s, tx);
     let changed = editors::poll(s, tx);
     for file in editors::typed(&mut s.display.editors.state) {
@@ -135,17 +215,58 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
+/// A new file was kept, by the user or by an agent: its tab has it under another name. What was left of it goes along, also
+/// when no window saw it move.
+fn follow(s: &mut App) {
+    let before = s.display.editors.new.take().unwrap_or_else(|| {
+        let kept = s.kept(NEW).cloned().map(serde_json::from_value::<New>);
+        kept.transpose()
+            .unwrap_or_else(|problem| {
+                s.say(format!(
+                    "What an earlier window kept of the new files under \"{NEW}\" can't be read: {problem}."
+                ));
+                None
+            })
+            .unwrap_or_default()
+    });
+    let mut moved = Vec::new();
+    // A display that isn't here yet may still have them on it.
+    let waits = |session: &String| {
+        let ended = s.store.is_gone(session) || s.store.session(session).is_some_and(|one| one.archived.is_some());
+        !ended && s.display.state.canvases.get(session).is_none()
+    };
+    let mut new: New =
+        before.iter().filter(|(session, _)| waits(session)).map(|(a, b)| (a.clone(), b.clone())).collect();
+    for ((session, tab), file) in display::tabs(s) {
+        if editors::is_new(&file.1) {
+            new.entry(session.clone()).or_default().insert(tab.clone(), file);
+        } else if let Some(old) = before.get(session).and_then(|tabs| tabs.get(tab)).filter(|old| old.0 == file.0) {
+            moved.push((old.clone(), file.1));
+        }
+    }
+    if new != before {
+        s.keep(NEW, serde_json::to_value(&new).expect("all keys are text"));
+    }
+    s.display.editors.new = Some(new);
+    moved.iter().for_each(|(from, to)| editors::words::moved(&mut s.display.editors.state, from, to));
+}
+
 /// Closes the files that are on no display any more. A display that isn't loaded now may still have one, so nothing of its
 /// folder is closed.
 fn close(s: &mut App, tx: &mut Tx) {
     let open = s.display.editors.state.open();
+    // Its file was closed, such as by an agent.
+    if s.display.editors.presents.take_if(|(file, _)| !open.contains(file)).is_some() {
+        tx.set_full_screen(false);
+    }
     if open.is_empty() {
         return;
     }
     let (mut seen, mut unclear) = (BTreeSet::new(), BTreeSet::new());
     for (session, files) in display::shown(s) {
         match files {
-            Some(files) => seen.extend(files),
+            // One that shows as text again isn't in its editor any more.
+            Some(files) => seen.extend(files.into_iter().filter(|file| edits(s, file))),
             None => unclear.extend(display::DisplayHost::directory(s, &session)),
         }
     }
@@ -159,6 +280,10 @@ fn close(s: &mut App, tx: &mut Tx) {
             s.show_file(None, &file.0, &file.1, tx);
         }
     }
-    let Part { state, on, .. } = &mut s.display.editors;
+    let Part { state, on, presents, .. } = &mut s.display.editors;
     on.retain(|file, _| state.is_open(&file.0, &file.1));
+    // Its tab was closed, and the page may still be finishing.
+    if presents.take_if(|(file, _)| !seen.contains(file)).is_some() {
+        tx.set_full_screen(false);
+    }
 }

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Projectile Committing</title>
+<!-- Every address here is relative to the page, so it works under any path. `build.ts` puts the name of the folder with
+     this version's files in place of BUILD. -->
+<script type="module" src="BUILD/start.js"></script>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-visual">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#121214">
+<!-- A server in front may ask for a sign-in here too, so its cookie has to go along. -->
+<link rel="manifest" href="app.webmanifest" crossorigin="use-credentials">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Projectile">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<style>
+	html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; background: #121214; }
+	/* The app draws on a canvas. This is what stands there before it, and over it when the browser itself has to ask. */
+	#ask {
+		position: fixed; inset: 0; z-index: 2; overflow: auto; box-sizing: border-box; background: #121214; color: #dfe0e3;
+		padding: calc(env(safe-area-inset-top) + 24px) 24px calc(env(safe-area-inset-bottom) + 24px);
+		display: flex; flex-direction: column; justify-content: center; font: 16px/24px system-ui, sans-serif;
+	}
+	#ask[hidden] { display: none; }
+	#ask > * { width: 100%; max-width: 400px; margin: 0 auto 16px; box-sizing: border-box; }
+	h1 { font-size: 22px; line-height: 28px; }
+	#ask .small { color: #94979f; font-size: 14px; line-height: 20px; }
+	#ask .wrong { color: #e55b60; }
+	label { display: block; margin-bottom: 8px; }
+	input {
+		width: 100%; height: 52px; box-sizing: border-box; border: 1px solid #28282d; border-radius: 4px; padding: 0 16px;
+		background: #222327; color: inherit; font: 22px ui-monospace, monospace; letter-spacing: 2px; text-transform: uppercase;
+	}
+	button { height: 48px; border: 0; border-radius: 4px; background: #5865a8; color: #fff; font: 600 16px system-ui, sans-serif; }
+	button.quiet { background: #222327; color: #dfe0e3; }
+	input:focus-visible, button:focus-visible { outline: 2px solid #5aa7f0; outline-offset: 2px; }
+	button:disabled { opacity: .5; }
+</style>
+<body>
+<main id="ask"><p class="small" role="status">Loading…</p></main>
+<noscript>The app needs JavaScript.</noscript>
+</body>
+</html>

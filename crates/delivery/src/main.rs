@@ -14,7 +14,7 @@ use delivery::harness::Harness;
 use delivery::service::{self, Heard, Now, Outside, Service};
 use delivery::sounds::{self, Player};
 use delivery::windows::{self, Starter};
-use delivery::{files, keeper, memory, tracker};
+use delivery::{files, keeper, memory, phones, tracker};
 use types::{Agents as _, Settings, Time};
 
 const USAGE: &str = "\
@@ -39,6 +39,8 @@ const LOOK: Duration = Duration::from_secs(2);
 const WAIT: Duration = Duration::from_secs(30);
 
 fn main() -> ExitCode {
+    // SAFETY: nothing ran before this, so there is no other thread.
+    unsafe { opencode::take_password() };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => run(),
@@ -118,6 +120,10 @@ fn run() -> Result<(), String> {
         )?),
         speaker: Box::new(Player::new(&folder.join("sounds"), problem("sounds"))),
         awake: Box::new(Inhibit::new(problem("awake"))),
+        phones: Box::new(phones::Program::new(&folder, {
+            let hear = hear.clone();
+            move |what, done| hear(Heard::Phones(what, done))
+        })),
     };
     let mut running = Service::new(outside, folder.join(memory::FILE), settings, now())?;
     // The last thing that starts. A start that fails before it leaves the tracker's file as it was.

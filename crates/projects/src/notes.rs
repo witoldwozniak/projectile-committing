@@ -79,9 +79,12 @@ pub fn show<H: ProjectsHost>(s: &mut H, note: Note) {
     });
 }
 
-/// How many questions wait for an answer.
-pub fn questions<H: ProjectsHost>(s: &H) -> usize {
-    asked(s).count()
+/// Asks a question on Home only. On a phone the note would lie over the same question in that list.
+pub fn ask_on_home<H: ProjectsHost>(s: &mut H, note: Note) {
+    assert!(note.asks(), "one without answers would be gone at once");
+    let key = note.key.clone();
+    show(s, note);
+    close(s, &key);
 }
 
 /// The notes that are drawn over the window. A question that was closed is on Home only.
@@ -89,14 +92,19 @@ pub fn on_screen<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &Shown> {
     s.projects().notes.all.iter().filter(|shown| !shown.closed)
 }
 
-/// What names the notes that are on screen or on Home.
-pub fn keys<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &str> {
-    s.projects().notes.all.iter().map(|shown| &*shown.note.key)
+/// How many questions wait for an answer.
+pub fn questions<H: ProjectsHost>(s: &H) -> usize {
+    asked(s).count()
+}
+
+/// Whether a question with these words waits for an answer, in a note or on Home.
+pub fn asks<H: ProjectsHost>(s: &H, words: &str) -> bool {
+    asked(s).any(|shown| shown.note.words == words)
 }
 
 /// The questions that wait for an answer, in the order they came.
-fn asked<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &Note> {
-    s.projects().notes.all.iter().map(|shown| &shown.note).filter(|note| note.asks())
+pub fn asked<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &Shown> {
+    s.projects().notes.all.iter().filter(|shown| shown.note.asks())
 }
 
 /// What the user chose since the last time. Each has to be passed on, or given back with [`not_passed_on`].
@@ -117,11 +125,8 @@ pub fn questions_gone<H: ProjectsHost>(s: &mut H) {
     s.projects_mut().notes.all.retain(|shown| !shown.note.asks());
 }
 
-/// The user picks this answer. The first one counts, unless it came too soon to be meant for this question.
+/// The user picks this answer. The first one counts.
 pub fn choose<H: ProjectsHost>(s: &mut H, key: &str, choice: &str) {
-    if !settled::settled(s) {
-        return;
-    }
     let notes = &mut s.projects_mut().notes;
     let shown = notes.all.iter_mut().find(|shown| shown.note.key == key);
     let Some(shown) = shown.filter(|shown| shown.answer.is_none()) else { return };
@@ -160,42 +165,53 @@ fn choices<H: ProjectsHost>(s: &H, shown: &Shown, place: &str) -> Option<El> {
     let note = &shown.note;
     let buttons = note.choices.iter().map(|choice| {
         let picked = shown.answer.as_ref() == Some(&choice.id);
-        let button = look::button(look, &format!("{place}-{}-{}", choice.id, note.key), &choice.label)
-            .min_h(bits::low(look, 28.0))
-            .fill(if picked { look.accent } else { look.selected });
+        let button_key = format!("{place}-{}-{}", choice.id, note.key);
+        let button = look::button(look, &button_key, &choice.label).min_h(bits::low(look, 28.0)).fill(if picked {
+            look.accent
+        } else {
+            look.selected
+        });
         if shown.answer.is_some() {
             // It keeps the click: a disabled one would let it through to the note, which opens something.
             return button.opacity(if picked { 1.0 } else { 0.5 }).on_press(|_: &mut H, _: &mut Tx| {});
         }
         let (key, id) = (note.key.clone(), choice.id.clone());
-        button.on_press(move |s: &mut H, _: &mut Tx| choose(s, &key, &id))
+        let pressed = button_key.clone();
+        let button = button.on_press(move |s: &mut H, _: &mut Tx| {
+            // The click may have been meant for what stood there before.
+            if settled::settled(s, &pressed) { choose(s, &key, &id) } else { settled::miss(s, &key) }
+        });
+        settled::follow::<H>(button, button_key)
     });
-    note.asks().then(|| row().flex_wrap().gap(space::S).pt(space::XS).children(buttons))
+    let missed = settled::missed(s, &note.key).map(|words| bits::note(look, words).color(look.waits));
+    note.asks().then(|| row().flex_wrap().items_center().gap(space::S).pt(space::XS).children(buttons).children(missed))
 }
 
-/// The questions as rows of Home, among what waits.
-pub fn rows<H: ProjectsHost>(s: &H) -> Vec<El> {
+/// What a screen reader says of a note. It reads no words inside of one.
+fn label<H: ProjectsHost>(s: &H, note: &Note) -> String {
+    let missed = settled::missed(s, &note.key).map(|words| format!(", {words}")).unwrap_or_default();
+    format!("{}: {}{missed}", note.title, note.words)
+}
+
+/// A question as a row of Home, among what waits.
+pub fn home_row<H: ProjectsHost>(s: &H, shown: &Shown) -> El {
     let look = s.look();
-    let asked = s.projects().notes.all.iter().filter(|shown| shown.note.asks());
-    let rows = asked.map(|shown| {
-        let note = &shown.note;
-        let opens = note.opens.clone();
-        bits::pressable(look, format!("waits-{}", note.key), format!("{}: {}", note.title, note.words))
-            .w_full()
-            .padding(space::M)
-            .fill(look.raised)
-            .hover(look.selected)
-            .child(
-                col()
-                    .w_full()
-                    .min_w(0.0)
-                    .child(rune::text(note.title.clone()).font(text::NAME).color(look.text).wrap())
-                    .child(bits::note(look, note.words.clone()).wrap())
-                    .children(choices(s, shown, "home")),
-            )
-            .on_press(move |s: &mut H, tx: &mut Tx| s.go(opens.clone(), tx))
-    });
-    rows.collect()
+    let note = &shown.note;
+    let opens = note.opens.clone();
+    bits::pressable(look, format!("waits-{}", note.key), label(s, note))
+        .w_full()
+        .padding(space::M)
+        .fill(look.raised)
+        .hover(look.selected)
+        .child(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .child(rune::text(note.title.clone()).font(text::NAME).color(look.text).wrap())
+                .child(bits::note(look, note.words.clone()).wrap())
+                .children(choices(s, shown, "home")),
+        )
+        .on_press(move |s: &mut H, tx: &mut Tx| s.go(opens.clone(), tx))
 }
 
 pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
@@ -228,7 +244,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             )
             .children(choices(s, shown, "note"));
         let (key, opens) = (note.key.clone(), note.opens.clone());
-        bits::pressable(look, format!("note-{key}"), format!("{}: {}", note.title, note.words))
+        bits::pressable(look, format!("note-{key}"), label(s, note))
             .w_full()
             .items_start()
             .gap(space::S)

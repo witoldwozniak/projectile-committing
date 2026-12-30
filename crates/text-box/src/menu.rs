@@ -1,19 +1,18 @@
 //! The lists above the text box: what a `/` or an `@` offers while it is typed, and what the buttons open. All of them
 //! are rows that the arrow keys and Enter pick, so there is one place that draws them and one that acts on them.
 
-use host::Insert;
-use look::{Look, corner, size, space, text};
+use look::{Look, Ringed, corner, size, space, text};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
 use types::agents::PermissionMode;
-use types::{Command as Ask, Item, ModelChoice, Time};
+use types::{Command as Ask, Item, ModelChoice, Time, naming};
 
 use crate::commands::{self, Own, What};
 use crate::draft::Rows;
 use crate::keep::Broken;
 use crate::written::{Chip, Written};
-use crate::{Asked, TextBoxHost, aside, choice, focus, least, ready, submit};
+use crate::{Asked, ONLY_ANSWERS, TextBoxHost, aside, choice, focus, is_there, least, ready, submit};
 
 /// A list that a button opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +123,8 @@ pub(crate) enum Does {
     ThrowAway(Broken),
     /// Sends what is in the text box now, as the agent works now, or keeps it until that is done.
     Steer(bool),
+    /// Goes where a provider is connected.
+    Connect,
     /// Leaves everything as it is.
     Nothing,
 }
@@ -155,6 +156,7 @@ pub(crate) fn typed<H: TextBoxHost>(s: &H, session: &str) -> Option<Typed> {
             Some((name, rest)) => {
                 if let [What::Own(own)] = commands::named(s, session, name)[..]
                     && own.takes_words()
+                    && own.fits(s, session).is_ok()
                 {
                     return Some(Typed::Words(own, rest.words().1));
                 }
@@ -275,14 +277,17 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
             let search = words.to_lowercase();
             let said = commands::messages(s, session).into_iter();
             let said = said.filter(|(_, text)| text.to_lowercase().contains(&search));
-            said.map(|(id, text)| Row::new(id, first_line(text), "", Does::Menu(Kind::RewindFiles(id.to_owned()))))
-                .collect()
+            said.map(|(id, text)| {
+                Row::new(id, first_line(&naming::shown(text)), "", Does::Menu(Kind::RewindFiles(id.to_owned())))
+            })
+            .collect()
         }
         Kind::Earlier => {
             let search = words.to_lowercase();
             let said = commands::messages(s, session).into_iter();
             let said = said.filter(|(_, text)| text.to_lowercase().contains(&search));
-            said.map(|(id, text)| Row::new(id, first_line(text), "", Does::Write(text.to_owned()))).collect()
+            said.map(|(id, text)| Row::new(id, first_line(&naming::shown(text)), "", Does::Write(text.to_owned())))
+                .collect()
         }
         Kind::Full => {
             let used = crate::fullness_words(s, session).unwrap_or_default();
@@ -355,6 +360,11 @@ fn shown<H: TextBoxHost>(s: &H, session: &str) -> Option<(Vec<Row>, usize)> {
     chosen(rows, at)
 }
 
+/// Whether a list is open that a button opened. It has the keyboard then.
+pub fn is_open(state: &crate::State) -> bool {
+    state.menu.is_some()
+}
+
 /// Picks what is chosen in the list for what is typed, for the button to send. With a mouse the text box has lost the
 /// keyboard by then. Returns whether there was a list.
 pub(crate) fn pick_shown<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
@@ -367,15 +377,27 @@ pub(crate) fn pick_shown<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) 
     true
 }
 
+/// Whether there is a row `at`, and it is one that can be picked: others only say something.
+fn picks(rows: &[Row], at: usize) -> bool {
+    rows.get(at).is_some_and(|row| row.does.is_some())
+}
+
 fn chosen(rows: Vec<Row>, at: usize) -> Option<(Vec<Row>, usize)> {
     let at = at.min(rows.len().saturating_sub(1));
-    // A row that only says something can't be picked.
-    let next = (at..rows.len()).chain(0..at).find(|at| rows[*at].does.is_some());
+    let next = (at..rows.len()).chain(0..at).find(|at| picks(&rows, *at));
     Some((rows, next.unwrap_or(at)))
 }
 
 /// Opens `kind`, or closes it when it is open.
 pub fn open<H: TextBoxHost>(s: &mut H, session: &str, kind: Kind, tx: &mut Tx) {
+    if !is_there(s, session) {
+        return;
+    }
+    let changes = matches!(kind, Kind::Agent | Kind::Model | Kind::Effort | Kind::Permissions)
+        || matches!(kind, Kind::Rewind | Kind::RewindFiles(_));
+    if changes && s.only_answers(session) {
+        return s.say(ONLY_ANSWERS.into());
+    }
     // What these offer changes the message as a whole.
     if matches!(kind, Kind::Add | Kind::Aside | Kind::Earlier | Kind::Which(_)) && !ready(s, session) {
         return;
@@ -436,7 +458,7 @@ fn question<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
         let mut drawn = draw_row::<H>(look, session, row, false, answer);
         // Nothing in the list has the keyboard, so Tab goes to each of its answers.
         let line = drawn.pop().map(|line| match row.does {
-            Some(_) => line.role("button").focusable(true).press_on_return().focus_ring(2.0, 0.0, look.accent),
+            Some(_) => line.role("button").focusable(true).press_on_return().ring(look),
             None => line,
         });
         drawn.into_iter().chain(line).collect::<Vec<_>>()
@@ -467,13 +489,16 @@ pub(crate) fn close<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) {
 
 /// The keys of a list that shows: the arrows, Enter, Tab and Escape.
 pub(crate) fn key<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !is_there(s, session) {
+        return false;
+    }
     let held = ev.mods.cmd || ev.mods.alt || ev.mods.shift || ev.mods.ctrl;
     if held || !matches!(ev.key, Key::Up | Key::Down | Key::Enter | Key::Tab | Key::Escape) {
         return false;
     }
     let Some((mut rows, at)) = shown(s, session) else { return false };
-    let step = |to: usize| (to + 1..rows.len()).chain(0..=to).find(|at| rows[*at].does.is_some());
-    let back = |to: usize| (0..to).rev().chain((to..rows.len()).rev()).find(|at| rows[*at].does.is_some());
+    let step = |to: usize| (to + 1..rows.len()).chain(0..=to).find(|at| picks(&rows, *at));
+    let back = |to: usize| (0..to).rev().chain((to..rows.len()).rev()).find(|at| picks(&rows, *at));
     let to = match ev.key {
         Key::Down => step(at),
         Key::Up => back(at),
@@ -506,6 +531,9 @@ pub(crate) fn key<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, tx: &
 }
 
 pub(crate) fn pick<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut Tx) {
+    if !is_there(s, session) {
+        return;
+    }
     // The list of another text box may be open.
     let opened = s.text_box().menu.as_ref().filter(|open| open.session == session).map(|open| open.kind.clone());
     match (opened, typed(s, session)) {
@@ -515,7 +543,8 @@ pub(crate) fn pick<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mu
         }
         (Some(_), _) | (None, None) => {}
         (None, Some(Typed::Mention(at, _))) => {
-            let Does::Chip(chip, label) = does else { unreachable!("only chips are offered for an @") };
+            // It was offered for what stood there before.
+            let Does::Chip(chip, label) = does else { return };
             let draft = s.text_box_mut().draft_mut(session).expect("its list shows");
             draft.edit.undo_group(|edit| {
                 edit.replace_with_pill(at, chip.id(), &label);
@@ -543,7 +572,8 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         Does::Task(goal) => commands::task(s, session, &goal),
         Does::Remind(after, note) => commands::remind(s, session, after, &note),
         Does::Show(item) => commands::show(s, item, tx),
-        Does::Chip(..) => unreachable!("only what is typed offers one"),
+        // The @ that it was offered for is gone.
+        Does::Chip(..) => {}
         Does::Agent(agent) => choice::pick(s, session, |pick| pick.agent = Some(agent)),
         Does::Model(model) => choice::pick(s, session, |pick| pick.model = Some(model)),
         Does::Effort(effort) => choice::pick_effort(s, session, effort),
@@ -551,7 +581,7 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         Does::Menu(kind) => open(s, session, kind, tx),
         Does::PickFiles => submit::pick_files::<H>(session, tx),
         Does::PutAside => aside::put(s, session),
-        Does::Write(text) => commands::insert(s, session, Insert::Text(text)),
+        Does::Write(text) => commands::write(s, session, &Written::sent(&text)),
         Does::BringBack(name) => aside::bring_back(s, session, &name),
         Does::Rewind(to, files, overwrite) => {
             let session = session.to_owned();
@@ -560,6 +590,7 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         }
         Does::Steer(now) => submit::steer(s, session, now, tx),
         Does::ThrowAway(broken) => aside::throw_away(s, &broken),
+        Does::Connect => s.go(host::Place::Accounts(None), tx),
         Does::Nothing => {}
     }
 }

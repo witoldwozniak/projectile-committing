@@ -6,9 +6,9 @@ use rune_theme_opencode::icons;
 use types::Command as Ask;
 use types::agents::{Waiting, When};
 
-use crate::draft::{Draft, Later, NOT_SENT, Stands, Unsent};
+use crate::draft::{Draft, Later, NOT_SENT, NOT_TRIED, Stands, Unsent};
 use crate::menu::first_line;
-use crate::{TextBoxHost, choice, for_touch, least, pressable, small_button, submit};
+use crate::{TextBoxHost, Written, choice, for_touch, least, pressable, small_button, submit};
 
 /// `None` when nothing waits. The harness's own messages come first, then those that are kept here for it.
 pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
@@ -47,9 +47,11 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
 fn draw_later<H: TextBoxHost>(s: &H, session: &str, later: &Later, can: (bool, bool), changing: bool) -> El {
     let look = s.look();
     let id = &later.id;
-    let up_or_down = |s: &mut H, session: &str, id: &str, up: bool| draft(s, session).move_later(id, up);
+    let up_or_down = |s: &mut H, session: &str, id: &str, up: bool| {
+        s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.move_later(id, up));
+    };
     let buttons = tools::<H>(look, session, id, can, up_or_down, |s, session, id| {
-        if let Err(why) = draft(s, session).take_back_later(id) {
+        if let Some(Err(why)) = s.text_box_mut().draft_mut(session).map(|draft| draft.take_back_later(id)) {
             s.say(why.into());
         }
     });
@@ -67,10 +69,6 @@ fn draw_later<H: TextBoxHost>(s: &H, session: &str, later: &Later, can: (bool, b
     if changing { row.fill(look.selected) } else { row }
 }
 
-fn draft<'a, H: TextBoxHost>(s: &'a mut H, session: &str) -> &'a mut Draft {
-    s.text_box_mut().draft_mut(session).expect("it is drawn")
-}
-
 /// The messages that didn't get to the agent, or may not have, and wait beside the text box.
 pub(crate) fn unsent<H: TextBoxHost>(s: &H, session: &str) -> Vec<El> {
     let look = s.look();
@@ -81,6 +79,79 @@ pub(crate) fn unsent<H: TextBoxHost>(s: &H, session: &str) -> Vec<El> {
         (!rows.is_empty()).then(|| panel(look, name, session, words.into(), None, rows))
     };
     [list("unsent", "Not sent", not), list("maybe", "Maybe sent", maybe)].into_iter().flatten().collect()
+}
+
+/// The name of the list of [`left`].
+const LEFT: &str = "left";
+
+/// What was written in `session` and nobody received, for the time while that has no text box: whole, to copy or to throw
+/// away. The agent doesn't get it from here.
+pub fn left<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
+    let look = s.look();
+    let draft = s.text_box().draft(session)?;
+    let row =
+        |key: &str, written: &Written, why: &str, thrown: Option<u64>, discard: fn(&mut H, &str, u64), id: u64| {
+            let button =
+                |what: &str, says: &str| small_button(look, &format!("{what}-{session}-{key}"), says).shrink_by(0.0);
+            let here = session.to_owned();
+            let buttons = if let Some(id) = thrown {
+                vec![button("undo", "Undo").on_press(move |s: &mut H, _: &mut Tx| {
+                    if is_still(s, &here) {
+                        stand(s, &here, id, Stands::Waits);
+                    }
+                })]
+            } else {
+                let words = written.text.clone();
+                let copy = button("copy", "Copy").on_press(move |_: &mut H, tx: &mut Tx| tx.copy(words.clone()));
+                let discard = button("discard", "Discard").on_press(move |s: &mut H, _: &mut Tx| {
+                    if is_still(s, &here) {
+                        discard(s, &here, id);
+                    }
+                });
+                (!written.text.is_empty()).then_some(copy).into_iter().chain([discard]).collect()
+            };
+            let files: Vec<&str> = written.files.iter().map(|file| &*file.name).collect();
+            let files = (!files.is_empty()).then(|| format!("With {}", files.join(", ")));
+            let note = |words: String| rune::text(words).font(text::SMALL).color(look.muted).wrap_anywhere();
+            let words = rune::text(written.text.clone()).font(text::BODY).color(look.text).selectable(true);
+            let words = col().grow(1.0).min_w(0.0).child(words.wrap_anywhere()).children(files.map(note));
+            row()
+                .key(format!("left-{session}-{key}"))
+                .role("listitem")
+                .w_full()
+                .shrink_by(0.0)
+                .items_start()
+                .gap(space::S)
+                .px(space::S)
+                .pb(space::XS)
+                .child(words.child(note(why.to_owned())))
+                .children(buttons)
+        };
+    let mut rows: Vec<El> = Vec::new();
+    for unsent in draft.listed() {
+        let thrown = unsent.is_thrown().then_some(unsent.id);
+        let why = if thrown.is_some() { "Thrown away" } else { &unsent.why };
+        let discard = |s: &mut H, session: &str, id| stand(s, session, id, Stands::Thrown(None));
+        rows.push(row(&unsent.id.to_string(), &unsent.written, why, thrown, discard, unsent.id));
+    }
+    let own = draft.written();
+    if !own.is_empty() && draft.changing().is_none() {
+        let why = draft.problem.as_deref().unwrap_or(NOT_TRIED);
+        let why = &format!("{why} It is back in the text box when this thread asks you something.");
+        rows.push(row("own", &own, why, None, |s, session, _| throw_away(s, session), 0));
+    }
+    // Whether it was sent is said for each of them: one may have arrived, and one was thrown away.
+    let words = "What you wrote here".to_owned();
+    (!rows.is_empty()).then(|| panel(look, LEFT, session, words, None, rows))
+}
+
+/// Throws away what is in the text box of `session`. For a while it can be taken back.
+fn throw_away<H: TextBoxHost>(s: &mut H, session: &str) {
+    s.text_box_mut().draft_mut(session).into_iter().for_each(Draft::throw_away);
+}
+
+fn stand<H: TextBoxHost>(s: &mut H, session: &str, id: u64, stands: Stands) {
+    s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.stand(id, stands));
 }
 
 fn didnt_arrive<H: TextBoxHost>(s: &H, session: &str, unsent: &Unsent) -> El {
@@ -96,9 +167,6 @@ fn didnt_arrive<H: TextBoxHost>(s: &H, session: &str, unsent: &Unsent) -> El {
             },
         )
     };
-    fn stand<H: TextBoxHost>(s: &mut H, session: &str, id: u64, stands: Stands) {
-        s.text_box_mut().draft_mut(session).expect("it is drawn").stand(id, stands);
-    }
     let whole = || unsent.why.trim_start_matches(NOT_SENT).to_owned();
     let (why, color, buttons) = match unsent.stands {
         Stands::Waits => (
@@ -139,7 +207,7 @@ fn didnt_arrive<H: TextBoxHost>(s: &H, session: &str, unsent: &Unsent) -> El {
 
 /// Whether a click on a row is meant for it. The rows may have moved since the person aimed.
 fn is_still<H: TextBoxHost>(s: &H, session: &str) -> bool {
-    s.text_box().draft(session).is_none_or(Draft::is_still)
+    s.text_box().draft(session).is_some_and(Draft::is_still)
 }
 
 fn panel(look: &Look, name: &str, session: &str, words: String, button: Option<El>, rows: Vec<El>) -> El {
@@ -158,7 +226,8 @@ fn panel(look: &Look, name: &str, session: &str, words: String, button: Option<E
         .w_full()
         .shrink()
         .max_h(4.5 * row_height(look))
-        .scroll(rune::ScrollSpec::default())
+        // The newest words stand last there, and are seen first.
+        .scroll(rune::ScrollSpec { stick_bottom: name == LEFT })
         .children(rows);
     col()
         .key(format!("{name}-panel-{session}"))
@@ -243,7 +312,7 @@ fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool,
     let row = entry(
         look,
         format!("waits-{session}-{id}"),
-        &waits.message.text,
+        &types::naming::shown(&waits.message.text),
         waits.message.files.len(),
         Some(note),
         None,

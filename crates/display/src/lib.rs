@@ -2,7 +2,7 @@
 //! window has room. This crate belongs to the "Display" part of docs/plan.md, and `README.md` says how it works and where
 //! an editor plugs in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use host::{Beside, Host, Place, Scene};
@@ -12,14 +12,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use types::{Command, Item, Profile, Refusal, Ticket, Time, Update, tracker};
 
+mod attached;
 mod canvas;
 mod changes;
 mod comment;
+pub mod copies;
 mod files;
 mod folder;
 mod frame;
 #[cfg(not(target_arch = "wasm32"))]
 mod gate;
+mod held;
 mod kind;
 mod links;
 mod merge;
@@ -40,7 +43,8 @@ mod web;
 
 pub use canvas::{Ask, By, Canvas, Canvases, Missing, Question, Side, Tab};
 pub use files::{Drawn, Id, Raw, typing};
-pub use frame::{layer, name_of, view};
+pub use frame::{layer, name_of, parts, view};
+pub use held::{poll as hold, sent, unfocus};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use scenes::scenes;
@@ -50,7 +54,7 @@ pub use shown::record;
 pub use terminal::{TerminalConfig, TerminalSession};
 #[cfg(not(target_arch = "wasm32"))]
 pub use web::ime;
-pub use web::own_page;
+pub use web::{own_key, own_page};
 
 /// How long to wait before asking again for a display that didn't load.
 const ASK_AGAIN: Duration = Duration::from_secs(3);
@@ -62,13 +66,17 @@ pub struct State {
     files: files::Files,
     folders: folder::Folders,
     changes: changes::All,
+    attached: attached::Attached,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
-    comment: Option<comment::Writing>,
+    comments: comment::Comments,
+    copies: copies::Copies,
     /// What stands in the dialog over the window, and in which session.
     over: Option<(String, Item)>,
     /// On which side the sheet with what can be opened is, by session.
     plus: HashMap<String, usize>,
+    /// Where each view of a file in an editor went to last, by its session and tab.
+    went: HashMap<(String, Option<String>), Went>,
     /// The address that the user writes for a new page.
     address: rune::TextEdit,
     web: web::Web,
@@ -95,6 +103,11 @@ pub struct State {
     scale: f32,
     /// What was on screen, for marks on a picture of it.
     kept: shown::Kept,
+    /// The marked tabs whose mark can be seen, by session and tab, and those that can't: since how many frames.
+    marks: HashSet<(String, String)>,
+    beyond: HashMap<(String, String), u8>,
+    /// The tab that the user types in.
+    held: Option<held::Held>,
 }
 
 /// What a ticket of the harness is about.
@@ -131,11 +144,17 @@ pub trait DisplayHost: Host {
     }
 
     /// The chat of another session, for its place on the display: its messages, with the text box or the request that
-    /// waits under them. The window draws it, because this crate doesn't know the parts it is made of. Until "Putting it
-    /// together" does that, a note stands there.
+    /// waits under them. The window draws it, because this crate doesn't know the parts it is made of. In a scene there is
+    /// only a note.
     fn chat(&self, session: &str) -> El {
         let words = format!("The chat with #{} will be here.", self.name(session));
         rune::col().key(format!("chat-{session}")).w_full().h_full().child(frame::note(self.look(), &words, ""))
+    }
+
+    /// The results of a duel side by side. Another part draws them.
+    fn duel(&self, duel: &str) -> El {
+        let note = frame::note(self.look(), "This window can't show duels.", "");
+        rune::col().key(format!("duel-{duel}")).w_full().h_full().child(note)
     }
 
     /// Opens an address of the web or of mail in the user's own programs.
@@ -148,6 +167,11 @@ pub trait DisplayHost: Host {
     /// Attaches to a terminal of the harness by its id (`crates/opencode/src/terminal.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String>;
+
+    /// Whether the user can change files here.
+    fn writes(&self) -> bool {
+        true
+    }
 
     /// Whether another part has a view for files with this name, such as a PDF or a document. It comes before the views
     /// here, and saves the file itself.
@@ -162,13 +186,24 @@ pub trait DisplayHost: Host {
 
     /// Whether another part has an editor for files with this name. It does all there is to do with the file, from reading to
     /// saving and to saying what goes wrong, so nothing here asks for it. This comes before [`Self::draws`].
-    fn edits(&self, _path: &str) -> bool {
+    fn edits(&self, _file: &Id) -> bool {
         false
     }
 
     /// The file is on screen, so its editor opens it. Called before each frame, also when it is open already.
     fn edit(&mut self, file: &Id, _: &mut Tx) {
         unreachable!("no part edits {}", file.1)
+    }
+
+    /// Somebody named these lines of a file that is on screen in its editor, counted from 1. Returns whether that is done. It
+    /// is called again until then, because the file may not be read yet.
+    fn go_to(&mut self, _file: &Id, _lines: (u32, u32)) -> bool {
+        true
+    }
+
+    /// A button that shows the file in another way than now: in another part's editor, or here again.
+    fn other(&self, _file: &Id) -> Option<El> {
+        None
     }
 
     /// The editor with the file, on the display of `session`. It calls [`typing`] with each change that the user makes. It
@@ -195,11 +230,21 @@ pub trait DisplayHost: Host {
         Vec::new()
     }
 
+    /// What another part has to tell the user on the display of `session`. It stands below what is open.
+    fn notice(&self, _session: &str) -> Option<El> {
+        None
+    }
+
     /// The user opened something on the display. A window with room for one column shows the display now.
     fn bring_forward(&mut self) {}
 
-    /// The size of the window's content in the last frame, in points.
+    /// The size of the window's content in the last frame, in the points that things are drawn in.
     fn window(&self) -> Option<[f32; 2]>;
+
+    /// How many points of the desktop one of them is.
+    fn larger(&self) -> f32 {
+        1.0
+    }
 
     /// Whether something lay over the display in the last frame, such as a menu. The dialog of the display doesn't count.
     fn covered(&self) -> bool;
@@ -230,6 +275,20 @@ pub fn shown<H: DisplayHost>(s: &H) -> Vec<(String, Option<Vec<Id>>)> {
     });
     displays.collect()
 }
+
+/// The file on each tab, by the session and the tab. A file that is moved keeps its tab.
+pub fn tabs<H: DisplayHost>(s: &H) -> impl Iterator<Item = ((&String, &String), Id)> {
+    let canvases = s.display().canvases.all();
+    canvases.flat_map(move |(session, canvas)| {
+        canvas.tabs().filter_map(move |tab| match &tab.item {
+            Item::File { path, .. } => Some(((session, &tab.id), (s.directory(session)?, path.clone()))),
+            _ => None,
+        })
+    })
+}
+
+/// The [`Seen::shown`] of then, the file, and the lines that somebody named.
+type Went = (u64, Id, (u32, u32));
 
 /// Something that is on screen now.
 #[derive(Clone, Debug, PartialEq)]
@@ -275,6 +334,44 @@ fn measured<H: DisplayHost>(el: El, key: String) -> El {
             tx.live_only();
         }
     })
+}
+
+/// Whether words go to the element at Rune's path `path`, although it is no text field: a page of the browser or a terminal.
+pub fn takes_words(path: &str) -> bool {
+    web::leads_here(path) || term::leads_here(path)
+}
+
+/// The sessions whose chat is in front on the display that is on screen.
+pub fn chats<H: DisplayHost>(s: &H) -> Vec<String> {
+    let chat = |seen: Seen| match seen.item {
+        Item::Chat { session } => Some(session),
+        _ => None,
+    };
+    seen(s).into_iter().filter_map(chat).collect()
+}
+
+/// Shows `item`, which stands in the chat of `session`, where the user sees it: on the display that is on screen, also when
+/// the chat is a thread's on that display. A thread can work in a folder of its own, and there the same path is another
+/// file, so that comes in the dialog.
+pub fn show_from<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, tx: &mut Tx) {
+    let here = s.here().unwrap_or_else(|| session.to_owned());
+    let elsewhere = s.directory(&here) != s.directory(session);
+    match item {
+        Item::File { .. } | Item::Folder { .. } | Item::Changes { .. } if elsewhere => {
+            show(s, session, item, Beside::Over, tx);
+        }
+        // A terminal belongs to its session, and only the display of that has it.
+        Item::Terminal { .. } => {
+            show(s, session, item, how, tx);
+            if here != session {
+                s.say(format!(
+                    "The terminal is on the display of \u{201c}{}\u{201d}. Open that to see it.",
+                    s.name(session)
+                ));
+            }
+        }
+        item => show(s, &here, item, how, tx),
+    }
 }
 
 /// Shows `item` for the user, on the display of `session` or in the dialog.
@@ -510,15 +607,17 @@ pub fn read<H: DisplayHost>(s: &mut H) {
     }
 }
 
-/// `session` was deleted.
-pub fn forget<H: DisplayHost>(s: &mut H, session: &str) {
+/// `session` was deleted. Returns the comments that the user was still writing there.
+#[must_use = "they are words of the user"]
+pub fn forget<H: DisplayHost>(s: &mut H, session: &str) -> Vec<host::Insert> {
     let state = s.display_mut();
     state.canvases.forget(session);
     state.mine.0.retain(|_, page| page.session != session);
     state.moved.retain(|moved| moved.session != session);
     state.plus.remove(session);
+    state.went.retain(|(of, _), _| of != session);
     state.over.take_if(|(over, _)| over == session);
-    state.comment.take_if(|comment| comment.session == session);
+    state.comments.forget(session)
 }
 
 /// What to say above the text box: why the display that is on screen may be out of date.
@@ -540,10 +639,12 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             state.canvases.gap();
             // An answer that was on its way may never come, and changes may have been missed.
             state.asked.clear();
+            state.attached.gap();
             state.files.gap();
             state.folders.gap();
             state.changes.gap();
             state.web.gap();
+            state.held.iter_mut().for_each(held::Held::gap);
             #[cfg(not(target_arch = "wasm32"))]
             state.terminals.gap();
             restore(s);
@@ -661,17 +762,38 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     }
     keep_reading(s, tx);
     let seen = seen(s);
+    let mut unmarked = false;
     for seen in &seen {
+        unmarked |= seen.tab.as_ref().is_some_and(|tab| s.display_mut().canvases.sees(&seen.session, tab));
         match &seen.item {
-            Item::File { path, .. } if s.edits(path) => s.edit(&(seen.directory.clone(), path.clone()), tx),
+            Item::File { path, lines } if s.edits(&(seen.directory.clone(), path.clone())) => {
+                let file = (seen.directory.clone(), path.clone());
+                s.edit(&file, tx);
+                let view = (seen.session.clone(), seen.tab.clone());
+                // Once for each time that they are named. Nobody names lines of the same file twice in one dialog.
+                let named = lines.map(|lines| (seen.shown, file.clone(), lines));
+                if s.display().went.get(&view) != named.as_ref() {
+                    match named {
+                        Some(named) if s.go_to(&file, named.2) => drop(s.display_mut().went.insert(view, named)),
+                        Some(_) => {}
+                        None => drop(s.display_mut().went.remove(&view)),
+                    }
+                }
+            }
             Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
             Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
             Item::Changes { since } => changes::need(s, &changes::Id::Since(seen.directory.clone(), *since)),
-            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } => {}
+            Item::Web { .. }
+            | Item::Terminal { .. }
+            | Item::Chat { .. }
+            | Item::Duel { .. }
+            | Item::Attached { .. } => {}
             Item::Asked { request, path } => changes::need(s, &changes::Id::Asked(request.clone(), path.clone())),
         }
     }
     let state = s.display_mut();
+    let dialog = state.over.as_ref().map(|(session, _)| session.clone());
+    state.went.retain(|(session, tab), _| tab.is_some() || dialog.as_ref() == Some(session));
     let over = state.over.as_ref().map(|(_, item)| item);
     let items: Vec<&Item> =
         state.canvases.all().flat_map(|(_, one)| one.tabs().map(|tab| &tab.item)).chain(over).collect();
@@ -679,10 +801,34 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         let is = |item: &&Item| matches!((item, id), (Item::Asked { request, path }, changes::Id::Asked(a, b)) if (request, path) == (a, b));
         items.iter().any(is)
     });
+    let pictures: Vec<&Item> =
+        seen.iter().map(|seen| &seen.item).filter(|item| matches!(item, Item::Attached { .. })).collect();
+    unmarked |= attached::need(s, &pictures) | s.display_mut().files.pictures_arrived();
     reveal(s, &seen, tx);
-    files::save(s, tx);
+    let saves = files::save(s, tx);
     left(s);
-    files::aim(s, &seen, tx) | web::poll(s, &seen, tx) | term::poll(s, &seen, tx)
+    saves | unmarked | beyond(s, tx) | files::aim(s, &seen, tx) | web::poll(s, &seen, tx) | term::poll(s, &seen, tx)
+}
+
+/// A new tab is taken for one out of sight only when this many frames didn't show it: the first one never does.
+const LOOKS: u8 = 3;
+
+/// Notes which marked tabs are out of sight in their row. Returns whether that changed.
+fn beyond<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let Some(session) = s.here() else { return false };
+    let state = s.display_mut();
+    let Some(canvas) = state.canvases.get(&session) else { return false };
+    let marked = canvas.tabs().filter(|tab| state.canvases.is_unseen(&session, &tab.id));
+    let marked: HashSet<(String, String)> = marked.map(|tab| (session.clone(), tab.id.clone())).collect();
+    state.marks.retain(|tab| marked.contains(tab));
+    let before = state.beyond.clone();
+    let looks = |tab: &(String, String)| before.get(tab).map_or(1, |looks| (looks + 1).min(LOOKS));
+    state.beyond = marked.difference(&state.marks).map(|tab| (tab.clone(), looks(tab))).collect();
+    if state.beyond.values().any(|looks| *looks < LOOKS) {
+        tx.wake_after(Duration::from_millis(16));
+    }
+    let shown = |all: &HashMap<(String, String), u8>| all.values().filter(|looks| **looks == LOOKS).count();
+    shown(&before) != shown(&state.beyond)
 }
 
 /// Keeps the open tabs in view when their row is wider than the display.
@@ -726,7 +872,8 @@ pub fn key<H: DisplayHost>(s: &mut H, ev: &KeyEvent, _: &mut Tx) -> bool {
 
 /// Closes the comment or the dialog, whichever is on top. Returns whether there was one.
 fn close_over<H: DisplayHost>(s: &mut H) -> bool {
-    if s.display_mut().comment.take().is_some() {
+    let here = s.here();
+    if here.is_some_and(|here| s.display_mut().comments.take(&here).is_some()) {
         return true;
     }
     let there = s.display().over.is_some();
@@ -756,26 +903,76 @@ pub fn saving<H: DisplayHost>(s: &H) -> Vec<String> {
     s.display().files.saving()
 }
 
-/// What to keep for the next window, and as which part ([`host::Host::keep`]): what the user typed and no file has, the
-/// addresses of their pages, and where pages went on to. Nothing before what an earlier window kept was taken in: that has to stay as it is.
+/// What to keep for the next window, and as which part ([`host::Host::keep`]): what the user typed and no file has, comments
+/// that aren't in a message, the addresses of their pages, and where pages went on to. Nothing before what an earlier window kept was taken in: that has to stay as it is.
 pub fn to_keep<H: DisplayHost>(s: &H) -> Vec<(&'static str, Value)> {
     let state = s.display();
+    keeping(s, &state.files.to_keep(), &state.comments.to_keep())
+}
+
+/// Whether [`to_keep`] has what was typed.
+pub fn keeps<H: DisplayHost>(s: &H) -> bool {
+    s.display().keeps_in.is_some()
+}
+
+/// The window has copies of all that was typed ([`copies`]), so what an earlier one kept of it goes. Otherwise it would come
+/// back beside a later copy.
+pub fn copied<H: DisplayHost>(s: &mut H) {
+    let holds = |kept: &Value, what: &str| kept[what].as_array().is_some_and(|all| !all.is_empty());
+    let kept = s.display().keeps_in.and_then(|place| s.kept(place));
+    if kept.is_some_and(|kept| holds(kept, "unsaved") || holds(kept, "comments")) {
+        keeping(s, &[], &[]).into_iter().for_each(|(part, kept)| s.keep(part, kept));
+    }
+}
+
+fn keeping<H: DisplayHost>(s: &H, unsaved: &[files::Left], comments: &[comment::Words]) -> Vec<(&'static str, Value)> {
+    let state = s.display();
     let Some(place) = state.keeps_in else { return Vec::new() };
-    let (unsaved, pages) = (state.files.to_keep(), state.mine.to_keep(&state.canvases));
-    let kept = json!({"unsaved": unsaved, "pages": pages, "moved": state.moved_to_keep()});
+    let pages = state.mine.to_keep(&state.canvases);
+    let kept = json!({"unsaved": unsaved, "comments": comments, "pages": pages, "moved": state.moved_to_keep()});
     // Once the first place can be read, the second has nothing that isn't in the first.
     let done = place == PART && s.kept(BESIDE).is_some_and(|kept| !kept.is_null());
     [(place, kept)].into_iter().chain(done.then_some((BESIDE, Value::Null))).collect()
 }
 
-/// What [`to_keep`] made.
-#[derive(Deserialize)]
+/// What [`to_keep`] made. An older version kept neither comments nor where pages went.
+#[derive(Default, Deserialize)]
 struct Kept {
     unsaved: Vec<files::Left>,
+    #[serde(default)]
+    comments: Vec<comment::Words>,
     pages: HashMap<String, Mine>,
-    /// An older version kept none.
     #[serde(default)]
     moved: Vec<Moved>,
+}
+
+fn take_in<H: DisplayHost>(s: &mut H, kept: Kept) {
+    let now = s.now();
+    let Kept { unsaved, comments, pages, moved } = kept;
+    let state = s.display_mut();
+    state.files.restore(unsaved, now);
+    state.mine.0.extend(pages);
+    state.moved.extend(moved);
+    let on = state.comments.restore(comments);
+    if !on.is_empty() {
+        s.say(format!("{UNFINISHED} {}", on.join(", ")));
+    }
+}
+
+const UNFINISHED: &str = "A comment that you didn't finish is still there. It shows when you open its file:";
+
+/// What is left of `problem` when it is about unfinished comments, of which some went elsewhere.
+pub fn still_unfinished<H: DisplayHost>(s: &H, problem: String) -> Option<String> {
+    let Some(named) = problem.strip_prefix(UNFINISHED) else { return Some(problem) };
+    let paths: Vec<String> = s.display().comments.to_keep().iter().map(|words| words.path().to_owned()).collect();
+    let left: Vec<&str> = named.trim().split(", ").filter(|path| paths.iter().any(|one| one == path)).collect();
+    (!left.is_empty()).then(|| format!("{UNFINISHED} {}", left.join(", ")))
+}
+
+/// The sessions in which the user is still writing a comment, each with its folder.
+pub fn commented<H: DisplayHost>(s: &H) -> Vec<(String, Option<String>)> {
+    let sessions = s.display().comments.sessions();
+    sessions.map(|(session, directory)| (session.to_owned(), directory.map(str::to_owned))).collect()
 }
 
 /// Takes in what an earlier window left, once there is a connection to save it with.
@@ -783,14 +980,11 @@ fn restore<H: DisplayHost>(s: &mut H) {
     if std::mem::replace(&mut s.display_mut().restored, true) {
         return;
     }
-    let now = s.now();
     let mut places = [PART, BESIDE].into_iter().filter(|part| {
         let Some(kept) = s.kept(part).filter(|kept| !kept.is_null()).cloned() else { return true };
         match serde_json::from_value::<Kept>(kept) {
-            Ok(Kept { unsaved, pages, moved }) => {
-                s.display_mut().files.restore(unsaved, now);
-                s.display_mut().mine.0.extend(pages);
-                s.display_mut().moved.extend(moved);
+            Ok(kept) => {
+                take_in(s, kept);
                 true
             }
             Err(problem) => {

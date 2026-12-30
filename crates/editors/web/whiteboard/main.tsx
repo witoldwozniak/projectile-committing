@@ -9,7 +9,7 @@ import {
 import "@excalidraw/excalidraw/index.css"
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types"
 import { createRoot } from "react-dom/client"
-import { connect, follow, redoWithBoth, stay } from "../frame"
+import { connect, redoWithBoth, stay, tell } from "../frame"
 import "./style.css"
 
 stay()
@@ -50,6 +50,8 @@ async function start(api: ExcalidrawImperativeAPI) {
       ;(document.activeElement as HTMLElement | null)?.blur()
       if (api.getAppState().multiElement) document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
     },
+    // A text is on the board, and so in `text`, while it is typed.
+    open: () => [],
     busy() {
       const state = api.getAppState()
       const { newElement, resizingElement, multiElement, editingTextElement, selectionElement } = state
@@ -71,7 +73,8 @@ createRoot(document.getElementById("root")!).render(
     renderEmbeddable={() => <div className="page-in-page">A page is embedded here. It isn't shown.</div>}
     onLinkOpen={(element, event) => {
       event.preventDefault()
-      if (element.link) follow(element.link)
+      // The window decides whether it is opened, and says so when it isn't.
+      if (element.link) void tell({ link: element.link })
     }}
     UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false, export: false, toggleTheme: false } }}
   >

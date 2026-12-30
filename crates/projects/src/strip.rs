@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use host::Place;
-use look::{Look, corner, motion, size, space};
+use look::{Look, Ringed, corner, motion, size, space};
 use rune::{El, PayloadHoverPhase, ScrollSpec, Side, Tx, col, el, row};
 
 use crate::bits::{self, Scrolled, count};
@@ -12,7 +12,7 @@ use crate::doing::{Sum, goings, sums};
 use crate::finder::{self, Mode};
 use crate::kept::{Dragged, Folder, Item, Target};
 use crate::menu::{self, Of};
-use crate::{ProjectsHost, asks, icons, keep, notes, open};
+use crate::{ProjectsHost, icons, keep, open};
 
 /// The height that each icon has for itself.
 const SLOT: f32 = size::PROJECT + space::S;
@@ -30,12 +30,12 @@ pub struct Drag {
 
 pub fn view<H: ProjectsHost>(s: &H) -> El {
     let look = s.look();
-    let spots = s.projects().kept().shown(s.store().projects.order());
+    let spots = shown(s);
     let sums = sums(s, &goings(s));
     let here = open(s);
     let strip = Strip { s, look, sums: &sums, here: here.as_deref(), drag: s.projects().drag.as_ref() };
     let mut icons: Vec<El> = Vec::new();
-    // What waits, with the middle of its icon, to point to it when it is out of sight.
+    // What with the middle of its icon, to point to it when it is out of sight.
     let mut waits: Vec<(String, f32)> = Vec::new();
     let mut top = 0.0;
     for (at, spot) in spots.iter().enumerate() {
@@ -62,26 +62,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         });
     }
     icons.extend(strip.gap(&Target::between(&spots, spots.len())));
-    let list = col()
-        .key("strip-list")
-        .w_full()
-        .motion(motion::ASIDE)
-        .children(icons)
-        .accepts_payload(|_: &H, payload| payload.is::<Dragged>())
-        .on_payload_hover(|s: &mut H, hover, _| {
-            let over = match (hover.phase(), hover.point()) {
-                (PayloadHoverPhase::Leave, _) | (_, None) => None,
-                (_, Some(point)) => aimed(s, point.y),
-            };
-            if let Some(drag) = &mut s.projects_mut().drag {
-                drag.over = over;
-            }
-        })
-        .on_payload_drop_as(|s: &mut H, what: &Dragged, point, _| {
-            if let Some(target) = aimed(s, point.y) {
-                land(s, what, &target);
-            }
-        });
+    let list = col().key("strip-list").w_full().motion(motion::ASIDE).children(icons);
+    let list = takes(list, aimed::<H>);
     let add = bits::pressable(look, "add-project", "Open a folder as a project")
         .size(size::PROJECT, size::PROJECT)
         .center()
@@ -99,16 +81,14 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         .radius(corner::PROJECT)
         .fill(if at_home { look.accent } else { look.raised })
         .child(bits::glyph(look, &bits::HOME, 18.0).color(look.text));
-    let unplaced = s.store().requests().iter().filter(|one| s.store().home_of_request(one).is_none()).count();
-    let all = Sum::waits(&sums) + unplaced + notes::questions(s) + asks::waiting(s).count();
-    let says = match all {
-        0 => "Home".to_owned(),
-        1 => "Home: 1 waits for you".to_owned(),
-        n => format!("Home: {n} wait for you"),
-    };
+    let (all, unsure) = (crate::waiting(s), crate::waiting_unsure(s));
+    let says = crate::waiting_words(s).map_or_else(|| "Home".to_owned(), |words| format!("Home: {words}"));
     let start = strip
-        .slot("to-home", &says, at_home, Mark { waits: all, news: false }, start)
+        .slot("to-home", &says, at_home, Mark { waits: all, unsure, news: false }, start)
         .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Home, tx));
+    let line = || el().w(28.0).h(size::LINE).my(space::XS).shrink_by(0.0).fill(look.line);
+    // What is dropped up here comes first.
+    let top = col().key("strip-top").w_full().shrink_by(0.0).items_center().pt(space::XS).child(start).child(line());
     let scrolls = col()
         .key("strip-scroll")
         .w_full()
@@ -126,12 +106,10 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         .h_full()
         .shrink_by(0.0)
         .items_center()
-        .pt(space::XS)
         .fill(look.side)
-        .child(start)
-        .child(el().w(28.0).h(size::LINE).my(space::XS).shrink_by(0.0).fill(look.line))
+        .child(takes(top, |s: &H, _| Some(Target::between(&shown(s), 0))))
         .child(bits::with_edges::<H>(look, "strip", scrolls, s.projects().strip_at, &waits))
-        .child(el().w(28.0).h(size::LINE).my(space::XS).shrink_by(0.0).fill(look.line))
+        .child(line())
         .child(page(s, "to-usage", "Usage", &bits::USAGE, Place::Usage))
         .child(page(s, "to-settings", "Settings", &bits::SETTINGS, Place::Settings))
 }
@@ -158,6 +136,8 @@ fn page<H: ProjectsHost>(s: &H, key: &str, says: &str, glyph: &'static rune::Ico
 struct Mark {
     /// So many things wait for the user. The number stands on the icon, whatever else it shows.
     waits: usize,
+    /// There may be more of them.
+    unsure: bool,
     news: bool,
 }
 
@@ -184,7 +164,9 @@ impl<H: ProjectsHost> Strip<'_, H> {
         let look = self.look;
         let corner = |mark: El| el().pin(None, None, Some(6.0), Some(0.0)).child(mark);
         let badge = match says_too {
-            Mark { waits: 1.., .. } => Some(corner(bits::badge(look, says_too.waits).key(format!("{key}-waits")))),
+            Mark { waits, unsure, .. } if waits > 0 || unsure => {
+                Some(corner(bits::badge(look, waits, unsure).key(format!("{key}-waits"))))
+            }
             // The bar on the left says already that it is open.
             Mark { news: true, .. } if here => {
                 let dot =
@@ -221,7 +203,7 @@ impl<H: ProjectsHost> Strip<'_, H> {
             .h(SLOT)
             .shrink_by(0.0)
             .center()
-            .focus_ring(2.0, -2.0, look.accent)
+            .ring_inside(look)
             .press_scale(motion::PRESSED)
             .child(icon)
             .child(mark)
@@ -247,7 +229,8 @@ impl<H: ProjectsHost> Strip<'_, H> {
         let (key, folder) = (format!("project-{home}"), home.to_owned());
         // What is new in the open project stands in its channels, beside it.
         let here = self.here == Some(home);
-        let slot = self.slot(&key, &says, here, Mark { waits: sum.waits, news: news && !here }, icon);
+        let slot =
+            self.slot(&key, &says, here, Mark { waits: sum.waits, news: news && !here, ..Mark::default() }, icon);
         let slot = self.dragging(slot, dragged);
         menu::opens::<H>(slot, Of::Project(home.to_owned()), key, Side::Right)
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Project(folder.clone()), tx))
@@ -274,7 +257,8 @@ impl<H: ProjectsHost> Strip<'_, H> {
         let id = folder.id;
         // The open project's own news stand in its channels.
         let others = folder.projects.iter().filter(|home| self.here != Some(home)).any(|home| self.sum(home).news());
-        let mark = if folder.open { Mark::default() } else { Mark { waits: sum.waits, news: others } };
+        let mark =
+            if folder.open { Mark::default() } else { Mark { waits: sum.waits, news: others, ..Mark::default() } };
         let head = self.slot(&key, &says, here, mark, icon).expanded(folder.open);
         let head = self.dragging(head, Dragged::Folder(id));
         let head = menu::opens::<H>(head, Of::Folder(id), key, Side::Right).on_press(move |s: &mut H, _: &mut Tx| {
@@ -321,10 +305,33 @@ pub fn name(folder: &Folder) -> String {
     if given.is_empty() { count(folder.projects.len(), "project", "projects") } else { given.to_owned() }
 }
 
+fn shown<H: ProjectsHost>(s: &H) -> Vec<Item> {
+    s.projects().kept().shown(s.store().projects.order())
+}
+
+/// Lets icons be dropped on `on`. `aim` says where they land, for a `y` in it.
+fn takes<H: ProjectsHost>(on: El, aim: fn(&H, f32) -> Option<Target>) -> El {
+    on.accepts_payload(|_: &H, payload| payload.is::<Dragged>())
+        .on_payload_hover(move |s: &mut H, hover, _| {
+            let over = match (hover.phase(), hover.point()) {
+                (PayloadHoverPhase::Leave, _) | (_, None) => None,
+                (_, Some(point)) => aim(s, point.y),
+            };
+            if let Some(drag) = &mut s.projects_mut().drag {
+                drag.over = over;
+            }
+        })
+        .on_payload_drop_as(move |s: &mut H, what: &Dragged, point, _| {
+            if let Some(target) = aim(s, point.y) {
+                land(s, what, &target);
+            }
+        })
+}
+
 /// Where the pointer aims at `y` in the list, with the room that is open there right now left out.
 fn aimed<H: ProjectsHost>(s: &H, mut y: f32) -> Option<Target> {
     let drag = s.projects().drag.as_ref()?;
-    let spots = s.projects().kept().shown(s.store().projects.order());
+    let spots = shown(s);
     if let Some(over) = &drag.over
         && let Some(gap) = gap_at(&spots, over)
         && y > gap
@@ -375,11 +382,13 @@ fn target_at(spots: &[Item], y: f32, what: &Dragged) -> Target {
         let half = Target::between(spots, if inside < tall / 2.0 { at } else { at + 1 });
         let Dragged::Project(dragged) = what else { return half };
         return match spot {
-            _ if inside < EDGE => Target::between(spots, at),
+            // Nothing is above the first one to aim at, so half of it means "before it".
+            _ if inside < if at == 0 { SLOT / 2.0 } else { EDGE } => Target::between(spots, at),
             Item::Project(home) if home == dragged => half,
-            Item::Project(_) if inside > SLOT - EDGE => Target::between(spots, at + 1),
+            // Half of the first one is taken, so the edge of the next one has to do for "after it".
+            Item::Project(_) if at > 0 && inside > SLOT - EDGE => Target::between(spots, at + 1),
             Item::Project(home) => Target::With(home.clone()),
-            Item::Folder(folder) if !folder.open && inside > SLOT - EDGE => Target::between(spots, at + 1),
+            Item::Folder(folder) if at > 0 && !folder.open && inside > SLOT - EDGE => Target::between(spots, at + 1),
             Item::Folder(folder) if inside < SLOT => Target::within(folder, folder.projects.len()),
             Item::Folder(folder) => Target::within(folder, ((inside - SLOT) / SLOT).round() as usize),
         };
@@ -401,8 +410,10 @@ mod tests {
         };
         let at = |y: f32| target_at(&spots, y * SLOT, &Dragged::Project("d".into()));
         assert_eq!(at(0.1), Target::between(&spots, 0));
-        assert_eq!(at(0.5), Target::With("a".into()));
-        assert_eq!(at(0.9), Target::between(&spots, 1));
+        assert_eq!(at(0.45), Target::between(&spots, 0), "the first one can be aimed at from afar");
+        assert_eq!(at(0.55), Target::With("a".into()));
+        assert_eq!(at(0.95), Target::With("a".into()), "all of its lower half groups");
+        assert_eq!(at(1.1), Target::between(&spots, 1));
         assert_eq!(at(1.5), inside(1, 2), "on the open folder itself");
         assert_eq!(at(2.2), inside(1, 0));
         assert_eq!(at(3.1), inside(1, 1));

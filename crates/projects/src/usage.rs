@@ -81,6 +81,11 @@ impl State {
         self.entering.as_mut().expect("a reset is entered").1 = TextEdit::new(date);
     }
 
+    #[cfg(test)]
+    pub(crate) fn date(&self) -> Option<&str> {
+        self.entering.as_ref().map(|(_, date)| &*date.text)
+    }
+
     /// The questions that weren't answered yet.
     pub fn waiting(&self) -> Vec<Ticket> {
         self.asked.keys().copied().collect()
@@ -290,8 +295,10 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     });
     let by_project =
         col().w_full().child(bits::note(look, "By project. Open one for its threads and tasks")).children(by_project);
-    let about = "With a subscription, the cost is what the same work would have cost through the API.";
-    let spent = col().w_full().gap(space::M).child(head).child(all).child(by_project).child(bits::note(look, about));
+    let about = "With a subscription, the cost is what the same work would have cost through the API. What a model used to \
+                 write the overview on Home isn't counted, because OpenCode doesn't tell it.";
+    let spent =
+        col().w_full().gap(space::M).child(head).child(all).child(by_project).child(bits::note(look, about).wrap());
     bits::page(look, "usage", vec![limits, spent])
 }
 
@@ -354,6 +361,7 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
         let wrong = state.wrong_date.then(|| {
             rune::text("Write the last day as 2027-01-31.").font(text::SMALL).color(look.failed).role("alert")
         });
+        let edits = plan.provider.clone();
         let field = rune::text_input(date, text::SMALL)
             .key("reset-date")
             .label("The last day of the reset, such as 2027-01-31")
@@ -367,10 +375,11 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
             .radius(corner::ROW)
             .fill(look.sunken)
             .border(size::LINE, look.line)
-            .on_edit(|s: &mut H| {
+            .on_edit_opt(move |s: &mut H| {
+                // A letter can be on its way while the field goes.
                 let usage = &mut s.projects_mut().usage;
                 usage.wrong_date = false;
-                &mut usage.entering.as_mut().expect("the field is there").1
+                usage.entering.as_mut().filter(|(provider, _)| *provider == edits).map(|(_, date)| date)
             })
             .on_submit(|s: &mut H, _: &mut Tx| enter(s));
         let save = look::button(look, "save-reset", "Save")
@@ -522,6 +531,11 @@ fn amount<H: ProjectsHost>(s: &H, key: String, name: &str, told: Told, inset: f3
         .child(bits::body(look, money).nowrap())
 }
 
+/// Without a provider it is no model, but the use of a duel that runs ([`types::blind::RUNS`]).
+fn named(model: &types::ModelChoice) -> String {
+    if model.provider.is_empty() { model.id.clone() } else { format!("{}/{}", model.provider, model.id) }
+}
+
 fn by_model<H: ProjectsHost>(s: &H, name: &str) -> El {
     let look = s.look();
     let list = match s.projects().usage.told.get(name) {
@@ -550,12 +564,7 @@ fn by_model<H: ProjectsHost>(s: &H, name: &str) -> El {
             .items_center()
             .gap(space::M)
             .px(space::S)
-            .child(
-                bits::body(look, format!("{}/{}", spent.model.provider, spent.model.id))
-                    .truncate()
-                    .w(190.0)
-                    .shrink_by(0.0),
-            )
+            .child(bits::body(look, named(&spent.model)).truncate().w(190.0).shrink_by(0.0))
             .child(row().grow(1.0).items_center().child(bar))
             .child(bits::note(look, format!("{} tokens", short(total.tokens))).nowrap().help(parts))
             .child(bits::body(look, total.money()).nowrap())

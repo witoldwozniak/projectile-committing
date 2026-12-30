@@ -80,7 +80,7 @@ impl Chip {
     pub fn id(&self) -> String {
         match self {
             Chip::File(path) => format!("file:{path}"),
-            Chip::Thread(session) => format!("thread:{session}"),
+            Chip::Thread(session) => types::naming::chip(session),
             Chip::Model(model) => format!("model:{}/{}", model.provider, model.id),
             Chip::Shortcut(id) => format!("shortcut:{id}"),
         }
@@ -88,10 +88,12 @@ impl Chip {
 
     /// `None` for a chip that came in with pasted text and isn't one of ours.
     pub fn read(id: &str) -> Option<Chip> {
+        if let Some(session) = types::naming::of_chip(id) {
+            return Some(Chip::Thread(session.to_owned()));
+        }
         let (kind, what) = id.split_once(':')?;
         match kind {
             "file" => Some(Chip::File(what.to_owned())),
-            "thread" => Some(Chip::Thread(what.to_owned())),
             "model" => {
                 // A model's own id can have a slash in it.
                 let (provider, id) = what.split_once('/')?;
@@ -106,7 +108,7 @@ impl Chip {
     fn words(&self, label: &str) -> String {
         match self {
             Chip::File(path) => format!("@{path}"),
-            Chip::Thread(session) => format!("{label} (session {session})"),
+            Chip::Thread(session) => types::naming::name(label, session),
             Chip::Model(model) => format!("{} ({}/{})", label.trim_start_matches('@'), model.provider, model.id),
             Chip::Shortcut(_) => label.to_owned(),
         }
@@ -116,6 +118,21 @@ impl Chip {
 impl Written {
     pub fn plain(text: &str) -> Written {
         Written { text: text.to_owned(), ..Written::default() }
+    }
+
+    /// The words of a message that went out: the threads that it names are chips again.
+    pub fn sent(text: &str) -> Written {
+        let mut written = Written::default();
+        let mut at = 0;
+        for thread in types::naming::named(text) {
+            written.text.push_str(&text[at..thread.start]);
+            let start = written.text.len();
+            written.text.push_str(&text[thread.start..thread.name_ends]);
+            written.chips.push((start, written.text.len(), Chip::Thread(thread.session.to_owned())));
+            at = thread.end;
+        }
+        written.text.push_str(&text[at..]);
+        written
     }
 
     pub fn of(edit: &TextEdit, files: &[Attached]) -> Written {

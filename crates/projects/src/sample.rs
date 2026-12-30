@@ -7,7 +7,7 @@ use types::tracker::{
     self, Author, Bookmark, Content, Event, Happened, LeadsTo, MessageRef, ProjectState, Record, Reminder, Report,
     Task, TaskState, sample,
 };
-use types::{ModelChoice, Outcome, Project, Session, Time, Update};
+use types::{Outcome, Project, Session, Time, Update};
 
 use crate::bits::{HOUR, MINUTE};
 
@@ -184,7 +184,7 @@ pub fn night() -> Vec<Record> {
             issue: None,
             goal: goal.into(),
             agent: Some("builder".into()),
-            model: Some(ModelChoice::default()),
+            model: None,
             permissions: None,
             place: Folder::Folder(folder(PROJECTS[at % 3])),
             check: "The tests pass.".into(),
@@ -208,6 +208,7 @@ pub fn night() -> Vec<Record> {
                 what,
                 text: text.into(),
                 why: why.map(str::to_owned),
+                asks: None,
                 leads_to,
                 at: start + after * MINUTE,
             };
@@ -224,6 +225,7 @@ pub fn night() -> Vec<Record> {
                 what: Happened::Wrote,
                 text: "Told #coordinator that the map format has changed.".into(),
                 why: None,
+                asks: None,
                 leads_to: Some(LeadsTo::Message(on)),
                 at: start + 2 * MINUTE,
             };
@@ -272,6 +274,35 @@ pub fn night() -> Vec<Record> {
     records
 }
 
+/// The user's word that a task stops.
+pub fn stopped(task: &str) -> Record {
+    let event = Event {
+        project: format!("project_{}", PROJECTS[0].to_lowercase()),
+        task: Some(task.into()),
+        who: Author::User,
+        what: Happened::Failed,
+        text: "Stopped it.".into(),
+        why: None,
+        asks: None,
+        leads_to: None,
+        at: now(),
+    };
+    sample(&format!("event_stops_{task}"), Author::User, now(), Content::Event(event))
+}
+
+/// What a Worker asks in [`asks`].
+pub const QUESTION: &str = "The guide names two ways to the lamp room: the stairs in the tower, and the ladder outside. The \
+    ladder is shorter, but the photos of last spring show rust on it. Shall the guide name both, or only the stairs?";
+
+/// The Worker of `task` in `session` asks the user something, and ends its turn.
+pub fn asks(task: &str, session: &str) -> Record {
+    let mut record = gives(task, 0, QUESTION);
+    let Content::Event(event) = &mut record.content else { unreachable!("it is an event") };
+    event.who = Author::Agent(session.into());
+    record.made.by = event.who.clone();
+    record
+}
+
 /// The event that says what a task gives its agent, before the user starts it again. `at` counts the minutes from the end.
 pub fn gives(task: &str, at: Time, why: &str) -> Record {
     let boss = Author::Agent(LIGHTHOUSE_COORDINATOR.into());
@@ -282,6 +313,7 @@ pub fn gives(task: &str, at: Time, why: &str) -> Record {
         what: Happened::Asked,
         text: "Start it like that?".into(),
         why: Some(why.into()),
+        asks: None,
         leads_to: None,
         at: now() + at * MINUTE,
     };
@@ -341,6 +373,7 @@ pub fn heaps() -> (Vec<Update>, Vec<Record>) {
         what: Happened::Decided,
         text: format!("Decision {at}"),
         why: None,
+        asks: None,
         leads_to: None,
         at: now() - at as Time * MINUTE,
     };

@@ -3,37 +3,29 @@
 
 use std::collections::HashSet;
 
-use opencode_ui::palette::Pal;
-use opencode_ui::popup::{Popup, PopupHost};
-use opencode_ui::style::HEADER_H;
+use look::space;
 use projects::{Offered, Places, ProjectsHost, Wanted};
-use rune::{El, KeyEvent, Tx, Waker, col, row};
-use rune_knobs::Knobs;
+use rune::{El, KeyEvent, Tx, Waker, col};
 use text_box::commands::{self, Own, What};
 use types::agents::When;
 use types::{Agents as _, Command, Prompt, State, Update, tracker};
 
 pub mod delivery;
 mod icons;
-pub mod records;
+mod records;
 
 use host::Host as _;
 
-use crate::app::App;
-use crate::view::{button, troubles};
+use crate::app::{App, Page};
+use crate::view::troubles;
 
 #[cfg(test)]
 pub use ::projects::{going_on, working};
 pub use ::projects::{is_ours, page as start_page, shows_itself, turn_to};
 
-/// The width of everything beside the chat and the display.
-pub const BAR: f32 = projects::SIDE;
-
 #[derive(Default)]
 pub struct Part {
     state: projects::State,
-    /// The menu that is open. All of OpenCode's views open theirs here.
-    pub popup: Popup<App>,
     /// Whether a window too narrow for both shows the display instead of the chat.
     pub canvas_first: bool,
     icons: icons::Files,
@@ -43,6 +35,8 @@ pub struct Part {
     catalogs: HashSet<String>,
     /// Something came or changed, so a catalog may be missing.
     look_for_tasks: bool,
+    /// The threads on screen that have a text box, because they asked something.
+    answers: Vec<String>,
 }
 
 impl Part {
@@ -61,6 +55,15 @@ impl ProjectsHost for App {
     }
     fn focused(&self) -> bool {
         self.focused
+    }
+    fn listed(&self) -> bool {
+        self.lists == (true, true)
+    }
+    fn open_duel(&mut self, duel: &str, tx: &mut Tx) {
+        ::duel::open(self, duel, tx);
+    }
+    fn same_folders(&self) -> bool {
+        self.agents.is_here()
     }
     fn written_in(&self, home: &str) -> Vec<&str> {
         self.drafts_in(home).into_iter().map(|draft| &*draft.session).collect()
@@ -82,7 +85,11 @@ impl ProjectsHost for App {
         if self.text_box.state.draft(session).is_none() {
             return Vec::new();
         }
-        let covered = super::approvals::waits(self);
+        let covered = if super::approvals::waits(self, session) {
+            Some("Answer what waits here first.")
+        } else {
+            (self.voice.state.session() == Some(session)).then_some("Choose “Write instead” first: voice is on here.")
+        };
         // A thread gets its work from its Coordinator and has no text box, so only what needs none is left.
         let writes = self.store.family.parent(session).is_none();
         let fits = |what: &What| writes || matches!(what, What::Own(Own::Stop | Own::Compact | Own::Fork));
@@ -92,7 +99,7 @@ impl ProjectsHost for App {
                 What::Own(_) => one.says,
                 What::Shortcut(_) => format!("{} ({})", one.says, one.from),
             };
-            let why_not = (covered && in_text_box(&one.what)).then(|| "Answer what waits here first.".to_owned());
+            let why_not = covered.filter(|_| in_text_box(&one.what)).map(str::to_owned);
             Offered { id: id_of(&one.what), name: one.name, says, why_not }
         });
         offered.collect()
@@ -114,6 +121,9 @@ impl ProjectsHost for App {
             self.projects.canvas_first = false;
         }
         commands::run(self, session, &one.what, tx);
+    }
+    fn more_settings(&self) -> Vec<(&'static str, El)> {
+        vec![("Voice", super::voice::settings(self)), ("This computer", crate::setting_up::setting(self))]
     }
 }
 
@@ -141,6 +151,11 @@ pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
     let known = matches!(update, Update::Session(_) | Update::Projects(_) | Update::AllSessions | Update::Connected);
     s.projects.look_for_tasks |= known;
     ::projects::hear(s, update, tx);
+}
+
+/// Whether `update` refuses something that needs no words above the page: this part shows it, or tries it again.
+pub fn says_itself(s: &App, update: &tracker::Update) -> bool {
+    records::says_itself(s, update) || projects::stops_again(s, update)
 }
 
 pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
@@ -174,7 +189,30 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let ours = ::projects::poll(s, tx);
     // Such as a task that nobody took in time, which can be started again.
     s.projects.look_for_tasks |= ours;
-    changed | ours
+    changed | ours | swap(s, tx)
+}
+
+/// Follows which threads on screen have a text box, which comes with a question and goes with its answer.
+fn swap(s: &mut App, tx: &mut Tx) -> bool {
+    let chats = s.chats();
+    let now: Vec<String> = chats.iter().filter(|session| projects::answers(s, session)).cloned().collect();
+    if now == s.projects.answers {
+        return false;
+    }
+    let before = std::mem::replace(&mut s.projects.answers, now);
+    // Whoever opens it gets the keyboard there. One that comes by itself takes it from nobody, and one that goes lets it go.
+    for gone in before {
+        if s.projects.answers.contains(&gone) {
+            continue;
+        }
+        // Nobody could end that any more.
+        text_box::dictation::finish(s, &gone);
+        let Some(draft) = s.text_box.state.draft_mut(&gone) else { continue };
+        if chats.contains(&gone) && std::mem::take(&mut draft.edit.focused) {
+            tx.blur();
+        }
+    }
+    true
 }
 
 /// Runs the command that lets the Coordinator write a report, after what it does now.
@@ -195,55 +233,77 @@ pub fn less_motion(s: &App, less: bool) {
 }
 
 /// The strip of projects, and beside a session its channels.
-pub fn taskbar(s: &App, _: &Pal) -> El {
+pub fn taskbar(s: &App) -> El {
     ::projects::side(s)
 }
 
 /// Home, or the page for usage or settings, under what went wrong.
-pub fn home(s: &App, p: &Pal, places: Places) -> El {
+pub fn home(s: &App, places: Places) -> El {
+    let places = Places { provider: ::text_box::without_provider(s, s.here()), ..places };
     let page = ::projects::view_page(s, places).grow(1.0).min_h(0.0);
-    col().key("start").children(troubles(s, p, s.trouble())).child(page)
+    // Below the page: what goes wrong is said in the first seconds too, and would push away what the user is about to click.
+    col().key("start").child(page).children(troubles(s, s.trouble()))
 }
 
 /// The chat and the display, or one of them when `room` is too narrow for both. `chat` is told whether it stands alone.
-pub fn columns(s: &App, p: &Pal, room: f32, chat: impl Fn(bool) -> El, display: impl Fn() -> El) -> El {
+pub fn columns(s: &App, room: f32, chat: impl Fn(bool) -> El, display: impl Fn() -> El) -> El {
+    // In both layouts, or it would lose the keyboard.
+    let display =
+        |heading: Option<El>| col().key("display-side").children(heading).child(display().grow(1.0).min_h(0.0));
     if room >= ::projects::BOTH {
-        return ::projects::columns(s, room, chat(false), display());
+        return ::projects::columns(s, room, chat(false), display(None));
     }
     if !s.projects.canvas_first {
-        return chat(true);
+        return ::projects::one(s, chat(true), false);
     }
-    let back = button(p, "show-chat", "Show the chat", |s: &mut App, _: &mut Tx| s.projects.canvas_first = false);
-    let heading = row().w_full().h(HEADER_H).shrink().items_center().px(12.0).child(back);
-    let display = display().grow(1.0).min_h(0.0);
-    col().key("talk").child(heading).child(display).children(troubles(s, p, s.chat_trouble()))
+    let heading = ::projects::alone(s, s.here(), to_chat);
+    let display = display(Some(heading)).children(troubles(s, s.chat_trouble()));
+    ::projects::one(s, display, true)
+}
+
+/// The button that was pressed goes with its side. Whatever has the keyboard then must not be a button of the strip, where a
+/// space would open the settings: whoever goes back to the chat writes there.
+fn to_chat(s: &mut App, tx: &mut Tx) {
+    s.projects.canvas_first = false;
+    s.display.keyboard = None;
+    if s.writes() {
+        s.writing_mut().edit.focused = true;
+    } else {
+        tx.focus_when_shown("show-display", false);
+    }
+}
+
+fn to_display(s: &mut App, tx: &mut Tx) {
+    s.projects.canvas_first = true;
+    tx.focus_when_shown("show-chat", false);
+}
+
+/// While both columns are there, the one with the keyboard is the one that stays when the window gets too narrow for both.
+/// Otherwise what is typed then would go nowhere.
+pub fn side_in_front(s: &mut App, tx: &Tx) {
+    let both = s.display.window.get().is_some_and(|[width, _]| ::projects::beside(s, width) >= ::projects::BOTH);
+    if let Some(display) = ::projects::typing_in_display(tx).filter(|_| both && s.page == Page::Talk) {
+        s.projects.canvas_first = display;
+    }
+}
+
+/// Whether the chat is on screen beside a session, or only the display. `room` is what [`columns`] gets.
+pub fn shows_chat(s: &App, room: f32) -> bool {
+    room >= ::projects::BOTH || !s.projects.canvas_first
+}
+
+/// The same for the display.
+pub fn shows_display(s: &App, room: f32) -> bool {
+    room >= ::projects::BOTH || s.projects.canvas_first
 }
 
 /// `alone`: the window has no room for the display beside the chat.
-pub fn heading(s: &App, _: &Pal, alone: bool) -> El {
-    let to_display: fn(&mut App) = |s| s.projects.canvas_first = true;
-    ::projects::heading(s, s.here(), alone.then_some(to_display))
+pub fn heading(s: &App, alone: bool) -> El {
+    ::projects::heading(s, s.here(), alone.then_some(to_display as fn(&mut App, &mut Tx)))
 }
 
-/// What stands under a thread: the request that waits there, or where its work comes from.
-pub fn thread_foot(s: &App, p: &Pal) -> El {
-    super::approvals::request(s, p).unwrap_or_else(|| ::projects::thread_foot(s, s.here()))
-}
-
-impl PopupHost for App {
-    fn popup(&self) -> &Popup<App> {
-        &self.projects.popup
-    }
-    fn popup_mut(&mut self) -> &mut Popup<App> {
-        &mut self.projects.popup
-    }
-    fn knobs(&self) -> &Knobs {
-        &self.conversation.knobs
-    }
-    fn clock(&self) -> f64 {
-        self.clock
-    }
-    fn project_badge(&self, _: &Pal, home: &str) -> Option<El> {
-        Some(::projects::icon(self, home, 16.0))
-    }
+/// What stands under a thread that has no text box: what was written there and not sent, and where its work comes from.
+pub fn thread_foot(s: &App, session: &str) -> El {
+    let left = text_box::left(s, session).map(|left| col().w_full().px(space::S).pt(space::S).child(left));
+    col().w_full().children(left).child(::projects::thread_foot(s, session))
 }

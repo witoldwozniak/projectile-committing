@@ -40,6 +40,7 @@ fn event(revision: u64, what: Happened, task: Option<&str>, at: i64) -> types::t
         what,
         text: "The lamp".into(),
         why: None,
+        asks: None,
         leads_to: None,
         at,
     };
@@ -277,6 +278,22 @@ fn a_task_and_its_session_are_told_of_together() {
     world.record(event(4, Happened::Failed, Some("task_1"), now));
     world.pass(1000);
     assert_eq!(world.shown().len(), 1, "one failure");
+}
+
+#[test]
+fn what_the_user_did_is_no_news_to_them() {
+    let mut world = World::new(everything());
+    with_task(&mut world);
+    for (revision, what) in (3..).zip([Happened::Failed, Happened::Finished, Happened::Merged]) {
+        let now = world.now;
+        // The tracker enters who made it, so an agent can't hide a failure that way.
+        let mut event = event(revision, what, Some("task_1"), now);
+        event.made.by = Author::User;
+        world.record(event);
+        world.pass(1000);
+        let did = world.done();
+        assert_eq!((titles(&did).len(), sounds(&did).len()), (0, 0), "{what:?}");
+    }
 }
 
 #[test]
@@ -538,4 +555,311 @@ fn what_was_shown_before_a_restart_is_taken_back() {
     world.done();
     world.desktop(desktop::News::Clicked { key: "request per_2".into(), token: None });
     assert_eq!(world.done(), [Did::Told(1, Told::Open { opens: Opens::Session("ses_a".into()), token: None })]);
+}
+
+#[test]
+fn a_duel_tells_that_it_waits_and_never_which_attempt_did_what() {
+    let task = |revision, id: &str, session: Option<&str>| {
+        let task = types::tracker::Task {
+            project: "project_1".into(),
+            issue: None,
+            goal: "The lamp".into(),
+            agent: None,
+            model: None,
+            permissions: None,
+            place: types::agents::Place::Folder(HOME.into()),
+            check: String::new(),
+            state: types::tracker::TaskState::Failed,
+            session: session.map(str::to_owned),
+            commits: Vec::new(),
+            pull_requests: Vec::new(),
+            position: 1.0,
+        };
+        record(revision, id, Author::User, Content::Task(Box::new(task)))
+    };
+    let duel = types::tracker::Duel {
+        project: "project_1".into(),
+        task: "task_given".into(),
+        attempts: vec!["task_a".into(), "task_b".into()],
+        kind_of_work: "tests".into(),
+        choice: None,
+    };
+    let mut world = World::new(everything());
+    world.record(project());
+    world.record(record(2, "duel_1", Author::User, Content::Duel(duel)));
+    world.record(task(3, "task_given", None));
+    world.record(task(4, "task_a", Some("ses_duel_a")));
+    world.record(task(5, "task_b", Some("ses_duel_b")));
+    world.done();
+    let now = world.now;
+    // Its last words name the model, and so does the error.
+    world.run_ends(ended("ses_duel_a", now, Outcome::Failed), vec![answered("msg_1", "I am Heron 2")]);
+    world.pass(10_000);
+    world.record(event(6, Happened::Failed, Some("task_a"), now));
+    world.record(event(7, Happened::Finished, Some("task_b"), now));
+    world.pass(10_000);
+    assert_eq!(titles(&world.done()), Vec::<String>::new());
+    world.record(event(8, Happened::Asked, Some("task_given"), now));
+    world.window(1, true, &[]);
+    world.pass(1000);
+    assert_eq!(titles(&world.done()).len(), 1, "that the choice waits is said once");
+    // A command that one asks for can name its model, which the notification leaves out.
+    let model = types::ModelChoice { provider: "pond".into(), id: "heron-2".into(), effort: None };
+    let attempt = types::Session { model: Some(model), ..session("ses_duel_a") };
+    let approval =
+        types::Approval { action: "shell".into(), resources: vec!["echo heron-2".into()], ..Default::default() };
+    let ask = types::Ask::Approval(approval);
+    let request = |id| types::Request { ask: ask.clone(), ..asks(id, Some("ses_duel_a")) };
+    let other = types::Session { model: attempt.model.clone(), ..session("ses_duel_b") };
+    world.sent();
+    world.agents(vec![
+        Update::Session(Box::new(attempt)),
+        Update::Session(Box::new(other)),
+        Update::Asked(request("per_1")),
+    ]);
+    world.pass(10_000);
+    // Nobody has said yet what people call the model, so that is asked, and the user only hears that something waits.
+    let did = format!("{:?}", world.done());
+    assert!(did.contains(types::blind::HELD) && !did.contains("echo"), "{did}");
+    let catalog = types::Command::Catalog { directory: HOME.into() };
+    assert_eq!(did.matches(&format!("{catalog:?}")).count(), 1, "{did}");
+    world.agents(vec![Update::Catalog { directory: HOME.into(), catalog: Ok(types::Catalog::default()) }]);
+    world.agents(vec![Update::Asked(request("per_2"))]);
+    world.pass(10_000);
+    let did = format!("{:?}", world.done());
+    assert!(did.contains("echo") && !did.contains("heron"), "{did}");
+}
+
+#[test]
+fn how_an_attempt_ended_before_the_choice_is_not_told_after_it() {
+    let task = |revision, id: &str, session: &str| {
+        let task = types::tracker::Task {
+            project: "project_1".into(),
+            issue: None,
+            goal: "The lamp".into(),
+            agent: None,
+            model: None,
+            permissions: None,
+            place: types::agents::Place::Folder(HOME.into()),
+            check: String::new(),
+            state: types::tracker::TaskState::Failed,
+            session: Some(session.into()),
+            commits: Vec::new(),
+            pull_requests: Vec::new(),
+            position: 1.0,
+        };
+        record(revision, id, Author::User, Content::Task(Box::new(task)))
+    };
+    let duel = |choice| {
+        Content::Duel(types::tracker::Duel {
+            project: "project_1".into(),
+            task: "task_given".into(),
+            attempts: vec!["task_a".into(), "task_b".into()],
+            kind_of_work: "tests".into(),
+            choice,
+        })
+    };
+    let mut world = World::new(everything());
+    world.record(project());
+    world.record(record(2, "duel_1", Author::User, duel(None)));
+    world.record(task(3, "task_a", "ses_duel_a"));
+    world.record(task(4, "task_b", "ses_duel_b"));
+    let now = world.now;
+    world.run_ends(ended("ses_duel_a", now, Outcome::Failed), Vec::new());
+    world.pass(10_000);
+    world.done();
+    let mut decided = record(5, "duel_1", Author::User, duel(Some(types::tracker::Verdict::Tie)));
+    decided.changed.at = world.now;
+    world.record(decided);
+    world.pass(2000);
+    world.messages("ses_duel_a", Vec::new());
+    world.pass(10_000);
+    assert_eq!(world.shown(), [] as [&str; 0]);
+    // What it does from then on is news like that of any other conversation.
+    world.run_ends(ended("ses_duel_a", world.now, Outcome::Failed), Vec::new());
+    world.pass(10_000);
+    assert_eq!(world.shown().len(), 1);
+}
+
+/// The records of a duel as the plugin writes them, each at the revision that comes next.
+struct Lamp(u64);
+
+impl Lamp {
+    fn duel(&mut self, by: Author, choice: Option<types::tracker::Verdict>) -> types::tracker::Record {
+        let duel = types::tracker::Duel {
+            project: "project_1".into(),
+            task: "task_given".into(),
+            attempts: vec!["task_a".into(), "task_b".into()],
+            kind_of_work: "tests".into(),
+            choice,
+        };
+        self.next("duel_1", by, Content::Duel(duel))
+    }
+
+    fn task(&mut self, by: Author, id: &str, state: types::tracker::TaskState) -> types::tracker::Record {
+        let task = types::tracker::Task {
+            project: "project_1".into(),
+            issue: None,
+            goal: "The lamp".into(),
+            agent: None,
+            model: None,
+            permissions: None,
+            place: types::agents::Place::Folder(HOME.into()),
+            check: String::new(),
+            state,
+            session: id.strip_prefix("task_").filter(|id| *id != "given").map(|id| format!("ses_duel_{id}")),
+            commits: Vec::new(),
+            pull_requests: Vec::new(),
+            position: 1.0,
+        };
+        self.next(id, by, Content::Task(Box::new(task)))
+    }
+
+    fn asks(&mut self, task: &str, at: i64) -> types::tracker::Record {
+        self.0 += 1;
+        event(self.0, Happened::Asked, Some(task), at)
+    }
+
+    fn next(&mut self, id: &str, by: Author, content: Content) -> types::tracker::Record {
+        self.0 += 1;
+        record(self.0, id, by, content)
+    }
+
+    /// A world that knows the duel, with both attempts in this state.
+    fn world(by: &Author, state: types::tracker::TaskState) -> (World, Lamp) {
+        let (mut world, mut lamp) = (World::new(everything()), Lamp(1));
+        world.record(project());
+        world.record(lamp.duel(by.clone(), None));
+        for id in ["task_given", "task_a", "task_b"] {
+            world.record(lamp.task(by.clone(), id, state));
+        }
+        world.done();
+        (world, lamp)
+    }
+}
+
+/// What was taken back since the last look, as the numbers of the events that it told of.
+fn taken_back(world: &mut World) -> Vec<String> {
+    let closed = world.done().into_iter().filter_map(|did| match did {
+        Did::Closed(key) => Some(key.strip_prefix("event event_").expect("it was of a duel").to_owned()),
+        _ => None,
+    });
+    closed.collect()
+}
+
+fn removed(world: &mut World, lamp: &mut Lamp, id: &str) {
+    lamp.0 += 1;
+    world.tracker(News::Changed { revision: lamp.0, id: id.into(), record: None });
+}
+
+#[test]
+fn that_a_duel_waits_for_the_choice_is_taken_back_once_it_is_over() {
+    use types::tracker::{TaskState::*, Verdict};
+    let none: [&str; 0] = [];
+    for how in ["a tie", "a winner", "given up", "taken back", "while it was away"] {
+        let (mut world, mut lamp) = Lamp::world(&Author::User, Done);
+        let given = lamp.task(Author::User, "task_given", NeedsUser);
+        world.record(given.clone());
+        let asked = lamp.asks("task_given", world.now);
+        world.record(asked.clone());
+        assert_eq!(world.shown().len(), 1, "{how}");
+        // Whatever else changes, it still waits.
+        world.record(lamp.task(Author::User, "task_a", Done));
+        world.record(lamp.next("task_other", Author::User, given.content.clone()));
+        assert_eq!(taken_back(&mut world), none, "{how}");
+        let choice = match how {
+            "a winner" => Verdict::Winner("task_a".into()),
+            "given up" => Verdict::None,
+            _ => Verdict::Tie,
+        };
+        match how {
+            "taken back" => removed(&mut world, &mut lamp, "duel_1"),
+            "while it was away" => {
+                world.kill();
+                world.arrive(vec![]);
+                let tasks = [("task_a", Done), ("task_b", Done)].map(|(id, state)| lamp.task(Author::User, id, state));
+                let chosen = lamp.duel(Author::User, Some(choice));
+                let records = [project(), given, asked, chosen].into_iter().chain(tasks).collect();
+                world.done();
+                world.tracker(all(lamp.0, records));
+            }
+            _ => world.record(lamp.duel(Author::User, Some(choice))),
+        }
+        assert_eq!(taken_back(&mut world), ["7"], "{how}");
+        world.pass(10_000);
+        assert_eq!(taken_back(&mut world), none, "{how}: once");
+    }
+}
+
+#[test]
+fn a_question_of_an_attempt_is_taken_back_with_its_answer_and_the_next_one_stays() {
+    use types::tracker::TaskState::*;
+    let none: [&str; 0] = [];
+    // Between the two it works, which isn't always seen.
+    for works in [true, false] {
+        let (mut world, mut lamp) = Lamp::world(&Author::User, Working);
+        for id in ["task_a", "task_b"] {
+            world.record(lamp.task(Author::User, id, NeedsUser));
+            let asks = lamp.asks(id, world.now);
+            world.record(asks);
+        }
+        assert_eq!(world.shown().len(), 2);
+        if works {
+            world.record(lamp.task(Author::User, "task_a", Working));
+            assert_eq!(taken_back(&mut world), ["7"], "that of the other one stays");
+        }
+        world.record(lamp.task(Author::User, "task_a", NeedsUser));
+        let again = lamp.asks("task_a", world.now);
+        world.record(again);
+        let expected: &[&str] = if works { &[] } else { &["7"] };
+        assert_eq!(taken_back(&mut world), expected);
+        world.record(lamp.task(Author::User, "task_b", Failed));
+        assert_eq!(taken_back(&mut world), ["9"], "it was stopped");
+        world.pass(10_000);
+        assert_eq!(taken_back(&mut world), none, "the new question stays");
+    }
+}
+
+/// Every agent can write an event about any task, and one that names an old time is never told.
+#[test]
+fn a_question_that_the_user_never_hears_takes_no_note_away() {
+    use types::tracker::TaskState::*;
+    let none: [&str; 0] = [];
+    for (task, state) in [("task_given", Done), ("task_a", NeedsUser)] {
+        let (mut world, mut lamp) = Lamp::world(&Author::User, state);
+        let asks = lamp.asks(task, world.now);
+        world.record(asks);
+        assert_eq!(world.shown().len(), 1, "{task}");
+        let old = lamp.asks(task, world.now - 2 * 3_600_000);
+        world.record(old);
+        let did = world.done();
+        assert!(titles(&did).is_empty() && !did.iter().any(|did| matches!(did, Did::Closed(_))), "{task}: {did:?}");
+        // News that the user is told, but no question.
+        for what in [Happened::Merged, Happened::Finished, Happened::Failed] {
+            lamp.0 += 1;
+            world.record(event(lamp.0, what, Some(task), world.now));
+            assert_eq!(taken_back(&mut world), none, "{task}: {what:?}");
+        }
+        // One that is told takes its place.
+        let asks = lamp.asks(task, world.now);
+        world.record(asks);
+        assert_eq!(taken_back(&mut world), ["6"], "{task}");
+        world.pass(10_000);
+        assert_eq!(taken_back(&mut world), none, "{task}");
+    }
+}
+
+#[test]
+fn a_suggested_duel_is_taken_back_when_it_was_started_or_refused() {
+    use types::tracker::TaskState::*;
+    let agent = Author::Agent("ses_a".into());
+    let (mut world, mut lamp) = Lamp::world(&agent, Next);
+    let asks = lamp.asks("task_given", world.now);
+    world.record(asks);
+    assert_eq!(world.shown().len(), 1);
+    world.record(lamp.task(agent, "task_a", Next));
+    assert_eq!(taken_back(&mut world), [""; 0], "it is still suggested");
+    // The window removes it either way.
+    ["task_a", "task_b", "task_given", "duel_1"].iter().for_each(|id| removed(&mut world, &mut lamp, id));
+    assert_eq!(taken_back(&mut world), ["6"]);
 }

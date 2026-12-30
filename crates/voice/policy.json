@@ -7,11 +7,14 @@
   "lead": 0.6,
   "judged_after": 0.2,
   "finished": 0.5,
+  "unsure": 0.1,
+  "short_answer": 2.5,
+  "goes_on": 5.0,
   "longest_turn": 300.0,
   "patience": {
-    "quick": { "pause": 0.35, "longest": 1.8 },
-    "normal": { "pause": 0.6, "longest": 3.0 },
-    "patient": { "pause": 1.2, "longest": 6.0 }
+    "quick": { "pause": 0.35, "unsure": 1.1, "longest": 1.8 },
+    "normal": { "pause": 0.6, "unsure": 1.8, "longest": 3.0 },
+    "patient": { "pause": 1.2, "unsure": 3.5, "longest": 6.0 }
   },
   "between_sentences": 0.12,
   "ahead": 2,

@@ -51,10 +51,15 @@ struct Thing {
     file: Option<(files::Id, String)>,
 }
 
+/// The key of the element whose place is kept under `key`.
+pub fn place_key(key: &str) -> String {
+    format!("place-{key}")
+}
+
 /// Has the place of `el` in the window kept under `key`.
 pub fn placed<H: DisplayHost>(el: El, key: String) -> El {
     // Without a key of its own it would take over from another tab, and then nobody says where it is.
-    watched::<H>(rune::col().key(format!("place-{key}")).w_full().h_full().child(el), key)
+    watched::<H>(rune::col().key(place_key(&key)).w_full().h_full().child(el), key)
 }
 
 /// The same for an element that nobody else measures.
@@ -122,7 +127,9 @@ fn thing<H: DisplayHost>(s: &H, seen: &crate::Seen) -> Option<Thing> {
     let mut key = key(&seen.session, seen.tab.as_deref());
     let what = match &seen.item {
         // Its text isn't known here, and it can look like anything.
-        Item::File { path, .. } if s.edits(path) => What::File { path: path.clone() },
+        Item::File { path, .. } if s.edits(&(seen.directory.clone(), path.clone())) => {
+            What::File { path: path.clone() }
+        }
         Item::File { path, .. } => {
             let id = (seen.directory.clone(), path.clone());
             let path = path.clone();
@@ -150,6 +157,10 @@ fn thing<H: DisplayHost>(s: &H, seen: &crate::Seen) -> Option<Thing> {
         Item::Chat { .. } => What::Chat,
         // It is neither the file as it is nor what changed already, and `What` has no name for it.
         Item::Asked { .. } => return None,
+        // It is no file of the project, and `What` has no name for it.
+        Item::Attached { .. } => return None,
+        // No agent hears of a duel that the user judges.
+        Item::Duel { .. } => return None,
     };
     Some(Thing { key, what, file })
 }
@@ -172,7 +183,8 @@ fn shown<H: DisplayHost>(s: &H, last: Last) -> Shown {
     // Something without a rectangle wasn't drawn yet, so nothing is known of what is beside it either.
     let views: Option<Vec<View>> = last.things.into_iter().map(view).collect();
     let views = if s.covered() { Vec::new() } else { views.unwrap_or_default() };
-    Shown { at: last.at, window: s.window().unwrap_or_default(), directory: last.directory, views }
+    let window = s.window().unwrap_or_default();
+    Shown { at: last.at, window, larger: s.larger(), directory: last.directory, views }
 }
 
 /// The rows of a text that are to be seen in `rect`, each with where it begins in the text.

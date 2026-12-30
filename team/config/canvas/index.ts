@@ -1,15 +1,18 @@
 // The OpenCode plugin behind the display: the space beside the chat in the window, which agents know as their canvas. An
 // agent changes that of its own conversation or thread with the tools below. The window reads it, and changes it for the
 // user, over the RPC. How it is laid out is in layout.ts, which files it shows in files.ts, and which ones the user types in
-// in typing.ts.
+// in typing.ts. New files, which go to a trash after their conversation, are in trash.ts.
 
 import type { Plugin } from "@opencode/plugin"
 import type { Rule } from "../setups/denied.ts"
+import { isUnreachable, Tracker } from "../tasks/tracker.ts"
+import { FOLDER } from "../setups/made.ts"
 import { beside } from "./beside.ts"
 import { inside } from "./files.ts"
 import kinds from "./kinds.json"
 import { type Canvas, close, describe, type Item, open, Refusal, resize, show, tabs } from "./layout.ts"
 import { Store } from "./store.ts"
+import { Trash } from "./trash.ts"
 import { Typing } from "./typing.ts"
 
 const text = { type: "string", minLength: 1 } as const
@@ -33,7 +36,11 @@ const RPC = {
 			errors: refused,
 		},
 		beside: { input: object({ path: text }), output: object({ data: { type: "string" } }), errors: refused },
-		typing: { input: object({ session: text, path: text, until: { type: "integer" } }), output: layout, errors: refused },
+		typing: { input: { ...object({ session: text, until: { type: "integer" } }), properties: { session: text, until: { type: "integer" }, path: text, tab: text } }, output: layout, errors: refused },
+		keep: { input: object({ session: text, path: text }), output: object({ path: text }), errors: refused },
+		trash: { input: object({}), output: object({ folder: text, days: { type: "number" }, files: { type: "array" }, new: { type: "array" } }) },
+		told: { input: object({ ids: { type: "array", items: text } }), output: object({ folder: text, days: { type: "number" }, files: { type: "array" }, new: { type: "array" } }) },
+		back: { input: object({ session: text, id: text }), output: object({ path: text }), errors: refused },
 	},
 	events: { changed: { schema: object({ session: text, canvas: layout }) } },
 } as const
@@ -46,6 +53,20 @@ const TAB = { type: "string", description: "Number of a tab" } as const
 
 /** The kinds of files that the user can change on the display. A test of `crates/editors` keeps kinds.json as the editors are. */
 const NAMES = kinds.map(({ name }) => name)
+
+/** How often the plugin looks for new files that were left behind, and how soon again when it couldn't. */
+const SWEEP_MS = 60 * 60_000
+const AGAIN_MS = 60_000
+
+/** How many days a file stays in the trash, unless the option `trash_days` says otherwise. */
+const WEEK = 7
+
+/** What OpenCode says about a conversation, as far as it's needed here. */
+interface Session {
+	parentID?: string
+	location: { directory: string }
+	time: { archived?: unknown }
+}
 
 /** What an agent can show, one at a time. */
 interface ShowInput {
@@ -77,7 +98,10 @@ const plugin: Plugin.Plugin = {
 		const limit = ctx.options.panes
 		if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1)
 			throw new Error('canvas: the option "panes" is required, the number of tabs that agents may open on a canvas')
-		const directory = ctx.location.directory
+		// Whoever set the plugin up before there was a trash has only the first option.
+		const days = ctx.options.trash_days ?? WEEK
+		if (typeof days !== "number" || !(days > 0)) throw new Error('canvas: the option "trash_days" is a number above 0, how many days a file stays in the trash')
+		const { directory, project } = ctx.location
 		const typing = new Typing()
 
 		// A caller hears why it was refused. Anything else is a defect here, and OpenCode logs it.
@@ -96,7 +120,7 @@ const plugin: Plugin.Plugin = {
 			show: (input, failures) => {
 				const { session, item, beside } = input as unknown as { session: string; item: Item; beside: boolean }
 				return told(
-					checked(item).then((item) => store.change(session, (canvas) => show(canvas, item, beside, user))),
+					checked(item).then((item) => shown(session, item, (canvas) => show(canvas, item, beside, user))),
 					failures,
 				)
 			},
@@ -124,14 +148,81 @@ const plugin: Plugin.Plugin = {
 				)
 			},
 			typing: (input, failures) => {
-				const { session, path, until } = input as { session: string; path: string; until: number }
-				return told(
-					typing.set(directory, path, until).then(() => store.read(session)),
-					failures,
-				)
+				const { session, path, tab, until } = input as { session: string; path?: string; tab?: string; until: number }
+				const hold = async () => {
+					if ((path === undefined) === (tab === undefined)) throw new Refusal("What the user types in is either a file or a tab.")
+					if (path !== undefined) await typing.set(directory, path, until)
+					else typing.setTab(session, tab!, until)
+					return store.read(session)
+				}
+				return told(hold(), failures)
+			},
+			keep: (input, failures) => {
+				const { session, path } = input as { session: string; path: string }
+				return told(keep(session, path).then((path) => ({ path })), failures)
+			},
+			trash: () => trash.list(),
+			told: async (input) => {
+				await trash.told((input as { ids: string[] }).ids)
+				return trash.list()
+			},
+			back: (input, failures) => {
+				const { session, id } = input as { session: string; id: string }
+				return told(trash.back(session, id).then((path) => ({ path })), failures)
 			},
 		})
 		const store: Store = new Store(ctx.storage, (session, canvas) => rpc.events.emit("changed", { session, canvas }))
+
+		const session = async (sessionID: string): Promise<Session | undefined> => {
+			try {
+				return (await ctx.session.get({ sessionID } as Parameters<typeof ctx.session.get>[0])) as unknown as Session
+			} catch (problem) {
+				if ((problem as { _tag?: string })._tag === "SessionNotFoundError") return undefined
+				throw problem
+			}
+		}
+		const stands = async (id: string): Promise<"goes on" | "ended" | "unknown"> => {
+			const known = await session(id)
+			if (!known) return "unknown"
+			if (known.time.archived != null) return "ended"
+			// A thread is deleted with the conversation that started it.
+			return known.parentID === undefined ? "goes on" : await stands(known.parentID)
+		}
+		const tracker = new Tracker()
+		const trash = new Trash(directory, project.canonical === "/" ? directory : project.canonical, days, ctx.storage, {
+			stands,
+			async heir(directory, path) {
+				for (const id of await store.showing(path)) {
+					if ((await stands(id)) === "ended") continue
+					// The display of one that was deleted is forgotten, so this one hasn't begun. It may be in this folder.
+					if (((await session(id))?.location.directory ?? directory) === directory) return id
+				}
+				return undefined
+			},
+			async written(home) {
+				const project = (await tracker.all<{ directory: string }>("project")).find(({ fields }) => fields.directory === home)?.id
+				const of = async (kind: string, name: (fields: Record<string, unknown>) => string) => {
+					const all = (await tracker.all<Record<string, unknown>>(kind)).filter(({ fields }) => fields.project === project)
+					return all.map(({ fields }) => ({ name: name(fields), text: Object.values(fields).filter((one) => typeof one === "string").join("\n") }))
+				}
+				return project === undefined ? [] : [...(await of("issue", ({ title }) => `the issue "${title}"`)), ...(await of("report", () => "a report"))]
+			},
+		})
+
+		/** Shows `item` in the conversation `id`, which a new file belongs to from now on. */
+		const shown = async (id: string, item: Item, how: (canvas: Canvas) => Canvas) => {
+			const canvas = await store.change(id, how)
+			if (item.kind === "file") await trash.made(id, item.path)
+			return canvas
+		}
+		/** Moves a new file into the project, on every display that has it. Returns where it is. `by` is the conversation that asks,
+		 * which OpenCode may not know yet. */
+		const keep = async (by: string, path: string, as?: string) => {
+			const from = await inside(directory, path)
+			const to = await trash.keep(from, as)
+			for (const id of await store.showing(from)) if (id === by || (await session(id))?.location.directory === directory) await store.rename(id, from, to)
+			return to
+		}
 
 		/** The item with nothing in it that isn't so, or the reason why it can't be shown. */
 		const checked = async (item: Item): Promise<Item> => {
@@ -154,12 +245,22 @@ const plugin: Plugin.Plugin = {
 					return { kind: "web", address: address.href }
 				}
 				case "chat":
-					if (!(await exists(item.session))) throw new Refusal(`There is no session ${JSON.stringify(item.session)}.`)
+					if (!(await session(item.session))) throw new Refusal(`There is no session ${JSON.stringify(item.session)}.`)
 					return { kind: "chat", session: item.session }
+				case "duel":
+					if (!/^duel_\w+$/.test(item.duel)) throw new Refusal(`${JSON.stringify(item.duel)} is no duel.`)
+					return { kind: "duel", duel: item.duel }
 				case "asked": {
 					const { request, path } = item
 					if (typeof request !== "string" || typeof path !== "string" || !request || !path) throw new Refusal("A change that was asked for needs its request and its path.")
 					return { kind: "asked", request, path }
+				}
+				case "picture":
+				case "attached": {
+					const { session, message, step, at } = item
+					const named = [session, message, ...(step === undefined ? [] : [step])].every((name) => typeof name === "string" && name)
+					if (!named || !Number.isSafeInteger(at) || at < 0) throw new Refusal("An attached file needs its session, its message and its number.")
+					return { kind: "attached", session, message, ...(step !== undefined && { step }), at }
 				}
 				case "changes":
 				case "terminal":
@@ -185,11 +286,12 @@ const plugin: Plugin.Plugin = {
 		}
 
 		/** Changes the canvas for an agent, which leaves alone what the user types in. */
-		const change = async (session: string, how: (canvas: Canvas, agent: { by: "agent"; typed: ReadonlySet<string>; limit: number }) => Canvas) => {
+		const change = async (session: string, how: (canvas: Canvas, agent: { by: "agent"; typed: ReadonlySet<string>; limit: number }) => Canvas, item?: Item) => {
 			const typed = new Set<string>()
 			for (const { id, item } of tabs(await store.read(session)))
-				if (item.kind === "file" && (await typing.has(directory, item.path))) typed.add(id)
-			const canvas = await store.change(session, (canvas) => how(canvas, { by: "agent", typed, limit }))
+				if (item.kind === "file" ? await typing.has(directory, item.path) : typing.hasTab(session, id)) typed.add(id)
+			const changed = (canvas: Canvas) => how(canvas, { by: "agent", typed, limit })
+			const canvas = await (item ? shown(session, item, changed) : store.change(session, changed))
 			const waits = typed.size > 0 ? ` The user types in tab ${[...typed].join(" and ")}, which stays in front until they're done.` : ""
 			return describe(canvas) + waits
 		}
@@ -200,7 +302,7 @@ const plugin: Plugin.Plugin = {
 			tools.add({
 				name: "canvas_show",
 				description:
-					"Shows the person something on your canvas, the space beside this conversation in their window. Name one thing: a file of the project (a document, code, a picture, a table or a web page), a folder, the changes in the code, a web page on the internet, a terminal, or the chat of another thread, where the person can talk to it. It opens as a tab, and comes forward when it's already there. The canvas follows files, so changes to them appear by themselves. A file that the person types in stays in front, and you can't change it until they're done. " +
+					"Shows the person something on your canvas, the space beside this conversation in their window. Name one thing: a file of the project (a document, code, a picture, a table or a web page), a folder, the changes in the code, a web page on the internet, a terminal, or the chat of another thread, where the person can talk to it. It opens as a tab, and comes forward when it's already there. The canvas follows files, so changes to them appear by themselves. What the person types in stays in front, and you can't change such a file until they're done. " +
 					`The person can also change these files there, and you with your tools for files: ${kinds.map(({ name, endings }) => `${name} (${endings.join(", ")})`).join(", ")}. ` +
 					"Before you write one that isn't a document, have `canvas_look` say how with its `kind`.",
 				options: { codemode: false },
@@ -222,7 +324,7 @@ const plugin: Plugin.Plugin = {
 				execute: async (input, context) => {
 					const item = await checked(asked(input as ShowInput))
 					const beside = (input as ShowInput).beside ?? false
-					return { content: await change(context.sessionID, (canvas, agent) => show(canvas, item, beside, agent)) }
+					return { content: await change(context.sessionID, (canvas, agent) => show(canvas, item, beside, agent), item) }
 				},
 			})
 			tools.add({
@@ -233,6 +335,26 @@ const plugin: Plugin.Plugin = {
 				execute: async (input, context) => {
 					const { tab } = input as { tab?: string }
 					return { content: await change(context.sessionID, (canvas, agent) => close(canvas, tab, agent)) }
+				},
+			})
+			tools.add({
+				name: "canvas_keep",
+				description:
+					`Keeps a new file. What the person makes on the canvas starts in \`${FOLDER}\`, which Git doesn't see, and goes to a trash for ${days} days when its conversation ends. This moves it into the project, where it can be committed, and its tab goes with it. Do it when the person wants to keep a file or the work builds on it.`,
+				options: { codemode: false },
+				input: {
+					type: "object",
+					properties: {
+						file: { ...text, description: "Path of the new file" },
+						as: { ...text, description: "Path in the project that it gets. Leave it out for its own name in the project's folder" },
+					},
+					required: ["file"],
+					additionalProperties: false,
+				},
+				execute: async (input, context) => {
+					const { file, as } = input as { file: string; as?: string }
+					if (await typing.has(directory, file)) throw new Refusal(`The user types in ${JSON.stringify(file)} now. Keep it a few minutes after they stop.`)
+					return { content: `It is ${JSON.stringify(await keep(context.sessionID, file, as))} now.` }
 				},
 			})
 			tools.add({
@@ -253,26 +375,44 @@ const plugin: Plugin.Plugin = {
 		})
 
 		const closing = new AbortController()
-		const forgetting = (async () => {
-			for await (const event of ctx.event.subscribe({ types: ["session.deleted"], signal: closing.signal }))
-				if (event.type === "session.deleted") await store.forget(event.data.sessionID)
-		})()
-		forgetting.catch((problem) => {
-			if (!closing.signal.aborted) console.error("canvas: the canvases of deleted conversations stay:", problem)
-		})
-		const exists = async (sessionID: string) => {
+		let next: ReturnType<typeof setTimeout> | undefined
+		/** Looks for new files whose conversation has ended, now and from time to time. */
+		const sweep = async () => {
+			clearTimeout(next)
+			let wait = SWEEP_MS
 			try {
-				await ctx.session.get({ sessionID } as Parameters<typeof ctx.session.get>[0])
-				return true
+				await trash.sweep()
 			} catch (problem) {
-				if ((problem as { _tag?: string })._tag === "SessionNotFoundError") return false
-				throw problem
+				wait = AGAIN_MS
+				// Nothing goes to the trash while nobody can say whether an issue or a report leads to it.
+				if (!isUnreachable(problem)) console.error("canvas: new files of conversations that ended may stay:", problem)
 			}
+			clearTimeout(next)
+			if (!closing.signal.aborted) next = setTimeout(sweep, wait).unref()
 		}
-		store.forgetUnless(exists).catch((problem) => {
-			if (!closing.signal.aborted) console.error("canvas: canvases of conversations deleted earlier may stay:", problem)
+		const listening = (async () => {
+			const types = ["session.deleted", "session.archived", "session.unarchived"] as const
+			for await (const event of ctx.event.subscribe({ types: [...types], signal: closing.signal })) {
+				if (event.type === "session.deleted") {
+					await trash.deleted(event.data.sessionID)
+					await store.forget(event.data.sessionID)
+				}
+				void sweep()
+			}
+		})()
+		listening.catch((problem) => {
+			if (!closing.signal.aborted) console.error("canvas: what deleted conversations leave behind stays:", problem)
 		})
-		return () => closing.abort()
+		store
+			.forgetUnless(async (id) => (await session(id)) !== undefined)
+			.catch((problem) => {
+				if (!closing.signal.aborted) console.error("canvas: canvases of conversations deleted earlier may stay:", problem)
+			})
+		void sweep()
+		return () => {
+			closing.abort()
+			clearTimeout(next)
+		}
 	},
 }
 

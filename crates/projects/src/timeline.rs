@@ -11,7 +11,7 @@ use types::tracker::{Author, Content, Event, Happened, LeadsTo, Task};
 
 use crate::bits::{self, count, matches};
 use crate::kept::Looked;
-use crate::{ProjectsHost, asks, keep, notes};
+use crate::{ProjectsHost, keep};
 
 /// How many entries come at once.
 const STEP: usize = 30;
@@ -103,12 +103,12 @@ impl Entry<'_> {
     }
 
     /// How the task stands after all of this, when the events say so.
-    fn ends(&self) -> Option<Happened> {
+    fn ends(&self) -> Option<&Event> {
         let ends = |what: &Happened| {
             use Happened::{Failed, Finished, Merged, Started, Undone};
             matches!(what, Started | Finished | Failed | Merged | Undone)
         };
-        self.events.iter().rev().map(|event| event.what).find(ends)
+        self.events.iter().rev().copied().find(|event| ends(&event.what))
     }
 }
 
@@ -151,15 +151,17 @@ fn fits<H: ProjectsHost>(s: &H, entry: &Entry) -> bool {
 
 /// "4 merged, 1 failed, 2 wait for you": how the tasks since `line` stand, and what waits now.
 pub fn summary<H: ProjectsHost>(s: &H, entries: &[Entry], line: Time) -> String {
-    let how =
-        |wanted: Happened| entries.iter().filter(|entry| entry.at() > line && entry.ends() == Some(wanted)).count();
-    let waits = s.store().requests().len() + s.store().used_up().len() + notes::questions(s) + asks::waiting(s).count();
+    let how = |wanted: &str| {
+        entries.iter().filter(|entry| entry.at() > line && entry.ends().map(word) == Some(wanted)).count()
+    };
+    let waits = crate::waiting(s);
     let said = [
-        (how(Happened::Merged), "merged"),
-        (how(Happened::Finished), "finished"),
-        (how(Happened::Failed), "failed"),
-        (how(Happened::Undone), "taken back"),
-        (how(Happened::Started), "still going"),
+        (how("merged"), "merged"),
+        (how("finished"), "finished"),
+        (how("failed"), "failed"),
+        (how("stopped"), "stopped"),
+        (how("taken back"), "taken back"),
+        (how("started"), "still going"),
         (waits, if waits == 1 { "waits for you" } else { "wait for you" }),
     ];
     let said: Vec<String> = said.iter().filter(|(n, _)| *n > 0).map(|(n, words)| format!("{n} {words}")).collect();
@@ -324,9 +326,10 @@ fn follow<H: ProjectsHost>(s: &mut H, place: Place, address: Option<&str>, tx: &
     }
 }
 
-fn color<H: ProjectsHost>(s: &H, what: Happened) -> Color {
+fn color<H: ProjectsHost>(s: &H, event: &Event) -> Color {
     let look = s.look();
-    match what {
+    match event.what {
+        Happened::Failed if event.who == Author::User => look.muted,
         Happened::Merged | Happened::Finished => look.done,
         Happened::Failed => look.failed,
         Happened::Asked => look.waits,
@@ -335,8 +338,10 @@ fn color<H: ProjectsHost>(s: &H, what: Happened) -> Color {
     }
 }
 
-fn word(what: Happened) -> &'static str {
-    match what {
+fn word(event: &Event) -> &'static str {
+    match event.what {
+        // No agent can say that the user did something.
+        Happened::Failed if event.who == Author::User => "stopped",
         Happened::Started => "started",
         Happened::Finished => "finished",
         Happened::Failed => "failed",
@@ -479,7 +484,7 @@ fn project_name<H: ProjectsHost>(s: &H, id: &str) -> String {
 fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
     let look = s.look();
     let last = entry.last();
-    let how = if entry.task.is_some() { entry.ends().unwrap_or(last.what) } else { last.what };
+    let how = entry.ends().filter(|_| entry.task.is_some()).unwrap_or(last);
     let title = entry.task.map_or(last.text.as_str(), |task| task.goal.as_str());
     let open = s.projects().timeline.unfolded.contains(&entry.key);
     let name = who(s, &last.who);
@@ -516,7 +521,7 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
     let told = entry.task.is_some().then_some(last.text.as_str());
     let why = last.why.as_ref().map(|why| format!("Why: {why}"));
     let told: Vec<String> = told.map(str::to_owned).into_iter().chain(why).collect();
-    let told = bits::note(look, told.join(" ")).truncate().shrink();
+    let told = bits::note(look, bits::flat(&told.join(" "))).truncate().shrink();
     let state = rune::text(word(how)).font(text::SMALL).color(color(s, how)).nowrap();
     let below = row().w_full().items_center().gap(space::S).child(state).child(person).child(told).children(steps);
     let mark = el().size(8.0, 8.0).radius(4.0).mt(6.0).shrink_by(0.0).fill(color(s, how));
@@ -531,7 +536,7 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
         .child(words);
     let inside = open.then(|| {
         let steps = entry.events.iter().enumerate().map(|(at, event)| {
-            let what = rune::text(word(event.what)).font(text::SMALL).color(color(s, event.what)).nowrap();
+            let what = rune::text(word(event)).font(text::SMALL).color(color(s, event)).nowrap();
             let why = event.why.as_ref().map(|why| format!(" Why: {why}")).unwrap_or_default();
             let words = rune::text(format!("{}{why}", event.text)).font(text::SMALL).color(look.text).wrap();
             leads(s, event, format!("step-{}-{at}", entry.key), &event.text)

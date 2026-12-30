@@ -2,11 +2,11 @@
 
 use host::Place;
 use look::{Look, corner, motion, size, space, text};
-use rune::{El, ScrollSpec, Tx, col, el, row};
+use rune::{El, KeyEvent, ScrollSpec, Tx, col, el, row};
 use rune_theme_opencode::icons;
 use voice_wire::{Ask, State as Now};
 
-use crate::{VoiceHost, change_checked, hold, listen_again, send_checked, settings, switch};
+use crate::{By, VoiceHost, change_checked, hold, is_space, let_go, listen_again, send_checked, settings, switch};
 
 /// How tall the settings above the bar get before they scroll.
 const PANEL: f32 = 420.0;
@@ -27,7 +27,7 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
         return None;
     }
     let look = s.look();
-    let (says, more) = words(s);
+    let (says, more) = words(s, session);
     let title = rune::text(says).font(text::NAME).color(look.text);
     let more = rune::text(more).font(text::SMALL).color(look.muted).max_lines(2);
     let words =
@@ -37,14 +37,35 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
     let holds = voice.setup.as_ref().is_some_and(|setup| setup.choices.hold);
     if holds && voice.now != Now::Off {
         let button = look::button(look, &format!("voice-hold-{session}"), "Hold to talk")
-            .on_pressing_change(|s: &mut H, down: bool, _: &mut Tx| hold(s, down))
+            .on_pressing_change(|s: &mut H, down: bool, _: &mut Tx| {
+                if down {
+                    hold(s, By::Pointer);
+                } else {
+                    let_go(s, By::Pointer);
+                }
+            })
+            // `key_up` hears when it is let go.
+            .on_key(|s: &mut H, key: &KeyEvent, _: &mut Tx| {
+                let holds = is_space(key);
+                if holds {
+                    hold(s, By::Space);
+                }
+                holds
+            })
             .on_press(|_: &mut H, _: &mut Tx| {});
-        buttons.push(button.fill(if voice.held { look.accent } else { look.selected }));
+        buttons.push(button.fill(if voice.held.is_some() { look.accent } else { look.selected }));
     }
-    if voice.now == Now::Paused || voice.is_unsure() {
-        let says = if voice.is_unsure() { "Listen" } else { "Listen again" };
+    let ready = voice.setup.as_ref().is_some_and(|setup| setup.is_ready());
+    let take = voice.now == Now::Off && voice.elsewhere.as_ref().is_some_and(Option::is_some);
+    if voice.now == Now::Paused || voice.now == Now::Off && (ready || voice.unsure) {
+        let says = match (take, voice.is_unsure(), voice.now) {
+            (true, ..) => "Move it here",
+            (_, true, _) => "Listen",
+            (.., Now::Off) => "Try again",
+            _ => "Listen again",
+        };
         let again = look::button(look, &format!("voice-again-{session}"), says).fill(look.selected);
-        buttons.push(again.on_press(|s: &mut H, _: &mut Tx| listen_again(s)));
+        buttons.push(again.on_press(move |s: &mut H, _: &mut Tx| listen_again(s, take)));
     }
     if matches!(voice.now, Now::Speaking | Now::OnlySpeaking) {
         let quiet = look::icon_button(look, &format!("voice-quiet-{session}"), "Say no more of this", &icons::STOP);
@@ -100,8 +121,8 @@ fn check<H: VoiceHost>(look: &Look, session: &str, text: &str) -> El {
         .gap(space::S)
         .child(words.scroll(ScrollSpec::default()))
         .child(change.on_press(|s: &mut H, tx: &mut Tx| change_checked(s, tx)))
-        .child(send.on_press(|s: &mut H, _: &mut Tx| {
-            send_checked(s);
+        .child(send.on_press(|s: &mut H, tx: &mut Tx| {
+            send_checked(s, tx);
             s.ask_voice(Ask::Settled);
         }))
 }
@@ -139,7 +160,7 @@ pub fn sign<H: VoiceHost>(s: &H) -> Option<El> {
 }
 
 /// What goes on, and below it what helps at this moment.
-fn words<H: VoiceHost>(s: &H) -> (String, String) {
+fn words<H: VoiceHost>(s: &H, session: &str) -> (String, String) {
     let voice = s.voice();
     let holds = voice.setup.as_ref().is_some_and(|setup| setup.choices.hold);
     let said = || if voice.said.is_empty() { String::new() } else { format!("You said: “{}”", voice.said) };
@@ -150,10 +171,19 @@ fn words<H: VoiceHost>(s: &H) -> (String, String) {
         Now::Off if voice.setup.as_ref().is_some_and(|setup| !setup.is_ready()) => {
             ("Not ready yet", "Voice needs what listens and one voice. Download them above.".into())
         }
+        Now::Off if voice.elsewhere == Some(None) => (
+            "You dictate in another window",
+            "Voice would take that for words to this agent. Try again after it.".into(),
+        ),
+        Now::Off if voice.elsewhere.is_some() => {
+            let name = voice.elsewhere.iter().flatten().next().filter(|name| !name.is_empty());
+            let with = name.map_or("Only one can listen.".into(), |name| format!("It listens there for “{name}”."));
+            ("Voice is on in another window", with)
+        }
         Now::Off if voice.unsure => {
             ("The microphone is closed", "This desktop doesn't say whether the screen is locked. Are you there?".into())
         }
-        Now::Off => ("The microphone is off", "Go back to writing and switch to voice again to try once more.".into()),
+        Now::Off => ("The microphone is off", String::new()),
         Now::Starting => ("Getting ready", String::new()),
         Now::Listening if holds => {
             ("The microphone is closed", "It is open while you hold the button or F9, and talk.".into())
@@ -175,6 +205,9 @@ fn words<H: VoiceHost>(s: &H) -> (String, String) {
         Now::OnlySpeaking if holds => ("Speaking", "Hold the button or F9 to interrupt, and talk.".into()),
         Now::OnlySpeaking => ("Speaking", "The square button stops it. Talking doesn't right now.".into()),
     };
+    // It isn't with the agent yet, whatever else goes on.
+    let waits = voice.messages.get(session).and_then(|sent| sent.waits(s.clock()));
+    let more = waits.map_or(more, |words| format!("Not sent yet, it waits for your last message: “{words}”"));
     (says.to_owned(), more)
 }
 

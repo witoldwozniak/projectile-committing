@@ -113,6 +113,11 @@ pub enum Ask {
         path: String,
         until: Time,
     },
+    /// The user types in this tab, which shows no file: agents don't cover or close it until then.
+    TypingIn {
+        tab: String,
+        until: Time,
+    },
 }
 
 /// A question about the canvas of one session. Send [`Self::command`], then tell [`Canvases::asked`].
@@ -133,6 +138,7 @@ impl Question {
             Ask::Close { tab } => ("close", json!({"session": session, "tab": tab})),
             Ask::Resize { ratio } => ("resize", json!({"session": session, "ratio": ratio})),
             Ask::Typing { path, until } => ("typing", json!({"session": session, "path": path, "until": until})),
+            Ask::TypingIn { tab, until } => ("typing", json!({"session": session, "tab": tab, "until": until})),
         };
         let (session, directory, method) = (session.clone(), self.directory.clone(), method.to_owned());
         Command::Display { session, directory, method, input }
@@ -159,6 +165,9 @@ pub struct Canvases {
     /// What was asked and isn't answered yet.
     asked: HashMap<Ticket, Question>,
     moved: Option<Moved>,
+    /// The tabs that an agent showed behind another one since the window opened, until they are on screen: by the session,
+    /// the numbers of the tabs.
+    unseen: HashMap<String, HashSet<String>>,
 }
 
 impl Canvases {
@@ -266,12 +275,33 @@ impl Canvases {
         // An answer can be older than an event that came before it.
         let newer = |known: &Canvas| canvas.revision >= known.revision;
         if !self.current.contains(session) || self.known.get(session).is_none_or(newer) {
+            self.mark(session, &canvas);
             self.known.insert(session.to_owned(), canvas);
         }
         self.current.insert(session.to_owned());
     }
 
+    /// Marks what was shown since the canvas that is known.
+    fn mark(&mut self, session: &str, canvas: &Canvas) {
+        let Some(known) = self.known.get(session) else { return };
+        let unseen = self.unseen.entry(session.to_owned()).or_default();
+        unseen.retain(|id| canvas.tabs().any(|tab| tab.id == *id));
+        let before = |tab: &Tab| known.tabs().any(|known| known.id == tab.id && known.shown >= tab.shown);
+        unseen.extend(canvas.tabs().filter(|tab| !before(tab)).map(|tab| tab.id.clone()));
+    }
+
+    /// Whether nobody has seen what an agent showed in this tab.
+    pub fn is_unseen(&self, session: &str, tab: &str) -> bool {
+        self.unseen.get(session).is_some_and(|unseen| unseen.contains(tab))
+    }
+
+    /// The tab is on screen. Returns whether it was marked.
+    pub fn sees(&mut self, session: &str, tab: &str) -> bool {
+        self.unseen.get_mut(session).is_some_and(|unseen| unseen.remove(tab))
+    }
+
     pub fn forget(&mut self, session: &str) {
+        self.unseen.remove(session);
         self.known.remove(session);
         self.current.remove(session);
         self.missing.remove(session);
@@ -370,6 +400,7 @@ mod tests {
             ("resize", Ask::Resize { ratio: 0.25 }, vec!["2", "3"]),
             ("open", Ask::Open { tab: "1".into() }, vec!["1", "3"]),
             ("typing", Ask::Typing { path: "docs/guide.md".into(), until: 4_102_444_800_000 }, vec!["1", "3"]),
+            ("typing-tab", Ask::TypingIn { tab: "3".into(), until: 4_102_444_800_000 }, vec!["1", "3"]),
             ("close", Ask::Close { tab: "3".into() }, vec!["1"]),
         ];
         for (name, ask, front) in asks {

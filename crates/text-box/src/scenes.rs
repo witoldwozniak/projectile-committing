@@ -11,7 +11,7 @@ use types::{
 };
 
 use super::*;
-use crate::dictation::{Ears, Heard};
+use crate::dictation::{Ears, First, Heard};
 use crate::draft::Stands;
 
 pub(crate) type Window = Stage<State>;
@@ -36,6 +36,9 @@ impl TextBoxHost for Window {
         }
         Ok(taken)
     }
+    fn only_answers(&self, session: &str) -> bool {
+        self.place == Place::Session(session.to_owned()) && self.store.family.parent(session).is_some()
+    }
     #[cfg(test)]
     fn sent(&mut self, _: &str, message: &str, from_field: bool, _: &mut Tx) {
         self.part.went.push((message.to_owned(), from_field));
@@ -48,9 +51,24 @@ const FOLDER: &str = "/work/lighthouse";
 const WIDE: (f32, f32) = (760.0, 460.0);
 
 pub fn scenes() -> Vec<Scene> {
-    let scene = |name, about, size, make| Scene::new(name, about, size, make, draw);
+    let left = "What wasn't sent in a thread without a text box";
+    let left = Scene::new("text-box/left", left, (760.0, 200.0), left_behind, draw_left);
+    all().into_iter().map(|(name, about, size, make)| Scene::new(name, about, size, make, draw)).chain([left]).collect()
+}
+
+/// The name of a scene, what it is about, how large it is, and what makes its window.
+type Made = (&'static str, &'static str, (f32, f32), fn(Look) -> Window);
+
+pub(crate) fn all() -> Vec<Made> {
+    let scene = |name, about, size, make| -> Made { (name, about, size, make) };
     vec![
         scene("text-box/empty", "Before anything is written", (760.0, 80.0), empty),
+        scene(
+            "text-box/answers",
+            "Where the user only answers: who works there stays as it is",
+            (760.0, 80.0),
+            answers,
+        ),
         scene("text-box/written", "A draft in it", (760.0, 80.0), written),
         scene(
             "text-box/markdown",
@@ -84,9 +102,14 @@ pub fn scenes() -> Vec<Scene> {
             unsent_asks,
         ),
         scene("text-box/copy", "A copy of a conversation is ready", (760.0, 110.0), copied),
+        scene("text-box/was-in", "Words of a conversation that was deleted", (760.0, 110.0), was_in),
         scene("text-box/aside", "Drafts that were put aside", WIDE, put_aside),
         scene("text-box/later", "Messages with another model wait here until the turn is over", WIDE, later),
         scene("text-box/later-touch", "The same for fingers", (390.0, 560.0), |look| later(look.for_touch())),
+        scene("text-box/no-provider", "Nobody can answer, because no provider is connected", (760.0, 200.0), alone),
+        scene("text-box/no-provider-on-a-phone", "The same for a finger, in a narrow window", (360.0, 340.0), |look| {
+            alone(look.for_touch())
+        }),
         scene("text-box/steer", "Another model was picked, and the message was to go out now", WIDE, steer),
         scene("text-box/taken-over", "A draft of a window that closed, with picks of its own", WIDE, taken_over),
         scene("text-box/broken", "A draft that another version of the app wrote", WIDE, broken),
@@ -180,12 +203,55 @@ pub(crate) fn with(look: Look, session: &str, text: &str) -> Window {
     stage
 }
 
+/// Its conversation was deleted, and the words stand in a new one.
+pub(crate) fn was_in(look: Look) -> Window {
+    let stage = with(look, SESSION, "Plant the roses beside the gate, and not");
+    let moved = stage.part.draft(SESSION).expect("just made");
+    let mut moved =
+        moved.moved_to("ses_new".into(), FOLDER.into(), Some(types::Deleted { name: Some("rose-bed".into()) }));
+    moved.edit.focused = true;
+    let mut stage = Window { place: Place::Session("ses_new".into()), ..stage };
+    stage.part.insert(moved);
+    stage
+}
+
+fn alone(look: Look) -> Window {
+    let mut stage = with(look, SESSION, "Light the harbor.");
+    let catalog = Catalog { models: Vec::new(), ..catalog() };
+    stage.hear(Update::Catalog { directory: FOLDER.into(), catalog: Ok(catalog) });
+    crate::provider::say(&mut stage, SESSION);
+    stage
+}
+
 fn empty(look: Look) -> Window {
     window(look, SESSION)
 }
 
 fn written(look: Look) -> Window {
     with(look, SESSION, "Is the lamp lit at dusk?")
+}
+
+/// A thread that asked something.
+pub(crate) const THREAD: &str = "ses_first_room";
+
+fn answers(look: Look) -> Window {
+    with(look, THREAD, "The long way round.")
+}
+
+pub(crate) fn draw_left(s: &Window, _: &mut Cx<Window>) -> El {
+    let look = &s.look;
+    col().w_full().h_full().justify_end().padding(space::S).fill(look.chat).children(crate::left(s, THREAD))
+}
+
+pub(crate) fn left_behind(look: Look) -> Window {
+    let mut stage =
+        with(look, THREAD, "The long way round, past the harbor.\n\nOnly at night it may be the short one.");
+    let draft = stage.part.draft_mut(THREAD).expect("just made");
+    draft.files = vec![picture().into()];
+    draft.throw_away();
+    draft.stand(0, Stands::Waits);
+    draft.edit = TextEdit::new("The stairs.");
+    stage
 }
 
 const MARKED: &str = "# The lamp\n\
@@ -219,7 +285,7 @@ fn chips(look: Look) -> Window {
     };
     chip(Chip::Shortcut("command:review".into()), "/review", " that ");
     chip(Chip::File("docs/guide.md".into()), "@guide.md", " fits what ");
-    chip(Chip::Thread("ses_first_room".into()), "#first-room", " made. Let ");
+    chip(Chip::Thread(THREAD.into()), "#first-room", " made. Let ");
     chip(Chip::Model(model("harbor", "small")), "@Small", " do the pictures.");
     let notes = Attachment { name: "notes.txt".into(), mime: "text/plain".into(), data: Some("A".repeat(400)) };
     draft.files = vec![picture().into(), notes.into()];
@@ -388,7 +454,7 @@ fn deaf(look: Look) -> Window {
 pub(crate) struct Script(pub Vec<Heard>);
 
 impl Ears for Script {
-    fn listen(&mut self, _: Waker) {}
+    fn listen(&mut self, _: Option<First>, _: Waker) {}
     fn finish(&mut self) {
         self.0.push(Heard::All("Light it when the sun is down.".into()));
     }

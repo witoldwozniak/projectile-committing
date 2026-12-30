@@ -134,6 +134,8 @@ pub enum StepState {
     Running,
     Done,
     Failed,
+    /// Somebody stopped the agent while it ran.
+    Stopped,
 }
 
 /// A file that a step changed.
@@ -166,6 +168,38 @@ pub struct Attachment {
     pub data: Option<String>,
 }
 
+/// What can show an attachment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shows {
+    Picture,
+    Pdf,
+    Text,
+}
+
+impl Attachment {
+    pub fn is_picture(&self) -> bool {
+        self.mime.starts_with("image/")
+    }
+
+    /// What shows it as [`crate::Item::Attached`], or why nothing can.
+    pub fn shows(&self) -> Result<Shows, &'static str> {
+        let mime = self.mime.split(';').next().unwrap_or_default().trim();
+        let text = ["json", "xml", "yaml", "toml", "javascript", "sql"];
+        // Such as `application/json`, `application/x-yaml` and `application/geo+json`.
+        let is_text = |kind: &str| kind.rsplit(['+', '-']).next().is_some_and(|end| text.contains(&end));
+        if self.data.is_none() {
+            return Err("OpenCode told only its name, and not what is in it.");
+        }
+        match mime.split_once('/') {
+            Some(("image", _)) => Ok(Shows::Picture),
+            Some(("application", "pdf")) => Ok(Shows::Pdf),
+            Some(("text", _)) => Ok(Shows::Text),
+            Some(("application", kind)) if is_text(kind) => Ok(Shows::Text),
+            _ => Err("Nothing here can show this kind of file."),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Failure {
     /// The harness's own name for it, such as `provider.free-limit`.
@@ -174,6 +208,9 @@ pub struct Failure {
     /// It failed because a limit is used up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_up: Option<UsedUp>,
+    /// Nothing went wrong: somebody stopped it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

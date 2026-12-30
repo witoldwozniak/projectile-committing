@@ -115,6 +115,8 @@ pub enum Command {
         /// What runs in it first, such as the command for a sign-in. The terminal stays when that ends.
         command: Option<String>,
     },
+    /// Asks what runs in the terminals of all conversations and threads ([`Update::Running`]).
+    Running,
     /// Ends what runs in it, and forgets it.
     EndTerminal {
         terminal: String,
@@ -150,7 +152,8 @@ pub enum Command {
         session: String,
         messages: Vec<String>,
     },
-    /// Changes a message that waits.
+    /// Changes a message that waits. [`Refusal::Unsure`]: it can be changed all the same, or gone, and then
+    /// [`Update::NotSent`] brought it back before this. Any other refusal: nothing was done.
     Rewrite {
         session: String,
         message: String,
@@ -186,6 +189,22 @@ pub enum Command {
     Answer {
         request: String,
         answer: Answer,
+    },
+
+    /// Has a model write one text from `prompt` alone: without a session, without anything that was said before, and without
+    /// tools. Nothing of it is stored. Answered by [`Update::Composed`].
+    Compose {
+        prompt: String,
+        /// `None`: the one that the harness takes by itself.
+        model: Option<ModelChoice>,
+    },
+
+    /// Asks with which model `session` wrote the last reply that began no later than `at`. That is a time on the clock of the
+    /// computer that the harness runs on, such as one of a message, or one of the tracker, which runs beside it. The
+    /// window's own clock can be another one. Answered by [`Update::RanWith`], or refused when it couldn't be found out.
+    RanWith {
+        session: String,
+        at: Time,
     },
 
     // Changing sessions
@@ -243,6 +262,10 @@ pub enum Command {
     Limits,
     /// Looks for new versions ([`Update::Versions`]).
     Versions,
+
+    /// Something about the accounts at the services with models ([`crate::accounts`]). Answered by [`Update::Accounts`], or
+    /// by [`Update::Done`] when there is nothing to tell. No agent, plugin or phone can send it.
+    Accounts(crate::accounts::Ask),
 
     /// Asks the display's own plugin, which keeps what each session shows. The adapter passes `input` and the answer on
     /// without looking inside: their format is in format/README.md. Answered by [`Update::Display`].
@@ -393,6 +416,11 @@ pub enum Update {
     Offline(String),
     /// What may be out of date or missing, and why, until the next one of these. Empty when all is well.
     Trouble(Vec<String>),
+    /// It isn't known who answers in a new conversation in `directory`, or nobody can. `None` when that is over.
+    Unanswered {
+        directory: String,
+        unanswered: Option<Unanswered>,
+    },
     /// Something went wrong that no other update says.
     Problem(String),
     /// A command that has no update of its own was carried out.
@@ -496,6 +524,18 @@ pub enum Update {
         context: Context,
     },
 
+    /// What the model wrote for the command `ticket`.
+    Composed {
+        ticket: Ticket,
+        text: String,
+    },
+
+    /// The answer to [`Command::RanWith`]. `None`: there is no such reply, or it names no model.
+    RanWith {
+        ticket: Ticket,
+        model: Option<ModelChoice>,
+    },
+
     // Requests
     Asked(Request),
     /// An answer is on its way, or `false`: it didn't get through and can be given again.
@@ -522,6 +562,14 @@ pub enum Update {
         ticket: Ticket,
         spent: Vec<Spent>,
     },
+
+    /// The answer to a [`Command::Accounts`].
+    Accounts {
+        ticket: Ticket,
+        told: crate::accounts::Told,
+    },
+    /// Somebody signed in or out, maybe in another window.
+    AccountsChanged,
 
     // Answers to questions
     Catalog {
@@ -564,6 +612,12 @@ pub enum Update {
         ticket: Ticket,
         changes: Vec<Change>,
     },
+    /// What runs in terminals. A shell that waits for a command isn't among them, and neither is what a shell runs in the
+    /// background.
+    Running {
+        ticket: Ticket,
+        programs: Vec<Running>,
+    },
     /// A file that is watched changed.
     FileChanged {
         directory: String,
@@ -601,6 +655,27 @@ pub struct Terminal {
     pub name: String,
     /// Whether the program in it still runs.
     pub runs: bool,
+}
+
+/// Why it isn't known who answers in the conversations of a folder that have no agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unanswered {
+    pub why: Vec<String>,
+    /// Whether that is only about conversations that began already.
+    pub begun: bool,
+    /// Conversations where the person picked who answers, and that have no agent all the same: the harness doesn't keep it
+    /// when that agent answered there last.
+    pub except: Vec<String>,
+}
+
+/// Something that runs in a terminal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Running {
+    pub session: String,
+    /// The [`Terminal::name`].
+    pub terminal: String,
+    /// The name of the program, without what it was given. `None` when the harness can't tell whether something runs.
+    pub program: Option<String>,
 }
 
 /// Why a plugin of ours did nothing: the display's, or the one for tools and project setups.

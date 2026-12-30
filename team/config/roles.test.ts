@@ -34,6 +34,8 @@ test("only the reviewer approves and only the coordinator merges", () => {
 	const allowed = (action: string) => [...roles.keys()].filter((role) => may(role, action, "7"))
 	expect(allowed("review_pull")).toEqual(["reviewer"])
 	expect(allowed("merge_pull")).toEqual(["coordinator"])
+	// It answers in the chats beside the Coordinator, and only the settings hold it.
+	expect(roles.has("build")).toBe(true)
 })
 
 test("each role has a canvas of its own", () => {

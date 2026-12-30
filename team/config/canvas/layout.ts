@@ -9,8 +9,12 @@ export type Item =
 	| { kind: "web"; address: string; profile?: "user" }
 	| { kind: "terminal"; name: string }
 	| { kind: "chat"; session: string }
+	/** Only the user opens it. */
+	| { kind: "duel"; duel: string }
 	/** What a request that waits for the user would change in a file. Only the user opens it. */
 	| { kind: "asked"; request: string; path: string }
+	/** The file number `at` of a message, or of a step in it, which is a picture. Only the user opens it. */
+	| { kind: "attached" | "picture"; session: string; message: string; step?: string; at: number }
 
 export type Who = "agent" | "user"
 
@@ -120,6 +124,13 @@ export function resize(canvas: Canvas, ratio: number): Canvas {
 	return { ...canvas, revision: canvas.revision + 1, ratio }
 }
 
+/** The file `from` has another name now. Its tab stays where it is. */
+export function renamed(canvas: Canvas, from: string, to: string): Canvas {
+	const revision = canvas.revision + 1
+	const rename = (tab: Tab): Tab => (tab.item.kind === "file" && tab.item.path === from ? { ...tab, item: { ...tab.item, path: to } } : tab)
+	return { ...canvas, revision, sides: canvas.sides.map((side) => ({ ...side, tabs: side.tabs.map(rename) })) }
+}
+
 /** What is on the display, for the agent. */
 export function describe(canvas: Canvas): string {
 	const words = (side: Side) =>
@@ -142,8 +153,14 @@ function name(item: Item): string {
 			return `the terminal ${JSON.stringify(item.name)}`
 		case "chat":
 			return `the chat of ${item.session}`
+		case "duel":
+			return "a duel that the user judges"
 		case "asked":
 			return `a change to ${JSON.stringify(item.path)} that was asked for`
+		// The first windows that had it called it a picture.
+		case "picture":
+		case "attached":
+			return "a file out of a message"
 	}
 }
 

@@ -133,6 +133,12 @@ impl Web {
         self.failed = true;
     }
 
+    /// Lets go of all pages, as when their tabs are closed. Returns whether the user types an address in one.
+    #[cfg(test)]
+    pub fn let_go(&mut self) -> bool {
+        self.pages.drain().any(|(_, open)| open.typing)
+    }
+
     /// From now on, this computer gives pages of the project no port.
     #[cfg(test)]
     pub fn refuse(&mut self) {
@@ -856,6 +862,15 @@ pub fn own_page<H: DisplayHost>(s: &H, address: &str, title: &str) -> El {
     col().w_full().h_full().role("region").label(title.to_owned()).children(said).child(area)
 }
 
+/// Hands a key to the page at `address`, wherever the focus is. Returns whether the page is there for it.
+pub fn own_key<H: DisplayHost>(s: &mut H, address: &str, pressed: &KeyEvent, tx: &mut Tx) -> bool {
+    let web = &mut s.display_mut().web;
+    let page = Page::Own(address.to_owned());
+    let (Some(host), Some(open)) = (&mut web.host, web.pages.get(&page)) else { return false };
+    let key = for_the_page(pressed);
+    host.embed_key(open.id, key.as_ref().unwrap_or(pressed), true, tx) == EmbedKeyOutcome::Handled
+}
+
 /// What a page says with `alert`, `confirm` or `prompt`. The page stands still until it's answered.
 fn dialog<H: DisplayHost>(s: &H, tab: &BrowserTab) -> Option<El> {
     let look: &Look = s.look();
@@ -944,7 +959,7 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
     }
     let scale = s.display().scale.max(1.0);
     let surface = host.surface_el_with_read(
-        format!("page-{id}"),
+        format!("{SURFACE}{id}"),
         id,
         id,
         scale,
@@ -956,6 +971,15 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
         },
     );
     surface.w_full().h_full()
+}
+
+/// The key of what the browser draws, before the number of its tab.
+const SURFACE: &str = "page-";
+
+/// Whether Rune's path of an element leads to a page of the browser, which has a keyboard of its own.
+pub fn leads_here(path: &str) -> bool {
+    let number = |tab: &str| !tab.is_empty() && tab.bytes().all(|byte| byte.is_ascii_digit());
+    path.split('/').any(|part| part.strip_prefix(SURFACE).is_some_and(number))
 }
 
 /// Letters that are put together before they arrive, such as accents and Chinese, go to the page that has the keyboard.

@@ -6,12 +6,13 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use types::Author as By;
+use types::blind::Role;
 use types::tracker::{
     Address, Author, Content, Event, Happened, LeadsTo, Mark, MessageRef, Post, Record, Records, Reminder, RuleState,
-    Update as Written,
+    TaskState, Update as Written,
 };
 use types::{
-    Agents, BankedReset, Command, Ended, Halt, Message, Outcome, Part, Refusal, Session, Settings, Sound, Step,
+    Agents, BankedReset, Blind, Command, Ended, Halt, Message, Outcome, Part, Refusal, Session, Settings, Sound, Step,
     StepState, Store, Ticket, Time, Update, UsedUp, Versions, Waits,
 };
 
@@ -21,6 +22,7 @@ use crate::files;
 use crate::letters::{self, Quote, To, line, shorten};
 use crate::memory::{Dropped, Held, Known, Lost, Memory, Shown, Talk, Waiting};
 use crate::notices::{self, Choice, Kind, Looking, Notice, Opens, Way};
+use crate::phones::{self, Access, Pairing, Phones, Stage};
 use crate::policy;
 use crate::sounds::{self, Speaker};
 use crate::tracker::{self, Tracker};
@@ -34,6 +36,7 @@ pub struct Outside {
     pub windows: Box<dyn Windows>,
     pub speaker: Box<dyn Speaker>,
     pub awake: Box<dyn Awake>,
+    pub phones: Box<dyn Phones>,
 }
 
 /// What it hears.
@@ -45,6 +48,8 @@ pub enum Heard {
     Settings(Result<Settings, String>),
     Desktop(desktop::News),
     Windows(windows::News),
+    /// What became of what the program for phones was asked.
+    Phones(phones::Asked, phones::Done),
     /// What is wrong with one of the parts, by its name. `None` when it is well again.
     Problem(&'static str, Option<String>),
     /// Something that is over already and that the user can't do anything about.
@@ -116,8 +121,18 @@ enum Maybe {
     Halted(String),
 }
 
+/// What the program for phones was asked about a pairing.
+enum Try {
+    /// It hasn't answered. What was known of the phone before, and why the last try didn't work.
+    Asked(Access, Option<String>),
+    /// It didn't work, for this reason, and is tried again then.
+    Failed(String, Time),
+}
+
 #[derive(Default)]
 struct Window {
+    /// It said where the user is, so it is one. Other programs connect too.
+    is_one: bool,
     focused: bool,
     shows: Vec<String>,
     talks: bool,
@@ -144,6 +159,8 @@ pub struct Service {
     settings: Settings,
     store: Store,
     records: Records,
+    /// Hides whose the attempts of a duel are, before anything else hears of them.
+    blind: Blind,
     /// The file with the rules that hold, and what it says. `None`: that isn't known yet.
     rules: (PathBuf, Option<Vec<Rule>>),
     /// When to write them again, because that didn't work.
@@ -183,6 +200,10 @@ pub struct Service {
     /// Requests that the user has only seen in a window. When it closes, they are news.
     in_window: HashSet<String>,
     windows: BTreeMap<Who, Window>,
+    /// What was asked about the phones that the user answered for.
+    phones: HashMap<String, Try>,
+    /// What the user was told of each phone the last time, and when. After a start they are told all of it again.
+    phones_shown: Option<HashMap<String, (Notice, Time)>>,
     /// A click that waits for its window.
     opening: Option<(Opens, Time)>,
 
@@ -226,6 +247,7 @@ impl Service {
             settings,
             store: Store::default(),
             records: Records::default(),
+            blind: Blind::default(),
             tracked: false,
             out_of_reach: None,
             connected: false,
@@ -244,6 +266,8 @@ impl Service {
             failed: HashMap::new(),
             in_window: HashSet::new(),
             windows: BTreeMap::new(),
+            phones: HashMap::new(),
+            phones_shown: None,
             opening: None,
             sound: None,
             played: None,
@@ -271,8 +295,9 @@ impl Service {
         match heard {
             Heard::Agents => {
                 for update in self.outside.agents.poll() {
-                    self.take(update, now);
+                    self.blind.hear(update).into_iter().for_each(|update| self.take(update, now));
                 }
+                self.ask_for_names();
             }
             Heard::Tracker(news) => self.hear_tracker(news, now),
             Heard::Settings(Ok(settings)) => {
@@ -287,6 +312,7 @@ impl Service {
             Heard::Settings(Err(why)) => self.problem("settings", Some(why)),
             Heard::Desktop(news) => self.hear_desktop(news, now),
             Heard::Windows(news) => self.hear_window(news, now),
+            Heard::Phones(what, done) => self.hear_phones(what, done, now),
             Heard::Problem(part, why) => {
                 if part == TRACKER {
                     self.tell_tracker(why.as_deref(), now);
@@ -316,6 +342,7 @@ impl Service {
         self.deliver(now);
         self.save_events(now);
         self.remind(now);
+        self.look_after_phones(now);
         self.watch_limits(now);
         self.watch_working();
         self.stay_awake(now);
@@ -355,6 +382,10 @@ impl Service {
         }
         due.extend(self.saving.values().flatten().filter(|at| **at > now));
         due.extend(self.rules_again);
+        due.extend(
+            self.phones.values().filter_map(|tried| if let Try::Failed(_, at) = tried { Some(*at) } else { None }),
+        );
+        due.extend(self.memory.now.phones.values().filter_map(Pairing::until).map(steady));
         if !self.windows.is_empty() {
             due.push(self.alive.map_or(now, |last| last + policy::ALIVE));
         }
@@ -456,6 +487,7 @@ impl Service {
         let stopped = known.held.values().map(|held| held.since).min().unwrap_or(wall);
         known.acted.retain(|_, at| wall - *at < policy::TALK_WITHIN || *at > stopped);
         known.shown.retain(|_, shown| wall - shown.at < policy::REMEMBER);
+        known.settled_phones.retain(|_, at| wall - *at < policy::SETTLED);
     }
 
     /// For what a person can't do anything about.
@@ -474,7 +506,7 @@ impl Service {
                 self.out_of_reach = None;
                 self.tracked = true;
                 self.problem("record", self.unreadable.values().next().cloned());
-                self.records.apply(Written::All(records.clone()));
+                self.take_in(Written::All(records.clone()), now);
                 // What is gone was removed while nobody listened.
                 let there: HashSet<&str> = records.iter().map(|record| &*record.id).collect();
                 let waiting = self.memory.now.waiting.iter().map(|waiting| waiting.record.id.clone());
@@ -496,6 +528,7 @@ impl Service {
                     self.take_record(record, now);
                 }
                 self.known().seen = self.memory.now.seen.max(revision);
+                self.take_back_duels();
                 // Those that were done elsewhere, or are gone.
                 let open: HashSet<String> = self.reminders().map(|(id, _, _)| id.to_owned()).collect();
                 self.known().reminders.retain(|id, _| open.contains(id));
@@ -510,16 +543,17 @@ impl Service {
                 }
                 match record {
                     Some(record) => {
-                        self.records.apply(Written::Record(record.clone()));
+                        self.take_in(Written::Record(record.clone()), now);
                         self.take_record(*record, now);
                     }
                     None => {
-                        self.records.apply(Written::Removed { id: id.clone(), revision });
+                        self.take_in(Written::Removed { id: id.clone(), revision }, now);
                         self.forget(&id);
                         self.known().reminders.remove(&id);
                     }
                 }
                 self.known().seen = self.memory.now.seen.max(revision);
+                self.take_back_duels();
                 self.write_rules(now);
             }
             tracker::News::Offline(why) => {
@@ -551,6 +585,24 @@ impl Service {
         }
     }
 
+    /// Asks what the models in a duel are called, so that no notification says it. The rest of what the filter wants is for
+    /// those who show conversations.
+    fn ask_for_names(&mut self) {
+        for command in self.blind.commands() {
+            if matches!(command, Command::Catalog { .. }) {
+                self.outside.agents.send(command);
+            }
+        }
+    }
+
+    /// Takes in what the tracker has, as far as it may be told.
+    fn take_in(&mut self, update: Written, now: Time) {
+        let (told, said) = self.blind.hear_tracker(update);
+        told.into_iter().for_each(|update| self.records.apply(update));
+        said.into_iter().for_each(|update| self.take(update, now));
+        self.ask_for_names();
+    }
+
     /// Takes in a record that is new or changed, unless it was taken in before.
     fn take_record(&mut self, record: Record, now: Time) {
         if let Content::Reminder(reminder) = &record.content
@@ -576,8 +628,8 @@ impl Service {
             }
         } else if let Content::Event(event) = &record.content
             && self.wall - event.at < policy::STALE
-            // Of its own the user was told already.
-            && record.made.by != Author::Program(NAME.into())
+            // The user knows what they did, and was told of this program's own already.
+            && ![Author::User, Author::Program(NAME.into())].contains(&record.made.by)
         {
             self.tell_event(&record.id, event, now);
         }
@@ -736,9 +788,8 @@ impl Service {
             To::Session(session) => Some(session.to_owned()),
             To::Project(project) => {
                 let Content::Project(project) = &self.records.get(project)?.content else { return None };
-                let conversations = self.store.conversations(&project.directory);
-                let coordinates = |session: &&&Session| session.agent.as_deref() == Some(policy::COORDINATOR);
-                conversations.iter().filter(|_| self.listed).find(coordinates).map(|session| session.id.clone())
+                let coordinator = self.store.coordinator(&project.directory).filter(|_| self.listed);
+                coordinator.map(|session| session.id.clone())
             }
         }
     }
@@ -937,6 +988,9 @@ impl Service {
 
     /// The user answered a notice that offered choices.
     fn chosen(&mut self, key: &str, choice: &str) {
+        if let Some(id) = self.memory.now.phones.keys().find(|id| phones::key(id) == key).cloned() {
+            return self.chosen_for_phone(&id, choice);
+        }
         let Some((name, held)) = self.memory.now.held.iter().find(|(_, held)| held.notice.key == key) else { return };
         let (name, mut held) = (name.clone(), held.clone());
         match choice {
@@ -958,6 +1012,173 @@ impl Service {
             }
             other => self.log(format!("There is no choice {other} for {key}.")),
         }
+    }
+
+    // Phones
+
+    /// A phone was paired. Whoever says it hears that it is kept only when it is, and says it again until then.
+    fn paired(&mut self, who: Who, id: &str, phone: Pairing, now: Time) {
+        let known = &self.memory.now;
+        if !known.phones.contains_key(id) && !known.settled_phones.contains_key(id) {
+            self.known().phones.insert(id.to_owned(), phone);
+            self.tell_of_phone(id, now);
+            // The settings decide about the sound, and about nothing else here.
+            if let Some(sound) = notices::sound(&self.phone_notice(id), &self.settings, Looking::default()) {
+                self.cue(sound, now);
+            }
+        }
+        self.keep();
+        if !self.problems.contains_key("memory") {
+            self.outside.windows.tell(who, &Told::Paired(id.to_owned()));
+        }
+    }
+
+    fn phone_notice(&self, id: &str) -> Notice {
+        let trouble = match self.phones.get(id) {
+            Some(Try::Failed(why, _) | Try::Asked(_, Some(why))) => Some(&**why),
+            _ => None,
+        };
+        self.memory.now.phones[id].notice(id, trouble, self.problems.get("memory").map(String::as_str))
+    }
+
+    /// In every window and by the desktop, whatever the settings say: a command of an agent could have paired it.
+    fn tell_of_phone(&mut self, id: &str, now: Time) {
+        let notice = self.phone_notice(id);
+        // The same again would come back to a user who closed it.
+        if self.phones_shown.iter().flatten().any(|(shown, (last, _))| shown == id && *last == notice) {
+            return;
+        }
+        self.show_phone(id, &notice, now);
+        self.tell_windows(&Told::Note(notice));
+    }
+
+    fn show_phone(&mut self, id: &str, notice: &Notice, now: Time) {
+        self.outside.desktop.show(&notice.key, &notice.title, &notice.text, &notice.choices);
+        self.phones_shown.get_or_insert_default().insert(id.to_owned(), (notice.clone(), now));
+    }
+
+    fn chosen_for_phone(&mut self, id: &str, choice: &str) {
+        let stage = match (self.memory.now.phones[id].stage, choice) {
+            // "Remove it" may come from an older note. It is passed on then too, because it does no harm.
+            (Stage::Ended | Stage::Over, phones::KEEP | phones::SEEN) => return self.forget_phone(id),
+            // What was removed isn't let in by an older note.
+            (Stage::Asks | Stage::Keeps, phones::KEEP) => Stage::Keeps,
+            (_, phones::REMOVE) => Stage::Removes,
+            (_, other) => return self.log(format!("There is no choice {other} for a phone now.")),
+        };
+        self.known().phones.get_mut(id).expect("it was just there").stage = stage;
+        // What is asked already is waited for. The next tick asks what is wanted by then.
+        if let Some(Try::Failed(..)) = self.phones.get(id) {
+            self.phones.remove(id);
+        }
+        // It is answered. When that doesn't get through, the user is told in all places again.
+        self.phones_shown.get_or_insert_default().remove(id);
+        self.outside.desktop.close(&phones::key(id));
+    }
+
+    fn hear_phones(&mut self, what: phones::Asked, done: phones::Done, now: Time) {
+        let (phones::Asked::Keep(id) | phones::Asked::Remove(id)) = &what;
+        let Some(Try::Asked(before, _)) = self.phones.remove(id) else { return };
+        let Some(phone) = self.known().phones.get_mut(id) else { return };
+        // Also when the user changed their mind meanwhile: then the next tick asks for that, and what it says has to be true.
+        match (&what, &done) {
+            (phones::Asked::Keep(_), Ok(true)) => phone.access = Access::Yes,
+            (phones::Asked::Keep(_), Ok(false)) => phone.access = Access::No,
+            (_, Err(failed)) if failed.unheard => phone.access = before,
+            _ => {}
+        }
+        match (&what, phone.stage, done) {
+            (phones::Asked::Keep(_), Stage::Keeps, Ok(true)) | (phones::Asked::Remove(_), Stage::Removes, Ok(_)) => {
+                self.forget_phone(id);
+            }
+            (phones::Asked::Keep(_), Stage::Keeps, Ok(false)) => {
+                phone.stage = Stage::Over;
+                self.tell_of_phone(id, now);
+            }
+            (phones::Asked::Keep(_), Stage::Keeps, Err(failed))
+            | (phones::Asked::Remove(_), Stage::Removes, Err(failed)) => self.phone_failed(id, failed.why, now),
+            _ => {}
+        }
+    }
+
+    fn phone_failed(&mut self, id: &str, why: String, now: Time) {
+        self.log(format!("What you said about a phone didn't get through: {why}"));
+        self.phones.insert(id.to_owned(), Try::Failed(why, now + policy::SAVE_AGAIN));
+        self.tell_of_phone(id, now);
+    }
+
+    /// Before a phone is let in, that it may be is written down: killed after this, the user must not be told that it
+    /// isn't. Without that nobody is asked to let it in.
+    fn may_come_in(&mut self, id: &str) -> Result<(), String> {
+        let phone = self.known().phones.get_mut(id).expect("it was just there");
+        let before = phone.access;
+        if before == Access::No {
+            phone.access = Access::Maybe;
+        }
+        self.keep();
+        let Some(why) = self.problems.get("memory").cloned() else { return Ok(()) };
+        self.known().phones.get_mut(id).expect("it was just there").access = before;
+        Err(format!("Your answer can't be written down, so it isn't passed on. {why}"))
+    }
+
+    fn forget_phone(&mut self, id: &str) {
+        let wall = self.wall;
+        self.known().phones.remove(id);
+        self.known().settled_phones.insert(id.to_owned(), wall);
+        self.phones.remove(id);
+        self.phones_shown.get_or_insert_default().remove(id);
+        let key = phones::key(id);
+        self.outside.desktop.close(&key);
+        self.tell_windows(&Told::NoteGone(key));
+    }
+
+    fn look_after_phones(&mut self, now: Time) {
+        let ids: Vec<String> = self.memory.now.phones.keys().cloned().collect();
+        let started = self.phones_shown.is_none();
+        for id in ids {
+            let wall = self.wall;
+            let phone = self.known().phones.get_mut(&id).expect("only this function goes on here");
+            let ended = phone.end(wall);
+            let stage = phone.stage;
+            let before = phone.access;
+            if ended || started && !matches!(stage, Stage::Ended | Stage::Over) {
+                self.tell_of_phone(&id, now);
+            }
+            let waits = match self.phones.get(&id) {
+                Some(Try::Asked(..)) => true,
+                Some(Try::Failed(_, at)) => *at > now,
+                None => false,
+            };
+            let ask = match stage {
+                Stage::Keeps => phones::Asked::Keep(id.clone()),
+                Stage::Removes => phones::Asked::Remove(id.clone()),
+                Stage::Asks | Stage::Ended | Stage::Over => continue,
+            };
+            if waits {
+                continue;
+            }
+            if stage == Stage::Keeps
+                && let Err(why) = self.may_come_in(&id)
+            {
+                self.phone_failed(&id, why, now);
+                continue;
+            }
+            // Killed after this, a phone that the user said no to must not be let in by the yes before. It is sent also when
+            // that can't be written down.
+            self.keep();
+            let last = match self.phones.remove(&id) {
+                Some(Try::Failed(why, _)) => Some(why),
+                _ => None,
+            };
+            let first = last.is_none();
+            self.phones.insert(id.clone(), Try::Asked(before, last));
+            if first {
+                // What the windows said until now may not be true any more.
+                self.tell_windows(&Told::Note(self.phone_notice(&id)));
+            }
+            self.outside.phones.ask(ask);
+        }
+        self.phones_shown.get_or_insert_default();
     }
 
     // Sending
@@ -1063,7 +1284,8 @@ impl Service {
                 Opens::Home | Opens::Usage => None,
             };
             let (who, what, at) = (Author::Program(NAME.into()), Happened::Failed, self.wall);
-            let event = Event { project, task: None, who, what, text: said.clone(), why: None, leads_to, at };
+            let event =
+                Event { project, task: None, who, what, text: said.clone(), why: None, asks: None, leads_to, at };
             // The same after a kill.
             let id: String = letters::id(record, "").chars().filter(char::is_ascii_alphanumeric).collect();
             self.known().unsaved.insert(format!("event_{id}"), Content::Event(event));
@@ -1376,6 +1598,8 @@ impl Service {
         let goes_on = self.store.works(id) || self.store.working().any(|other| self.store.family.descends(other, id));
         let halted = session.halted.is_some();
         let seen = session.viewed.is_some_and(|viewed| viewed >= idle);
+        // An attempt in a duel that the user has compared with the others and decided since.
+        let seen = seen || types::blind::is_compared(&self.records, session);
         if session.idle != Some(idle) || goes_on || halted || seen {
             return;
         }
@@ -1482,7 +1706,12 @@ impl Service {
     }
 
     fn tell_event(&mut self, id: &str, event: &Event, now: Time) {
+        let role = event.task.as_ref().and_then(|task| self.blind.role(task));
         let kind = match event.what {
+            // A duel that is suggested or waits for the choice, and a question of an attempt.
+            Happened::Asked if role.is_some() => Kind::Question,
+            // They come all at once, and the duel says it for them.
+            Happened::Finished | Happened::Failed if role == Some(Role::Attempt) => return,
             Happened::Merged => Kind::Merge,
             Happened::Finished => Kind::Finished,
             Happened::Failed => Kind::Failure,
@@ -1503,6 +1732,7 @@ impl Service {
         let what = match kind {
             Kind::Merge => "Merged",
             Kind::Finished => "Finished",
+            Kind::Question => "Waits for you",
             _ => "Failed",
         };
         let opens = match (&event.leads_to, &session) {
@@ -1510,11 +1740,13 @@ impl Service {
             (Some(LeadsTo::Session(session)), _) | (_, Some(session)) => Opens::Session(session.clone()),
             _ => Opens::Home,
         };
+        // The duel stands there, and an attempt's own conversation shows nothing yet.
+        let (opens, session) = if role.is_some() { (Opens::Home, None) } else { (opens, session) };
         if kind == Kind::Failure && session.as_ref().is_some_and(|session| self.failed_before(session, now)) {
             return;
         }
         let notice = Notice {
-            key: format!("event {id}"),
+            key: format!("{EVENT}{id}"),
             kind,
             title: format!("{what}{place}"),
             text: shorten(&line(&event.text), policy::BODY),
@@ -1565,6 +1797,43 @@ impl Service {
             for who in self.windows.keys().copied().collect::<Vec<_>>() {
                 self.outside.windows.tell(who, &Told::NoteGone(key.clone()));
             }
+        }
+    }
+
+    /// Takes back what was told of duels once nobody waits for the user there any more.
+    fn take_back_duels(&mut self) {
+        let shown = self.memory.now.shown.values().map(|shown| &shown.notice);
+        let over = shown.filter(|notice| notice.kind == Kind::Question).filter_map(|notice| {
+            let event = notice.key.strip_prefix(EVENT)?;
+            (!self.still_waits(event)).then(|| notice.key.clone())
+        });
+        let over: HashSet<String> = over.collect();
+        if !over.is_empty() {
+            self.take_back(|notice| over.contains(&notice.key));
+        }
+    }
+
+    /// Whether the user still has to do what the event `id` of a duel asked for.
+    fn still_waits(&self, id: &str) -> bool {
+        let asks = |id: &str| {
+            let record = self.records.get(id)?;
+            match &record.content {
+                Content::Event(event) if event.what == Happened::Asked => Some((event.task.as_ref()?, record.revision)),
+                _ => None,
+            }
+        };
+        let Some((task, since)) = asks(id) else { return false };
+        // Only what the user was told can take its place: every agent can write an event about any task.
+        let shown = self.memory.now.shown.keys().filter_map(|key| asks(key.strip_prefix(EVENT)?));
+        if shown.into_iter().any(|(other, at)| other == task && at > since) {
+            return false;
+        }
+        let Some(Content::Task(now)) = self.records.get(task).map(|record| &record.content) else { return false };
+        match self.blind.role(task) {
+            // A choice or a suggestion, until the duel is decided or gone.
+            Some(Role::Given) => true,
+            Some(Role::Attempt) => now.state == TaskState::NeedsUser,
+            Some(Role::Lost) | None => false,
         }
     }
 
@@ -1831,11 +2100,20 @@ impl Service {
             desktop::News::Locked(locked) => self.locked = locked,
             desktop::News::SavesPower(saves) => self.saves_power = saves,
             desktop::News::Problem(why) => self.problem("desktop", why),
-            desktop::News::Chose { key, choice } => self.chosen(&key, &choice),
+            desktop::News::Chose { key, choice } => {
+                let mut shown = self.phones_shown.iter().flatten();
+                let soon = shown.find(|(id, (_, at))| phones::key(id) == key && now - at < policy::TOO_SOON);
+                match soon.map(|(id, _)| id.clone()) {
+                    // The desktop took it away with the click.
+                    Some(id) => self.show_phone(&id, &self.phone_notice(&id), now),
+                    None => self.chosen(&key, &choice),
+                }
+            }
             desktop::News::Gone(key) => drop(self.known().shown.remove(&key)),
             desktop::News::Clicked { key, token } => {
                 let opens = self.known().shown.remove(&key).map_or(Opens::Home, |shown| shown.notice.opens);
-                let last = self.windows.iter().max_by_key(|(who, window)| (window.focused_at, **who));
+                let windows = self.windows.iter().filter(|(_, window)| window.is_one);
+                let last = windows.max_by_key(|(who, window)| (window.focused_at, **who));
                 if let Some((who, _)) = last {
                     self.outside.windows.tell(*who, &Told::Open { opens, token });
                 } else {
@@ -1859,13 +2137,15 @@ impl Service {
                 // Also when notifications are off, this is where the user can answer.
                 let held = self.memory.now.held.values().filter(|held| !held.stopped);
                 let asked: Vec<Told> = held.map(|held| Told::Note(held.notice.clone())).collect();
+                let phones = self.memory.now.phones.keys().map(|id| Told::Note(self.phone_notice(id)));
+                let asked: Vec<Told> = asked.into_iter().chain(phones).collect();
                 for told in versions.into_iter().chain(limits).chain(problems).chain(asked) {
                     self.outside.windows.tell(who, &told);
                 }
             }
             windows::News::Said(who, Said::Window { focused, shows }) => {
                 let window = self.windows.entry(who).or_default();
-                (window.focused, window.shows) = (focused, shows);
+                (window.is_one, window.focused, window.shows) = (true, focused, shows);
                 if focused {
                     window.focused_at = now;
                 }
@@ -1878,6 +2158,9 @@ impl Service {
             }
             windows::News::Said(who, Said::Talks(talks)) => self.windows.entry(who).or_default().talks = talks,
             windows::News::Said(_, Said::Chose { key, choice }) => self.chosen(&key, &choice),
+            windows::News::Said(who, Said::Paired { id, name, at }) => {
+                self.paired(who, &id, Pairing::new(&name, at, self.wall), now);
+            }
             windows::News::Left(who) => {
                 let left = self.windows.remove(&who);
                 // What still waits there was seen, but now nothing shows it any more.
@@ -1916,6 +2199,8 @@ fn about(part: &str) -> About {
 
 /// The name under which the tracker knows this program.
 const NAME: &str = "delivery";
+/// What the key of a notice begins with that tells of an event, before the id of that.
+const EVENT: &str = "event ";
 /// The choices about agents that write to each other.
 const GO_ON: &str = "go_on";
 const STOP: &str = "stop";

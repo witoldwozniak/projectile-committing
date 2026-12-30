@@ -1,6 +1,10 @@
 //! The window's connection against the real tracker, which has to be built first (tracker/README.md). The backup needs the
 //! command `sqlite3`, the original one.
 
+/// The folders and ports of the live tests of `crates/opencode`. Only the file, because that crate brings the interface along.
+#[path = "../../opencode/src/testing/own.rs"]
+mod own;
+
 use std::collections::BTreeSet;
 use std::fs::Permissions;
 use std::io::{Read as _, Write as _};
@@ -9,10 +13,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use own::{free_port, own_folder};
 use tracker::Connection;
 use types::tracker::{
     Access, Author, Change, Content, Issue, List, Priority, Project, ProjectState, Records, Size, Status, Tokens,
@@ -28,10 +32,7 @@ struct Running {
 
 impl Running {
     fn start() -> Running {
-        static FOLDERS: AtomicU32 = AtomicU32::new(0);
-        let number = FOLDERS.fetch_add(1, Ordering::Relaxed);
-        let folder = std::env::temp_dir().join(format!("tracker-{}-{number}", std::process::id()));
-        std::fs::create_dir(&folder).unwrap();
+        let folder = own_folder();
         write_access(&folder, free_port());
         Running { program: run(&folder), folder }
     }
@@ -67,10 +68,6 @@ impl Drop for Running {
         self.program.wait().ok();
         std::fs::remove_dir_all(&self.folder).ok();
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 /// What starts the tracker writes down first how to reach it, for the user's eyes only.

@@ -1,6 +1,6 @@
 {
   "ask": [
-    { "ask": "listen", "to": "1 ses_first", "pressed": true },
+    { "ask": "listen", "to": "1 ses_first", "pressed": true, "name": "Lamps", "take": false },
     { "ask": "stop" },
     { "ask": "hold", "down": true },
     { "ask": "answer", "answer": "msg_1", "part": 0, "text": "The tests pass. " },
@@ -45,12 +45,14 @@
     },
     { "tell": "state", "state": "listening" },
     { "tell": "microphone", "open": true },
-    { "tell": "turn", "to": "1 ses_first", "text": "Stop, run only the first one.", "heard": { "answer": "msg_1", "text": "The tests" }, "check": false },
+    { "tell": "turn", "to": "1 ses_first", "text": "Stop, run only the first one.", "heard": { "answer": "msg_1", "text": "The tests" }, "check": false, "follows": false },
     { "tell": "checked", "send": true },
     { "tell": "interrupted", "heard": { "answer": "msg_1", "text": "The tests" } },
     { "tell": "went_on" },
     { "tell": "too_long" },
     { "tell": "locked" },
+    { "tell": "elsewhere", "name": "Lamps", "dictates": false },
+    { "tell": "moved", "dictates": true },
     { "tell": "unsure" },
     { "tell": "installing", "what": "phonon", "done": 1000, "total": 64512352 },
     { "tell": "install_ended", "what": "phonon" },

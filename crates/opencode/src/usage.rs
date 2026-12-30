@@ -4,12 +4,12 @@
 use std::collections::{HashMap, HashSet};
 
 use opencode_kit::client::Server;
-use opencode_kit::wire_error::WireError;
+use opencode_kit::wire_error::{WireError, WireKind};
 use serde_json::{Value, json};
 use types::{BankedReset, Limit, ModelChoice, Plan, Spent, Time, Tokens, UsageOf, Version, Versions};
 
 use crate::computer::Computer;
-use crate::engine::plain;
+use crate::reasons::{note, plain};
 use crate::server::encode;
 
 /// OpenCode's provider for Claude's own program.
@@ -71,13 +71,48 @@ pub async fn spent(server: &Server, of: UsageOf, from: Time, to: Time) -> Result
     Ok(all)
 }
 
-fn entry(row: &Value, model: &Value) -> Spent {
+/// With which model `session` wrote the last reply that began no later than `at`. `None` only when every reply was read.
+///
+/// The rows are taken as the server orders them, not by their times: a reply that takes long to begin can have an earlier
+/// time than what stands before it.
+pub async fn ran_with(server: &Server, session: &str, at: Time) -> Result<Option<ModelChoice>, WireError> {
+    let first = format!("/api/session/{session}/message?limit={MESSAGES}&type=assistant");
+    let mut path = format!("{first}&order=desc");
+    loop {
+        let page = server.get(&path).await?;
+        let shape = || WireError::new("GET", &path, WireKind::Shape("no list of messages in the reply".into()));
+        let rows = page["data"].as_array().ok_or_else(shape)?;
+        if let Some(reply) = before(rows, at) {
+            return Ok(model_of(reply));
+        }
+        // Behind the last page comes an empty one, which names no other.
+        match page["cursor"]["next"].as_str() {
+            Some(cursor) => path = format!("{first}&cursor={}", encode(cursor)),
+            None => return Ok(None),
+        }
+    }
+}
+
+/// The first of `replies`, which come with the newest first, that began no later than `at`.
+fn before(replies: &[Value], at: Time) -> Option<&Value> {
+    replies.iter().find(|reply| reply["time"]["created"].as_i64().is_some_and(|began| began <= at))
+}
+
+fn model_of(reply: &Value) -> Option<ModelChoice> {
+    Some(choice(&reply["model"])).filter(|model| !model.provider.is_empty() && !model.id.is_empty())
+}
+
+fn choice(model: &Value) -> ModelChoice {
     let text = |key: &str| model[key].as_str().map(str::to_owned);
-    let model = ModelChoice {
+    ModelChoice {
         provider: text("providerID").unwrap_or_default(),
         id: text("id").unwrap_or_default(),
         effort: text("variant").filter(|effort| effort != "default"),
-    };
+    }
+}
+
+fn entry(row: &Value, model: &Value) -> Spent {
+    let model = choice(model);
     Spent { model, tokens: tokens(&row["tokens"]), cost: row["cost"].as_f64(), subscription: false }
 }
 
@@ -194,7 +229,10 @@ fn ask_chatgpt(computer: &dyn Computer) -> Result<Option<Plan>, String> {
 }
 
 fn parsed(who: &str, line: &str) -> Result<Value, String> {
-    serde_json::from_str(line).map_err(|e| format!("{who} said its limits in a way this app doesn't understand: {e}"))
+    serde_json::from_str(line).map_err(|e| {
+        note(&format!("the limits of {who}: {e}"));
+        format!("{who} said its limits in a way this app doesn't understand. Another version of it may be needed.")
+    })
 }
 
 fn title(text: &str) -> String {
@@ -422,10 +460,10 @@ fn new_models(listed: &Value, before: Option<&str>) -> Result<(Vec<ModelChoice>,
     let rows = listed.as_array().ok_or("The list of models isn't one.")?;
     let pair = |row: &Value| Some((row["providerID"].as_str()?.to_owned(), row["id"].as_str()?.to_owned()));
     let now: Vec<(String, String)> = rows.iter().filter_map(pair).collect();
-    let known: Option<HashSet<(String, String)>> = before
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(|e| format!("The models of the last time can't be read ({MODELS}): {e}"))?;
+    let known: Option<HashSet<(String, String)>> = before.map(serde_json::from_str).transpose().map_err(|e| {
+        note(&format!("{MODELS}: {e}"));
+        format!("The models of the last time can't be read ({MODELS}), so nobody knows which are new.")
+    })?;
     // All models of a provider that is new are no news either: it was just connected.
     let mut providers: HashMap<&str, usize> = HashMap::new();
     known.iter().flatten().for_each(|(provider, _)| *providers.entry(provider).or_default() += 1);
@@ -446,6 +484,19 @@ mod tests {
     use super::*;
     use crate::testing::live::Recorded;
 
+    /// The server gives the newest reply first.
+    #[test]
+    fn a_reply_counts_only_when_it_began_in_time() {
+        let reply = |model: &str, at: Time| json!({"model": {"providerID": model, "id": "m"}, "time": {"created": at}});
+        let rows = [reply("later", 9), reply("last", 7), reply("first", 5)];
+        let provider = |at| before(&rows, at).and_then(model_of).map(|model| model.provider);
+        assert_eq!(
+            [4, 6, 7, 8, 9].map(provider),
+            [None, Some("first"), Some("last"), Some("last"), Some("later")].map(|name| name.map(str::to_owned))
+        );
+        assert_eq!(model_of(&json!({"model": null})), None);
+    }
+
     /// Notes how it was asked, and has no such program.
     struct Asked(std::sync::Mutex<Vec<String>>);
 
@@ -461,6 +512,10 @@ mod tests {
 
         fn keep(&self, _: &str, _: &str) -> Result<(), String> {
             Ok(())
+        }
+
+        fn started(&self, _: u32, _: &str) -> Option<types::Time> {
+            None
         }
     }
 

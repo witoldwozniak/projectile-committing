@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test"
 import { mkdtempSync, rmSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { open, stop, until } from "../test"
+import { open, sleep, stop, until } from "../test"
 
 const folder = mkdtempSync(join(tmpdir(), "editors-baku-"))
 symlinkSync(join(import.meta.dirname, "../../src/builds/stand-in.py"), join(folder, "ba"))
@@ -36,5 +36,25 @@ test("a new build is made, changed by both, and opens again as it was", async ()
   await again.locator("li", { hasText: "Plinth" }).waitFor()
   expect(it.json().map((one: { name: string }) => one.name)).toEqual(["Plinth", "Moon"])
   expect([it.heard, it.problems, it.outside]).toEqual([[], [], []])
+  await it.close()
+})
+
+test("a build that somebody else is still writing isn't called broken, and one that stays broken is", async () => {
+  const it = await open("a.blend")
+  await it.page.locator("li", { hasText: "Cube" }).waitFor()
+  await it.page.locator("img[src^=data]").waitFor()
+  // In pieces, as a program does that is slow. Each is there long enough to be read.
+  const whole = it.text().replace("Cube", "Block")
+  for (const piece of ["", whole.slice(0, 40), whole.slice(0, 90), whole]) {
+    it.write(piece)
+    await sleep(400)
+  }
+  await it.page.locator("li", { hasText: "Block" }).waitFor()
+  expect([it.heard, it.problems]).toEqual([[], []])
+  it.write("no build")
+  await until(() => it.heard.length > 0, "it is said")
+  expect(it.heard[0].said).toContain("not supported")
+  it.write(whole)
+  await it.page.locator("li", { hasText: "Block" }).waitFor()
   await it.close()
 })

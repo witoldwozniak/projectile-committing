@@ -15,7 +15,9 @@
 				"rounds": 3
 			}
 		},
-		{ "package": "./canvas", "options": { "panes": 6 } },
+		{ "package": "./links" },
+		{ "package": "./claude-names" },
+		{ "package": "./canvas", "options": { "panes": 6, "trash_days": 7 } },
 		{
 			"package": "./tasks",
 			"options": {
@@ -28,6 +30,7 @@
 				"report_every_minutes": 45,
 				"look_every_seconds": 2,
 				"check_every_seconds": 30,
+				"duel": { "most": 6, "keep_days": 7, "quiet_minutes": 30 },
 				"ready": {
 					"builder": { "where": "worktree", "check": "The project's own checks pass, and a pull request is open" },
 					"reviewer": { "where": "folder", "check": "The review is on the pull request" }

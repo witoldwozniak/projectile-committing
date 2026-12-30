@@ -1,6 +1,7 @@
 //! The adapter: OpenCode behind the interface of [`types::agents`]. It is the only crate that turns OpenCode's words into
 //! ours, and the one that stays when all of OpenCode's views are replaced. `README.md` says what it can do today.
 
+mod accounts;
 mod approvals;
 mod authors;
 mod calls;
@@ -17,7 +18,10 @@ mod holes;
 mod outdated;
 mod permissions;
 mod raw;
+mod reasons;
 mod requests;
+#[cfg(not(target_arch = "wasm32"))]
+mod running;
 mod runs;
 mod server;
 mod sessions;
@@ -31,4 +35,4 @@ mod usage;
 
 pub use computer::Computer;
 pub use engine::Opencode;
-pub use server::{address, directory, find_server};
+pub use server::{PASSWORD, address, directory, find_server, password, shown, take_password};

@@ -4,12 +4,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use host::{Beside, Place};
-use look::{Look, Mark, corner, motion, size, space, text};
+use look::{Look, Mark, Ringed, corner, motion, size, space, text};
 use rune::{El, GrowthSpec, KeyEvent, PopupItem, ScrollSpec, SelectionChange, Tx, col, el, icon, row};
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextArea};
 use rune_theme_opencode::icons as shared;
 use types::tracker::{Author, Content, MessageRef};
-use types::{Command, Compaction, Item, Message, Part, Reply, State as Doing, StepState, Store, Talk, UserMessage};
+use types::{
+    Command, Compaction, Failure, Item, Message, Part, Reply, State as Doing, StepState, Store, Talk, UserMessage,
+    naming,
+};
 
 use crate::actions::{self, On};
 use crate::links::{self, Leads};
@@ -35,14 +38,17 @@ const CARD: f32 = 440.0;
 pub(crate) struct Drawing {
     pub session: Rc<str>,
     pub kit: Arc<Kit>,
+    look: Look,
     style: MarkdownStyle,
     page: Page,
     offset: i32,
     /// The agent's name, when a message doesn't say it.
     agent: String,
+    /// From [`host::Host::focused_link`].
+    link: Option<(String, String)>,
 }
 
-pub(crate) fn view_key(session: &str) -> String {
+pub fn view_key(session: &str) -> String {
     format!("conversation-{session}")
 }
 
@@ -63,9 +69,11 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         session: session.into(),
         style: MarkdownStyle::from_kit(&kit).body_font(text::BODY),
         kit: Arc::clone(&kit),
+        look: *look,
         page: Page::new(&state::source(s, session), room.news.as_deref(), offset),
         offset,
         agent: agent.unwrap_or_else(|| "agent".into()),
+        link: s.focused_link().map(|(path, to)| (path.to_owned(), to.to_owned())),
     });
     let (keys, rows, count) = (Rc::clone(&d), Rc::clone(&d), d.page.rows.len());
     let (near, tail, chosen) = (session.to_owned(), session.to_owned(), list_key(session));
@@ -95,6 +103,8 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         .min_h(0.0)
         .w_full()
         .scroll(ScrollSpec::stick_bottom())
+        // What Tab goes to stops with its whole ring in sight, and not behind "Jump to the newest".
+        .scroll_margin(if room.behind { look.row + 2.0 * space::M } else { size::RING })
         .focusable(true)
         .tab_index(-1)
         .no_focus_ring()
@@ -218,21 +228,19 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
             .items_center()
             .radius(corner::ROW)
             .hover(look.hover)
-            .focus_ring(2.0, 0.0, look.accent)
+            .ring(look)
             .child(rune::text(title.to_owned()).font(text::BODY).color(look.text).nowrap())
             .children(says.map(|says| says.truncate().shrink().min_w(0.0)))
     };
     let stays = session.to_owned();
     let close = move |s: &mut H, _: &mut Tx| s.conversation_mut().room_mut(&stays).asks = None;
     let stays = session.to_owned();
-    let leave = choice("leave-files", "Leave everything as it is", "", look.muted).on_press({
-        let close = close.clone();
-        move |s: &mut H, tx: &mut Tx| {
-            if state::can_answer(s, &stays) {
-                close(s, tx);
-            }
+    let leaves = move |s: &mut H, tx: &mut Tx| {
+        if state::can_answer(s, &stays) {
+            close(s, tx);
         }
-    });
+    };
+    let leave = choice("leave-files", "Leave everything as it is", "", look.muted).on_press(leaves.clone());
     let step = |step: Step| {
         move |s: &mut H, _: &mut Tx| {
             if state::can_answer(s, &step.session) {
@@ -268,14 +276,7 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
         .fill(look.raised)
         .border(size::LINE, look.selected)
         .transition(motion::arrive())
-        // Only when the keyboard is in it. The person may be writing in the text box, and Escape is for that then.
-        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
-            let leaves = ev.key == rune::Key::Escape && ev.mods == rune::Mods::NONE;
-            if leaves {
-                close(s, tx);
-            }
-            leaves
-        });
+        .on_escape(leaves);
     el().w_full().px(space::L).py(space::S).child(panel.w_full().child(head(title)).child(choices).child(files))
 }
 
@@ -348,7 +349,7 @@ fn small_button(look: &Look, key: &str, words: &str) -> El {
         .fill(look.raised)
         .hover(look.selected)
         .press_scale(motion::PRESSED)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .child(rune::text(words.to_owned()).font(text::SMALL).color(look.text).nowrap())
 }
 
@@ -432,7 +433,8 @@ fn framed<H: ConversationHost>(
     let framed = col().w_full().px(frame.side).py(6.0).children(above).child(row).hover(look.hover);
     match id {
         Some(id) => touched(s, d, format!("message-{key}"), (id, also), framed),
-        None => framed.key(format!("message-{key}")),
+        // In the same box, so that the row stays the same one when its first reply comes.
+        None => col().w_full().child(framed).key(format!("message-{key}")),
     }
 }
 
@@ -447,14 +449,16 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
     let bar = shows.then(|| actions::bar(s, &on, d.page.marks.get(id)));
     let flash = room.flash.as_ref().is_some_and(|(message, _)| message == id || also.contains(&message.as_str()));
     let (over, enter, right, tapped) = (on.clone(), on.clone(), on.clone(), on.clone());
+    let focused = key.clone();
     let block = if flash { block.fill(s.look().accent.alpha(0.22)) } else { block };
     // On words, a right click and holding a finger select one and open their own menu, which leads on to this one.
     let words = on.clone();
     let block = block.selection_menu(
         |_: &H, _, menu| menu.separator().item(PopupItem::new(MORE, "More for this message")),
-        move |s: &mut H, picked, _, _: &mut Tx| {
+        move |s: &mut H, picked, from, _: &mut Tx| {
             if picked == MORE {
-                actions::open_all(s, &words);
+                let at = from.point();
+                actions::open_all(s, &words, Some([at.x, at.y]));
             }
         },
     );
@@ -465,7 +469,7 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
         .motion(motion::TOUCH)
         .focusable(true)
         .tab_index(-1)
-        .focus_ring(1.0, -1.0, s.look().accent)
+        .ring_inside(s.look())
         .on_hover_change(move |s: &mut H, is, _: &mut Tx| {
             let pointed = &mut s.conversation_mut().room_mut(&over.0.session).pointed;
             if is {
@@ -474,14 +478,16 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
                 pointed.take_if(|known| *known == over.0.message);
             }
         })
-        .on_key(move |s: &mut H, ev: &KeyEvent, _: &mut Tx| {
-            let opens = ev.key == rune::Key::Enter && ev.mods == rune::Mods::NONE;
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+            // A button inside it has its own Enter.
+            let here = tx.focused() == Some(&*focused);
+            let opens = here && ev.key == rune::Key::Enter && ev.mods == rune::Mods::NONE;
             if opens {
-                actions::open_all(s, &enter);
+                actions::open_all(s, &enter, None);
             }
             opens
         })
-        .on_secondary_press(move |s: &mut H, _, _: &mut Tx| actions::open_all(s, &right))
+        .on_secondary_press(move |s: &mut H, at, _: &mut Tx| actions::open_all(s, &right, Some([at.x, at.y])))
         // A finger has no place over a message without touching it, so a tap shows the bar. Holding still selects text.
         .on_press(move |s: &mut H, _: &mut Tx| {
             s.conversation_mut().room_mut(&tapped.0.session).pointed = Some(tapped.0.message.clone());
@@ -506,7 +512,7 @@ fn heading<H: ConversationHost>(s: &H, d: &Drawing, who: &Who, time: String, ids
             .center()
             .radius(corner::ROW)
             .hover(look.selected)
-            .focus_ring(2.0, 0.0, look.accent)
+            .ring(look)
             .child(icon(glyph, 12.0).color(color))
     };
     let keep = marks().find(|(_, marks)| !marks.bookmarks.is_empty()).map(|(id, _)| {
@@ -580,6 +586,7 @@ fn words<H: ConversationHost>(s: &H, d: &Drawing, id: &str, original: &str, live
             vec![row().items_center().gap(space::S).child(small("This message was deleted.")).children(back)]
         }
         Some((_, Some(text))) => {
+            let text = &naming::shown(text);
             let words = said_in::<H>(d, id, text);
             std::iter::once(drawn(d, words)).chain(disguised(look, text)).collect()
         }
@@ -613,8 +620,10 @@ fn disguised(look: &Look, words: &str) -> Option<El> {
 fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown {
     let session = Rc::clone(&d.session);
     let careful: Vec<String> = links::disguised(words).into_iter().map(|(_, leads)| leads).collect();
-    Markdown::new(words.trim())
-        .key(format!("text-{id}"))
+    let key = format!("text-{id}");
+    let link = d.link.as_ref().filter(|(path, _)| path.split('/').any(|part| part == key));
+    look::ringed_link(Markdown::new(words.trim()), &d.look, link.map(|(_, to)| &**to))
+        .key(key)
         .selectable(true)
         .hard_breaks(true)
         .html_as_text(true)
@@ -640,6 +649,7 @@ fn editor<H: ConversationHost>(s: &H, d: &Drawing, id: &str, writing: &Writing) 
     let area = TextArea::new(&writing.edit)
         .read_only(writing.saving)
         .label("What the message says")
+        .pill_colors(look.selected, Some(look.link))
         .auto_grow(1, 12)
         .width(None)
         .on_edit_opt(move |s: &mut H| {
@@ -671,9 +681,16 @@ fn user_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, message: &
         Some(Author::Program(_)) | None => Who { name: NOBODY_KNOWS.into(), label: None },
         Some(by) => Who { name: author(s, &by), label: None },
     };
-    let files = (!message.files.is_empty()).then(|| el().w_full().pt(space::XS).child(files(look, &message.files)));
+    let files = (!message.files.is_empty())
+        .then(|| el().w_full().pt(space::XS).child(files(s, d, (&message.id, None), &message.files)));
     let time = message.created.map_or_else(|| "sending".to_owned(), |at| crate::when::clock(at, d.offset));
-    let said = col().key(sent_key(&message.id)).w_full().children(words(s, d, &message.id, &message.text, false));
+    let said = col().key(sent_key(&message.id)).w_full().children(words(
+        s,
+        d,
+        &message.id,
+        &naming::shown(&message.text),
+        false,
+    ));
     // On its way it lies over the text box, whose buttons have to work.
     let said = if s.conversation().room(&d.session).flies(&message.id) { said.inert() } else { said };
     let mut inside = vec![heading(s, d, &who, time, &[&message.id]), said];
@@ -854,6 +871,8 @@ fn answered<H: ConversationHost>(s: &H, d: &Drawing, frame: &Frame, on: &str) ->
     row()
         .key(format!("answers-{on}"))
         .role("link")
+        .focusable(true)
+        .ring(look)
         .min_h(dense(look, 0.0))
         .w_full()
         .gap(space::S)
@@ -880,8 +899,8 @@ fn speaker<H: ConversationHost>(s: &H, d: &Drawing, message: &Message) -> String
 /// What a message says after its correction.
 fn now_says(d: &Drawing, message: &Message) -> String {
     match d.page.marks.get(message.id()).and_then(|marks| marks.edit.as_ref()) {
-        Some((_, text)) => text.clone().unwrap_or_else(|| "This message was deleted.".into()),
-        None => said(message),
+        Some((_, text)) => text.as_deref().map_or_else(|| "This message was deleted.".into(), naming::shown),
+        None => naming::shown(&said(message)),
     }
 }
 
@@ -933,7 +952,7 @@ fn thread<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Option<El> {
         .gap(space::S)
         .items_center()
         .radius(corner::ROW)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .child(title.truncate().shrink().min_w(0.0))
         .child(small(count, look.link).nowrap())
         .children(news)
@@ -1056,7 +1075,7 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
                 .gap(space::XS)
                 .items_center()
                 .radius(corner::ROW)
-                .focus_ring(2.0, 0.0, look.accent)
+                .ring(look)
                 .child(rune::text(words).font(text::SMALL).color(look.muted))
                 .children(failed.map(|failed| rune::text(failed).font(text::SMALL).color(look.failed)))
                 .child(icon(arrow, 12.0).color(look.muted))
@@ -1087,7 +1106,17 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
             failure_line(look, &format!("Then this {how}: {}{why}", steps::name(step)))
         }));
     }
-    inside.extend(turn.failures(talk).into_iter().map(|failure| failure_line(look, &failure.message)));
+    let failures = turn.failures(talk);
+    // A key that the service refuses is said by nobody before this.
+    let is_refused = failures.iter().any(|failure| failure.kind == "provider.auth");
+    inside.extend(failures.into_iter().map(|failure| reason(look, failure)));
+    inside.extend(is_refused.then(|| {
+        let model = turn.replies(talk).next_back().and_then(|last| last.model.as_ref());
+        let service = model.map(|model| model.provider.clone());
+        small_button(look, &format!("accounts-{}", one.key), "Sign in again under \"Accounts\"")
+            .self_start()
+            .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Accounts(service.clone()), tx))
+    }));
     if turn.broke_off(talk) {
         inside.push(failure_line(look, "The answer broke off here."));
     }
@@ -1121,6 +1150,15 @@ fn failure_line(look: &Look, words: &str) -> El {
         .py(space::XS)
         .child(el().shrink_by(0.0).pt(3.0).child(icon(&shared::CIRCLE_EXCLAMATION, 14.0).color(look.failed)))
         .child(words.shrink().min_w(0.0))
+}
+
+/// Why a reply ended early. What somebody stopped is no error.
+fn reason(look: &Look, failure: &Failure) -> El {
+    if !failure.stopped {
+        return failure_line(look, &failure.message);
+    }
+    let words = rune::text(failure.message.clone()).font(text::BODY).color(look.muted).selectable(true);
+    row().w_full().py(space::XS).child(words.wrap_anywhere().shrink().min_w(0.0))
 }
 
 /// Whether a tool runs right now.
@@ -1175,8 +1213,8 @@ fn work<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row, tur
     });
     let newest = turn.replies(talk).next_back().map(|reply| reply.id.as_str());
     let parts = parts.into_iter().skip(left).map(|(reply, at, part)| match part {
-        None => failure_line(look, reply.failure.as_ref().map_or("", |failure| &failure.message)),
-        Some(Part::Step(one)) => step(s, d, one, turn.goes(talk, reply, one)),
+        None => reply.failure.as_ref().map_or_else(el, |failure| reason(look, failure)),
+        Some(Part::Step(one)) => step(s, d, &reply.id, one, turn.goes(talk, reply, one)),
         Some(Part::Reasoning { text, started, completed }) => {
             let label = match completed {
                 Some(end) => format!("Thought for {}", crate::when::took(end - started)),
@@ -1227,7 +1265,7 @@ fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, labe
         .items_center()
         .radius(corner::ROW)
         .hover(look.hover)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .child(icon(&shared::OUTLINE_BRAIN, 14.0).color(look.muted))
         .child(rune::text(label).font(text::SMALL).color(look.muted))
         .on_press(move |s: &mut H, _: &mut Tx| {
@@ -1287,7 +1325,7 @@ fn workers<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, turn: &Turn) ->
             .fill(look.sunken)
             .hover(look.raised)
             .press_scale(0.99)
-            .focus_ring(2.0, 0.0, look.accent)
+            .ring(look)
             .child(picture)
             .child(rune::text(format!("# {name}")).font(text::NAME).color(look.text).truncate().shrink().min_w(0.0))
             .children(agent.map(|agent| look::badge(look, &agent)))
@@ -1369,7 +1407,7 @@ fn changed<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, one: &Row, turn
             .px(space::XS)
             .gap(space::S)
             .items_center()
-            .focus_ring(2.0, 0.0, look.accent)
+            .ring(look)
             .child(what)
             .child(rune::spacer())
             .child(lines(look, file.lines))
@@ -1377,7 +1415,7 @@ fn changed<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, one: &Row, turn
                 let clock = s.clock();
                 let room = s.conversation_mut().room_mut(&session);
                 if room.shows(&name, clock) {
-                    room.turns(name.clone(), key.clone(), item.clone());
+                    s.conversation_mut().turns(&session, name.clone(), key.clone(), item.clone());
                     s.show(item.clone(), Beside::Tab, tx);
                 }
             })
@@ -1428,7 +1466,7 @@ fn compaction_row<H: ConversationHost>(s: &H, d: &Drawing, one: &Compaction) -> 
         .min_h(dense(look, 24.0))
         .gap(space::L)
         .items_center()
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .child(row().w(size::PICTURE).shrink_by(0.0).justify_center().child(icon(&shared::COLLAPSE, 14.0).color(color)))
         .child(rune::text(words).font(text::SMALL).color(color).wrap().shrink().min_w(0.0))
         .children(runs.then(|| dots(look)))

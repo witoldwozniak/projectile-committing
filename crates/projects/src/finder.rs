@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use host::{Beside, Place};
 use look::{corner, motion, size, space, text};
-use rune::{Align, Color, El, Key, ScrollSpec, TextEdit, Tx, col, row};
+use rune::{Align, Color, El, FileDialogOptions, Key, ScrollSpec, TextEdit, Tx, col, row};
 use types::agents::Since;
 use types::tracker::{Content, MessageRef};
 use types::{Command, Item, Message, Time};
@@ -32,15 +32,21 @@ pub enum Mode {
     Folder,
 }
 
+/// It holds until something else is typed.
+struct Problem {
+    typed: String,
+    why: String,
+}
+
 pub struct Finder {
     mode: Mode,
-    query: TextEdit,
+    pub(crate) query: TextEdit,
     /// The row that Enter takes.
     at: usize,
     /// The session that was open, which its commands are about.
     here: Option<String>,
     /// Why the folder can't be opened.
-    problem: Option<&'static str>,
+    problem: Option<Problem>,
     index: Index,
     /// What fits the words in `searched`.
     found: Vec<Found>,
@@ -131,11 +137,15 @@ pub fn write<H: ProjectsHost>(s: &mut H, words: &str) {
     search(s);
 }
 
-/// The session is gone, and so is what could be done in it.
+/// The session is gone, and so is what could be done in it. The field stays with its words, and looks again for what fits in
+/// the one that is open instead.
 pub fn gone<H: ProjectsHost>(s: &mut H, session: &str) {
-    if s.projects().finder.as_ref().is_some_and(|finder| finder.here.as_deref() == Some(session)) {
-        s.projects_mut().finder = None;
-    }
+    let finder = s.projects_mut().finder.as_mut().filter(|finder| finder.here.as_deref() == Some(session));
+    let Some(finder) = finder else { return };
+    finder.here = None;
+    // No row may lead to what is gone, not even until the next look.
+    (finder.found, finder.searched) = (Vec::new(), None);
+    finder.index = Index { stale: true, ..Index::default() };
 }
 
 /// Something was heard that may be found.
@@ -148,7 +158,11 @@ pub fn stirred<H: ProjectsHost>(s: &mut H) {
 /// Looks for the words in the field when they changed, and reads again what came in since, but not for each word of it.
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let clock = s.clock();
+    let place = s.place();
     let Some(finder) = &mut s.projects_mut().finder else { return false };
+    if let (None, Place::Session(here)) = (&finder.here, place) {
+        finder.here = Some(here);
+    }
     if finder.index.stale {
         if finder.index.again > clock {
             tx.wake_after(std::time::Duration::from_secs_f64(finder.index.again - clock));
@@ -274,7 +288,9 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
     }
     add("Home", "What waits for you", Act::Go(Place::Home));
     add("Usage", "/usage", Act::Go(Place::Usage));
+    add("Accounts", "Sign in at services with models", Act::Go(Place::Accounts(None)));
     add("Settings", "Ctrl+,", Act::Go(Place::Settings));
+    add("Set up", "What the app needs from this computer", Act::Go(Place::SetUp));
     if let Place::Session(here) = s.place() {
         // What stands above under a name of its own isn't there twice.
         let known: Vec<String> = all.iter().map(|found| found.note.clone()).collect();
@@ -360,6 +376,7 @@ fn messages<H: ProjectsHost>(s: &H) -> Vec<Entry> {
                 Some(Some(newer)) => (*newer).to_owned(),
                 None => written,
             };
+            let text = types::naming::shown(&text);
             let on = MessageRef { session: info.id.clone(), message: message.id().to_owned() };
             let note = format!("#{name} {}", bits::when(now, at));
             let found = Found { group: "Messages", title: text, note, act: Act::Go(Place::Message(on)), off: false };
@@ -434,17 +451,98 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
     }
 }
 
+impl Finder {
+    fn fails(&mut self, why: String) {
+        self.problem = Some(Problem { typed: self.query.text.to_string(), why });
+    }
+}
+
+/// Why `folder` shouldn't be a project, when it holds everything the user has.
+fn too_wide(folder: &str) -> Option<String> {
+    let folder = std::path::Path::new(folder);
+    let is = if host::is_home(folder) { "This is your home folder" } else { "Your home folder is in there" };
+    host::holds_home(folder).then(|| {
+        format!(
+            "{is}. Agents could read and change everything in it, such as your keys and documents. Enter opens it \
+             anyway. A folder for each project is safer."
+        )
+    })
+}
+
+/// Starts a conversation in `folder`. One that holds everything the user has is named first, and opens the second time.
+fn open_folder<H: ProjectsHost>(s: &mut H, folder: String, tx: &mut Tx) {
+    if s.same_folders()
+        && let Some(why) = too_wide(&folder)
+        && let Some(finder) = &mut s.projects_mut().finder
+        && !finder.problem.as_ref().is_some_and(|problem| problem.why == why && problem.typed == folder)
+    {
+        finder.query = TextEdit::new(&folder);
+        finder.fails(why);
+        return tx.focus("finder-field", false);
+    }
+    run(s, Act::Go(Place::New(folder)), tx);
+}
+
+/// The one name of a folder on this computer. Through a link, or by another way there, it would become a second project.
+fn whole(folder: &std::path::Path) -> Result<String, String> {
+    let fails = |why: &str| format!("{} can't be opened: {why}.", folder.display());
+    let found = folder.canonicalize().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("There is no folder {}.", folder.display()),
+        _ => fails(&e.to_string()),
+    })?;
+    if !found.is_dir() {
+        return Err(fails("it isn't a folder"));
+    }
+    found.into_os_string().into_string().map_err(|_| fails("its name isn't valid text (UTF-8)"))
+}
+
+/// Has the user pick the folder of a project in a window of the system.
+fn pick<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
+    if std::mem::replace(&mut s.projects_mut().picks, true) {
+        return;
+    }
+    let options = FileDialogOptions { title: "Open a folder as a project".into(), ..Default::default() };
+    tx.open_folder(options, |s: &mut H, picked, tx| {
+        s.projects_mut().picks = false;
+        let folder = match picked {
+            Ok(None) => return,
+            Ok(Some(folder)) => whole(&folder),
+            Err(e) => Err(format!("No folder can be picked here: {e}. Its path can still be typed.")),
+        };
+        match folder {
+            Ok(folder) => open_folder(s, folder, tx),
+            // Where the path can still be typed.
+            Err(problem) => match &mut s.projects_mut().finder {
+                Some(finder) if finder.mode == Mode::Folder => {
+                    finder.fails(problem);
+                    tx.focus("finder-field", false);
+                }
+                _ => s.say(problem),
+            },
+        }
+    });
+}
+
 fn enter<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
     let Some(finder) = &s.projects().finder else { return };
     let (mode, query) = (finder.mode, finder.query.text.trim().to_owned());
     if mode == Mode::Folder {
-        // The folder is on the harness's computer, so only its form can be checked here.
-        let whole = query.starts_with('/') || query.as_bytes().get(1) == Some(&b':');
-        if whole {
-            let folder = if query.len() > 1 { query.trim_end_matches('/') } else { &query };
-            run(s, Act::Go(Place::New(folder.to_owned())), tx);
-        } else if let Some(finder) = &mut s.projects_mut().finder {
-            finder.problem = Some("Write the whole path, such as /home/me/project.");
+        // As in a terminal. Only here is it known what that stands for.
+        let at_home = query.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with('/'));
+        let at_home = at_home.filter(|_| s.same_folders()).zip(std::env::home_dir());
+        let folder = if let Some((rest, home)) = at_home {
+            whole(&home.join(rest.trim_start_matches('/')))
+        } else if !(query.starts_with('/') || query.as_bytes().get(1) == Some(&b':')) {
+            Err("Write the whole path, such as /home/me/project.".into())
+        } else if s.same_folders() {
+            whole(std::path::Path::new(&query))
+        } else {
+            // It is on the harness's computer, so only its form can be checked here.
+            Ok(if query.len() > 1 { query.trim_end_matches('/') } else { &query }.to_owned())
+        };
+        match folder {
+            Ok(folder) => open_folder(s, folder, tx),
+            Err(why) => s.projects_mut().finder.iter_mut().for_each(|finder| finder.fails(why.clone())),
         }
         return;
     }
@@ -494,10 +592,10 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .align_y(Align::Center)
         .grow(1.0)
         .min_w(0.0)
-        .on_edit(|s: &mut H| {
-            let finder = s.projects_mut().finder.as_mut().expect("the field is in the finder");
-            finder.problem = None;
-            &mut finder.query
+        .on_edit_opt(|s: &mut H| {
+            // A letter can be on its way while it closes.
+            let finder = s.projects_mut().finder.as_mut()?;
+            Some(&mut finder.query)
         })
         .on_input_key(|s: &mut H, ev, tx: &mut Tx| keys(s, &ev.key, tx))
         .on_submit(|s: &mut H, tx: &mut Tx| enter(s, tx));
@@ -509,7 +607,11 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .gap(space::M)
         .px(space::L)
         .child(bits::glyph(look, if finder.mode == Mode::Folder { &bits::FOLDER } else { &bits::SEARCH }, 16.0))
-        .child(field);
+        .child(field)
+        .children(
+            (finder.mode == Mode::Folder && s.same_folders())
+                .then(|| look::button(look, "pick-folder", "Browse …").on_press(|s: &mut H, tx: &mut Tx| pick(s, tx))),
+        );
     let found = &finder.found;
     let mut rows: Vec<El> = Vec::new();
     let mut group = "";
@@ -540,7 +642,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         let act = found.act.clone();
         rows.push(row.on_press(move |s: &mut H, tx: &mut Tx| run(s, act.clone(), tx)));
     }
-    let hint = match (finder.mode, finder.problem) {
+    let problem = finder.problem.as_ref().filter(|problem| problem.typed == *query).map(|problem| &*problem.why);
+    let hint = match (finder.mode, problem) {
         (_, Some(problem)) => Some(problem),
         (Mode::Folder, None) => Some("Enter starts a conversation there."),
         (Mode::Search, None) if query.trim().is_empty() => Some(OPENED),
@@ -548,8 +651,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         _ => None,
     };
     let hint = hint.map(|words| {
-        let words = bits::note(look, words).wrap();
-        let words = if finder.problem.is_some() { words.color(look.failed).role("alert") } else { words };
+        let words = bits::note(look, words).wrap().shrink().min_w(0.0);
+        let words = if problem.is_some() { words.color(look.failed).role("alert") } else { words };
         row().w_full().px(space::S).py(space::S).child(words)
     });
     let list = col()

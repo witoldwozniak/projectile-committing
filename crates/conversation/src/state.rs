@@ -227,6 +227,8 @@ pub(crate) struct Menu {
     pub session: String,
     pub message: String,
     pub kind: Kind,
+    /// Where it was opened with the other mouse button. The others open out of the bar over the message.
+    pub at: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,6 +243,16 @@ pub(crate) enum Kind {
 impl State {
     pub(crate) fn room(&self, session: &str) -> &Room {
         self.rooms.get(session).unwrap_or(&self.blank)
+    }
+
+    /// [`Room::turns`] for a card in the chat of `session`. With a second chat on the display, the same file can have a card in
+    /// both, and only the one that was clicked last turns into the tab.
+    pub(crate) fn turns(&mut self, session: &str, name: String, key: String, item: Item) {
+        for (_, room) in self.rooms.iter_mut().filter(|(other, _)| *other != session) {
+            room.cards.remove(&name);
+            room.opens.take_if(|(opens, _)| *opens == name);
+        }
+        self.room_mut(session).turns(name, key, item);
     }
 
     pub(crate) fn room_mut(&mut self, session: &str) -> &mut Room {
@@ -409,15 +421,10 @@ pub(crate) fn near_top<H: ConversationHost>(s: &mut H, session: &str, near: bool
     asks
 }
 
-/// Whether the window shows `session` now.
-fn is_here<H: ConversationHost>(s: &H, session: &str) -> bool {
-    matches!(s.place(), Place::Session(here) | Place::Message(MessageRef { session: here, .. }) if here == session)
-}
-
 /// Whether the view asks the person about this refusal, so that nobody else has to say it.
 pub fn shows_itself<H: ConversationHost>(s: &H, update: &Update) -> bool {
     let Update::Refused { ticket, why: Refusal::Overwrites { .. } } = update else { return false };
-    s.conversation().steps.get(ticket).is_some_and(|step| is_here(s, &step.session))
+    s.conversation().steps.get(ticket).is_some_and(|step| s.on_screen(&step.session))
 }
 
 /// The message that the user went back to.
@@ -511,7 +518,7 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             let state = s.conversation_mut();
             let step = state.steps.remove(ticket);
             if let Some((step, Refusal::Overwrites { why, files, unclear })) = step.zip(Some(why))
-                && is_here(s, &step.session)
+                && s.on_screen(&step.session)
             {
                 let session = step.session.clone();
                 let asks = Asks {
@@ -605,7 +612,7 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
                     edit.into_iter().for_each(|edit| edit.saving = false);
                 }
                 Some(Saving::Note { session, message }) if state.menu.is_none() => {
-                    state.menu = Some(Menu { session, message, kind: Kind::Forward });
+                    state.menu = Some(Menu { session, message, kind: Kind::Forward, at: None });
                 }
                 // Without a clear answer it may still turn up.
                 Some(Saving::Reply { record }) if !matches!(why, Refusal::Unsure(_)) => {
@@ -712,7 +719,7 @@ fn enter<H: ConversationHost>(s: &mut H, place: Place) {
         let room = s.conversation_mut().room_mut(session);
         (room.news, room.since) = (None, since);
     }
-    let left: Vec<String> = s.conversation().rooms.keys().filter(|room| !is_here(s, room)).cloned().collect();
+    let left: Vec<String> = s.conversation().rooms.keys().filter(|room| !s.on_screen(room)).cloned().collect();
     left.iter().for_each(|session| give_up(s, session));
     let state = s.conversation_mut();
     // A tab that goes with its session doesn't turn into a card of another one.
@@ -780,8 +787,14 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
         changed = true;
     }
     let gone = |since: &mut f64| clock - *since > SETTLED;
+    let moving = room.closing.len() + room.fresh.len();
     room.closing.retain(|_, since| !gone(since));
     room.fresh.retain(|_, since| !gone(since));
+    let left = room.closing.len() + room.fresh.len();
+    changed |= left < moving;
+    if left > 0 {
+        tx.wake_after(std::time::Duration::from_secs_f64(SETTLED + 0.1));
+    }
     let fly = room.flying.len();
     room.flying.retain(|_, since| clock - *since <= FLIGHT);
     changed |= room.flying.len() != fly;

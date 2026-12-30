@@ -34,10 +34,11 @@ function cell(sheet: Sheet, row: number, column: number, name?: string) {
   const file = sheet.json()
   return file.sheets[name ?? file.sheetOrder[0]].cellData?.[row]?.[column]
 }
-/** The sheet shows turn `turn`, and hears keys. */
+/** The sheet shows turn `turn`, is drawn, and hears keys. */
 const ready = async (sheet: Sheet, turn: number) => {
   await turned(sheet.page, turn)
   await sheet.page.locator("html[data-ready]").waitFor()
+  await sheet.page.locator("[aria-busy=true]").waitFor({ state: "detached" })
 }
 const saved = (sheet: Sheet) => until(() => sheet.stands().stands === "saved", "it is saved")
 
@@ -293,9 +294,10 @@ test("what the user took stays when the next cell was open already", async () =>
 })
 
 /** A sheet with "42" in a cell that is still open. */
-async function halfway() {
+async function halfway(first?: (page: Sheet["page"]) => Promise<void>) {
   const sheet = await open("costs.sheet.json", JSON.stringify(written))
   await ready(sheet, 1)
+  await first?.(sheet.page)
   await click(sheet, 5, 3)
   await sheet.page.keyboard.type("42")
   await until(() => sheet.stands().stands === "open", "an open cell counts as not saved")
@@ -347,17 +349,27 @@ test("an open cell is saved when its page goes", async () => {
   await sheet.close()
 })
 
-test("a cell that went with its page is spoken of", async () => {
-  const sheet = await halfway()
-  // Then it can't send anything on its way out.
-  const crashed = sheet.page.waitForEvent("crash")
-  sheet.page.goto("chrome://crash").catch(() => {})
-  await crashed
-  sheet.say("close costs.sheet.json")
-  await until(() => sheet.stands().stands === "closed", "it is closed")
-  expect(sheet.said()).toEqual(["What was still open in costs.sheet.json is lost: its page is gone."])
-  await sheet.close()
-})
+for (const [known, words] of [
+  [true, "What you were writing in costs.sheet.json isn't in the file. It stands above it when you open it again."],
+  [false, "What was still open in costs.sheet.json is lost: its page is gone."],
+] as const) {
+  test(`a cell that went with its page is spoken of, ${known ? "with its words kept" : "and that its words are lost"}`, async () => {
+    // The page tells the window what is in the cell a moment after it is typed. Here that has arrived, or never does.
+    const sheet = await halfway(async (page) => {
+      if (!known) await page.route("**/words?*", () => {})
+    })
+    if (known) await until(() => sheet.typed().some((words) => words.endsWith(": 42")), "the window has the words")
+    else expect(sheet.typed()).toEqual([])
+    // Then it can't send anything on its way out.
+    const crashed = sheet.page.waitForEvent("crash")
+    sheet.page.goto("chrome://crash").catch(() => {})
+    await crashed
+    sheet.say("close costs.sheet.json")
+    await until(() => sheet.stands().stands === "closed", "it is closed")
+    expect(sheet.said()).toEqual([words])
+    await sheet.close()
+  })
+}
 
 test("closing takes in the open cell of a file that was deleted", async () => {
   const sheet = await halfway()
@@ -399,5 +411,57 @@ test("what another program copied is pasted into a cell once, and a cut cell mov
   await click(sheet, 6, 2)
   await press(sheet, "Control+v")
   await until(() => cell(sheet, 6, 2)?.v === "from elsewhere" && !cell(sheet, 5, 1)?.v, "it has moved")
+  await done(sheet)
+})
+
+test("a click on the cells doesn't take the keyboard away, not even for a moment", async () => {
+  const sheet = await open("new.sheet.json")
+  await ready(sheet, 0)
+  await click(sheet, 0, 1)
+  await sheet.page.evaluate(() => {
+    document.addEventListener("focusout", () => (document.documentElement.dataset.lost = "yes"))
+  })
+  await click(sheet, 3, 2)
+  await sheet.page.keyboard.type("4")
+  await press(sheet, "Enter")
+  await until(() => cell(sheet, 3, 2)?.v === 4, "the number is in the cell")
+  expect(await sheet.page.locator("html[data-lost]").count()).toBe(0)
+  await done(sheet)
+})
+
+test("what is typed after a click on a sheet that isn't drawn yet is kept", async () => {
+  const sheet = await open("new.sheet.json")
+  // Univer takes its gray picture away with the next frames. They come only when the test says so.
+  await sheet.page.addInitScript(() => {
+    const held: FrameRequestCallback[] = []
+    const real = window.requestAnimationFrame.bind(window)
+    let holds = true
+    window.requestAnimationFrame = (then) => (holds ? held.push(then) : real(then))
+    Object.assign(window, {
+      draw() {
+        holds = false
+        for (const then of held.splice(0)) real(then)
+      },
+    })
+  })
+  await sheet.page.reload()
+  await sheet.page.locator("html[data-ready]").waitFor()
+  await sheet.page.locator("[aria-busy=true]").waitFor()
+  await sheet.page.mouse.click(90, 136)
+  await sheet.page.keyboard.type("4")
+  await sheet.page.evaluate(() => (window as unknown as { draw(): void }).draw())
+  await sheet.page.locator("[aria-busy=true]").waitFor({ state: "detached" })
+  await press(sheet, "Enter")
+  await until(() => cell(sheet, 0, 0)?.v === 4, "the number is in the first cell")
+  await done(sheet)
+})
+
+test("a file with nothing in place of a list or an object opens, and what is typed is saved", async () => {
+  const empty = { resources: null, styles: null, locale: null, name: null }
+  const main = { ...written.sheets.main, mergeData: null, rowData: null, columnData: null }
+  const sheet = await open("costs.sheet.json", JSON.stringify({ ...written, ...empty, sheets: { ...written.sheets, main } }))
+  await ready(sheet, 1)
+  await type(sheet, 5, 1, "7")
+  await until(() => cell(sheet, 5, 1)?.v === 7, "the number is in the file")
   await done(sheet)
 })

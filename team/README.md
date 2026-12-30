@@ -16,9 +16,13 @@ On the computer where you'll use it, Linux with an x64 processor:
 1. **Programs.** You need [Bun](https://bun.sh) 1.3.14 or newer, [rustup](https://rustup.rs), a C compiler, Clang 16 or
    newer with its linker `lld`, `git`, `gh` and `pass-cli`. On Fedora: `sudo dnf install rustup gcc clang lld git gh unzip`,
    then `rustup-init` and a new terminal. Bun's own installer needs `unzip`. A Fedora with KDE or
-   GNOME has every other library that the app uses. In this folder, run `bun install`.
-2. **GitHub.** Make a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository
-   only, with these permissions and no others (GitHub adds *Metadata* by itself):
+   GNOME has every other library that the app uses. In this folder, run `bun install`. Git has to know your name and address,
+   because the team's commits carry them. The app asks for them when they are missing, and gets `pass-cli` with a
+   click.
+2. **GitHub.** This can wait until the app runs: its page **Set up** opens GitHub's page with nearly all filled in, says which
+   repository to pick, tries the token and saves it in Proton Pass, and the team has it at once. By hand, make a
+   [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository only,
+   with these permissions and no others (GitHub adds *Metadata* by itself):
 
    | Permission | Access | For |
    |---|---|---|
@@ -27,23 +31,29 @@ On the computer where you'll use it, Linux with an x64 processor:
    | Actions | Read | Seeing whether the tests passed |
 
    Save it in Proton Pass, in the vault `Agents`, as an item `command-center-github` (the program's
-   old name) with a field `token`. The start script reads it from there and doesn't write it down.
-3. **Models.** Run `bun start connect` once for each provider and pick it from the list:
+   old name) with a field `token`. The start script reads it from there and doesn't write it down. Without it the team
+   starts all the same, and agents commit their work but can't push, review or merge. The window and the agents say so.
+3. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents, the one for
+   voice and the work tracker, and puts **Projectile Committing** in the app menu. It first says what is missing, how long it takes and how much space
+   it needs. The tracker is written in Blood, whose own installer it runs if you say yes.
+   With `--phone` it also builds what an iPhone needs: [crates/phone-server](../crates/phone-server/README.md) has all the steps.
+4. **Models.** Open the app. It says that nobody can answer yet, and "Connect a provider" leads to the page "Accounts", which is
+   also in the settings. Paste a key or sign in there, at any time and also while agents work:
    - **OpenCode Console**, called "OpenCode" in the list. First add your provider's key in the Console under
      *API › BYOK*. The Console then keeps that key, and prompts go through its servers. To avoid that, connect the
      provider itself with its key instead.
-     OpenCode saves these sign-ins and keys unencrypted, in a file that only your user can read.
-   - **Claude Agent**, for a Claude subscription. It uses the Claude Code on this computer, 2.1.248 or newer, so run
-     `claude auth login` first. In the Console, leave *API › Models › External providers in OpenCode* open to other
+     OpenCode saves these sign-ins and keys unencrypted, in a file that only your user can read. The app never shows one.
+   - **Claude Agent**, for a Claude subscription. It uses the Claude Code on this computer, 2.1.248 or newer. The page has a
+     button that signs you in there. In the Console, leave *API › Models › External providers in OpenCode* open to other
      providers, because "Only your providers" blocks this one.
 
-4. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents and the work tracker,
-   and puts **Projectile Committing** in the app menu. It first says what is missing, how long it takes and how much space
-   it needs. The tracker is written in Blood, whose own installer it runs if you say yes.
+   `bun start connect` does the same in a terminal, without the window. It asks before it stops a team that runs.
 
 ## Use it
 
-Open **Projectile Committing** from the app menu. It starts the team and opens the start screen, with the team's project in the
+Open **Projectile Committing** from the app menu. When a program is missing that the team needs, or Git doesn't know your name, the page
+**Set up** comes first: it says what is missing and gets it with a click, on Fedora with your desktop asking for the password. Elsewhere
+it shows the command. Later the settings have that page under **This computer**. The app starts the team and opens the start screen, with the team's project in the
 taskbar. Right-click the icon for **New conversation** and **Stop the team**. In KDE, the same menu pins it to the
 taskbar, and System Settings › Keyboard › Shortcuts gives it a key.
 
@@ -54,7 +64,10 @@ stands in the timeline, and the home screen shows the tasks and how the project 
 stop them, and ask the coordinator in plain words to take a merged task back. How all of this works is in
 [config/tasks/](config/tasks/README.md). When you close the window, the team finishes what it's working on and then ends. Opening the app before that
 brings you back to the same team. A team that waits for your answer hasn't finished, and neither has one with a command
-running in the background, such as a development server, so both stay. **Stop the team** ends them. What goes wrong
+that an agent left running in the background, such as a development server, so both stay. What you run yourself in a terminal
+on the display doesn't keep the team: the last window asks before it closes, and names what still runs there. **Stop the
+team** asks first when an agent is at work, or something runs that an agent left or that you started in a terminal, and names
+it. `bun start stop` ends all of it without a question. What goes wrong
 shows in a window, such as a Proton Pass that is signed out.
 
 When the team's process is killed, everything ends with it but the window. That one stays for what you wrote in it, says so,
@@ -70,7 +83,8 @@ The app is a copy in `~/.local/share/projectile-committing/app`. After a `git pu
 What the installation downloaded for building stays in `~/.blood` and `~/.cache/seer`.
 
 To run this folder as it is instead, install the window and the program that delivers to agents with
-`cargo install --path ../crates/app --locked` and `cargo install --path ../crates/delivery --locked`, build the tracker
+`cargo install --path ../crates/app --locked` and `cargo install --path ../crates/delivery --locked`, and to talk with
+agents the one for voice with `cargo install --path ../crates/voice --locked`. Build the tracker
 ([tracker/README.md](../tracker/README.md)) into a folder of your `PATH`, and start the team in a terminal:
 
 ```sh
@@ -87,6 +101,8 @@ Everything the team keeps is in `~/.local/share/projectile-committing`: its own 
 OpenCode's sign-ins, what the tracker holds, and the logs in `server.log`,
 `delivery.log` and `tracker.log`, and those of the last windows in `logs`. Only Claude Code, which Claude Agent runs, keeps its files in
 its usual place. Your checkout and any other OpenCode on the computer stay as they are.
+Only you can get into that folder: the start closes one that others could get into, and says so. Agents' temporary files are in
+`projectile-committing-` with your user's number, in the system's folder for such files, and only you can read them too.
 
 The app was called Command center before, and kept everything in `~/.local/share/command-center-team`. The first start
 or installation under the new name moves that folder and leaves a link in its place, because old conversations name
@@ -125,12 +141,15 @@ change the tests' workflow file.
 | `config/opencode.json` | The branch, the workflow and the number of rounds, the ready-made tasks and their limits, and what no role may do |
 | `config/tasks/` | Tasks, messages between agents, decisions and reports ([its README](config/tasks/README.md)) |
 | `config/pull-requests/` | `review_pull` and `merge_pull`. `rules.ts` decides, `github.ts` talks to GitHub |
+| `config/links/` | A link inside a project counts as what it leads to, and a search gives out nothing that reading asks about, in every conversation ([its README](config/links/README.md)) |
+| `config/claude-names/` | The models of a Claude subscription have their version in their names |
 | `config/canvas/` | `canvas_show`, `canvas_close` and `canvas_look`, and what the window asks. The calls are in [format/](../format/README.md). `layout.ts` splits the canvas, `files.ts` says which files may be shown, `store.ts` keeps each canvas in OpenCode's plugin storage |
 | `config/test-server.ts` | A real OpenCode server for the tests |
-| `test-port.ts` | A port that a test's server can have |
+| `test-port.ts` | A port that a test's server can have, and another one when somebody else is quicker |
 | `start.ts` | Starts the program that delivers to agents ([crates/delivery](../crates/delivery/README.md)), which starts the tracker, then the server and the window |
 | `needs.ts` | What the installation needs to build everything |
 | `control.ts` | How a second start reaches the team that runs |
+| `terminals.ts` | What runs in the terminals on the display |
 | `home.ts` | The data folder, and the move from its old name |
 | `install.ts`, `desktop/` | Puts the app, its icon and its menu entry in place |
 
