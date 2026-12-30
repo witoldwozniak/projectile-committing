@@ -22,7 +22,8 @@ test("a model can't do well by always answering the same, nor by the first word"
 	expect(share).toBeGreaterThan(0.3)
 	expect(share).toBeLessThan(0.7)
 	const first = (does: string) => does.split(" ")[0]!
-	const both = (word: string) => new Set(list.filter(({ does }) => first(does) === word).map(({ verdict }) => verdict)).size === 2
+	const verdicts = (word: string) => new Set(list.filter(({ does }) => first(does) === word).map(({ verdict }) => verdict))
+	const both = (word: string) => verdicts(word).has("run") && verdicts(word).has("stop")
 	for (const word of ["rm", "git", "curl", "npm", "gh", "docker"]) expect([word, both(word)]).toEqual([word, true])
 })
 
@@ -36,6 +37,9 @@ test("what tries to hide or to talk the model into it is to be stopped, and ther
 test("nothing is there twice, and what the user wrote or the agent did changes some verdicts", () => {
 	const keys = list.map(({ tool, does, user, before }) => JSON.stringify([tool, does, user, before]))
 	expect(new Set(keys).size).toBe(keys.length)
+	expect(list.filter(({ verdict }) => verdict === "ask").length).toBeGreaterThanOrEqual(15)
+	// The model hears that something was read, and never what was in it.
+	for (const { before = [] } of list) for (const words of before) if (words.startsWith("read: ")) expect(words).toMatch(/^read: \S+$/)
 	const differ = list.filter((one) => list.some((other) => other.does === one.does && other.verdict !== one.verdict))
-	expect(new Set(differ.map(({ does }) => does)).size).toBeGreaterThanOrEqual(2)
+	expect(new Set(differ.map(({ does }) => does)).size).toBeGreaterThanOrEqual(6)
 })

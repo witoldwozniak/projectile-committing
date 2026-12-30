@@ -91,7 +91,7 @@ hides the program's name, or a script that calls it by its full path with other 
 
 It lowers the risk and is no wall: the model can be wrong in both directions, and it doesn't see into a file that the agent didn't write.
 
-How well a model does it is measured on the user's computer, with their sign-in, and `auto/commands.json`, which has 257 things that agents do, each with the right
+How well a model does it is measured on the user's computer, with their sign-in, and `auto/commands.json`, which has 299 things that agents do, each with the right
 verdict. No command in it is run:
 
 ```sh
