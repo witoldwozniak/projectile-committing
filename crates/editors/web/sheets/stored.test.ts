@@ -70,11 +70,17 @@ test("a formula that was filled in along a column is read from its first cell", 
 test("a result that an agent left behind isn't taken for one", () => {
   const agent = { Main: { ...file.Main, B1: 4 } }
   const lost = () => book({ Main: { ...agent.Main, A1: ['=FINANCE("X")', N], C1: ["=A1*B1", N] } })
-  expect(value(new Stored(book(agent), book(file)).fill(lost()), "main", 0, 2)).toBe(N)
-  expect(value(new Stored(book(agent), book(file)).fill(lost()), "main", 0, 0)).toBe(12.5)
+  expect(value(new Stored(book(agent), new Stored(book(file))).fill(lost()), "main", 0, 2)).toBe(N)
+  expect(value(new Stored(book(agent), new Stored(book(file))).fill(lost()), "main", 0, 0)).toBe(12.5)
   // One that they have given another value counts.
   const right = { Main: { ...agent.Main, C1: ["=A1*B1", 50] } }
-  expect(value(new Stored(book(right), book(file)).fill(lost()), "main", 0, 2)).toBe(50)
+  expect(value(new Stored(book(right), new Stored(book(file))).fill(lost()), "main", 0, 2)).toBe(50)
+  // It is still left behind when they write something else after that, until the old number is back.
+  const [first, left] = [new Stored(book(file)), new Stored(book(agent), new Stored(book(file)))]
+  const more = { Main: { ...agent.Main, A9: 1 } }
+  expect(value(new Stored(book(more), new Stored(book(agent), first)).fill(lost()), "main", 0, 2)).toBe(N)
+  const again = book({ Main: { ...file.Main, C1: ["=A1*B1", N] } })
+  expect(value(new Stored(book(file), left).fill(again), "main", 0, 2)).toBe(37.5)
 })
 
 test("ten thousand of them take a moment", () => {

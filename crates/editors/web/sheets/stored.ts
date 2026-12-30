@@ -30,6 +30,17 @@ const ELSEWHERE = /\b(ROWS?|COLUMNS?|CELL|INDIRECT|OFFSET|SHEETS?|FORMULATEXT|IS
 
 const columnOf = (letters: string) => [...letters.toUpperCase()].reduce((sum, letter) => sum * 26 + letter.charCodeAt(0) - 64, 0) - 1
 
+/** The same short text for the same long one: an area can be a whole column. Two FNV-1a sums with different factors. */
+function short(text: string) {
+  if (text.length < 40) return text
+  let [one, other] = [2166136261, 2166136261]
+  for (let at = 0; at < text.length; at++) {
+    one = Math.imul(one ^ text.charCodeAt(at), 16777619)
+    other = Math.imul(other ^ text.charCodeAt(at), 1000003)
+  }
+  return `${text.length} ${one >>> 0} ${other >>> 0}`
+}
+
 /** Reads one version of the file. */
 class Reader {
   private readonly byName: Map<string, string>
@@ -38,11 +49,9 @@ class Reader {
   private readonly open = new Set<string>()
   private readonly rows = new Map<string, number[]>()
 
-  /** `short` gives the same short name for the same text. `instead` says what a cell with a lost value has instead, if
-   * anybody knows. */
+  /** `instead` says what a cell with a lost value has instead, if anybody knows. */
   constructor(
     readonly book: Book,
-    private readonly short: (text: string) => string,
     private readonly instead: (key: string) => Cell | undefined = () => undefined,
   ) {
     this.byName = new Map(Object.entries(book.sheets).map(([id, sheet]) => [(sheet.name ?? "").toLowerCase(), id]))
@@ -119,7 +128,7 @@ class Reader {
         if (value === undefined) return undefined
         if (value !== null) all.push([row - Math.min(y1, y2), column - Math.min(x1, x2), value])
       }
-    const values = this.short(JSON.stringify(all))
+    const values = short(JSON.stringify(all))
     this.known.set(name, values)
     return values
   }
@@ -135,27 +144,37 @@ class Reader {
 
 /** The values of one file as it was opened. */
 export class Stored {
-  private byKey: Map<string, Cell> | undefined
-  private readonly long = new Map<string, string>()
-  private readonly short = (text: string) => {
-    if (text.length < 40) return text
-    if (!this.long.has(text)) this.long.set(text, `long ${this.long.size}`)
-    return this.long.get(text)!
-  }
+  private readonly byKey = new Map<string, Cell>()
+  /** The key of each result, and for one that an agent left behind the key that it belongs to. */
+  private readonly keys = new Map<string, string>()
 
   /** `before` is the version that was shown before `book`, when it is the same file. */
   constructor(
     private readonly book: Book,
-    private readonly before?: Book,
-  ) {}
+    before?: Stored,
+  ) {
+    const now = new Reader(book)
+    for (const [sheet, row, column, cell] of now.formulas()) {
+      if (isLost(cell.v)) continue
+      const key = now.key(sheet, row, column, cell)
+      if (key === undefined) continue
+      // An agent that changes a number leaves the results as they were.
+      const old = before?.book.sheets[sheet]?.cellData?.[row]?.[column]
+      const isSame = isFormula(old) && old!.f === cell.f && old!.si === cell.si && old!.v === cell.v
+      const at = `${sheet} ${row} ${column}`
+      const belongs = (isSame && before!.keys.get(at)) || key
+      this.keys.set(at, belongs)
+      if (belongs === key) this.byKey.set(key, { v: cell.v, t: cell.t })
+    }
+  }
 
   /** Puts the values that the file had in place of errors in `book`, where they still hold. */
   fill(book: Book) {
-    const now = new Reader(book, this.short, (key) => this.find(key))
+    const now = new Reader(book, (key) => this.byKey.get(key))
     const lost = [...now.formulas()].filter(([, , , cell]) => isLost(cell.v))
     const found = lost.map(([sheet, row, column, cell]) => {
       const key = now.key(sheet, row, column, cell)
-      return key === undefined ? undefined : this.find(key)
+      return key === undefined ? undefined : this.byKey.get(key)
     })
     lost.forEach(([, , , cell], at) => {
       const had = found[at]
@@ -165,25 +184,5 @@ export class Stored {
       else cell.t = had.t
     })
     return book
-  }
-
-  private find(key: string) {
-    this.byKey ??= this.read()
-    return this.byKey.get(key)
-  }
-
-  private read() {
-    const all = new Map<string, Cell>()
-    const [now, before] = [new Reader(this.book, this.short), this.before && new Reader(this.before, this.short)]
-    for (const [sheet, row, column, cell] of now.formulas()) {
-      if (isLost(cell.v)) continue
-      const key = now.key(sheet, row, column, cell)
-      if (key === undefined) continue
-      // An agent that changes a number leaves the results as they were.
-      const old = this.before?.sheets[sheet]?.cellData?.[row]?.[column]
-      const isStale = isFormula(old) && old!.f === cell.f && old!.si === cell.si && old!.v === cell.v && before!.key(sheet, row, column, old!) !== key
-      if (!isStale) all.set(key, { v: cell.v, t: cell.t })
-    }
-    return all
   }
 }
