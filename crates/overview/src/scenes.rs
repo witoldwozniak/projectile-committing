@@ -2,7 +2,7 @@
 
 use host::{Host as _, Place, Scene, Stage};
 use look::{Look, space};
-use rune::{Cx, El, col};
+use rune::{Cx, El, col, row, spacer};
 use serde_json::{Map, Value};
 use types::tracker::{
     self, Author, Content, Project as Tracked, ProjectState, Record, Report, Task, TaskState, sample,
@@ -11,7 +11,7 @@ use types::{ModelChoice, Outcome, Project, Session, Time, Update};
 
 use crate::kept::{Asked, Failed, Kept, Said};
 use crate::policy::MINUTE;
-use crate::{OverviewHost, PART, State, view};
+use crate::{OverviewHost, PART, State, action, view};
 
 pub const NOW: Time = 1_800_000_000_000;
 pub const PROJECTS: [&str; 3] = ["Lighthouse", "Garden", "Harbor"];
@@ -30,6 +30,10 @@ impl OverviewHost for Window {
         return !self.part.behind;
         #[cfg(not(test))]
         true
+    }
+    fn project_icon(&self, home: &str, side: f32) -> El {
+        // Its key shows that the window was asked: it knows the projects' own pictures.
+        look::project(self.look(), self.store().projects.name(home), side).key(format!("icon-{home}"))
     }
     fn change_overview(&mut self, change: &mut dyn FnMut(&mut Map<String, Value>)) -> Result<(), String> {
         #[cfg(test)]
@@ -225,6 +229,25 @@ fn failed(look: Look) -> Window {
     stage
 }
 
+/// The first look: one is read right now, one waits for its turn, and about the third only others wrote.
+fn new(look: Look) -> Window {
+    let stranger = report("report_5", "Harbor", by("Garden"), 25 * MINUTE, ["All is well.", "", ""]);
+    let mut all = reports();
+    all.retain(|report| report.id != "report_5");
+    all.push(Record { revision: 5, ..stranger });
+    let mut stage = window(look, all);
+    let asked = Some(Asked { project: project_id("Lighthouse"), at: NOW - 2_000 });
+    keep(&mut stage, Kept { asked, ..Kept::default() });
+    stage
+}
+
+/// New reports, and nobody can sum them up now.
+fn held_up(look: Look) -> Window {
+    let mut stage = written(look);
+    stage.hear(Update::Offline("Nobody answers.".into()));
+    stage
+}
+
 fn away(look: Look) -> Window {
     let mut stage = written(look);
     tell(&mut stage, tracker::Update::Offline("Nobody answers.".into()));
@@ -242,6 +265,7 @@ pub fn draw(s: &Window, _: &mut Cx<Window>) -> El {
     let look = s.look();
     let title = view(s).map(|content| {
         let heading = rune::text("Overview").role("heading").font(look::text::TITLE).color(look.text);
+        let heading = row().w_full().items_center().gap(space::S).child(heading).child(spacer()).children(action(s));
         col().w_full().max_w(832.0).gap(space::S).child(heading).child(content)
     });
     col().w_full().h_full().items_center().padding(space::XL).fill(look.chat).children(title)
@@ -257,6 +281,8 @@ pub fn scenes() -> Vec<Scene> {
             written,
             draw,
         ),
+        Scene::new("overview/new", "The first look: nothing was summed up before", PAGE, new, draw),
+        Scene::new("overview/held-up", "New reports while OpenCode isn't there", PAGE, held_up, draw),
         Scene::new("overview/reading", "A model reads the new report of a project", PAGE, reading, draw),
         Scene::new(
             "overview/failed",

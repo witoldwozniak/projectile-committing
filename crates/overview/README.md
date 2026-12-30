@@ -40,11 +40,14 @@ Every limit is in [src/policy.rs](src/policy.rs). A model is asked
 - only while the start screen has been in front for a few seconds, or after a click, which covers each project once,
 - one question at a time over all windows. Projects take turns: the one whose last turn is the longest ago is next,
 - at most every 15 minutes about the same project, after failures in a row only after 15 minutes, an hour and four hours,
-  and 12 times within an hour over all projects. A click doesn't wait for these, and can be stopped,
+  and 12 times within an hour over all projects. A click on "Sum up now" doesn't wait for
+  these. While a model reads, the button says "Summing up…", and a click on it stops everything until the user clicks
+  again or comes back to Home. What the model writes at that moment is still taken in,
 - not when a limit that counts for the model is nearly used up, also not after a click,
 - without the effort that the agent uses, because the text is small.
 
-"Only when I ask" on the page leaves it to clicks. So does what was kept when it can't be read. OpenCode doesn't count
+When the switch "Sum up projects by itself" on the settings page is off, only clicks count. The same applies when what
+was kept can't be read. The switch is kept in `window.json` with the statements and not among the settings. OpenCode doesn't count
 these calls among what was used, and the usage page says so.
 
 ## Try it
