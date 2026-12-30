@@ -361,7 +361,7 @@ pub(crate) fn stuck(look: Look) -> Window {
     };
     let task = Task { state: TaskState::Failed, ..*task };
     record(&mut window, &id, Author::Agent("tasks".into()), Content::Task(Box::new(task)));
-    let words = format!("{GOAL}: The server refuses the branch, because it is protected.");
+    let words = format!("{GOAL}: GitHub refuses the branch, because it is protected.");
     says_as(&mut window, &session("lamp", 0), "lamp", 0, Happened::Failed, &words, None);
     window
 }

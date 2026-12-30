@@ -72,7 +72,7 @@ pub(crate) fn words(step: &Step, goes: Goes) -> String {
     let titled = !step.title.trim().is_empty() && step.input.get("command").is_some_and(|it| *it != *step.title);
     let verb = match (goes, verb(&step.tool)) {
         (Goes::Failed, _) => return format!("Failed: {named}"),
-        (Goes::BrokeOff, _) => return format!("Broke off: {named}"),
+        (Goes::BrokeOff, _) => return format!("Cut off: {named}"),
         (Goes::Stopped, _) => return format!("Stopped: {named}"),
         _ if titled => return about,
         (_, None) => step.tool.replace('_', " "),
@@ -284,7 +284,11 @@ fn code(look: &Look, key: &str, words: &str) -> El {
     };
     let more = (left > 0)
         .then(|| rune::text(format!("{left} lines before these are left out")).font(text::SMALL).color(look.muted));
-    let words = rune::text(shown).font(text::CODE).color(look.text).selectable(true).wrap_anywhere();
+    let words = rune::text(look::unpiled(&shown).into_owned())
+        .font(text::CODE)
+        .color(look.text)
+        .selectable(true)
+        .wrap_anywhere();
     col()
         .key(key.to_owned())
         .w_full()

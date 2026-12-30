@@ -128,7 +128,7 @@ fn is_changing<H: TextBoxHost>(s: &H, session: &str) -> bool {
 }
 
 fn not_to_a_change(names: &str) -> String {
-    format!("{names} can't be added to a message that waits already. {CHANGES}")
+    format!("{names} can't be added to a queued message. {CHANGES}")
 }
 
 fn too_large(name: &str) -> String {

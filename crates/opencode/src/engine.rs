@@ -1578,7 +1578,7 @@ impl Opencode {
         let what = match list {
             List::Projects => "The projects didn't load",
             List::Conversations => "The conversations didn't load",
-            List::Running => "What runs and what waits for you may be out of date",
+            List::Running => "What runs and what needs you may be out of date",
         };
         self.unlisted.insert(list, format!("{what}: {}", plain(error)));
         self.list_landed(list);

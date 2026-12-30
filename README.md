@@ -26,7 +26,7 @@ from.
    request stands where you write, and on Home.
 4. **You look at the result** beside the chat. Click a changed line and write a comment, and it goes to the agents.
 5. **Another agent reviews it,** and the Coordinator merges it once that one agrees and the tests have passed.
-6. **You were away?** Home says what waits for you, how each project stands and what happened, in one list for all projects.
+6. **You were away?** Home says what needs you, how each project stands and what happened, in one list for all projects.
 
 You can also leave the team out and only talk with one agent.
 
@@ -185,7 +185,7 @@ cd team && bun run check
 | `format/` | How the window, the tools of agents and the tracker talk to each other, with [examples](format/README.md) that all sides test against |
 | `team/` | The [team](team/README.md) of agents, the start script and the display's plugin |
 | `dev/` | A [stand-in for a model](dev/README.md), which does what a script says |
-| `docs/` | The plan and the decisions |
+| `docs/` | The plan, the decisions, and [the words of the app](docs/words.md), for whoever writes a text that a person reads |
 
 Every part has scenes, which are pictures of it drawn from recorded conversations, without a server:
 
