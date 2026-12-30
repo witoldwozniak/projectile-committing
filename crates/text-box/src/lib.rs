@@ -794,6 +794,12 @@ pub fn notes_about<H: TextBoxHost>(s: &H, session: &str, about: &str) -> usize {
     s.text_box().draft(session).map_or(0, |draft| draft.names(&Chip::Thread(about.to_owned())))
 }
 
+/// Whether the text box asks the person about this refusal, so that nobody else has to say it. Ask before [`hear`].
+pub fn shows_itself<H: TextBoxHost>(s: &H, update: &Update) -> bool {
+    let Update::Refused { ticket, why: types::Refusal::Overwrites { .. } } = update else { return false };
+    matches!(s.text_box().asked.get(ticket), Some(Asked::Rewind { .. }))
+}
+
 /// Takes in what the store doesn't keep, such as a message that comes back.
 pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     match update {
@@ -876,6 +882,10 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                         let (files, unclear, stays) = (files.clone(), unclear.clone(), stays.clone());
                         let kind = Kind::Overwrites { to, files, unclear, stays, nothing: *nothing };
                         menu::ask(s, &session, kind);
+                        // The question waits there, and whoever went elsewhere meanwhile doesn't see it.
+                        if s.place() != Place::Session(session.clone()) {
+                            s.say(format!("In #{}: {}", s.name(&session), why.words()));
+                        }
                     }
                 }
                 Some(Asked::Fork { .. } | Asked::Withdraw { .. }) | None => {}

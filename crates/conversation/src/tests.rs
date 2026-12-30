@@ -2016,7 +2016,8 @@ fn files_are_overwritten_only_after_a_yes() {
 
 #[test]
 fn a_question_about_files_that_goes_unanswered_is_said() {
-    let said = |drawn: &Runtime<Window>| drawn.state.done.last() == Some(&Done::Said("Files.".into()));
+    let says = |drawn: &Runtime<Window>, wanted: &str| matches!(drawn.state.done.last(), Some(Done::Said(says)) if says == wanted);
+    let said = |drawn: &Runtime<Window>| says(drawn, "Files.");
     let refused = |ticket| {
         let why = Refusal::Overwrites {
             why: "Files.".into(),
@@ -2039,7 +2040,8 @@ fn a_question_about_files_that_goes_unanswered_is_said() {
         s.place = Place::Home;
         poll(s, tx);
     });
-    assert!(said(&drawn));
+    let name = drawn.state.name(ROOM);
+    assert!(says(&drawn, &format!("In #{name}: Files.")), "nobody there would know what it is about");
 
     // They were elsewhere before the answer came. Then the window has to say it, and there is no question.
     let mut drawn = all_of_m08();
