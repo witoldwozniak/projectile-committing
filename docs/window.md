@@ -20,7 +20,9 @@ become in the [plan](plan.md).
 - **Duels.** One task goes to several models at once, each in a worktree of its own. You compare what they did without knowing
   whose it is, and choose one, whose work goes on to review ([more](../crates/duel/README.md)).
 - **Channels.** Beside the strip are the project's conversations: the one with its coordinator on top, below it the
-  threads that it started (OpenCode's subagents), each with what it is up to, then the other conversations. Finished
+  threads that it started (OpenCode's subagents), each with what it is up to, then the other conversations. The first
+  conversation of a project is called "general", and OpenCode names the others after what they are about. A double click on
+  a name, F2 or "Rename…" in the menu of the other mouse button changes it. Finished
   threads go out of sight after a day or by a click, and come back when something happens in them. A thread takes its
   work from the conversation that started it. You can answer its requests there, and it has a text box only while its task
   waits for an answer from you.

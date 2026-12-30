@@ -88,6 +88,12 @@ a new file is kept, what is left of it goes along to its new name, because its t
 window keeps which new file is on which tab, so that holds for a file that was kept while no window was open too. A
 whiteboard has a text in the file while it is typed, and a document every letter.
 
+**What the user typed or removed** can be had back. In Slides and Design, Escape ends the typing and keeps the words, and
+undoing takes them back. A cell of a table or a sheet is the other way round, as everywhere: there Escape leaves it as it was.
+A table's changes are taken back by the reader beside the window (`src/data/history.rs`), because the page has only the rows
+on the screen. Each step goes back to its own place also when an agent has changed other rows, and is refused when the place
+itself was changed. The steps are forgotten when the file closes.
+
 ## Two ways to a file
 
 Docs, Whiteboard, Slides and Design read the whole text of a file and write it with `types::Command::Write`. `File` brings
@@ -106,7 +112,7 @@ files on this computer. `src/replace.rs` is the only place that writes, and it
 Two changes at once are therefore not brought together there: the later one is refused, and the user sends it again.
 A program that saves slowly leaves half a file for a moment. So when a file can't be read right after somebody wrote to it,
 it is read again once it rests for a second, and only then is it called broken (`read_whole` in `src/replace.rs`).
-CSV and JSON can be changed up to 8 MB. Data can't undo a change yet.
+CSV and JSON can be changed up to 8 MB.
 
 A database is opened for reading only, without trusting what it defines, and no file is made beside it. One that a crash
 left with its log is read from a private copy, up to 1 GB. No value may be
