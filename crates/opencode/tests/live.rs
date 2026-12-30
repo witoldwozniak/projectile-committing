@@ -1134,6 +1134,36 @@ fn a_command_in_the_background_is_told_read_and_stopped() {
     assert_eq!(notices(&live).iter().filter(|text| text.starts_with("You stopped")).count(), 1);
 }
 
+/// The server runs it for the folder in which the conversation was when it began, and its list doesn't name that one.
+#[test]
+fn a_command_in_the_background_is_still_there_when_its_conversation_moves() {
+    let command = json!({"command": "echo ready; sleep 600", "description": "Serve", "background": true});
+    let script = json!({"title": "A chat", "rules": [
+        {"said": "Serve it", "turns": [{"tools": [{"name": "shell", "input": command}]}, {"text": "It runs."}]},
+        {"said": "", "turns": [{"text": "All right."}], "again": true},
+    ]});
+    let mut live = start(&script);
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Serve it");
+    until_said(&mut live, &session, "It runs.");
+    let runs = |live: &Live| live.store.background(&session).count();
+    live.until("the command", |live| runs(live) == 1);
+    for name in ["shed", "attic"] {
+        let folder = format!("{}/{name}", live.folder());
+        std::fs::create_dir(&folder).unwrap();
+        live.ask("POST", &format!("/api/session/{session}/move"), &json!({"directory": folder}));
+        let info = live.ask("GET", &format!("/api/session/{session}"), &Value::Null);
+        assert_eq!(info["data"]["location"]["directory"], *folder);
+    }
+    live.new_window();
+    live.until("the command in a new window", |live| runs(live) == 1);
+    let id = live.store.background(&session).next().unwrap().id.clone();
+    let ticket = live.send(Command::BackgroundOutput { session: session.clone(), id: id.clone() });
+    let Update::BackgroundOutput { text, .. } = live.answer(ticket) else { panic!("its output") };
+    assert_eq!(text, "ready\n");
+    live.carry_out(Command::StopBackground { session: session.clone(), id });
+    live.until("the end of the command", |live| runs(live) == 0);
+}
+
 /// OpenCode still lists it as running then, although its process ended with the server.
 #[test]
 fn a_command_in_the_background_that_ended_with_the_server_is_not_said_to_run() {

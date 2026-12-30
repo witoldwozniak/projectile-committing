@@ -161,6 +161,8 @@ pub struct Shared {
     pub repositories: Mutex<HashSet<String>>,
     /// The folder in which each command in the background was found, by its id. Its conversation can move to another one.
     pub shells: Mutex<HashMap<String, String>>,
+    /// Those that the server lists as running, and that it doesn't run.
+    pub ended: Mutex<HashSet<String>>,
 }
 
 pub(crate) fn hold<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
