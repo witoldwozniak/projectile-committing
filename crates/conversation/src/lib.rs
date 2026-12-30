@@ -8,6 +8,7 @@
 //! | `pace.rs` | How the words of an answer appear while it is written, however fast it comes |
 //! | `steps.rs` | What an agent did on the way to its answer |
 //! | `links.rs` | Finds links that name another address than the one they lead to |
+//! | `files.rs` | The files that the agent worked with, to open them out of its words |
 //! | `bounds.rs` | Keeps what is too long, too deep or too high from being cut off or covering the rest |
 //! | `actions.rs` | The bar over a message, its menus, and what they store and send |
 //! | `state.rs` | What the view keeps for itself, and how it changes with what the harness says |
@@ -20,6 +21,7 @@ use types::tracker::MessageRef;
 
 mod actions;
 mod bounds;
+mod files;
 mod icons;
 mod links;
 mod pace;

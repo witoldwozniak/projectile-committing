@@ -17,6 +17,7 @@ use types::{
 
 use crate::actions::{self, On};
 use crate::bounds;
+use crate::files::Files;
 use crate::links::{self, Leads};
 use crate::page::{Goes, Page, Row, Turn, What, is_quiet, place, said, when};
 use crate::state::{Asks, Kind, Older, Room, Step, Way, Writing};
@@ -48,6 +49,7 @@ pub(crate) struct Drawing {
     link: Option<(String, String)>,
     /// The key of the button that code was copied with just now.
     copied: Option<String>,
+    files: Rc<Files>,
 }
 
 /// How Markdown looks in a message. Under the pointer the whole message gets lighter, about as light as the ground that code
@@ -80,7 +82,9 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
     let room = s.conversation().room(session);
     let offset = offset(s);
     let kit = look.kit();
-    let agent = s.store().session(session).and_then(|session| session.agent.clone());
+    let known = s.store().session(session);
+    let agent = known.and_then(|session| session.agent.clone());
+    let directory = known.map(|session| session.directory.clone()).unwrap_or_default();
     let d = Rc::new(Drawing {
         session: session.into(),
         style: markdown_style(look, &kit),
@@ -89,6 +93,7 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         page: Page::new(&state::source(s, session), room.news.as_deref(), offset),
         offset,
         agent: agent.unwrap_or_else(|| "agent".into()),
+        files: Rc::new(s.store().talk(session).map_or_else(Files::default, |talk| Files::of(talk, &directory))),
         copied: room.copied.as_ref().map(|(key, _)| key.clone()),
         link: s.focused_link().map(|(path, to)| (path.to_owned(), to.to_owned())),
     });
@@ -684,7 +689,7 @@ fn disguised(look: &Look, words: &str) -> Option<El> {
 /// wrote it.
 fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown {
     let session = Rc::clone(&d.session);
-    let (look, coded) = (d.look, On::new(&d.session, id));
+    let (look, coded, files) = (d.look, On::new(&d.session, id), Rc::clone(&d.files));
     let ticked = d.copied.clone().filter(|copied| copied.starts_with(&coded.key("copy-code")));
     let key_of_frames = (format!("{:?}", look.sunken), look.row.to_bits(), ticked.clone());
     let careful: Vec<String> = links::disguised(words).into_iter().map(|(_, leads)| leads).collect();
@@ -701,6 +706,7 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
         .windowed(bounds::is_cut(words))
         // For a pointer that rests on it, and for a screen reader.
         .link_help(|address| Some(format!("Leads to {address}")))
+        .code_link(look.link, move |code| files.link(code))
         .code_frame(move |card, code| with_head::<H>(&look, &coded, card, code, ticked.as_deref()))
         .code_frame_key(key_of_frames)
         .on_link_tx(move |s: &mut H, link, tx| {

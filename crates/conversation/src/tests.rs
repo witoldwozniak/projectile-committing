@@ -1190,6 +1190,21 @@ fn a_link_that_names_another_address_is_shown_and_asks_first() {
 }
 
 #[test]
+fn a_file_in_backticks_opens_when_the_agent_worked_with_it() {
+    let read = types::Step { input: json!({"path": "src/lamp.rs"}), ..step("a", "read", "", StepState::Done) };
+    let says = "The fault is in `lamp.rs:12`, not in `harbor.rs`. Run `cargo test`.";
+    let messages = vec![user("m1", 1, "Where?"), reply("m2", 1, 1, vec![Part::Step(Box::new(read)), text(says)])];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    assert!(drawn.find("harbor.rs").is_none() && drawn.find("cargo test").is_none(), "nobody knows such a file");
+    let (x, y) = drawn.find("src/lamp.rs:12").expect("the link is drawn");
+    drawn.pointer_down(x, y);
+    drawn.pointer_up(x, y);
+    run(&mut drawn, 5);
+    assert_eq!(drawn.state.done, [Done::Followed("src/lamp.rs:12".into(), false)]);
+}
+
+#[test]
 fn a_finger_sees_where_a_link_leads_and_a_pointer_too() {
     let messages = vec![user("m1", 1, "Where?"), reply("m2", 1, 1, vec![text("On [the web](https://example.com/a).")])];
     let mut drawn = open(with(Look::dark(), messages, Vec::new()));
