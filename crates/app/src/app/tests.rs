@@ -5377,3 +5377,16 @@ fn a_new_name_is_written_in_its_field_and_nowhere_else() {
     assert!(here.starts_with("the other one") && here.ends_with('q') && !here.contains('Z'), "{here}");
     assert!(!drawn.state.problem.as_ref().is_some_and(|problem| problem.contains("rename")));
 }
+
+/// Whoever looks for a service on the settings page finds the page that connects it.
+#[test]
+fn the_settings_find_what_is_on_the_pages_behind_them() {
+    use ::projects::ProjectsHost;
+    let app = app();
+    let on = |place: Place| app.stands_on(&place).to_lowercase();
+    assert!(on(Place::Accounts(None)).contains("openrouter"));
+    assert!(on(Place::Setup(None)).contains("secrets"));
+    let more = app.more_settings();
+    let computer = more.iter().find(|more| more.key == "computer").expect("it has a section");
+    assert!(computer.words.contains("email"), "{}", computer.words);
+}
