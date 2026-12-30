@@ -108,7 +108,7 @@ mod tests {
         app.store.apply(Update::Messages { session: HERE.into(), messages, older: false });
         app.writing_mut().edit = TextEdit::new("Light the harbor.");
         asked.take(&app.agents);
-        let size = (1200.0, 800.0);
+        let size = (1400.0, 900.0);
         let spec = AppSpec {
             fonts: rune_theme_opencode::FONTS,
             families: rune_theme_opencode::FAMILIES,
@@ -390,7 +390,12 @@ mod tests {
         let ([left, upper, wide, high], _) = drawn.presented(&send).unwrap();
         let ([x, y, w, h], _) = drawn.presented(&flying).unwrap();
         let (from, to) = ((left.max(x), upper.max(y)), ((left + wide).min(x + w), (upper + high).min(y + h)));
-        assert!(from.0 + 2.0 < to.0 && from.1 + 2.0 < to.1, "the words lie over a part of the button");
+        assert!(
+            from.0 + 2.0 < to.0 && from.1 + 2.0 < to.1,
+            "the words lie over a part of the button: {:?} {:?}",
+            (x, y, w, h),
+            (left, upper, wide, high)
+        );
         let at = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
         drawn.pointer_down(at.0, at.1);
         drawn.pointer_up(at.0, at.1);

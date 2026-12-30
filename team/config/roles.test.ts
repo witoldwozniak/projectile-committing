@@ -30,6 +30,10 @@ function may(role: string, action: string, resource: string) {
 	return rules.findLast((rule) => matches(rule.action, action) && matches(rule.resource, resource))?.effect === "allow"
 }
 
+test("a test has no model that somebody else runs", async () => {
+	expect((await server.list("model")).map(({ providerID, id }) => `${providerID}/${id}`)).toEqual([])
+})
+
 test("only the reviewer approves and only the coordinator merges", () => {
 	const allowed = (action: string) => [...roles.keys()].filter((role) => may(role, action, "7"))
 	expect(allowed("review_pull")).toEqual(["reviewer"])
