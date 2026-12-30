@@ -4683,7 +4683,7 @@ fn a_window_that_somebody_comes_to_has_what_they_changed_in_another_one() {
     let folder = app.kept.folder().to_owned();
     host::Host::keep(&mut app, "projects", json!({"order": [["/a"], ["/b"]]}));
     let mut other = next_window(&folder);
-    let settings = Settings { sounds: false, colors: types::Colors::Lighter, ..Settings::default() };
+    let settings = Settings { go_on: false, colors: types::Colors::Lighter, ..Settings::default() };
     host::Host::change_settings(&mut other, settings.clone());
     host::Host::keep(&mut other, "projects", json!({"swapped": true}));
     app.looks(false);
@@ -4691,6 +4691,7 @@ fn a_window_that_somebody_comes_to_has_what_they_changed_in_another_one() {
     app.looks(true);
     assert_eq!(app.kept.settings(), &settings);
     assert_eq!(app.kept.part("projects").unwrap()["swapped"], true);
+    assert_eq!(app.agents.goes_on(), Some(false), "the adapter of this window hears it too");
 }
 
 /// The text box writes only the drafts that changed since the last time.
