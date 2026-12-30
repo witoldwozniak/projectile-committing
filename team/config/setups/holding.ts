@@ -63,8 +63,9 @@ export async function holding(ctx: Plugin.Context, home: string, tracker: Tracke
 			const project = await tracker.project(held.session, home)
 			const channel = await found.coordinator(home)
 			const label = `The automation "${held.name}" is held back`
-			if (project) await tracker.asked(held.session, `event_held_${held.id}_${held.time}`, { project, text: `${label}. Let it go on or delete it on the page "What agents have to work with"`, why: `${held.why} It would run ${held.when}: ${held.runs.slice(0, 500)}`, at: held.at })
+			// The conversation first: it doesn't need the tracker.
 			if (channel) await found.tell(channel.id, `msg_held_${held.id}_${held.time}`, notice(held), label)
+			if (project) await tracker.asked(held.session, ["held", held.id, String(held.time)], { project, text: `${label}. Let it go on or delete it on the page "What agents have to work with"`, why: `${held.why} It would run ${held.when}: ${held.runs.slice(0, 500)}`, at: held.at })
 			return project !== undefined || channel !== undefined
 		},
 	})
