@@ -24,7 +24,7 @@ beforeAll(async () => {
 afterAll(() => server?.stop())
 
 test("the plugin answers as the format says", async () => {
-	for (const name of ["read", "show", "show-tab", "show-beside", "resize", "open", "typing", "typing-tab", "beside", "close", "show-terminal", "terminal", "move", "keep", "trash", "told", "back", "refused"]) {
+	for (const name of ["read", "show", "show-tab", "show-beside", "resize", "open", "typing", "typing-tab", "beside", "close", "show-terminal", "terminal", "share", "share-keep", "share-stop", "move", "keep", "trash", "told", "back", "refused"]) {
 		const { request, response } = await Bun.file(join(import.meta.dir, `../../../format/display/${name}.json`)).json()
 		const path = request.path.replace(/^\/api\//, "").replace(encodeURIComponent("/work/lighthouse"), encodeURIComponent(server.home))
 		const answer = await server.call(request.method, path, request.body)
