@@ -76,6 +76,11 @@ impl Link {
         self.problems = problems.iter().map(|&(about, words)| Problem { about, words: words.into() }).collect();
     }
 
+    #[cfg(test)]
+    pub fn is_away(&mut self, why: &str) {
+        self.away = Some(why.into());
+    }
+
     pub fn say(&self, said: Said) {
         if let Some((orders, _)) = &self.ends {
             // Its thread ends only with this one.
@@ -228,6 +233,14 @@ fn on_screen(s: &App) -> Vec<String> {
     all.into_iter().map(str::to_owned).collect()
 }
 
+/// That program says `told`, or is gone, without there being one.
+#[cfg(test)]
+pub fn says(s: &mut App, told: Option<Told>, tx: &mut Tx) {
+    let Some(told) = told else { return hear(s, News::Gone, tx) };
+    hear(s, News::There, tx);
+    hear(s, News::Told(told), tx);
+}
+
 fn hear(s: &mut App, news: News, tx: &mut Tx) {
     match news {
         News::There => {
@@ -273,16 +286,15 @@ fn hear(s: &mut App, news: News, tx: &mut Tx) {
     }
 }
 
+/// Why nothing is heard of the program, when that is so.
+pub fn away(s: &App) -> Option<&str> {
+    s.projects.delivery.away.as_deref()
+}
+
 /// What is wrong with what is done with messages. What the window says about itself isn't said again.
 /// `no_tracker`: it says already that the tracker is away.
 pub fn trouble(s: &App, no_tracker: bool) -> Vec<String> {
     let link = &s.projects.delivery;
-    let away = link.away.as_ref().map(|why| {
-        format!(
-            "Nothing that you do with messages, such as a reaction or a reply, reaches the agents at the moment, because \
-             the program that delivers it {why}."
-        )
-    });
     let same = |problem: &&Problem| {
         s.store.offline.as_ref() == Some(&problem.words) || no_tracker && problem.about == About::Tracker
             // Its note says it in the same words, and can be answered.
@@ -297,7 +309,7 @@ pub fn trouble(s: &App, no_tracker: bool) -> Vec<String> {
         };
         format!("{about}The program that delivers to agents says: {}", problem.words)
     };
-    away.into_iter().chain(problems.map(words)).collect()
+    problems.map(words).collect()
 }
 
 fn place(opens: Opens) -> Place {

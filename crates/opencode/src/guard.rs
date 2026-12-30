@@ -34,6 +34,8 @@ const TRIES: usize = 30;
 const TRY_AGAIN: Duration = Duration::from_millis(200);
 /// How long a server may take to load a folder. A slow computer needs several seconds after a start of the server.
 pub const STARTING: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
+/// How long the first message waits at most to learn which agent the server takes by itself.
+pub const QUICK: Duration = Duration::from_secs(1);
 /// After this the person hears what their message waits for.
 const NOTICED: Duration = Duration::from_secs(1);
 /// A file that is being saved can be read a moment later.
@@ -253,6 +255,53 @@ pub async fn is_loading(server: &Server, directory: &str) -> Result<bool, WireEr
     server.get_ready(&format!("/api/plugin{}", location_query(Some(directory)))).await.map(|plugins| loads(&plugins))
 }
 
+/// Asks something that can be done without. `None` when there was no good answer by `end`, so that it holds up nobody.
+pub async fn quick(
+    server: &Server,
+    method: &'static str,
+    path: &str,
+    body: Option<Value>,
+    end: Instant,
+) -> Option<Value> {
+    let left = end.checked_duration_since(Instant::now())?;
+    let answer = server.plugin_request(method, path, body, None, &[], Some(left)).await;
+    answer.ok().filter(|(status, ..)| (200..300).contains(status)).map(|(_, body, _)| body.unwrap_or_default())
+}
+
+/// Whether the server has loaded `directory` before `message` begins a session there. It waits while the server says that it
+/// loads. One that says nothing soon isn't waited for.
+pub async fn loaded(server: &Server, shared: &Shared, directory: &str, message: &str) -> Result<bool, Stopped> {
+    let path = format!("/api/plugin{}", location_query(Some(directory)));
+    let mut loading = Loading::new(shared, directory, Some(message));
+    loop {
+        match server.plugin_request("GET", &path, None, None, &[], Some(QUICK)).await {
+            // It says so while it starts itself.
+            Ok((503, ..)) => {}
+            Ok((200, Some(plugins), _)) if loads(&plugins) => {}
+            answer => return Ok(matches!(answer, Ok((200, ..)))),
+        }
+        match loading.wait().await {
+            Err(Stopped::Starting) => return Ok(false),
+            waited => waited?,
+        }
+    }
+}
+
+/// The agent that OpenCode takes by itself in `directory`. `None` when that can't be told by `end`, or not for sure: the
+/// server still loads the folder, or a file of the settings that can't be read may name another one.
+pub async fn default_agent(server: &Server, directory: &str, end: Instant) -> Option<String> {
+    let query = location_query(Some(directory));
+    // Until then the list has only the agents that OpenCode brings.
+    let plugins = quick(server, "GET", &format!("/api/plugin{query}"), None, end).await?;
+    if loads(&plugins) {
+        return None;
+    }
+    let agents = quick(server, "GET", &format!("/api/agent{query}"), None, end).await?;
+    let settings = quick(server, "GET", &format!("/api/config{query}"), None, end).await?;
+    let agent = permissions::default_agent(&agents["data"], &settings)?;
+    took_all(server, directory, &settings, end).await?.then_some(agent)
+}
+
 /// The facts about `directory`, read after `since`. `message` is the one that waits for them, if any.
 async fn facts(
     server: &Server,
@@ -365,21 +414,9 @@ fn is(a: &Value, b: &Value) -> bool {
 /// The files with settings that lie where the server looks for them, and that it didn't take: it leaves out what it can't
 /// read without a word. And the folders that couldn't be looked into, where there may be more.
 async fn unreadable(server: &Server, directory: &str, settings: &Value) -> (Vec<String>, Vec<String>) {
-    let entries = || settings.as_array().into_iter().flatten();
-    let paths = |kind: &'static str| {
-        entries().filter(move |entry| entry["type"] == kind).filter_map(|entry| entry["path"].as_str())
-    };
-    let read: HashSet<&str> = paths("document").collect();
-    // Of the server's computer, which may be one with Windows.
-    let slash = if directory.contains('\\') { '\\' } else { '/' };
-    let above = std::iter::successors(Some(directory.trim_end_matches(slash)), |path| {
-        path.rsplit_once(slash).map(|(above, _)| above).filter(|above| !above.is_empty())
-    });
-    let folders: BTreeSet<&str> = above.chain(paths("directory")).filter(|path| !path.is_empty()).collect();
-    let query = location_query(Some(directory));
     let (mut files, mut closed) = (Vec::new(), Vec::new());
-    for folder in folders {
-        let listed = match server.get(&format!("/api/fs/list{query}&path={}", encode(folder))).await {
+    for folder in folders(directory, settings) {
+        let listed = match server.get(&listing(directory, folder)).await {
             Ok(listed) => listed,
             Err(error) if is_no_file(&error) => continue,
             Err(_) => {
@@ -387,12 +424,55 @@ async fn unreadable(server: &Server, directory: &str, settings: &Value) -> (Vec<
                 continue;
             }
         };
-        let rows = listed["data"].as_array().into_iter().flatten().filter(|row| row["type"] == "file");
-        let names: HashSet<&str> = rows.filter_map(|row| row["path"].as_str()?.rsplit(['/', '\\']).next()).collect();
-        let there = NAMES.iter().filter(|name| names.contains(**name)).map(|name| format!("{folder}{slash}{name}"));
-        files.extend(there.filter(|file| !read.contains(file.as_str())));
+        files.extend(left_out(folder, &listed, directory, settings));
     }
     (files, closed)
+}
+
+/// Whether the server took every file with settings that it shows. `None` when it doesn't say so by `end`. A folder that it
+/// won't show doesn't count: that stays so, and no conversation there would ever get an agent.
+async fn took_all(server: &Server, directory: &str, settings: &Value, end: Instant) -> Option<bool> {
+    for folder in folders(directory, settings) {
+        let left = end.checked_duration_since(Instant::now())?;
+        let answer = server.plugin_request("GET", &listing(directory, folder), None, None, &[], Some(left)).await;
+        let (status, listed, _) = answer.ok()?;
+        if status == 200 && !left_out(folder, &listed?, directory, settings).is_empty() {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// Of the server's computer, which may be one with Windows.
+fn slash(directory: &str) -> char {
+    if directory.contains('\\') { '\\' } else { '/' }
+}
+
+fn paths<'a>(settings: &'a Value, kind: &'static str) -> impl Iterator<Item = &'a str> {
+    let entries = settings.as_array().into_iter().flatten().filter(move |entry| entry["type"] == kind);
+    entries.filter_map(|entry| entry["path"].as_str())
+}
+
+/// Where the server looks for settings.
+fn folders<'a>(directory: &'a str, settings: &'a Value) -> BTreeSet<&'a str> {
+    let slash = slash(directory);
+    let above = std::iter::successors(Some(directory.trim_end_matches(slash)), move |path| {
+        path.rsplit_once(slash).map(|(above, _)| above).filter(|above| !above.is_empty())
+    });
+    above.chain(paths(settings, "directory")).filter(|path| !path.is_empty()).collect()
+}
+
+fn listing(directory: &str, folder: &str) -> String {
+    format!("/api/fs/list{}&path={}", location_query(Some(directory)), encode(folder))
+}
+
+/// The files with settings in `folder`, by what the server `listed` there, that aren't among the `settings` that it read.
+fn left_out(folder: &str, listed: &Value, directory: &str, settings: &Value) -> Vec<String> {
+    let rows = listed["data"].as_array().into_iter().flatten().filter(|row| row["type"] == "file");
+    let names: HashSet<&str> = rows.filter_map(|row| row["path"].as_str()?.rsplit(['/', '\\']).next()).collect();
+    let slash = slash(directory);
+    let there = NAMES.iter().filter(|name| names.contains(**name)).map(|name| format!("{folder}{slash}{name}"));
+    there.filter(|file| !paths(settings, "document").any(|read| read == file)).collect()
 }
 
 /// The rules for a new session with `mode` in `directory`.
@@ -541,7 +621,37 @@ pub async fn holds(server: &Server, directory: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::calls::tests::{careful, played};
+
+    #[test]
+    fn no_agent_is_named_while_a_file_of_the_settings_can_not_be_read() {
+        let file = |path: &str| json!({"type": "file", "path": path});
+        for (listed, read, named) in [
+            (Some((200, json!({"data": []}))), json!([]), true),
+            (Some((200, json!({"data": [file("opencode.json")]}))), json!([]), false),
+            (Some((200, json!({"data": [file("opencode.json")]}))), json!(["/work/opencode.json"]), true),
+            (Some((403, json!({}))), json!([]), true),
+            (None, json!([]), false),
+        ] {
+            let case = format!("{listed:?} {read}");
+            let (server, _) = played(move |_, words| {
+                let documents = read.as_array().unwrap().iter();
+                let documents = documents.map(|path| json!({"type": "document", "path": path, "info": {}}));
+                match words.split(['?', ' ']).nth(1).unwrap() {
+                    "/api/agent" => Some((200, json!({"data": [{"id": "lead", "mode": "primary"}]}))),
+                    "/api/config" => Some((200, documents.collect())),
+                    "/api/fs/list" => listed.clone(),
+                    _ => careful(words),
+                }
+            });
+            let agent = default_agent(&server, "/work", Instant::now() + QUICK);
+            let agent = opencode_kit::async_task::block_on_fast(agent);
+            assert_eq!(agent.as_deref(), named.then_some("lead"), "{case}");
+        }
+    }
 
     /// "Overwrite" answers one question: about these files, in this session, for this step.
     #[test]

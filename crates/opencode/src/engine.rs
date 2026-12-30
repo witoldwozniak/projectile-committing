@@ -668,9 +668,18 @@ impl Opencode {
         let what = match first.filter(|_| !waits) {
             // The first message creates the conversation. One typed right after it waits its turn behind it.
             Some((place, parent)) => What::Start(Box::new(New { session, place, parent, permissions, prompt: theirs })),
-            None => What::Send { session, permissions, prompt: Box::new(theirs) },
+            None => {
+                let unnamed = self.is_unnamed(&session);
+                What::Send { session, permissions, prompt: Box::new(theirs), unnamed }
+            }
         };
         self.call(None, what);
+    }
+
+    /// Whether `session` may be a conversation of the person without an agent, that rests.
+    fn is_unnamed(&self, session: &str) -> bool {
+        let info = self.sessions.get(session);
+        info.is_none_or(|info| info.agent.is_empty() && info.parent.is_none()) && !self.runs.on(session)
     }
 
     fn answer(&mut self, ticket: Ticket, id: &str, answer: Answer) {

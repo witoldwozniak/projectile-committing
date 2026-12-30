@@ -167,6 +167,8 @@ pub(crate) enum What {
         session: String,
         permissions: Option<PermissionMode>,
         prompt: Box<TheirPrompt>,
+        /// Whether it may be a conversation of the person without an agent. It gets the one that OpenCode takes by itself.
+        unnamed: bool,
     },
     Move {
         session: String,
@@ -630,9 +632,9 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         }
         What::Viewed { session, until } => done(ticket, server.view(&session, until).await),
         What::Start(new) => start(server, shared, *new).await,
-        What::Send { session, permissions, prompt } => {
+        What::Send { session, permissions, prompt, unnamed } => {
             let id = prompt.id.clone().expect("every message has one");
-            match send(server, shared, &session, permissions, &prompt).await {
+            match send(server, shared, &session, permissions, &prompt, unnamed).await {
                 Ok(looked) => {
                     let accepted = Heard::Incoming(Incoming::PromptAccepted { session, id });
                     std::iter::once(accepted).chain(looked.map(Heard::Settings)).collect()
@@ -943,6 +945,11 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
         body["permissions"] = rules.into();
         looked = Some(now);
     }
+    // OpenCode takes its default agent for a session without one, and never says which that is. The window has to know it. A
+    // thread isn't the person's to talk in, so that agent isn't meant for it.
+    if prompt.agent.is_none() && parent.is_none() && guard::loaded(server, shared, &directory, &id).await? {
+        prompt.agent = guard::default_agent(server, &directory, Instant::now() + guard::QUICK).await;
+    }
     if let Some(agent) = prompt.agent.take() {
         body["agent"] = agent.into();
     }
@@ -997,6 +1004,7 @@ async fn send(
     session: &str,
     permissions: Option<PermissionMode>,
     prompt: &TheirPrompt,
+    unnamed: bool,
 ) -> Result<Option<Looked>, Stopped> {
     // Also without a new mode: the settings may have changed since, and another agent may do other things.
     let id = prompt.id.as_deref().expect("every message has one");
@@ -1010,8 +1018,36 @@ async fn send(
         server.switch_model(session, model).await?;
     }
     may_be_sent(server, shared, session, id).await?;
+    if unnamed && prompt.agent.is_none() {
+        name_agent(server, session).await;
+        if shared.is_stopped(id) {
+            return Err(Stopped::ByPerson);
+        }
+    }
     post(server, session, &TheirPrompt { agent: None, model: None, ..prompt.clone() }).await?;
     Ok(looked)
+}
+
+/// Gives `session` the agent that OpenCode takes for it anyway, when it is a conversation of the person that has none. When
+/// that can't be told in a moment, it stays as it is until the next message.
+async fn name_agent(server: &Server, session: &str) {
+    let end = Instant::now() + guard::QUICK;
+    let Some(info) = guard::quick(server, "GET", &at(session, ""), None, end).await else { return };
+    let info = &info["data"];
+    // Whatever is shown under another one, such as a thread or the work on a task, isn't the person's.
+    let is_own = info["parentID"].is_null() && Details::of(info).under.is_none();
+    let Some(directory) = info["location"]["directory"].as_str().filter(|_| is_own && info["agent"].is_null()) else {
+        return;
+    };
+    // An agent or a program can also begin one without saying whom it is for.
+    let first = guard::quick(server, "GET", &at(session, "/message?limit=1&order=asc"), None, end).await;
+    let Some(first) = first else { return };
+    if matches!(authors::named(&first["data"][0]["metadata"]), Author::Agent(_) | Author::Program(_)) {
+        return;
+    }
+    if let Some(agent) = guard::default_agent(server, directory, end).await {
+        guard::quick(server, "POST", &at(session, "/agent"), Some(json!({"agent": agent})), end).await;
+    }
 }
 
 fn labelled(mut body: Value, label: Option<String>) -> Value {
@@ -1481,6 +1517,9 @@ pub(crate) mod tests {
         assert!(requeued(vec![row("a")], text("b")).is_none());
     }
 
+    /// The status of an answer that never comes.
+    const HANGS: u16 = 0;
+
     /// A server that answers each request with what `answer` says about its first line, or breaks off. Returns what it was
     /// asked.
     pub(crate) fn played(
@@ -1499,6 +1538,7 @@ pub(crate) mod tests {
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
         let told = asked.clone();
         std::thread::spawn(move || {
+            let mut hanging = Vec::new();
             for stream in listener.incoming() {
                 let mut reader = BufReader::new(stream.unwrap());
                 let (mut first, mut length) = (String::new(), 0);
@@ -1522,7 +1562,12 @@ pub(crate) mod tests {
                 let words = first.split(' ').take(2).map(str::to_owned).chain(id).collect::<Vec<_>>().join(" ");
                 let mut told = told.lock().unwrap();
                 told.push(words.clone());
-                if let Some((status, body)) = answer(told.len(), &words, &body) {
+                let answer = answer(told.len(), &words, &body);
+                if matches!(answer, Some((HANGS, _))) {
+                    hanging.push(reader);
+                    continue;
+                }
+                if let Some((status, body)) = answer {
                     let body = body.to_string();
                     let head = "content-type: application/json\r\nconnection: close";
                     let answer =
@@ -1576,7 +1621,7 @@ pub(crate) mod tests {
     }
 
     /// A folder where the agent `careful` may not edit, and a session `s` in it that says what it was created with.
-    fn careful(words: &str) -> Option<(u16, Value)> {
+    pub(crate) fn careful(words: &str) -> Option<(u16, Value)> {
         let deny = json!([{"action": "edit", "resource": "*", "effect": "deny"}]);
         let agents = json!([{"id": "build", "permissions": []}, {"id": "careful", "permissions": deny}]);
         let plugins = json!([{"id": "opencode.config.agent", "state": {"status": "active"}}]);
@@ -1589,6 +1634,118 @@ pub(crate) mod tests {
             _ => json!({"data": thread()}),
         };
         Some((200, answer))
+    }
+
+    /// The person picks no agent. OpenCode takes one, and the session has to say which.
+    #[test]
+    fn a_conversation_names_the_agent_that_opencode_takes_and_no_answer_holds_it_up() {
+        let is = |words: &str, path: &str| words.split(['?', ' ']).nth(1) == Some(path);
+        // What of it isn't answered, or how else; whether the session has the agent; and how long it may take.
+        for (trouble, parent, named) in [
+            (None, None, true),
+            (None, Some("p"), false),
+            (Some(("/api/agent", Some((HANGS, Value::Null)))), None, false),
+            (Some(("/api/config", Some((HANGS, Value::Null)))), None, false),
+            (Some(("/api/fs/list", Some((HANGS, Value::Null)))), None, false),
+            (Some(("/api/plugin", Some((HANGS, Value::Null)))), None, false),
+            (Some(("/api/agent", None)), None, false),
+            (Some(("/api/agent", Some((500, Value::Null)))), None, false),
+            (Some(("/api/agent", Some((200, json!({"data": []}))))), None, false),
+        ] {
+            let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (kept, wrong) = (bodies.clone(), trouble.clone());
+            let (server, asked) = heard_by(move |_, words, body| {
+                if words.starts_with("POST /api/session") {
+                    kept.lock().unwrap().push((words.split(' ').nth(1).unwrap().to_owned(), body.clone()));
+                }
+                if let Some((path, answer)) = &wrong
+                    && is(words, path)
+                {
+                    return answer.clone();
+                }
+                let mut plain = thread();
+                (plain["parentID"], plain["metadata"], plain["agent"]) = (Value::Null, Value::Null, Value::Null);
+                let data = match words.split(['?', ' ']).nth(1).unwrap() {
+                    "/api/agent" => json!([{"id": "lead", "mode": "primary", "permissions": []}]),
+                    "/api/model/default" => json!({"id": "m"}),
+                    "/api/session/s/prompt" => json!({"id": "m"}),
+                    "/api/plugin" | "/api/config" => return careful(words),
+                    _ => plain,
+                };
+                Some((200, json!({"data": data})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
+            let (place, parent) = (Place::Folder("/work".into()), parent.map(str::to_owned));
+            let new = New { session: "s".into(), place, parent, permissions: None, prompt };
+            let began = Instant::now();
+            calls(Call { ticket: None, what: What::Start(Box::new(new)) });
+            let told = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert!(matches!(told, Heard::Incoming(Incoming::Created(..))), "{trouble:?}");
+            assert!(began.elapsed() < Duration::from_millis(1800), "{trouble:?} {:?}", began.elapsed());
+            let bodies = bodies.lock().unwrap();
+            let of = |path: &str| bodies.iter().filter(|(asked, _)| asked == path).collect::<Vec<_>>();
+            let agent = if named { json!("lead") } else { Value::Null };
+            assert_eq!((of("/api/session").len(), of("/api/session/s/prompt").len()), (1, 1), "{trouble:?}");
+            assert_eq!(of("/api/session")[0].1["agent"], agent, "{trouble:?} {:?}", asked.lock().unwrap());
+        }
+    }
+
+    /// It gets the agent just before the message, unless it isn't the person's own or the server doesn't say in time.
+    #[test]
+    fn a_conversation_without_an_agent_gets_it_with_the_next_message() {
+        let plain = json!({"location": {"directory": "/work"}});
+        let with = |key: &str, value: Value| {
+            let mut info = plain.clone();
+            info[key] = value;
+            info
+        };
+        let by_agent = json!([{"metadata": {"sessionOrigin": {"sessionID": "ses_maker"}}}]);
+        let hangs = Some((HANGS, Value::Null));
+        for (info, first, unanswered, named) in [
+            (plain.clone(), json!([]), None, true),
+            (plain.clone(), json!([{"metadata": {"projectile-committing-by": "user"}}]), None, true),
+            (with("agent", json!("build")), json!([]), None, false),
+            (with("parentID", json!("ses_a")), json!([]), None, false),
+            (with("metadata", json!({"projectile-committing-parent": "ses_a"})), json!([]), None, false),
+            (plain.clone(), by_agent, None, false),
+            (plain.clone(), json!([]), Some(("/api/plugin", Some((200, json!({"data": []}))))), false),
+            (plain.clone(), json!([]), Some(("/api/session/s/message", None)), false),
+            (plain.clone(), json!([]), Some(("/api/agent", hangs.clone())), false),
+            (plain.clone(), json!([]), Some(("/api/config", hangs.clone())), false),
+            // It may have worked: the message goes all the same.
+            (plain.clone(), json!([]), Some(("/api/session/s/agent", hangs.clone())), true),
+        ] {
+            let case = format!("{info} {first} {unanswered:?}");
+            let (server, asked) = played(move |_, words| {
+                let path = words.split(['?', ' ']).nth(1).unwrap();
+                if let Some((_, answer)) = unanswered.as_ref().filter(|(wrong, _)| *wrong == path) {
+                    return answer.clone();
+                }
+                let data = match path {
+                    "/api/session/s" => info.clone(),
+                    "/api/session/s/message" => first.clone(),
+                    "/api/agent" => json!([{"id": "lead", "mode": "primary", "permissions": []}]),
+                    "/api/model/default" | "/api/session/s/prompt" => json!({"id": "m"}),
+                    "/api/session/s/agent" => return Some((204, Value::Null)),
+                    _ => return careful(words),
+                };
+                Some((200, json!({"data": data})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
+            let what = What::Send { session: "s".into(), permissions: None, prompt: prompt.into(), unnamed: true };
+            let began = Instant::now();
+            calls(Call { ticket: None, what });
+            heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert!(began.elapsed() < Duration::from_millis(1800), "{case} {:?}", began.elapsed());
+            let asked = asked.lock().unwrap();
+            let posts =
+                asked.iter().filter(|words| words.starts_with("POST")).map(|words| words.split(' ').nth(1).unwrap());
+            let agent = named.then_some("/api/session/s/agent");
+            let all = agent.into_iter().chain(["/api/session/s/prompt"]).collect::<Vec<_>>();
+            assert_eq!(posts.collect::<Vec<_>>(), all, "{case}");
+        }
     }
 
     /// It has the mode and the rules of its parent, but not its parent's agent.
@@ -1952,7 +2109,7 @@ pub(crate) mod tests {
                 let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
                 calls(Call {
                     ticket: None,
-                    what: What::Send { session: "s".into(), permissions, prompt: prompt.into() },
+                    what: What::Send { session: "s".into(), permissions, prompt: prompt.into(), unnamed: false },
                 });
                 let next = || heard.recv_timeout(Duration::from_secs(20)).unwrap();
                 assert!(matches!(next(), Heard::Loads { directory, loads: true } if directory == "/work"));
@@ -1995,7 +2152,7 @@ pub(crate) mod tests {
             let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
             calls(Call {
                 ticket: None,
-                what: What::Send { session: "s".into(), permissions: None, prompt: prompt.into() },
+                what: What::Send { session: "s".into(), permissions: None, prompt: prompt.into(), unnamed: false },
             });
             heard.recv_timeout(Duration::from_secs(20)).unwrap();
             let asked = asked.lock().unwrap();

@@ -454,6 +454,25 @@ test("the phone's program ends with a team that was killed, and a missing one is
 	await next.exited
 })
 
+test("a phone's program that ends at once each time is said in the next window, once", async () => {
+	writeFileSync(join(home, ".local/share/projectile-committing/phone-serve.json"), "{}")
+	program("projectile-committing", `echo "$$ $PROJECTILE_COMMITTING_SAYS" >> "$HOME/windows"; exec sleep 60`)
+	program("projectile-committing-phone", `echo "$$" >> "$HOME/phones"; echo "the port is taken" >&2; exit 1`)
+	start("--desktop")
+	await until("the window", () => windows().length === 1)
+	expect(windows()[0]).not.toContain("phone")
+	await until("three tries", () => phones().length === 3)
+	await Bun.sleep(300)
+	const next = async (count: number) => {
+		await start("--desktop").exited
+		await until("the next window", () => windows().length === count)
+		return windows()[count - 1]!
+	}
+	expect(await next(2)).toContain(`\`projectile-committing-phone\` ends right after its start. The reason is in ${join(home, ".local/share/projectile-committing/phone.log")}`)
+	expect(await next(3)).not.toContain("phone.log")
+	expect(await start("stop").exited).toBe(0)
+})
+
 test("a phone's program that can't be started doesn't end the team, and starts as soon as it can", async () => {
 	const data = join(home, ".local/share/projectile-committing")
 	writeFileSync(join(data, "phone-serve.json"), "{}")
@@ -763,6 +782,16 @@ test("connecting a provider says when it can't be read whether agents are at wor
 	await until("the window", () => windows().length === 1)
 	expect((await connect("n")).said).toContain("It can't be read whether agents are at work.")
 	expect(team.exitCode).toBeNull()
+})
+
+test("whoever stopped the team to connect a provider hears that it's stopped, also when the start fails", async () => {
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	program("pass-cli", "exit 1")
+	const { said, code } = await connect("y")
+	expect(await team.exited).toBe(0)
+	expect(said).toContain("The team is stopped. Open Projectile Committing again.")
+	expect(code).toBe(1)
 })
 
 test("a window gets the command that connects a provider", async () => {

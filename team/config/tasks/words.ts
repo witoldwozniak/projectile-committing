@@ -31,14 +31,19 @@ function parts({ goal, check, agent, permissions, model, place, issue }: Task): 
 	]
 }
 
-/** What the user is asked before a task starts that an agent may have changed: each part that differs from their own last word,
- * or all of it when none is known. */
+const all = (now: Task) => `This is all it says now. ${parts(now).map(([name, says]) => `The ${name}: ${says}.`).join(" ")}`
+
+/** What the user is asked when somebody changed a task just as they started it. What they saw isn't known, so nothing is compared. */
+export const crossed = (now: Task, by: string | undefined) => `Nothing was started, because ${by ? `${by} changed this task just when you started it` : "this task was changed again right after you started it, and an agent's change may lie in between"}. It may say something else than what you saw. ${all(now)}`
+
+/** What the user is asked before a task starts that an agent may have changed: each part that differs from the last of their words
+ * that was seen, or all of it when none was. They may have changed it since without that being seen, so nothing is said about that. */
 export function changed(now: Task, before: Task | undefined): string {
-	if (!before) return `An agent wrote this task or may have changed it. This is all it says. ${parts(now).map(([name, says]) => `The ${name}: ${says}.`).join(" ")}`
+	if (!before) return `An agent wrote this task or may have changed it. ${all(now)}`
 	const old = new Map(parts(before))
 	const differs = parts(now).filter(([name, says]) => old.get(name) !== says)
-	if (differs.length === 0) return `Somebody changed this task since you did. It says what it said then: ${parts(now).map(([name, says]) => `the ${name}: ${says}`).join("; ")}.`
-	return `An agent may have changed this task since you last did. ${differs.map(([name, says]) => `The ${name} is now ${says}, and was ${old.get(name)}.`).join(" ")} The rest is as you left it.`
+	if (differs.length === 0) return `Somebody changed this task, and it may say something else than what you last wrote. ${all(now)}`
+	return `An agent may have changed this task since the last change of yours that was seen here. ${differs.map(([name, says]) => `The ${name} is now ${says}, and was ${old.get(name)}.`).join(" ")} The rest is as it was then.`
 }
 
 const FROM = "From: the program that runs tasks, not the user"

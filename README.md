@@ -147,7 +147,8 @@ plugin's folder in the server's `opencode.json`:
 - Two windows that are open on the same question of a Worker can both send an answer when Enter is pressed in both within a
   moment. The second one then goes into the work that the first began.
 - An agent that takes a task up itself right after your start can choose or replace its role, model and place without a
-  warning. Its rights and its check are always said beside the start buttons.
+  warning, such as the project's own folder in place of a worktree. The same goes for a task that was taken up while no
+  window was open. Its rights, its goal and its check are always said beside the buttons to start and to stop it.
 - An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a
   command, such as a `cd`, or a formatter changes the file after it was written, the card doesn't say so.
 - What an agent runs, runs as you. A command that you allow can read what you can read, also the password of the app's own
