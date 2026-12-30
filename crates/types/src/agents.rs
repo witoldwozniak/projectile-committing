@@ -397,7 +397,8 @@ pub enum Refusal {
     NoRepository(String),
     /// It was changed by somebody else since, so nothing was done.
     Changed(String),
-    /// It would overwrite files that may hold something of the person's, so nothing was done. The command can be given
+    /// It would overwrite files that may hold something of the person's, or leave some as they are although the person wants
+    /// them back. So nothing was done. The command can be given
     /// again with `overwrite`, once the person knows. The paths begin at the root of the repository.
     Overwrites {
         why: String,
@@ -407,6 +408,13 @@ pub enum Refusal {
         /// named them. The agent may have done it with a command, or the person in the meantime.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unclear: Vec<String>,
+        /// Those that the agent changed and that don't go back: the harness keeps no older version of them, because Git
+        /// doesn't know them. There may be more that a command changed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stays: Vec<String>,
+        /// No file goes back at all.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        nothing: bool,
     },
     /// These files were changed since the agent asked to change them, and allowing it would undo that. So the request wasn't
     /// answered and goes on waiting. The paths are those in [`crate::Approval::step`], and [`crate::Moved::from`] for a file
