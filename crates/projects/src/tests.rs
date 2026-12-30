@@ -979,6 +979,7 @@ fn the_search_finds_messages_channels_and_what_happened() {
     write(&mut drawn, "write a guide for the first");
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert_eq!(drawn.state.done, [Done::Went(Place::Message(sample::first_message()))]);
+    assert_eq!(drawn.state.kept["marks"], "write a guide for the first", "it is marked there");
     // A message that was deleted isn't found, and a corrected one by its new words.
     let edit = |text: Option<&str>| {
         let edit = tracker::Edit { on: sample::first_message(), text: text.map(str::to_owned) };
@@ -2718,6 +2719,26 @@ fn a_message_is_found_by_words_that_stand_far_apart() {
     write(&mut drawn, "no such words anywhere");
     let said = words(&mut drawn);
     assert!(said.contains("Nothing fits.") && said.contains("since the window started"), "{said}");
+}
+
+/// The marks of Markdown are for the page that draws it, and nobody looks for them.
+#[test]
+fn a_message_that_was_found_reads_as_in_the_chat_and_has_the_words_marked() {
+    let mut stage = start(Look::dark());
+    let says = "## The **zebra**\n\n- See [the map](https://example.com/x) and `lamp.rs`.\n\n| a | b |\n|---|---|\n| c | d |\n\n```rust\nlet a = 1;\n```";
+    let message = types::UserMessage { id: "msg_new".into(), text: says.into(), ..Default::default() };
+    let message = Box::new(types::Message::User(message));
+    stage.hear(Update::Message { session: LIGHTHOUSE_COORDINATOR.into(), message });
+    let found = |words: &str| finder::found(&stage, Mode::Search, words).into_iter().map(|found| found.title);
+    assert_eq!(found("ZEBRA map").next().unwrap(), "The zebra See the map and lamp.rs. a b c d let a = 1;");
+    // Of a pasted log, only what is shown is read as Markdown.
+    let long = format!("{} The **giraffe** and more", "one line\n".repeat(4_000));
+    let message = types::UserMessage { id: "msg_long".into(), text: long, ..Default::default() };
+    let message = Box::new(types::Message::User(message));
+    let mut stage = start(Look::dark());
+    stage.hear(Update::Message { session: LIGHTHOUSE_COORDINATOR.into(), message });
+    let found = finder::found(&stage, Mode::Search, "giraffe").remove(0).title;
+    assert!(found.ends_with("The giraffe and more") && found.starts_with('…'), "{found}");
 }
 
 #[test]
