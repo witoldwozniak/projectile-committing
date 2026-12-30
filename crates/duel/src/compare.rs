@@ -445,7 +445,9 @@ fn sure<H: DuelHost>(s: &H, id: &str, duel: &Duel, verdict: &Verdict) -> El {
 /// write an event that says so, but none in another one's name.
 fn leads_project<H: DuelHost>(s: &H, author: &Author, task: &Task) -> bool {
     let Author::Agent(session) = author else { return false };
-    let Some(info) = s.store().session(session).filter(|info| info.parent.is_none()) else { return false };
+    // Any other conversation can be given a tool that writes records.
+    let leads = |info: &&types::Session| info.parent.is_none() && info.agent.as_deref() == Some(types::COORDINATOR);
+    let Some(info) = s.store().session(session).filter(leads) else { return false };
     // A Worker that the user started without a Coordinator stands under none either.
     let works =
         |record: &Record| matches!(&record.content, Content::Task(task) if task.session.as_ref() == Some(session));

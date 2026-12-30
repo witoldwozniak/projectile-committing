@@ -1651,8 +1651,8 @@ fn going_back_asks_before_it_overwrites_files() {
     assert!(at("Changed since") < at("src/lamp.rs"), "{shown}");
     assert!(at("src/lamp.rs") < at("You or the agent changed these since"), "{shown}");
     assert!(at("You or the agent changed these since") < at("notes.md"), "{shown}");
-    // With Shift and Tab the keyboard goes over the + to the last answer, and on to the one before it.
-    for (tabs, key, wanted) in [(2, Key::Escape, None), (4, Key::Enter, None), (3, Key::Enter, Some(false))] {
+    // With Shift and Tab the keyboard goes to the last answer, and on to the one before it.
+    for (tabs, key, wanted) in [(1, Key::Escape, None), (3, Key::Enter, None), (2, Key::Enter, Some(false))] {
         let mut drawn = still();
         for _ in 0..tabs {
             press_with(&mut drawn, Key::Tab, Mods { shift: true, ..Mods::NONE });
@@ -2972,7 +2972,7 @@ fn a_running_thread_gets_another_model_effort_and_permissions_with_the_next_mess
     works(&mut drawn);
     press_with(&mut drawn, Key::Command('m'), CTRL_SHIFT);
     let shown = words(&mut drawn);
-    assert!(shown.contains("Small Too small for this conversation (148k of 100k)"), "{shown}");
+    assert!(shown.contains("Small Too small (148k of 100k)"), "{shown}");
     type_in(&mut drawn, "wide");
     press(&mut drawn, Key::Enter);
     drawn.frame(1.0);
@@ -3354,6 +3354,22 @@ fn the_keys_do_nothing_in_a_list_without_entries() {
     }
 }
 
+/// In a low window the models scroll. The name of the list and its search stay, and it doesn't lie over the text box.
+#[test]
+fn a_list_without_room_for_all_keeps_its_search_and_leaves_the_text_box() {
+    let mut drawn = draw(window(Look::dark(), HARBOR), (760.0, 260.0), crate::scenes::draw);
+    drawn.update(|s, tx| crate::menu::open(s, HARBOR, Kind::Model, tx));
+    drawn.frame(1.0);
+    let sides = |key: String| {
+        let found = drawn.elements().into_iter().find(|element| element.key.as_deref() == Some(&*key));
+        let [_, y, _, high] = found.unwrap_or_else(|| panic!("{key} is drawn")).rect;
+        (y, y + high)
+    };
+    let (menu, search) = (sides(format!("menu-{HARBOR}")), sides(format!("menu-search-{HARBOR}")));
+    let button = sides(format!("model-{HARBOR}"));
+    assert!(menu.0 >= 0.0 && search.0 > menu.0 && menu.1 <= button.0, "{menu:?} {search:?} {button:?}");
+}
+
 /// The middle of everything with a name that is on screen.
 fn places(drawn: &Drawn, size: (f32, f32)) -> Vec<(f32, f32, String)> {
     let mut places: Vec<(f32, f32, String)> = Vec::new();
@@ -3528,6 +3544,301 @@ fn the_line_stays_while_a_message_of_the_deleted_conversation_is_here() {
     moved.edit = TextEdit::new("");
     assert!(!moved.forget_deleted());
     assert_eq!(moved.summary().was_in, Some(was));
+}
+
+// Who answers, and with what
+
+/// A new conversation in the folder of the lighthouse, with Build among the agents.
+fn new_one(mut stage: Window, session: &str) -> Drawn {
+    let mut catalog = crate::scenes::catalog();
+    let known = |id: &str, name: &str| types::Agent {
+        id: id.into(),
+        name: name.into(),
+        description: "The default agent. Executes tools.".into(),
+        for_people: true,
+    };
+    catalog.agents.extend([known("build", "Build"), known("plan", "Plan")]);
+    stage.hear(Update::Catalog { directory: "/work/lighthouse".into(), catalog: Ok(catalog) });
+    // It is a channel beside the Coordinator's.
+    let main = stage.store.session(SESSION).expect("it is in the recording").clone();
+    stage.hear(Update::Session(Box::new(types::Session { agent: Some(types::COORDINATOR.into()), ..main })));
+    let mut draft = Draft::new(session.into(), "/work/lighthouse".into());
+    draft.edit = TextEdit::new("Hello");
+    stage.part.insert(draft);
+    stage.place = Place::Session(session.into());
+    on(stage)
+}
+
+/// Until nothing moves any more.
+fn rest(drawn: &mut Drawn) {
+    (0..60).for_each(|_| _ = drawn.frame(FRAME));
+}
+
+fn picks(drawn: &mut Drawn, button: &str, row: &str) {
+    let session = here(drawn);
+    click(drawn, &format!("{button}-{session}"));
+    rest(drawn);
+    click(drawn, &format!("pick-{session}-{row}"));
+}
+
+/// What a new conversation starts with.
+fn begins_with(drawn: &mut Drawn) -> Picked {
+    press(drawn, Key::Enter);
+    let asked = asked(drawn);
+    let Some(Ask::Start(start)) = asked.last() else { panic!("{asked:?}") };
+    Picked { agent: start.prompt.agent.clone(), model: start.prompt.model.clone(), permissions: start.permissions }
+}
+
+/// Another window, which has only what was kept.
+fn later(drawn: &Drawn, settings: Settings) -> Drawn {
+    let mut stage = window(Look::dark(), SESSION);
+    (stage.kept, stage.settings) = (drawn.state.kept.clone(), settings);
+    new_one(stage, "ses_later")
+}
+
+#[test]
+fn a_new_conversation_starts_with_what_was_picked_last_in_its_project() {
+    let mut drawn = new_one(window(Look::dark(), SESSION), "ses_new");
+    assert_eq!(crate::choice::now(&drawn.state, "ses_new").permissions, None, "nothing was picked in this project");
+    picks(&mut drawn, "agent", "build");
+    picks(&mut drawn, "model", "all:garden/wide");
+    picks(&mut drawn, "effort", "Low");
+    picks(&mut drawn, "permissions", "Accept edits");
+    let low = ModelChoice { effort: Some("low".into()), ..model("garden", "wide") };
+    let all = |permissions| Picked { agent: Some("build".into()), model: Some(low.clone()), permissions };
+    let mode = Some(PermissionMode::AcceptEdits);
+    assert_eq!(begins_with(&mut later(&drawn, Settings::default())), all(mode));
+    // What the settings say after that is newer.
+    let settings = Settings { model: Some(model("harbor", "small")), ..Settings::default() };
+    assert_eq!(begins_with(&mut later(&drawn, settings)).model, Some(model("harbor", "small")));
+    // All rights are given to one conversation, and never go over to the next.
+    picks(&mut drawn, "permissions", "Full access");
+    assert_eq!(crate::choice::now(&drawn.state, "ses_new").permissions, Some(PermissionMode::FullAccess));
+    assert_eq!(begins_with(&mut later(&drawn, Settings::default())), all(Some(PermissionMode::AskFirst)));
+    picks(&mut drawn, "permissions", "default");
+    assert_eq!(crate::choice::now(&drawn.state, "ses_new").permissions, None);
+    assert_eq!(begins_with(&mut later(&drawn, Settings::default())), all(None));
+}
+
+/// Whoever writes the file of the window can't give the next agent all rights with it.
+#[test]
+fn full_access_that_was_kept_is_ask_first() {
+    let mut stage = window(Look::dark(), SESSION);
+    let last = r#"{"permissions":"full_access","model":{"provider":"gone","id":"gone"},"agent":"gone"}"#;
+    let kept = serde_json::json!({"picked": {"/work/lighthouse": last}});
+    stage.kept.insert("text-box".into(), kept);
+    let mut drawn = new_one(stage, "ses_new");
+    let wanted =
+        Picked { agent: Some("build".into()), permissions: Some(PermissionMode::AskFirst), ..Picked::default() };
+    assert_eq!(begins_with(&mut drawn), wanted, "and nobody has that agent or that model");
+}
+
+#[test]
+fn the_permissions_that_hold_are_named_and_marked() {
+    let mut drawn = new_one(window(Look::dark(), SESSION), "ses_new");
+    assert!(words(&mut drawn).contains("without asking (Ctrl+Shift+A): Default permissions"));
+    click(&mut drawn, "permissions-ses_new");
+    let marked = |drawn: &Drawn| {
+        let rows = crate::choice::permissions(&drawn.state, &here(drawn));
+        rows.into_iter().filter(|row| row.checked).map(|row| row.title).collect::<Vec<_>>()
+    };
+    assert_eq!(marked(&drawn), ["Default permissions"]);
+    click(&mut drawn, "pick-ses_new-Ask first");
+    assert_eq!(marked(&drawn), ["Ask first"]);
+    // Nobody can take away again which mode a conversation has.
+    let running = on(window(Look::dark(), SESSION));
+    assert_eq!(crate::choice::permissions(&running.state, SESSION).len(), 3);
+}
+
+#[test]
+fn build_is_not_called_the_default_agent() {
+    let mut drawn = new_one(window(Look::dark(), SESSION), "ses_new");
+    click(&mut drawn, "agent-ses_new");
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Build Does the work itself") && !shown.contains("The default agent"), "{shown}");
+}
+
+/// A list stands above its own button, in sight of what holds now.
+#[test]
+fn a_list_opens_above_its_button_at_what_is_picked() {
+    let mut stage = window(Look::dark(), SESSION);
+    let mut catalog = crate::scenes::catalog();
+    let one = catalog.models[0].clone();
+    catalog.models =
+        (0..60).map(|at| types::Model { id: format!("m{at}"), name: format!("M {at}"), ..one.clone() }).collect();
+    stage.hear(Update::Catalog { directory: "/work/lighthouse".into(), catalog: Ok(catalog) });
+    stage.part.draft_mut(SESSION).unwrap().pick.model = Some(model("harbor", "m47"));
+    let mut drawn = on(stage);
+    for (button, row) in [("model", "all:harbor/m47"), ("permissions", "Ask first")] {
+        click(&mut drawn, &format!("{button}-{SESSION}"));
+        rest(&mut drawn);
+        let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} is missing")).0;
+        let [left, top, wide, high] = place(&format!("menu-{SESSION}"));
+        let [x, y, ..] = place(&format!("{button}-{SESSION}"));
+        assert!((left - x).abs() < 2.0 && (wide - 360.0).abs() < 2.0, "{button}: {left}, {wide}, and it is at {x}");
+        assert!(top + high <= y && y - (top + high) < 10.0, "{button}: {top} and {high}, and it is at {y}");
+        let [_, at, _, tall] = place(&format!("pick-{SESSION}-{row}"));
+        assert!(at >= top && at + tall <= top + high, "{row} is at {at} in {top} and {high}");
+        press(&mut drawn, Key::Escape);
+        rest(&mut drawn);
+    }
+}
+
+/// Whatever is written or picked, nothing else changes its place, and nothing sticks out.
+#[test]
+fn the_text_box_has_the_same_two_lines_whatever_is_in_it() {
+    for width in [320.0, 480.0, 760.0, 1400.0] {
+        for name in ["a", "A model with a name that nobody can read in one breath, and that goes on"] {
+            let mut stage = window(Look::dark(), SESSION);
+            let mut catalog = crate::scenes::catalog();
+            catalog.models[0].name = name.into();
+            stage.hear(Update::Catalog { directory: "/work/lighthouse".into(), catalog: Ok(catalog) });
+            let mut drawn = draw(stage, (width, 700.0), crate::scenes::draw);
+            let places = |drawn: &Drawn| {
+                let keys = ["add", "model", "effort", "permissions", "dictate"].map(|key| format!("{key}-{SESSION}"));
+                keys.map(|key| drawn.presented(&key).unwrap_or_else(|| panic!("{key} at {width}")).0)
+            };
+            rest(&mut drawn);
+            let before = places(&drawn);
+            let send = drawn.presented(&format!("no-send-{SESSION}")).expect("its place is there").0;
+            click(&mut drawn, &format!("text-box-{SESSION}/prompt"));
+            type_in(&mut drawn, "H");
+            rest(&mut drawn);
+            assert_eq!(places(&drawn), before, "{width}, {name}: the first letter moves nothing");
+            assert_eq!(drawn.presented(&format!("send-{SESSION}")).unwrap().0, send);
+            let [add, model, effort, permissions, dictate] = before;
+            for one in [model, effort, permissions] {
+                assert_eq!(one[1], add[1], "{width}, {name}: the pickers are in one line");
+                assert!(one[0] + one[2] <= width && one[2] > 20.0, "{width}, {name}: {one:?}");
+            }
+            assert!(dictate[1] + dictate[3] <= add[1], "and what sends is above them");
+        }
+    }
+    // While an agent works, there is a button more at the end of the first line.
+    for width in [340.0, 545.0, 760.0] {
+        let mut stage = window(Look::dark(), HARBOR);
+        stage.hear(Update::Works { session: HARBOR.into(), works: true });
+        stage.part.draft_mut(HARBOR).unwrap().pick.permissions = Some(PermissionMode::AcceptEdits);
+        let mut drawn = draw(stage, (width, 700.0), crate::scenes::draw);
+        let place = |drawn: &Drawn, key: &str| drawn.presented(&format!("{key}-{HARBOR}")).unwrap().0;
+        let pickers = |drawn: &Drawn| ["add", "model", "permissions", "full"].map(|key| place(drawn, key));
+        rest(&mut drawn);
+        let before = pickers(&drawn);
+        click(&mut drawn, &format!("text-box-{HARBOR}/prompt"));
+        type_in(&mut drawn, "H");
+        rest(&mut drawn);
+        assert_eq!(pickers(&drawn), before, "{width}");
+        let ends = before.iter().chain([&place(&drawn, "send")]).all(|[x, _, wide, _]| x + wide <= width);
+        assert!(ends && place(&drawn, "other")[1] < before[0][1], "{width}: {before:?}");
+    }
+}
+
+/// Two letters of a name tell nobody who answers.
+#[test]
+fn who_answers_can_be_read_beside_the_display() {
+    let pickers = |width: f32, name: &str, picks: Option<PermissionMode>| {
+        let mut stage = window(Look::dark(), SESSION);
+        let mut catalog = crate::scenes::catalog();
+        catalog.models[0].name = name.into();
+        let known =
+            |name: &str| types::Agent { id: name.into(), name: name.into(), for_people: true, ..<_>::default() };
+        catalog.agents.extend([known("Build"), known("Plan")]);
+        stage.hear(Update::Catalog { directory: "/work/lighthouse".into(), catalog: Ok(catalog) });
+        stage.hear(Update::Works { session: SESSION.into(), works: true });
+        stage.part.draft_mut(SESSION).unwrap().pick.permissions = picks;
+        let mut drawn = draw(stage, (width, 700.0), crate::scenes::draw);
+        rest(&mut drawn);
+        let wide = |key: &str| drawn.presented(&format!("{key}-{SESSION}")).unwrap_or_else(|| panic!("{key}")).0[2];
+        let [agent, model, effort, permissions] = ["agent", "model", "effort", "permissions"].map(wide);
+        (model, [agent, effort, permissions])
+    };
+    let long = "A model with a name that nobody can read in one breath, and that goes on";
+    for picks in [None, Some(PermissionMode::AcceptEdits)] {
+        // There is room for all of it.
+        let whole = pickers(1400.0, "Stand-in 4.5", picks);
+        for width in [470.0, 545.0, 760.0] {
+            assert_eq!(pickers(width, "Stand-in 4.5", picks), whole, "{width}, {picks:?}");
+            let (model, others) = pickers(width, long, picks);
+            assert_eq!(others, whole.1, "only the name of the model gives way: {width}, {picks:?}");
+            assert!(model >= whole.0, "as much of a long name can be read: {width}, {picks:?}: {model}");
+        }
+        // Without room for the words there is a sign, and never a word with its end cut off.
+        for width in [330.0, 380.0, 420.0] {
+            for name in ["Stand-in 4.5", long] {
+                let (model, others) = pickers(width, name, picks);
+                let sign = look::size::BUTTON;
+                let whole = others.iter().zip(whole.1).all(|(wide, words)| *wide == words || *wide == sign);
+                assert!(whole && (width > 400.0 || others[2] == sign), "{width}, {picks:?}: {others:?}");
+                assert!(model > 100.0, "{width}, {picks:?}: {model}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_message_gets_a_third_of_the_window() {
+    let high = |window_high: f32| {
+        let text = "A line.\n".repeat(100);
+        let mut drawn = draw(with(Look::dark(), SESSION, &text), (760.0, window_high), crate::scenes::draw);
+        rest(&mut drawn);
+        drawn.presented(&format!("text-box-{SESSION}/prompt")).unwrap().0[3]
+    };
+    for window_high in [600.0, 900.0, 1500.0] {
+        let part = high(window_high) / window_high;
+        assert!((0.28..0.38).contains(&part), "{part} of {window_high}");
+    }
+}
+
+#[test]
+fn a_picture_is_shown_small_and_can_be_taken_off() {
+    let mut drawn = on(crate::scenes::pictures(Look::dark()));
+    rest(&mut drawn);
+    let place = |drawn: &Drawn, name: &str| drawn.presented(&format!("file-{SESSION}-{name}")).map(|(place, _)| place);
+    let lamp = place(&drawn, "lamp.png").expect("it is there");
+    assert_eq!((lamp[2], lamp[3]), (look::small::SIDE, look::small::SIDE));
+    let shown = words(&mut drawn);
+    assert!(shown.contains("lamp.png, 3 KB") && shown.contains("harbor.png"), "their names are said: {shown}");
+    assert!(place(&drawn, "harbor.png").unwrap()[3] < look::small::SIDE, "what is no picture has only its name");
+    click(&mut drawn, &format!("remove-{SESSION}-0"));
+    rest(&mut drawn);
+    assert!(place(&drawn, "lamp.png").is_none() && draft(&drawn).files.len() == 1);
+}
+
+/// Without the reason, the words would only seem not to have gone out.
+#[test]
+fn why_a_task_was_not_added_is_in_sight() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    type_in(&mut drawn, "/task Light the lamp");
+    press(&mut drawn, Key::Enter);
+    rest(&mut drawn);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("The task wasn't added") && text(&drawn) == "/task Light the lamp", "{shown}");
+    assert!(drawn.find(&format!("menu-rows-{SESSION}")).is_none(), "nothing lies over it");
+    type_in(&mut drawn, "s");
+    assert!(drawn.find(&format!("menu-rows-{SESSION}")).is_some(), "it helps again with the next letter");
+
+    let mut stage = window(Look::dark(), SESSION);
+    knows_project(&mut stage);
+    let mut drawn = on(stage);
+    type_in(&mut drawn, "/task Light the lamp");
+    press(&mut drawn, Key::Enter);
+    let Some(Done::Saved(_)) = drawn.state.done.last() else { panic!("{:?}", drawn.state.done) };
+    let ticket = Ticket(drawn.state.done.len() as u64);
+    drawn.update(|s, tx| crate::hear_tracker(s, &tracker::Update::Done(ticket), tx));
+    rest(&mut drawn);
+    assert!(words(&mut drawn).contains("Added the task “Light the lamp”."), "{}", words(&mut drawn));
+}
+
+#[test]
+fn a_message_that_comes_back_says_why() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    type_in(&mut drawn, "Light the lamp");
+    press(&mut drawn, Key::Enter);
+    let ticket = Ticket(drawn.state.done.len() as u64);
+    hear(&mut drawn, Update::Refused { ticket, why: Refusal::Failed("The lamp is out.".into()) });
+    assert_eq!(text(&drawn), "Light the lamp");
+    let shown = words(&mut drawn);
+    assert!(shown.contains("wasn't sent") && shown.contains("The lamp is out."), "{shown}");
 }
 
 /// Without Git, or for a file that it ignores, the server has no older version. Whoever goes back hears that first.

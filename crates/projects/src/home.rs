@@ -4,14 +4,14 @@ use std::collections::{HashMap, HashSet};
 
 use host::Place;
 use look::{Part, corner, motion, size, space, text};
-use rune::{Color, El, Tx, col, el, row, spacer};
+use rune::{Color, El, Side, Tx, col, el, row, spacer};
 use types::tracker::{Change, Content, Happened, MessageRef, Record, Reminder, Task, TaskState};
 use types::{Message, State as Doing, Waits};
 
 use crate::asks::Stops;
 use crate::bits;
 use crate::doing::{Goings, Sum, goings, pressing, sums, words};
-use crate::{Places, ProjectsHost, asks, finder, first, icons, settled, steady, timeline, waits, work};
+use crate::{Places, ProjectsHost, asks, finder, first, icons, menu, settled, steady, task, timeline, waits, work};
 
 /// The narrowest that a project's card gets before they stand in fewer columns, and the most columns that the page has.
 const CARD: f32 = 300.0;
@@ -40,7 +40,7 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     // What nobody else drew comes from the tracker's records.
     let places = Places {
         overview_action: None,
-        tasks: places.tasks.or_else(|| tasks(s)),
+        tasks: places.tasks.or_else(|| tasks(s)).or_else(|| task::can_add(s).then(|| bits::note(look, "None now."))),
         timeline: places.timeline.or_else(|| timeline::view(s)),
         reports: places.reports.or_else(|| reports(s)),
         bookmarks: places.bookmarks.or_else(|| bookmarks(s)),
@@ -68,7 +68,14 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     let (before, after): (Vec<_>, Vec<_>) = places.filled().into_iter().partition(|(key, ..)| goes_on(key));
     let mut filled = |places: Vec<(&'static str, &'static str, El)>| {
         let places = places.into_iter().map(|(key, title, content)| {
-            let Some(action) = action.take_if(|_| key == "overview") else { return section(key, title, vec![content]) };
+            let action = match key {
+                "overview" => action.take(),
+                "tasks" => {
+                    task::can_add(s).then(|| look::button(look, "new-task", "New task").on_press(task::add::<H>))
+                }
+                _ => None,
+            };
+            let Some(action) = action else { return section(key, title, vec![content]) };
             let head = row().w_full().items_center().gap(space::S).child(bits::title(look, title)).child(spacer());
             let content = col().gap(space::S).child(head.child(action)).child(content);
             Part { key: key.to_owned(), about: 200.0, content }
@@ -294,7 +301,7 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
         let record: &Record = now.unwrap_or(last);
         let Content::Task(task) = &record.content else { unreachable!("only tasks have rows") };
         let (words, color) = match task.state {
-            _ if now.is_none() => ("removed", look.muted),
+            _ if now.is_none() => ("deleted", look.muted),
             TaskState::Done => ("finished", look.done),
             TaskState::Failed => ("failed", look.failed),
             _ => ("not in this list any more", look.muted),
@@ -308,13 +315,16 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
     let shown = listed.len() - left;
     let rows = listed.into_iter().take(shown).map(|Listed { record, task, words, color, stops, starts, .. }| {
         let has_room = |line: &str| steady::has_room(s, &record.id, line);
-        // Whoever starts it has to see what it gives.
-        let starts = starts && has_room("gives");
+        // While somebody is there no button to start one comes up.
+        let starts = starts && has_room("starts");
+        let all = task::shows_all(s, &record.id);
+        // Whoever starts it has to see what it gives, unless they know that.
+        let ready = starts && (all && has_room("gives") || asks::knows(s, record, task));
         let result = (task.state == TaskState::Done).then(|| asks::result(s, record, task)).flatten();
         // Rights that somebody raised while it runs are a reason to stop it.
         let changed = (starts || stops).then(|| asks::changed_since(s, record, task)).flatten();
         let changed = changed.filter(|_| has_room("changed"));
-        let leaves = asks::leaves(s, task).filter(|_| words == "stopped" && has_room("leaves"));
+        let leaves = asks::leaves(s, task).filter(|_| all && words == "stopped" && has_room("leaves"));
         // Beside the buttons it would push the title and them out of a narrow row.
         let missed = settled::missed(s, &record.id).filter(|_| has_room("missed"));
         let came = result.as_ref().map(|result| format!(": {result}")).unwrap_or_default();
@@ -324,31 +334,66 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
             .gap(space::S)
             .px(space::S)
             .child(rune::text(task.goal.clone()).font(text::BODY).color(look.text).truncate().shrink())
-            .child(look::badge(look, project_of(s, record)))
+            .children((!is_narrow()).then(|| look::badge(look, project_of(s, record))))
             .children(result.map(|words| bits::note(look, words).truncate().shrink_by(2.0).min_w(0.0)))
             .child(spacer())
             .child(rune::text(words).font(text::SMALL).color(color).nowrap())
-            .children(stops.then(|| asks::stop(s, record, task)))
-            .children(starts.then(|| asks::start(s, record, task)));
+            // With both, nothing of the title would be left there. The menu has it too.
+            .children((stops && !(starts && is_narrow())).then(|| asks::stop(s, record, task)))
+            .children(ready.then(|| asks::start(s, record, task)))
+            .children((starts && !ready).then(|| asks::look_first(s, record, task)))
+            .child(more::<H>(look, record, &task.goal));
         let row = match task.session.clone().filter(|id| s.store().session(id).is_some()) {
             Some(id) => row.on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(id.clone()), tx)),
-            None => row,
+            None => {
+                let of = record.id.clone();
+                row.on_press(move |s: &mut H, _: &mut Tx| task::show_all(s, &of, !all))
+            }
         };
+        let row = menu::opens::<H>(row, menu::Of::Task(record.id.clone()), format!("more-{}", record.id), Side::Bottom);
         let below = |name, line: El| (name, col().w_full().px(space::S).pb(space::XS).child(line));
         let note = |words: String| bits::note(look, words).wrap_anywhere();
         let mut lines: Vec<(&'static str, El)> = Vec::new();
         lines.extend(missed.map(|words| below("missed", note(words.into()).color(look.waits))));
-        lines.extend(starts.then(|| below("gives", asks::gives_line(s, task))));
+        let reason = (words == "failed" && has_room("reason")).then(|| asks::reason(s, record, task)).flatten();
+        lines.extend(reason.map(|words| {
+            let words = note(words);
+            below("reason", if all { words } else { words.max_lines(2) })
+        }));
+        // Its row may cut it off, and whoever starts it agrees to all of it.
+        let long = task.goal.chars().count() > if is_narrow() { 12 } else { 50 } || task.goal.contains('\n');
+        let goal = || below("goal", bits::body(look, task.goal.clone()).wrap_anywhere());
+        lines.extend((all && long && has_room("goal")).then(goal));
+        lines.extend(
+            (all && is_narrow() && has_room("project"))
+                .then(|| below("project", note(project_of(s, record).to_owned()))),
+        );
+        lines.extend((all && has_room("gives")).then(|| below("gives", asks::gives_line(s, task))));
         lines.extend(changed.map(|words| below("changed", note(words).color(look.waits))));
         lines.extend(leaves.map(|words| below("leaves", note(words))));
+        // It takes no room, and says that the button was there.
+        lines.extend(starts.then(|| ("starts", el())));
         let lines = steady::below(s, &record.id, asks::parts(task), lines);
         col().key(format!("of-{}", record.id)).w_full().child(row).children(lines)
     });
-    let more = (left > 0).then(|| {
+    let others = (left > 0).then(|| {
         look::button(look, "all-tasks", &format!("Show {left} more"))
             .on_press(|s: &mut H, _: &mut Tx| s.projects_mut().asks.all = true)
     });
-    Some(steady::watch::<H>(card(look).key("task-list")).padding(space::XS).children(rows).children(more))
+    Some(steady::watch::<H>(card(look).key("task-list")).padding(space::XS).children(rows).children(others))
+}
+
+/// Whether the window has no room for more than the title, the state and the buttons in a row of a task.
+fn is_narrow() -> bool {
+    const NARROW: f32 = 600.0;
+    rune::memo::window_size().is_some_and(|(wide, _)| wide < NARROW)
+}
+
+/// The button for the menu of the task, for whoever has no other mouse button.
+fn more<H: ProjectsHost>(look: &look::Look, record: &Record, goal: &str) -> El {
+    let key = format!("more-{}", record.id);
+    let button = look::icon_button(look, &key, &format!("More about {goal}"), &bits::DOTS);
+    menu::button::<H>(button, menu::Of::Task(record.id.clone()), &key)
 }
 
 fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
@@ -388,7 +433,7 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
             );
         let parts = [
             part("Now", &report.now, look.muted),
-            part("Needs you", &report.waits, look.waits),
+            part("Needs you", &report.waits, look.muted),
             part("Next", &report.next, look.muted),
         ];
         let card = card(look).key(format!("report-{}", record.id)).padding(space::M).gap(space::XS);

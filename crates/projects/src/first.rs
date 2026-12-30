@@ -24,7 +24,8 @@ pub fn steps<H: ProjectsHost>(s: &H, provider: Provider) -> Vec<El> {
     let connected = provider == Provider::Connected;
     // The one that is next is blue.
     let button = |key: &str, words: &str, next: bool| {
-        let button = look::button(look, key, words).fill(if next { look.accent } else { look.selected });
+        let button = look::button(look, key, words);
+        let button = if next { look::main(look, button) } else { button };
         button.self_start().press_on_down()
     };
     let done = |words: String| row().h(look.row).items_center().child(look::mark(look, Mark::Done, &words));

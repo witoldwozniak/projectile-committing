@@ -8,6 +8,7 @@ mod entries;
 pub mod motion;
 pub mod page;
 mod piled;
+pub mod small;
 pub mod unseen;
 
 use std::sync::Arc;

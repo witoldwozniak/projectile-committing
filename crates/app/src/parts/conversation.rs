@@ -387,9 +387,13 @@ mod tests {
         let send = format!("send-{HERE}");
         host::click(&mut drawn, &send);
         let flying = format!("sent-{}", sent_id(&drawn));
-        drawn.update(|s, _| s.writing_mut().edit = TextEdit::new("And the pier."));
+        // The button to send stands beside the messages. The one before it doesn't, and is there while the agent works.
+        drawn.update(|s, _| {
+            s.store.apply(Update::Works { session: HERE.into(), works: true });
+            s.writing_mut().edit = TextEdit::new("And the pier.");
+        });
         drawn.frame(0.002);
-        let ([left, upper, wide, high], _) = drawn.presented(&send).unwrap();
+        let ([left, upper, wide, high], _) = drawn.presented(&format!("other-{HERE}")).unwrap();
         let ([x, y, w, h], _) = drawn.presented(&flying).unwrap();
         let (from, to) = ((left.max(x), upper.max(y)), ((left + wide).min(x + w), (upper + high).min(y + h)));
         assert!(
