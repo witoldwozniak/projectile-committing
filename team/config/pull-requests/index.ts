@@ -3,7 +3,7 @@
 // rules.ts.
 
 import type { Plugin } from "@opencode/plugin"
-import { serverOnly } from "../setups/ours.ts"
+import { gitHub, serverOnly, WITHOUT_GITHUB } from "../setups/ours.ts"
 import { GitHub, repositoryOf } from "./github.ts"
 import { Manager } from "../tasks/manager.ts"
 import { isUnreachable } from "../tasks/tracker.ts"
@@ -26,10 +26,11 @@ const plugin: Plugin.Plugin = {
 	async setup(ctx) {
 		policy(ctx.options)
 		const rules = ({ repository }: GitHub) => policy(ctx.options, repository)
-		const token = process.env.GH_TOKEN
-		if (!token) throw new Error("pull-requests: GH_TOKEN is missing. Start the server with team/start.ts")
 
 		const github = async () => {
+			// Asked for each time: it can come while the team runs.
+			const token = gitHub()
+			if (!token) throw new Error(`${WITHOUT_GITHUB} Tell the user, and don't try again before they say that it is there. Go on with what doesn't need it.`)
 			const git = Bun.spawn(["git", "remote", "get-url", "origin"], { cwd: ctx.location.directory, env: process.env, stdout: "pipe", stderr: "pipe" })
 			return new GitHub(repositoryOf(await new Response(git.stdout).text()), token, process.env.PROJECTILE_COMMITTING_GITHUB_API)
 		}

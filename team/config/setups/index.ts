@@ -14,12 +14,12 @@ import { changes, isKept, names, PERHAPS, WHY } from "./guard.ts"
 import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
 import { loses } from "./made.ts"
-import { forCommands, hold, serverOnly, values } from "./ours.ts"
+import { forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
 import { type Env, hidden, run } from "./run.ts"
 import { own as ownPass, Secrets } from "./secrets.ts"
 import { Problem, SetupFile } from "./setup.ts"
 import { Settings } from "./settings.ts"
-import { shells as sharedShells } from "./shells.ts"
+import { first, kept, shells as sharedShells } from "./shells.ts"
 import { refusing, stopping } from "./shims.ts"
 import { look, type Tool } from "./tools.ts"
 import { refused, type Thread } from "./threads.ts"
@@ -62,6 +62,7 @@ const RPC = {
 		let_go: { input: { type: "object", properties: { id: text, runs: text, to: maybe, when: text, why: text, mark: maybe }, required: ["id", "runs", "to", "when", "why", "mark"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		delete_automation: { input: { type: "object", properties: { id: text }, required: ["id"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		take_sign_in: { input: { type: "object", properties: { token: text, agents: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		take_github_token: { input: { type: "object", properties: { token: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		 look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
 	events: {},
@@ -139,6 +140,14 @@ const plugin: Plugin.Plugin = {
 				}
 				return {}
 			},
+			take_github_token: async (input, { error }) => {
+				try {
+					takeGitHub((input as unknown as { token: string }).token)
+				} catch (problem) {
+					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
+				}
+				return {}
+			},
 			check_sign_in: async (_, { error }) => {
 				try {
 					return (await secrets.check()) as any
@@ -146,7 +155,7 @@ const plugin: Plugin.Plugin = {
 					throw problem instanceof Problem ? error("refused", hidden(problem.message, hiding()), {}) : problem
 				}
 			},
-			version: async () => ({ version: VERSION }) as any,
+			version: async () => ({ version: VERSION, github: gitHub() !== undefined, agents: secrets.told }) as any,
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})
 				const why = answers ? undefined : await started()
@@ -346,13 +355,17 @@ const plugin: Plugin.Plugin = {
 
 			prepare = async (event) => {
 				const base = { ...event.env }
+				const want = wanted.get(event.command)
 				let shell: () => string
 				let found: Awaited<ReturnType<typeof environment>>
 				try {
 					found = await environment(event.cwd, base)
 					const given = Object.fromEntries(found.secret.map((name) => [name, found.env[name]!]))
-					const want = wanted.get(event.command)
+					// Nobody could rename them for this one (below). It isn't an agent's as far as is known, so it gets nothing of ours.
+					const loads = want ? [] : first(found.env, base)
+					const names = found.secret.join(" and ")
 					shell = () => {
+						if (loads.length > 0) return names ? stopping(shells, event.shell, `The command didn't run. This project sets ${loads.join(" and ")}, so a command that you type gets no secrets, and it would run without ${names}. An agent can run it, or you in a terminal.`) : event.shell
 						const { path, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, waits: want !== undefined }, { secrets: given, hide: hiding() })
 						want?.ends.push(ended)
 						return path
@@ -368,6 +381,9 @@ const plugin: Plugin.Plugin = {
 				for (const name of found.secret) delete found.env[name]
 				// The shell tool sets it after this. Anything else has none, also when the server was started by an agent.
 				delete found.env.OPENCODE_SESSION_ID
+				// Only for an agent's: an automation runs in a shell of its own, which gives no variable its name back, and here it
+				// can't be told from a command that the user runs.
+				if (want) found.env = kept(found.env)
 				for (const name of Object.keys(event.env)) if (!(name in found.env)) delete event.env[name]
 				Object.assign(event.env, found.env)
 				event.shell = shell()
@@ -466,7 +482,7 @@ const plugin: Plugin.Plugin = {
 				try {
 					const { all } = file.of(home)
 					const [tools, { envrc }] = await Promise.all([toolsForAgents(), environment(directory, process.env)])
-					return brief({ setup: all, reaches: reaches(all.tools), tools, envrc, commands })
+					return brief({ setup: all, reaches: reaches(all.tools), tools, envrc, commands, github: gitHub() !== undefined })
 				} catch (problem) {
 					if (!(problem instanceof Problem)) throw problem
 					return `Your commands don't run now. ${problem.message} Tell the user.`
@@ -571,7 +587,7 @@ const plugin: Plugin.Plugin = {
 					servers: [...servers].map(([name, on]) => ({ name, on: all.servers[name] ?? on })),
 					skills: [...skills].map(([id, name]) => ({ id, name, on: all.skills[id] ?? true })),
 					held: (await automations.held(home)).map(({ id, name, kind, runs, to, when, why, mark, goal }) => ({ id, name, kind, runs, to: to ?? null, when, why, mark: mark ?? null, goal: goal ?? null })),
-					pass: { state: pass.state, ends: pass.ends ?? null, soon: secrets.endsSoon() !== undefined, why: pass.why === undefined ? null : hidden(pass.why, hiding()) },
+					pass: { state: pass.state, ends: pass.ends ?? null, soon: secrets.endsSoon() !== undefined, why: pass.why === undefined ? null : hidden(pass.why, hiding()), opens: secrets.told.opens },
 					problems,
 				}
 			}

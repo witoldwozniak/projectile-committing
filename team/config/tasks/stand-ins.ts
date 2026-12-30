@@ -10,8 +10,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
 import { mustRun, onFreePort, testPort } from "../../test-port.ts"
+import { WAKES } from "./harness.ts"
 import { type Author, type Kept, newId, type Task } from "./tracker.ts"
 import { quoted } from "./words.ts"
+
+/** A stand-in that gets the tool `patch`, which OpenCode gives by a part of the name (`usesPatch`), instead of `edit` and `write`. */
+export const PATCHES = "gpt-standin"
 
 const PASSWORD = "stand-in-password-of-the-server"
 const headers = { authorization: `Basic ${btoa(`opencode:${PASSWORD}`)}`, "content-type": "application/json" }
@@ -315,7 +319,7 @@ export class World {
 			name,
 			package: "@opencode/ai/providers/openai-compatible",
 			settings: { baseURL: this.#model.url, apiKey: "none" },
-			models: { standin: { name: "Stand-in", variants: ["low", "high"].map((id) => ({ id, settings: { reasoningEffort: id } })) }, other: { name: "Other stand-in" }, "heron-2": { name: "Heron 2" }, "wagtail-3": { name: "Wagtail 3" }, "reed-4": { name: "Reed 4" } },
+			models: { standin: { name: "Stand-in", variants: ["low", "high"].map((id) => ({ id, settings: { reasoningEffort: id } })) }, other: { name: "Other stand-in" }, "heron-2": { name: "Heron 2" }, "wagtail-3": { name: "Wagtail 3" }, "reed-4": { name: "Reed 4" }, [PATCHES]: { name: "A stand-in that patches" } },
 		})
 		this.#server = Bun.spawn([join(CONFIG, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--print-logs", "--port", String(port)], {
 			cwd: this.home,
@@ -338,7 +342,7 @@ export class World {
 			const plugins = (await this.call("GET", "plugin").catch(() => undefined))?.data ?? []
 			const failed = plugins.find((one: any) => one.state.status === "failed")
 			if (failed) throw new Error(`A plugin doesn't load: ${failed.id} ${failed.state.error}`)
-			return ["command-center.pull-requests", "projectile-committing.setups", "projectile-committing.tasks"].every((id) => plugins.some((one: any) => one.id === id && one.state.status === "active"))
+			return ["command-center.pull-requests", "projectile-committing.links", "projectile-committing.setups", "projectile-committing.tasks"].every((id) => plugins.some((one: any) => one.id === id && one.state.status === "active"))
 		}, 40_000)
 		if (!REAL.delivery && this.#delivery) await this.#readsOn()
 	}
@@ -409,15 +413,20 @@ export class World {
 	}
 
 	/** What Delivery does after a restart for a Coordinator that was cut off before it got to its letters: it has the run go on, which
-	 * reads them (`go_on` in crates/opencode/src/calls.rs). OpenCode leaves them lying there. Delivery does it for everybody who was
-	 * cut off. Here the plugin alone looks after the Workers, so that the tests see what it does. */
+	 * reads them (`go_on` in crates/opencode/src/calls.rs). OpenCode leaves them lying there. When the run hadn't begun yet, it wakes
+	 * the Coordinator for a letter that is meant to (`left_unread` in halts.rs there). Delivery does it for everybody. Here the plugin
+	 * alone looks after the Workers, so that the tests see what it does. */
 	async #readsOn() {
 		const settings = join(this.home, ".config/projectile-committing/settings.json")
 		if (existsSync(settings) && JSON.parse(readFileSync(settings, "utf8")).go_on === false) return
 		for (const { id, agent, time } of await this.sessions()) {
-			if (agent !== "coordinator" || !(time.busy > (time.idle ?? 0))) continue
-			const unread = (await this.call("GET", `session/${id}/inbox`)).data ?? []
-			if (unread.length > 0 && !(await this.active()).includes(id)) await this.call("POST", `session/${id}/synthetic`, { text: "Your work was interrupted. Continue from where you left off, without repeating what is done." })
+			if (agent !== "coordinator") continue
+			const unread = ((await this.call("GET", `session/${id}/inbox`)).data ?? []) as { id: string; time: { created: number }; payload: { metadata?: object } }[]
+			if (unread.length === 0 || (await this.active()).includes(id)) continue
+			if (!(time.busy > (time.idle ?? 0))) {
+				const left = unread.find(({ time: { created }, payload }) => created > (time.idle ?? 0) && payload.metadata && WAKES in payload.metadata)
+				for (const delivery of left ? ["queue", "steer"] : []) await this.call("PATCH", `session/${id}/inbox/${left!.id}`, { delivery })
+			} else await this.call("POST", `session/${id}/synthetic`, { text: "Your work was interrupted. Continue from where you left off, without repeating what is done." })
 		}
 	}
 
@@ -436,7 +445,7 @@ export class World {
 				continue
 			}
 			if (this.#told.has(id)) continue
-			const { status } = await this.call("POST", `session/${to}/synthetic`, { id: `msg_${id.replace("post_", "f")}`, text: `From: the agent ${from}, not the user\nThat agent writes to you:\n${quoted(fields.text)}` })
+			const { status } = await this.call("POST", `session/${to}/synthetic`, { id: `msg_${id.replace("post_", "f")}`, text: `From: the agent ${from}, not the user\nThat agent writes to you:\n${quoted(fields.text)}`, metadata: { [WAKES]: true } })
 			if (status === 200) this.#told.add(id)
 		}
 	}
@@ -568,8 +577,12 @@ export class World {
 			const quiet = !(await this.active()).includes(session)
 			last = (await this.steps(session))[before]
 			// A message of an agent came in the same moment. The stand-in answers only the last one, so this one was read and not
-			// answered.
-			if (!last && quiet && JSON.stringify(await this.messages(session)).includes(`Message number ${this.#said} of the user.`)) await this.say(session, { tools: [{ name, input }] })
+			// answered. Only then: right after it was sent the run hasn't begun, and the tool would be called twice.
+			if (!last && quiet) {
+				const all = await this.messages(session)
+				const said = all.findIndex(({ text }) => text === `Message number ${this.#said} of the user.`)
+				if (said >= 0 && all.slice(said).some(({ type, time }) => type === "assistant" && time.completed)) await this.say(session, { tools: [{ name, input }] })
+			}
 			return ["completed", "error"].includes(last?.state.status)
 		}, 40_000)
 		await this.idle(session)

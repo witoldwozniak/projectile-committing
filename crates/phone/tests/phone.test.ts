@@ -43,7 +43,7 @@ test("a phone is paired, sees what waits and answers it", async () => {
 	await page.getByText("Say on the computer that this device is yours").waitFor()
 	await world.keep()
 	await world.opened(page)
-	await says(page, "Home, 1 wait for you")
+	await says(page, "Home, 1 waits for you")
 	await touch(page, "button", /made-by-agent/)
 	await says(page, "wants to use")
 	// What was touched before the card stood still isn't meant for it.
@@ -336,6 +336,9 @@ test("what nobody read and what was being written go on in a new conversation wh
 	const session = await world.say("Hello")
 	await open(page, session)
 	await says(page, "it works")
+	// OpenCode names it on the side, and nobody knows when. Without a name the line says "a conversation that was deleted".
+	expect((await world.opencode("PATCH", `/api/session/${session}`, { title: "Lighthouse keeper" })).ok).toBe(true)
+	await says(page, "Message #Lighthouse keeper", 30_000)
 	await world.tell(session, "slow")
 	await says(page, "One more line")
 	await write(page, "Also oil the hinges")
@@ -344,13 +347,15 @@ test("what nobody read and what was being written go on in a new conversation wh
 	await page.keyboard.insertText("Half a thought")
 	await until("the words", async () => (await drawn(page)).includes("Half a thought"))
 	expect((await world.opencode("DELETE", `/api/session/${session}`)).status).toBe(204)
-	const all = ["Also oil the hinges", "The conversation was deleted before the agent read it.", "Half a thought", "These words were in #Lamps, which was deleted."]
+	const all = ["Also oil the hinges", "The conversation was deleted before the agent read it.", "Half a thought", "These words were in #Lighthouse keeper, which was deleted."]
 	const missing = async () => ((now) => all.filter((words) => !now.includes(words)))(await drawn(page))
-	await until("all of it", async () => (await missing()).length === 0).catch(async () => expect(await missing()).toEqual([]))
+	/** Says what the page has in its place, too. */
+	const has = (when: string) => until(when, async () => (await missing()).length === 0).catch(async () => expect({ when, missing: await missing(), page: await drawn(page) }).toEqual({ when, missing: [], page: "all of it" }))
+	await has("after the deletion")
 	await Bun.sleep(1500)
 	await page.reload()
 	await world.opened(page)
-	await until("all of it after a new start", async () => (await missing()).length === 0).catch(async () => expect(await missing()).toEqual([]))
+	await has("after a new start")
 	await context.close()
 })
 
@@ -409,10 +414,76 @@ test("an answer is followed while it is written, and the agent is stopped", asyn
 test("what was answered on the computer goes away on the phone", async () => {
 	const { page, context } = await world.paired()
 	const session = await world.say("run")
-	await says(page, "Home, 1 wait for you")
+	await says(page, "Home, 1 waits for you")
 	const [request] = await requests(session)
 	await world.opencode("POST", `/api/session/${session}/permission/${request!.id}/reply`, { decision: "once" })
-	await until("nothing to wait", async () => !(await words(page)).includes("wait for you\n") && !(await words(page)).includes("1 wait for you"))
+	await until("nothing to wait", async () => !(await words(page)).includes("1 waits for you"))
+	await context.close()
+})
+
+test("agents that write to each other a lot go on once the user says so on the phone, and the window can answer too", async () => {
+	const { page, context } = await world.paired()
+	const session = await world.say("Hello")
+	const question = (key: string, text: string) => ({ key, kind: "question", title: "Agents write to each other a lot", text, opens: { session }, choices: [{ id: "go_on", label: "Let them go on" }, { id: "stop", label: "Stop" }] })
+	const [one, two] = [question("talk between ses_a ses_b", "Harbor and Lighthouse started each other 20 times."), question("talk from ses_c", "Harbor started other agents 60 times.")]
+	world.delivery.ask({ ...question("phone 0123", "It waits."), title: "Is this device yours?", choices: [{ id: "remove", label: "Remove it" }, { id: "keep", label: "It's mine" }] })
+	world.delivery.ask(one)
+	await says(page, "Home, 1 waits for you", 20_000)
+	await says(page, one.text)
+	expect(await words(page)).not.toContain("Is this device yours?")
+	expect(await page.locator("[data-rune-a11y]").getByRole("button", { name: "Let them go on" }).count()).toBe(1)
+	if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-asks.png` })
+	await Bun.sleep(600)
+	await touch(page, "button", "Let them go on")
+	await until("the answer", () => world.delivery.chose.length > 0)
+	expect(world.delivery.chose).toEqual([{ key: one.key, choice: "go_on" }])
+	await until("nothing to wait", async () => !(await words(page)).includes(one.text))
+
+	world.delivery.ask(two)
+	await says(page, two.text, 20_000)
+	world.delivery.settle(two.key)
+	await until("it gone", async () => !(await words(page)).includes(two.text), 20_000)
+	expect(world.delivery.chose.length).toBe(1)
+	world.delivery.settle("phone 0123")
+	await context.close()
+})
+
+test("the number on Home is how much stands there, and the app's icon has the same", async () => {
+	const { page, context } = await world.paired()
+	await page.evaluate(() => (navigator.setAppBadge = async (number) => void document.documentElement.setAttribute("data-badge", `${number}`)))
+	const counted = async (number: number) => {
+		await says(page, number > 0 ? `Home, ${number} wait${number === 1 ? "s" : ""} for you` : "Nothing.")
+		await until(`${number} on the icon`, async () => (await page.locator("html").getAttribute("data-badge")) === `${number}`)
+	}
+	const asks = await world.say("run")
+	await counted(1)
+	const task = { project: "project_lighthouse", check: "It turns", place: { folder: world.project }, state: "needs_user", position: 3 }
+	await world.record("task_agree", "task", { ...task, goal: "Oil the lamp" })
+	await counted(2)
+	const worker = await world.say("Hello")
+	await until("the worker's rest", async () => !(await works()).includes(worker))
+	await world.record("task_held", "task", { ...task, goal: "Turn the lens", session: worker, permissions: "accept_edits" })
+	const event = { project: "project_lighthouse", task: "task_held", who: { agent: worker }, what: "asked", text: "Go on like that? Turn the lens", why: "It gives edits without asking now.", asks: "go_on", at: Date.now() }
+	await world.agentRecord(worker, "event_held", "event", event)
+	await says(page, "It gives edits without asking now.")
+	await counted(3)
+	if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-waits.png` })
+	const [request] = await requests(asks)
+	await world.opencode("POST", `/api/session/${asks}/permission/${request!.id}/reply`, { decision: "once" })
+	await counted(2)
+	// A held back worker goes on with a touch, and the event says that the user agreed.
+	await Bun.sleep(600)
+	await scroll(page, "Go on like that: Turn the lens")
+	await Bun.sleep(600)
+	await touch(page, "button", "Go on like that: Turn the lens")
+	await counted(1)
+	const agreed = (await world.records("event")).filter(({ made, fields }) => made.by === "user" && fields.task === "task_held")
+	expect(agreed.map(({ fields }) => fields.what)).toEqual(["started"])
+	for (const id of ["task_agree", "task_held"]) {
+		const { fields, revision } = (await world.records("task")).find((record) => record.id === id)!
+		await world.record(id, "task", { ...fields, state: "done" }, revision)
+	}
+	await counted(0)
 	await context.close()
 })
 
@@ -422,7 +493,7 @@ test("a notification leads to what waits, and goes once that was answered elsewh
 	const session = await world.say("run")
 	const [request] = await until("the request", async () => ((await requests(session)).length > 0 ? requests(session) : undefined))
 	// The computer sends one only after four seconds, and then an open app has heard of it.
-	await says(page, "Home, 1 wait for you")
+	await says(page, "Home, 1 waits for you")
 	await until("the worker", () => page.evaluate(() => navigator.serviceWorker.controller !== null))
 	const browser = await context.newCDPSession(page)
 	const worker = new Promise<string>((found) => browser.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => registrations[0] && found(registrations[0].registrationId)))

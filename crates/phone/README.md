@@ -10,6 +10,14 @@ How to set it up, what keeps others out and how to work on it is in
 | `page/` | What the browser loads first, and the worker that keeps the files and shows notifications |
 | `tests/` | The app in a real browser in a phone's size, and the program on the computer, against a real OpenCode server |
 
+## What waits for the user
+
+The number on "Home" is how much its list has, and so is the one on the app's icon. Both come from `projects::waiting`, with which
+the window counts too. The icon keeps its last number while the app is closed, or can't know what waits.
+
+Whether agents that write to each other a lot go on is asked there too. The app looks for that question every ten seconds while it
+is open, and at once when the user comes back to it.
+
 ## What was written and not sent
 
 It stays in the browser, by page. It is written down one second after the last letter, every ten seconds while somebody types

@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use types::agents::{PermissionMode, Place, Refusal, Terminal, Update, Waiting};
 use types::{Answer, Attachment, Author, Context, ModelChoice, Ticket, Time, UsageOf, UserMessage};
 
+use crate::accounts;
 use crate::approvals::{self, Rest};
 use crate::authors;
 use crate::computer::Computer;
@@ -30,7 +31,7 @@ use crate::engine::{PAGE, now};
 use crate::files;
 use crate::going_back::{self, Lost};
 use crate::guard::{self, Answers, Loading, Looked, Shared, Stopped, guard};
-use crate::halts::{Details, Note};
+use crate::halts::{self, Details, Note};
 use crate::outdated;
 use crate::permissions;
 use crate::reasons::{self, plain, plain_text};
@@ -97,6 +98,12 @@ pub(crate) enum What {
     AllDetails {
         asked: u64,
     },
+    /// Which of these sessions have a message that they should have gone to work on before the server started anew. It came
+    /// after `since`.
+    Unread {
+        sessions: Vec<String>,
+        since: Time,
+    },
     /// Why the last run of a session failed.
     Failure {
         session: String,
@@ -136,6 +143,7 @@ pub(crate) enum What {
     },
     Limits,
     Versions,
+    Accounts(types::accounts::Ask),
     /// A text by a model that has neither a session nor tools.
     Compose {
         prompt: String,
@@ -374,6 +382,10 @@ pub(crate) enum Heard {
         look: u64,
         sessions: Result<Vec<Value>, WireError>,
     },
+    /// The sessions, each with that message.
+    Unread {
+        left: Vec<(String, String)>,
+    },
     Approval {
         id: String,
         rest: Rest,
@@ -551,6 +563,14 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             let look = shared.look();
             vec![Heard::AllDetails { asked, look, sessions: all_details(server).await }]
         }
+        What::Unread { sessions, since } => match left_unread(server, computer, sessions, since).await {
+            Ok(left) => vec![Heard::Unread { left }],
+            Err(error) => {
+                let why =
+                    format!("Whether messages were left unread when OpenCode ended isn't known: {}", plain(&error));
+                vec![Heard::Update(Update::Problem(why))]
+            }
+        },
         What::Failure { session } => {
             let last = server.get(&at(&session, &format!("/message?order=desc&limit={RECENT}"))).await;
             // It's asked about again with the next connection.
@@ -616,6 +636,11 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         }
         What::Versions => vec![match usage::versions(server, computer).await {
             Ok(versions) => Heard::Update(Update::Versions(versions)),
+            Err(why) => refused(ticket, Refusal::Failed(why)),
+        }],
+        What::Accounts(ask) => vec![match accounts::answer(server, ask).await {
+            Ok(Some(told)) => Heard::Update(Update::Accounts { ticket: asked_by(), told }),
+            Ok(None) => Heard::Update(Update::Done(asked_by())),
             Err(why) => refused(ticket, Refusal::Failed(why)),
         }],
         What::RanWith { session, at } => vec![match usage::ran_with(server, &session, at).await {
@@ -702,7 +727,10 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             if let Err(stopped) = guard(server, shared, &session, None, None, Instant::now(), Some(&id)).await {
                 return vec![refused(ticket, stopped.why())];
             }
-            let body = json!({"id": id, "text": text, "resume": wake});
+            let mut body = json!({"id": id, "text": text, "resume": wake});
+            if wake {
+                body["metadata"] = json!({halts::WAKES: true});
+            }
             done(ticket, server.write("POST", &at(&session, "/synthetic"), Some(labelled(body, label))).await)
         }
         What::Stop { session, on_way, going, mark } => {
@@ -924,6 +952,36 @@ async fn all_details(server: &Server) -> Result<Vec<Value>, WireError> {
         all.extend(rows.into_iter().filter(|row| row["id"].as_str().is_some_and(|id| !known.contains(id))));
     }
     Ok(all)
+}
+
+/// How long another window may take to wake a session.
+const AGAIN: Duration = Duration::from_secs(1);
+
+async fn left_unread(
+    server: &Server,
+    computer: Option<&dyn Computer>,
+    sessions: Vec<String>,
+    since: Time,
+) -> Result<Vec<(String, String)>, WireError> {
+    let info = server.get("/api/info").await?;
+    let pid = info["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
+    let host = info["hostname"].as_str().unwrap_or_default();
+    // Without that moment, a message that came just now can't be told from one that was left.
+    let Some(started) = computer.zip(pid).and_then(|(computer, pid)| computer.started(pid, host)) else {
+        return Ok(Vec::new());
+    };
+    let mut left = Vec::new();
+    for session in sessions {
+        let rows = inbox(server, &session).await?;
+        if rows.is_empty() {
+            continue;
+        }
+        let info = server.get(&at(&session, "")).await?;
+        if let Some(message) = halts::left_unread(&info["data"], &rows, started, since) {
+            left.push((session, message));
+        }
+    }
+    Ok(left)
 }
 
 async fn details(server: &Server, shared: &Shared, session: String) -> Option<Heard> {
@@ -1396,7 +1454,7 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
         return Err(Stopped::ByPerson);
     }
     match waiting {
-        Some(first) => server.set_delivery(session, first, Delivery::Steer).await?,
+        Some(first) => wake(server, session, first).await?,
         None => {
             let words = match failed {
                 0 => GOES_ON.to_owned(),
@@ -1408,6 +1466,29 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
         }
     }
     Ok(())
+}
+
+/// Has `session` go to work on a `message` that lies unread in its inbox. OpenCode does that when such a message comes to the
+/// running turn out of the queue, so one that isn't there goes there first. To interrupt the session and let it go on would
+/// do it too, but also end what another window has just woken.
+async fn wake(server: &Server, session: &str, message: &str) -> Result<(), WireError> {
+    let rows = inbox(server, session).await?;
+    let Some(row) = rows.iter().find(|row| row["id"] == *message) else { return Ok(()) };
+    let mut done = Ok(());
+    if row["delivery"] == "steer" {
+        done = server.set_delivery(session, message, Delivery::Queue).await;
+    }
+    // Another window can do the same at the same time, and then one of these is refused. What counts is that it is read.
+    done = done.and(server.set_delivery(session, message, Delivery::Steer).await);
+    match done {
+        Err(error) if inbox(server, session).await?.iter().any(|row| row["id"] == *message) => {
+            // The other one may be between the two.
+            sleep_async(AGAIN).await;
+            let is_there = inbox(server, session).await?.iter().any(|row| row["id"] == *message);
+            if is_there { Err(error) } else { Ok(()) }
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Waits until the server can work on the person's `message`. When it has no model although it has loaded the folder, the
@@ -1617,6 +1698,11 @@ fn prompt_again(row: &Value, runs: bool) -> Value {
     body["id"] = row["id"].clone();
     body["delivery"] = row["delivery"].clone();
     body["resume"] = runs.into();
+    if !runs {
+        body["metadata"][halts::RESTS] = true.into();
+    } else if let Some(metadata) = body["metadata"].as_object_mut() {
+        metadata.remove(halts::RESTS);
+    }
     // Not by `[]`, which would add an empty entry.
     for file in body.get_mut("files").and_then(Value::as_array_mut).into_iter().flatten() {
         let (mime, data) = (file["mime"].take(), file["data"].take());
@@ -2938,6 +3024,52 @@ pub(crate) mod tests {
         assert_eq!(body["files"], json!([{"uri": "data:text/plain;base64,aGk=", "name": "a.txt"}]));
         assert_eq!(prompt_again(&row("b"), true).get("files"), None);
         assert_eq!((body["delivery"].as_str(), body["resume"].as_bool()), (Some("queue"), Some(false)));
+    }
+
+    #[test]
+    fn a_message_says_whether_it_was_put_back_without_waking_the_agent() {
+        let mut message = row("a");
+        message["payload"]["metadata"] = json!({"by": "user"});
+        message["payload"] = prompt_again(&message, false);
+        assert_eq!(message["payload"]["metadata"], json!({"by": "user", halts::RESTS: true}));
+        assert_eq!(prompt_again(&message, true)["metadata"], json!({"by": "user"}));
+        assert_eq!(prompt_again(&row("b"), false)["metadata"], json!({halts::RESTS: true}));
+    }
+
+    #[test]
+    fn a_letter_says_whether_it_wakes() {
+        for wake in [true, false] {
+            let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let kept = sent.clone();
+            let (server, _) = heard_by(move |_, words, body| {
+                if words.contains("/synthetic") {
+                    kept.lock().unwrap().push(body["metadata"][halts::WAKES].clone());
+                }
+                Some((200, json!({"data": {}})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let what = What::Tell { session: "s".into(), id: "t".into(), text: "Go".into(), label: None, wake };
+            calls(Call { ticket: Some(Ticket(1)), what });
+            let is_done = |heard| matches!(heard, Heard::Update(Update::Done(_)));
+            while !is_done(heard.recv_timeout(Duration::from_secs(20)).unwrap()) {}
+            assert_eq!(*sent.lock().unwrap(), [if wake { json!(true) } else { Value::Null }]);
+        }
+    }
+
+    /// Two windows wake the same agent, and the server refuses one of them.
+    #[test]
+    fn a_wake_up_that_was_refused_is_fine_when_the_message_was_read() {
+        for stays in [false, true] {
+            let looks = std::sync::atomic::AtomicUsize::new(0);
+            let (server, _) = played(move |_, words| match words {
+                "GET /api/session/s/inbox" => {
+                    let is_there = stays || looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2;
+                    Some((200, json!({"data": if is_there { vec![row("a")] } else { Vec::new() }})))
+                }
+                _ => Some((409, json!({"message": "No."}))),
+            });
+            assert_eq!(opencode_kit::async_task::block_on_fast(wake(&server, "s", "a")).is_err(), stays);
+        }
     }
 
     #[test]

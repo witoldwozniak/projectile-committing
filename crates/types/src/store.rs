@@ -265,6 +265,8 @@ impl Store {
             | Update::FileChanged { .. }
             | Update::Display { .. }
             | Update::Setups { .. }
+            | Update::Accounts { .. }
+            | Update::AccountsChanged
             | Update::PluginsChanged => {}
         }
     }

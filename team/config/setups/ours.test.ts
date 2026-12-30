@@ -1,7 +1,7 @@
 // Which program gets what of ours: on OpenCode itself, with programs that write down what they were started with.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { PASS_TOKEN, PASSWORD, Server, until } from "./stand-ins.ts"
 
@@ -92,4 +92,39 @@ test("agents, the project's commands and Git's hooks get the sign-in at GitHub a
 	expect((await told("made")).ours).toEqual(["GH_TOKEN"])
 	// The page says that `gh` has one.
 	expect((await server.look(project)).tools.find(({ name }: any) => name === "gh").installed.token).toBe(true)
+}, LIMIT)
+
+test("a sign-in at GitHub that comes later reaches the commands that need it, and nothing else", async () => {
+	const without = await Server.start()
+	try {
+		const project = without.project("later")
+		const session = await without.session(project)
+		const print = `echo "[\${#GH_TOKEN}] $GH_TOKEN"`
+		expect((await without.shell(session, print)).output).toContain("[0]")
+		expect(without.seen()).toContain("There is no token for GitHub yet")
+		const take = (token: string) => without.call("POST", `rpc/projectile-committing.setups/take_github_token?location%5Bdirectory%5D=${encodeURIComponent(project)}`, { input: { token } })
+		for (const wrong of ["", "hunter2 and more", `${GITHUB_TOKEN}\nLAMP=1`]) {
+			const answer = JSON.stringify(await take(wrong))
+			expect(answer).toContain("That isn't a token of GitHub")
+			expect(answer).not.toContain("hunter2")
+		}
+		expect((await take(GITHUB_TOKEN)).status).toBe(200)
+		expect((await without.shell(session, print)).output).toContain(`[${GITHUB_TOKEN.length}] [hidden]`)
+		// A new one takes the place of the old one, and both stay hidden.
+		const renewed = "github_pat_aNewOneForTheTeam"
+		await take(renewed)
+		expect((await without.shell(session, print)).output).toContain(`[${renewed.length}] [hidden]`)
+		writeFileSync(join(project, "old.txt"), `It was ${GITHUB_TOKEN}.\n`)
+		expect((await without.shell(session, "cat old.txt")).output).toContain("It was [hidden].")
+		rmSync(join(project, "old.txt"))
+		const looks = join(without.home, "bin/looks")
+		writeFileSync(looks, `#!/bin/bash\nenv > "${without.home}/got.new" && mv "${without.home}/got.new" "${without.home}/got"\n`)
+		chmodSync(looks, 0o755)
+		await without.call("POST", `pty?location%5Bdirectory%5D=${encodeURIComponent(project)}`, { command: looks, args: [] })
+		await until("the terminal", () => existsSync(join(without.home, "got")))
+		expect(readFileSync(join(without.home, "got"), "utf8")).not.toContain("GH_TOKEN")
+		expect(without.holding(GITHUB_TOKEN)).toEqual([])
+	} finally {
+		await without.stop()
+	}
 }, LIMIT)

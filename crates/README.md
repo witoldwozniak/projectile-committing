@@ -20,6 +20,7 @@ a change elsewhere asks the coordinator.
 | `team/`, apart from `team/config/canvas/` | Tasks and messages between agents |
 | `crates/phone/` (the entry for the browser), `crates/phone-server/` (the program that serves it) | Phone |
 | `crates/tools/` | Tools and project setups |
+| `crates/setup/`, `crates/app/src/setting_up.rs`, `team/setup/` apart from `accounts.ts` | Setting up |
 | `crates/duel/`, `crates/app/src/parts/duel.rs`, `crates/types/src/blind.rs`, `team/config/tasks/duel*.ts`, `team/config/tasks/alone.ts`, `team/config/tasks/names.ts` | Duel |
 | `crates/voice/` (a program of its own), `crates/voice-view/` | Voice |
 | `crates/pdf/` | PDFs |
@@ -60,6 +61,8 @@ flowchart TD
   - `recordings/` has conversations as OpenCode told them, for scenes and tests.
 - **`look`** has every color, corner, size, style of text and movement (`motion.rs`), and small elements that all parts share: pictures, badges,
   buttons, marks. `Look::kit()` gives Rune's own components the same look.
+  What has the keyboard gets its ring with `Ringed::ring`, or `ring_inside` where the edge is cut off. Nothing else sets one: a test in `look`
+  reads all crates for it.
 - **`host`** is what a part can ask of the window: go somewhere, show something on the display, put words into the text
   box, send a command, save a record, read and change the settings, keep something small for the next window. `Stage` is a window without a server for scenes and tests. It writes down what was
   asked of it.

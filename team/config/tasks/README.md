@@ -98,6 +98,7 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
   get the rights that the Worker began with. Only a few that show or tell the user something are free (`HARMLESS` in index.ts).
   When only the mode was lowered and each change since was seen, what the lower mode allows by itself isn't asked about, such as edits
   in "accept edits". The lowest mode counts that the task had since the user last chose one.
+  A link counts as what it leads to ([../links/](../links/README.md)).
   When the task was ended, put back, removed or given to another Worker, nothing is done, unless the user has just
   written there: then each step is asked about. When the tracker doesn't answer for five seconds, the user is asked too.
   What a step already does, such as a running command, goes on: only "Stop" ends that.

@@ -43,12 +43,58 @@ impl Keeper for Memory {
     }
 }
 
-/// The window on the computer, which gives each project its color. People find a project by it, so the phone shows the same.
+/// The question of the program that delivers whether agents that write to each other a lot go on. Phones get no other of its
+/// questions (`crates/phone-server/src/questions.rs`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct Question {
+    pub id: String,
+    pub title: String,
+    pub text: String,
+    /// The conversation to look at.
+    pub session: String,
+}
+
+/// What became of an answer to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Heard,
+    /// Somebody answered it before.
+    Late,
+    Failed(String),
+}
+
+/// What only programs on the computer know, besides OpenCode and the tracker: the window gives each project its color, by
+/// which people find it, and the program that delivers asks something.
 pub trait Window {
     /// Asks for the colors. `waker` is called when they are there, and never when they can't be had.
     fn ask_for_colors(&mut self, waker: Waker);
     /// What came since: the place of each color in [`Look::tints`], by the project's folder.
     fn colors(&mut self) -> Option<BTreeMap<String, u8>>;
+    /// Asks for the questions that are open.
+    fn ask_for_questions(&mut self, waker: Waker);
+    /// All that are open, when an answer came since. An empty one inside: they can't be had now.
+    fn questions(&mut self) -> Option<Option<Vec<Question>>>;
+    /// Answers the question `id` with one of [`GO_ON`] and [`STOP`].
+    fn answer(&mut self, id: &str, answer: &str, waker: Waker);
+    /// What became of the answers since.
+    fn answered(&mut self) -> Vec<(String, Outcome)>;
+}
+
+pub const GO_ON: &str = "go_on";
+pub const STOP: &str = "stop";
+/// How often to ask for those questions while the app is open, in seconds. Agents take minutes to write that much.
+const ASK_EVERY: f64 = 10.0;
+
+/// The questions as the app knows them.
+#[derive(Default)]
+struct Asked {
+    /// When to ask for them again.
+    next: f64,
+    /// Whether the last answer had them.
+    known: bool,
+    open: Vec<String>,
+    /// Those that the user answered here. A list that was on its way then still has them.
+    answered: Vec<String>,
 }
 
 /// Under which names the app keeps things.
@@ -58,6 +104,9 @@ const PARTS: &str = "parts";
 const KEEP_EVERY: f64 = 10.0;
 /// How long to wait for the harness to tell of a place, in seconds. A phone that was just unlocked is behind.
 const AHEAD: f64 = 10.0;
+/// What to say after that about a conversation. Only the harness can say that it is gone.
+pub(crate) const NO_ANSWER: &str =
+    "The computer hasn't answered about this conversation yet. It opens as soon as it does.";
 /// How long to wait before asking again for the color of a project that the window has only just heard of, in seconds.
 const GIVES: f64 = 5.0;
 /// How often a note that says how long ago something was is drawn again.
@@ -79,6 +128,8 @@ pub struct Waiting {
     /// What the names begin with of which all are known. The others may wait, although they aren't here.
     pub known: Vec<&'static str>,
     pub waits: Vec<String>,
+    /// How much Home lists, also what no notification tells of. The number on the app's icon.
+    pub all: usize,
 }
 
 pub struct App {
@@ -90,6 +141,7 @@ pub struct App {
     window: Option<Box<dyn Window>>,
     /// When to ask it for the colors, and whether to ask once more when one is missing.
     colors: (Option<f64>, bool),
+    questions: Asked,
     /// What both said since the app was opened.
     pub(crate) heard: Store,
     /// What the phone knew before that, shown until the computer has told everything again.
@@ -116,6 +168,8 @@ pub struct App {
     pub(crate) beside: bool,
     /// Where to go as soon as the harness has told of it, and since when it could have.
     ahead: Option<(Place, Option<f64>)>,
+    /// Whether the user was told that the harness doesn't answer about that place.
+    told_late: bool,
     /// The harness was asked for the messages of these.
     asked: HashSet<String>,
     /// And, since it last connected, for what can be picked in these folders.
@@ -168,6 +222,7 @@ impl App {
             blind: types::Blind::default(),
             window: None,
             colors: (None, false),
+            questions: Asked::default(),
             heard: Store::default(),
             before: known.map(Known::store),
             last,
@@ -186,6 +241,7 @@ impl App {
             open: None,
             beside: false,
             ahead: None,
+            told_late: false,
             asked: HashSet::new(),
             catalogs: HashSet::new(),
             problem: None,
@@ -209,8 +265,8 @@ impl App {
         self.scale = scale.clamp(1.0, 2.0);
     }
 
-    /// Without it, the phone gives the projects colors of its own.
-    pub fn colors_from(&mut self, window: Box<dyn Window>) {
+    /// Without it, the phone gives the projects colors of its own, and has no question of the program that delivers.
+    pub fn hear_from(&mut self, window: Box<dyn Window>) {
         self.window = Some(window);
     }
 
@@ -224,6 +280,7 @@ impl App {
     pub fn see(&mut self, visible: bool) {
         self.visible = visible;
         if visible {
+            self.questions.next = 0.0;
             text_box::restore(self);
         } else {
             // The phone may end the page from now on, without a word.
@@ -249,6 +306,7 @@ impl App {
         changed |= projects::poll(self, tx) | display::poll(self, tx);
         // After the projects have read what was kept, so that this isn't taken for all of it.
         changed |= self.take_colors(tx);
+        changed |= self.take_questions(tx);
         if changed {
             // They tell whether the server can start tasks and write reports. Home offers both without a conversation.
             projects::need_catalogs(self).into_iter().for_each(|directory| self.offer(directory));
@@ -333,6 +391,73 @@ impl App {
         }
         self.kept.1 |= changed;
         changed
+    }
+
+    fn waker(&self) -> Waker {
+        self.waker.clone().unwrap_or_else(|| std::sync::Arc::new(|| {}))
+    }
+
+    /// Asks for the questions of the program that delivers when it's time, and passes the user's answers on. Returns whether
+    /// something changed.
+    fn take_questions(&mut self, tx: &mut Tx) -> bool {
+        let (waker, clock) = (self.waker(), self.clock);
+        let Some(window) = &mut self.window else { return false };
+        if self.visible {
+            if clock >= self.questions.next {
+                self.questions.next = clock + ASK_EVERY;
+                window.ask_for_questions(waker.clone());
+            }
+            tx.wake_after(Duration::from_secs_f64(self.questions.next - clock));
+        }
+        let (came, answered) = (window.questions(), window.answered());
+        let mut changed = came.is_some() || !answered.is_empty();
+        for (id, what) in answered {
+            match what {
+                Outcome::Heard => {}
+                Outcome::Late => self.say("This was answered already.".into()),
+                Outcome::Failed(why) => {
+                    projects::not_passed_on(self, &id);
+                    self.say(why);
+                    continue;
+                }
+            }
+            projects::take_back_note(self, &id);
+            self.questions.open.retain(|open| *open != id);
+            self.questions.answered.push(id);
+        }
+        if let Some(came) = came {
+            self.questions.known = came.is_some();
+            // Without an answer they stay as they were: the line above says that the computer isn't there.
+            came.into_iter().for_each(|all| self.show_questions(all));
+        }
+        for chosen in projects::chosen_in_notes(self) {
+            changed = true;
+            let window = self.window.as_mut().expect("it is there, as above");
+            window.answer(&chosen.key, &chosen.choice, waker.clone());
+        }
+        changed
+    }
+
+    fn show_questions(&mut self, mut all: Vec<Question>) {
+        all.retain(|question| !self.questions.answered.contains(&question.id));
+        let gone = self.questions.open.extract_if(.., |open| !all.iter().any(|question| question.id == *open));
+        for id in gone.collect::<Vec<_>>() {
+            projects::take_back_note(self, &id);
+        }
+        for Question { id, title, text, session } in all {
+            // One that is there keeps the answer that is on its way.
+            if self.questions.open.contains(&id) {
+                continue;
+            }
+            self.questions.open.push(id.clone());
+            let choice = |id: &str, label: &str| projects::Choice { id: id.into(), label: label.into() };
+            let choices = vec![choice(GO_ON, "Let them go on"), choice(STOP, "Stop")];
+            let opens = Place::Session(session);
+            projects::ask_on_home(
+                self,
+                projects::Note { key: id, title, words: text, mark: look::Mark::Waits, opens, choices },
+            );
+        }
     }
 
     /// Asks for the colors of the projects when it's time, and takes them in. Returns whether one changed.
@@ -597,7 +722,17 @@ impl App {
         }
         if here {
             self.ahead = None;
-            self.go(place, tx);
+            self.problem.take_if(|problem| problem == NO_ANSWER);
+            let late = since.is_some() && self.told_late;
+            let writes = |draft: &Draft| !draft.is_empty();
+            if late
+                && self.tab == Tab::Chat
+                && self.open.as_deref().and_then(|open| self.text_box.draft(open)).is_some_and(writes)
+            {
+                self.say("The conversation that you wanted to open is there now, under \"Projects\".".into());
+            } else {
+                self.go(place, tx);
+            }
             return true;
         }
         if self.unreachable().is_some() || !self.listed || self.heard.waits != Waits::Known {
@@ -605,6 +740,7 @@ impl App {
             return false;
         }
         if let Some(session) = session.filter(|_| since.is_none()) {
+            self.told_late = false;
             // One that is old or archived isn't on the harness's list.
             self.send(Command::LookUp { session: session.clone() });
         }
@@ -614,11 +750,17 @@ impl App {
             tx.wake_after(Duration::from_secs(1));
             return false;
         }
+        if session.is_some() {
+            // The harness asks its server again. It is told once.
+            let new = !std::mem::replace(&mut self.told_late, true);
+            self.ahead = Some((place, Some(since)));
+            if new {
+                self.say(NO_ANSWER.into());
+            }
+            return new;
+        }
         self.ahead = None;
-        self.say(match place {
-            Place::Request(_) => "This was answered already.".into(),
-            _ => "This conversation isn't there any more.".into(),
-        });
+        self.say("This was answered already.".into());
         true
     }
 
@@ -657,6 +799,9 @@ impl App {
     pub(crate) fn turn_to(&mut self, tab: Tab, tx: &mut Tx) {
         self.tab = tab;
         self.beside = false;
+        // Whoever goes somewhere doesn't wait for another place any more.
+        self.ahead = None;
+        self.problem.take_if(|problem| problem == NO_ANSWER);
         tx.blur();
     }
 
@@ -760,12 +905,16 @@ impl App {
             return None;
         }
         let requests = self.heard.requests().iter().map(|request| format!("request/{}", request.id));
-        let mut all = Waiting { known: vec!["request/"], waits: requests.collect() };
+        let mut all = Waiting { known: vec!["request/"], waits: requests.collect(), all: projects::waiting(self) };
         let records = &self.heard.records;
         if records.offline.is_none() && records.iter().next().is_some() {
             let duels = types::blind::waiting(&self.heard).into_iter();
             all.waits.extend(duels.map(|(duel, at)| types::blind::note_name(duel, at)));
             all.known.push("duel/");
+        }
+        if self.questions.known {
+            all.waits.extend(self.questions.open.iter().map(|id| format!("talk/{id}")));
+            all.known.push("talk/");
         }
         Some(all)
     }
@@ -943,6 +1092,8 @@ impl Host for App {
             }
             Place::Request(request) => self.open_request(&request, tx),
             Place::Setup(_) => self.say("What agents have to work with is set up on the computer.".into()),
+            Place::SetUp => self.say("What the app needs is set up on the computer.".into()),
+            Place::Accounts(_) => self.say("Providers are connected on the computer, on its page \"Accounts\".".into()),
         }
     }
     fn show(&mut self, item: Item, how: Beside, tx: &mut Tx) {
@@ -986,11 +1137,6 @@ impl conversation::ConversationHost for App {
 }
 
 impl text_box::TextBoxHost for App {
-    fn connects(&self) -> text_box::Connects {
-        // On the computer, where the app was installed (`team/install.ts`). The phone's program runs beside that one.
-        let command = "~/.local/share/projectile-committing/app/projectile-committing connect".to_owned();
-        text_box::Connects { command, reopens: true, password: false }
-    }
     fn text_box(&self) -> &text_box::State {
         &self.text_box
     }

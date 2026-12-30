@@ -446,6 +446,30 @@ fn a_run_that_fails_before_its_first_reply_says_why() {
 }
 
 #[test]
+fn a_key_that_was_refused_leads_to_its_service() {
+    const KEY: &str = "accounts-turn-m1";
+    for (kind, model) in
+        [("provider.auth", Some("openai")), ("provider.auth", None), ("provider.timeout", Some("openai"))]
+    {
+        let mut failed = reply("m2", 1, 1, Vec::new());
+        let Message::Reply(one) = &mut failed else { unreachable!() };
+        one.failure = Some(types::Failure { kind: kind.into(), ..failure("Incorrect API key provided.") });
+        // An attempt in a duel doesn't say whose it is, and the way there doesn't either.
+        one.model = model.map(|provider| types::ModelChoice { provider: provider.into(), ..Default::default() });
+        let s = with(Look::dark(), vec![user("m1", 1, "Hello?"), failed], Vec::new());
+        let mut drawn = drawn_as(s, (760.0, 600.0), |s: &Window, _| view(s, ROOM));
+        drawn.frame(1.0);
+        assert_eq!(drawn.find(KEY).is_some(), kind == "provider.auth");
+        if kind != "provider.auth" {
+            continue;
+        }
+        click(&mut drawn, KEY);
+        let went = Done::Went(Place::Accounts(model.map(str::to_owned)));
+        assert_eq!(drawn.state.done.last(), Some(&went));
+    }
+}
+
+#[test]
 fn what_somebody_stopped_is_no_failure() {
     let mut stopped = reply("m2", 1, 1, vec![text("I start."), does("a", StepState::Stopped)]);
     let Message::Reply(one) = &mut stopped else { unreachable!() };
@@ -704,6 +728,36 @@ fn a_correction_stays_in_its_field_until_the_tracker_has_it() {
     assert_eq!(drawn.state.done.len(), 2, "it can be tried again");
     done(&mut drawn, 2);
     assert!(!has(&drawn, "edit-m08"));
+}
+
+#[test]
+fn a_correction_shows_the_names_of_threads_and_the_agent_still_gets_their_ids() {
+    let (one, other) = (types::naming::name("#lamp", "ses_one"), types::naming::name("#lamp", "ses_other"));
+    let said = format!("Look at {one} and {other}, please.");
+    let mut drawn = open(with(Look::dark(), vec![user("m01", 1, &said)], Vec::new()));
+    let says = |drawn: &Runtime<Window>| drawn.state.part.room(ROOM).edits["m01"].edit.text.clone();
+    let begin = |drawn: &mut Runtime<Window>| {
+        press(drawn, "m01", "more-m01");
+        run(drawn, 60);
+        click(drawn, "do-edit-m01");
+        run(drawn, 5);
+    };
+    begin(&mut drawn);
+    assert_eq!(says(&drawn), "Look at #lamp and #lamp, please.");
+    assert!(!words(&mut drawn).contains("ses_"), "nobody reads an id");
+    enter(&mut drawn, Mods::NONE);
+    assert!(drawn.state.done.is_empty(), "nothing was corrected");
+
+    // The second of the two threads has the same name as the first, which goes.
+    begin(&mut drawn);
+    drawn.update(|s, _| {
+        let edit = &mut s.part.room_mut(ROOM).edits.get_mut("m01").expect("it is corrected").edit;
+        edit.set_selection(8, 18);
+    });
+    typed(&mut drawn, "only ");
+    assert_eq!(says(&drawn), "Look at only #lamp, please.");
+    enter(&mut drawn, Mods::NONE);
+    assert_eq!(stored(&drawn)["fields"]["text"], format!("Look at only {other}, please."));
 }
 
 #[test]

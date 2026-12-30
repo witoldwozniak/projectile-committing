@@ -917,6 +917,7 @@ dependencies = [
  "projects",
  "rune",
  "rune-theme-opencode",
+ "setup",
  "text-box",
  "tools",
  "types",
@@ -2137,6 +2138,7 @@ dependencies = [
  "rune-theme-opencode",
  "serde",
  "serde_json",
+ "setup",
  "text-box",
  "tools",
  "tracker",
@@ -3513,6 +3515,19 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "setup"
+version = "0.1.0"
+dependencies = [
+ "host",
+ "look",
+ "rune",
+ "rune-core",
+ "rune-kit-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
