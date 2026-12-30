@@ -43,6 +43,9 @@ impl ProjectsHost for Window {
         true
     }
     fn listed(&self) -> bool {
+        #[cfg(test)]
+        return !self.part.unlisted;
+        #[cfg(not(test))]
         true
     }
     fn open_duel(&mut self, duel: &str, _: &mut Tx) {
@@ -128,11 +131,19 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
+        Scene::new(
+            "projects/early",
+            "A request is here before the conversation that it comes from",
+            (900.0, 520.0),
+            early,
+            draw,
+        ),
         Scene::new("projects/first", "Nothing was written yet, and there is no project", (900.0, 520.0), first, draw),
         Scene::new("projects/work", "Tasks to start, and reports to ask for", (1300.0, 1300.0), work, draw),
         Scene::new("projects/many", "Home with 13 projects", (1400.0, 1500.0), many, draw),
         Scene::new("projects/one", "Home with one project", (1400.0, 900.0), one, draw),
         Scene::new("projects/answer", "A thread whose Worker asked the user something", (1300.0, 500.0), answer, draw),
+        Scene::new("projects/running", "Commands that an agent left running", (1300.0, 700.0), running, draw),
         Scene::new("projects/done", "The thread of a task that is done", (1300.0, 500.0), done, draw),
         Scene::new("projects/failed", "One that failed, with all about it", (1300.0, 700.0), failed, draw),
         Scene::new("projects/held", "A Worker that is held back after a missed change", (1300.0, 640.0), held, draw),
@@ -458,6 +469,17 @@ fn found(look: Look) -> Window {
 }
 
 /// A question has the place of the text box, so its commands can't do anything.
+/// As in the first moments after a start.
+pub(crate) fn early(look: Look) -> Window {
+    let mut stage = start(look);
+    let asks = types::Request { id: "req_early".into(), session: Some(EARLY.into()), ..types::recordings::approval() };
+    stage.hear(Update::Asked(asks));
+    stage
+}
+
+/// The conversation of that request.
+pub(crate) const EARLY: &str = "ses_early";
+
 fn waiting(look: Look) -> Window {
     let mut stage = project(look);
     stage.part.no_text_box = true;
@@ -860,6 +882,34 @@ pub(crate) fn answer(look: Look) -> Window {
     stage
 }
 
+/// What the commands of the scene wrote.
+pub(crate) const WROTE: &str = "  ready in 312 ms\n\n  Local:   http://localhost:3000/\n  page reload src/lamp.ts";
+
+/// Two commands of the open conversation, with the output of the first.
+pub(crate) fn running(look: Look) -> Window {
+    let mut stage = project(look);
+    let Place::Session(session) = stage.place() else { unreachable!("a conversation is open") };
+    let command = |id: &str, command: &str| types::agents::Background {
+        id: id.into(),
+        session: session.clone(),
+        command: command.into(),
+        started: 1,
+    };
+    let runs = vec![command("sh_1", "bun run dev --port 3000"), command("sh_2", "cargo watch -x test\n# all night")];
+    tell(&mut stage, Update::Background(runs));
+    stage.part.background.open(&session, "sh_1");
+    poll(&mut stage, &mut Tx::default());
+    let asked = stage.part.background.asked("sh_1").expect("it is read");
+    tell(&mut stage, Update::BackgroundOutput { ticket: asked, text: WROTE.into(), cut: true });
+    stage
+}
+
+/// Tells the store and this part.
+pub(crate) fn tell(stage: &mut Window, update: Update) {
+    stage.hear(update.clone());
+    hear(stage, &update, &mut Tx::default());
+}
+
 fn done(look: Look) -> Window {
     ended(look, tracker::TaskState::Done)
 }
@@ -1018,7 +1068,7 @@ pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
             let above =
                 col().w_full().child(heading(s, &session, to_display, !alone)).children(crate::head(s, &session));
             let chat = col().child(above).child(empty("The chat"));
-            let chat = chat.children(next_line(s, &session)).child(foot);
+            let chat = chat.children(still_running(s, &session)).children(next_line(s, &session)).child(foot);
             let chat = chat.h_full();
             if alone { chat } else { columns(s, room, chat, empty("The display")) }
         }
