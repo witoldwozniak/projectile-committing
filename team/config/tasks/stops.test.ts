@@ -777,3 +777,24 @@ test("the user's stop holds on a Worker whose task is done, and going on at a us
 	await world.call("POST", `session/${limited}/synthetic`, { text: "Your work was interrupted. Continue from where you left off, without repeating what is done." })
 	await until("the rest", async () => existsSync(join(folder, "behind-it")))
 }, LIMIT)
+
+test("a Worker that has to go on right after the end of its task has all the time it needs", async () => {
+	const { folder } = await world.project("again-at-once")
+	const coordinator = await world.session(folder)
+	const ways = {
+		brighter: async (id: string) => expect(await world.use(coordinator, "task_go_on", { task: id, text: "Make it brighter" })).toContain("goes on with the task"),
+		again: (id: string) => starts(id),
+	}
+	const words = { brighter: "Make it brighter", again: "The user has you go on with your task" }
+	for (const [name, goes] of Object.entries(ways)) {
+		const goal = `Light the lamp, ${name}`
+		world.work(goal, done, { text: "Through." })
+		await world.use(coordinator, "task_start", { goal, why: "x", where: "folder" })
+		const { id, fields } = (await world.records<any>("task")).find(({ fields }) => fields.goal === goal)!
+		// Longer than the time for its last words.
+		world.answer(words[name as keyof typeof words], { tools: [{ name: "shell", input: { command: `sleep 9 && touch ${name}`, description: "Work" } }] }, done, { text: "There." })
+		await until("the end of its task", async () => (await state(id)) === "done")
+		await goes(id)
+		await until(`the end of its work, ${name}`, async () => existsSync(join(folder, name)) && (await state(id)) === "done" && !(await runs(fields.session)), 30_000)
+	}
+}, 90_000)

@@ -66,7 +66,7 @@ const LAST: f32 = 0.18;
 /// Another page or conversation comes into sight: see [`comes`]. It happens often, so it is short, and it never overshoots.
 pub const COME: Spring = Spring::new(0.26, 0.0);
 /// How far from its place it starts. Far enough to say from which side, and no page is drawn outside of the window for it.
-const COME_FROM: f32 = 28.0;
+pub const COME_FROM: f32 = 28.0;
 /// How much of it is seen at once. From nothing, the window would blink: what was there is gone by then.
 const COME_SEEN: f32 = 0.35;
 

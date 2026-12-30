@@ -13,8 +13,10 @@ use crate::{DisplayHost, changes, shortcuts, terminals, web};
 /// The key of the field for the address of a web page.
 pub const ADDRESS: &str = "display-address";
 
-/// Says that what was entered as an address leads to no page.
-pub fn wrong_address(look: &Look, typed: &str) -> El {
+/// Says that what was entered as an address leads to no page, as long as it stands in the field. That is asked for also when
+/// nobody types, so that says nothing.
+pub fn wrong_address(look: &Look, refused: Option<&str>, typed: &str) -> Option<El> {
+    refused.filter(|refused| *refused == typed)?;
     let words = if names_somebody(typed) {
         "This address can't be opened here, because a name or a password stands before the site. Take out what is before the \
          \u{201c}@\u{201d}. It wasn't sent anywhere."
@@ -23,7 +25,7 @@ pub fn wrong_address(look: &Look, typed: &str) -> El {
     };
     let words = rune::text(words.to_owned());
     let line = row().key("address-wrong").role("alert").w_full().shrink_by(0.0).px(space::M).py(space::XS);
-    line.child(words.font(text::SMALL).color(look.waits).wrap().grow(1.0).min_w(0.0))
+    Some(line.child(words.font(text::SMALL).color(look.waits).wrap().grow(1.0).min_w(0.0)))
 }
 
 /// Whether something stands before the site, such as in "name:password@site". What stands there can let somebody in, and can have
@@ -70,6 +72,51 @@ pub fn offers<H: DisplayHost>(s: &H) -> Option<String> {
     (is_empty || state.plus.contains_key(&session)).then_some(session)
 }
 
+/// What isn't saved in this folder and has no tab.
+fn left<H: DisplayHost>(s: &H, directory: &str) -> Vec<String> {
+    [s.left(directory), s.display().files.stuck_in(directory)].concat()
+}
+
+/// Whether the display of `session` has something for the user, or they opened it. `None` until it is known.
+pub fn is_open<H: DisplayHost>(s: &H, session: &str) -> Option<bool> {
+    let state = s.display();
+    if state.asked_for.contains(session) || state.canvases.shows(session) {
+        return Some(true);
+    }
+    if state.canvases.missing(session).is_some() {
+        // It says why it can't show anything only to whoever looks for something there.
+        return Some(false);
+    }
+    let canvas = state.canvases.get(session)?;
+    let has_left = || s.directory(session).is_some_and(|directory| !left(s, &directory).is_empty());
+    Some(canvas.tabs().next().is_some() || has_left())
+}
+
+/// Whether the user opened the display of `session` and nothing is on it, so that they can close it.
+pub fn can_close<H: DisplayHost>(s: &H, session: &str) -> bool {
+    let state = s.display();
+    let has_tabs = state.canvases.get(session).is_some_and(|canvas| canvas.tabs().next().is_some());
+    state.asked_for.contains(session) && !has_tabs
+}
+
+/// The user opened it for something, which is there now. Without that it closes again.
+pub fn poll(state: &mut crate::State) {
+    let canvases = &state.canvases;
+    let has_tabs = |session: &str| canvases.get(session).is_some_and(|canvas| canvas.tabs().next().is_some());
+    state.asked_for.retain(|session| !has_tabs(session));
+}
+
+/// The user opens the display of `session`, also while nothing is on it.
+pub fn open<H: DisplayHost>(s: &mut H, session: &str) {
+    s.display_mut().asked_for.insert(session.to_owned());
+    s.bring_forward();
+}
+
+/// They leave it again. It stays open while something is on it.
+pub fn leave<H: DisplayHost>(s: &mut H, session: &str) {
+    s.display_mut().asked_for.remove(session);
+}
+
 /// Asks how much has changed, once the rows are on screen. What runs in terminals is asked for in `terminals.rs`.
 pub fn need<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     let Some(session) = offers(s) else { return };
@@ -90,7 +137,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, is_empty: bool) -> El {
     };
     let open = [
         vec![changed(s, session, is_empty), files(s, session, is_empty), browser(s, session, is_empty)],
-        s.display().is_wrong.then(|| wrong_address(look, &s.display().address.text)).into_iter().collect(),
+        wrong_address(look, s.display().refused.as_deref(), &s.display().address.text).into_iter().collect(),
         shells(s, session, is_empty),
         more.opens,
     ];
@@ -164,14 +211,11 @@ fn browser<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> El {
         .placeholder("Address")
         .plain()
         .width(None)
-        .on_edit(|s: &mut H| {
-            s.display_mut().is_wrong = false;
-            &mut s.display_mut().address
-        })
+        .on_edit(|s: &mut H| &mut s.display_mut().address)
         .on_submit(move |s: &mut H, tx: &mut Tx| {
             let state = s.display_mut();
             let Some(address) = web::address(&state.address.text) else {
-                state.is_wrong = !state.address.text.trim().is_empty();
+                state.refused = Some(state.address.text.clone()).filter(|typed| !typed.trim().is_empty());
                 return;
             };
             state.address = rune::TextEdit::default();
@@ -243,7 +287,7 @@ fn threads<H: DisplayHost>(s: &H, session: &str) -> Vec<El> {
 fn unsaved<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Option<El> {
     let look: &Look = s.look();
     let directory = s.directory(session)?;
-    let left = [s.left(&directory), s.display().files.stuck_in(&directory)].concat();
+    let left = left(s, &directory);
     if left.is_empty() {
         return None;
     }

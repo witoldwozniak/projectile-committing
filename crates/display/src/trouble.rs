@@ -23,6 +23,11 @@ pub fn of_page(why: &str) -> Says {
             "The proof that this is the real site has run out, or the clock of this computer is wrong. Look at the clock \
              first. Don't type a password on this page.",
         )
+    } else if has(&["SSL_PROTOCOL_ERROR", "SSL_VERSION"]) {
+        (
+            "The site has no safe connection",
+            "It doesn't understand \"https\". If it is a page of your own, try the address with \"http\" instead.",
+        )
     } else if has(&["CERT_", "SSL_"]) {
         (
             "This page may not be safe",

@@ -62,7 +62,7 @@ pub use frame::{layer, name_of, parts, view};
 pub use held::{poll as hold, sent, unfocus};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
-pub use offers::{More, offers};
+pub use offers::{More, can_close, is_open, leave, offers, open as open_empty};
 pub use opened::{
     Focus, Leaves, Writable, closed_over, is_opening, leaves_keyboard, let_go, opens_page, press, writable,
 };
@@ -110,12 +110,14 @@ pub struct State {
     over: Option<(String, Item)>,
     /// On which side the sheet with what can be opened is, by session.
     plus: HashMap<String, usize>,
+    /// The conversations whose display the user opened while nothing was on it.
+    asked_for: HashSet<String>,
     /// Where each view of a file in an editor went to last, by its session and tab.
     went: HashMap<(String, Option<String>), Went>,
     /// The address that the user writes for a new page.
     address: rune::TextEdit,
-    /// It was entered, and no page of the web has it.
-    is_wrong: bool,
+    /// This was entered there, and no page of the web has it.
+    refused: Option<String>,
     web: web::Web,
     #[cfg(not(target_arch = "wasm32"))]
     terminals: term::Terminals,
@@ -751,6 +753,7 @@ pub fn forget<H: DisplayHost>(s: &mut H, session: &str) -> Vec<host::Insert> {
     state.mine.0.retain(|_, page| page.session != session);
     state.moved.retain(|moved| moved.session != session);
     state.plus.remove(session);
+    state.asked_for.remove(session);
     state.went.retain(|(of, _), _| of != session);
     state.over.take_if(|(over, _)| over == session);
     state.comments.forget(session)
@@ -953,6 +956,7 @@ pub fn hear_tracker<H: DisplayHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) 
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
+    offers::poll(s.display_mut());
     shown::note(s);
     let changed = changes::poll(s) | prepare(s, tx);
     // After the terminals were attached to.

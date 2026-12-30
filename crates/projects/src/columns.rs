@@ -1,12 +1,13 @@
 //! The chat and the display beside each other. Either can be in the center, and both glide to their new places.
 
 use host::{Place, keys};
+use look::motion::From;
 use look::{Ringed, motion, size, space, text};
 use rune::{Cursor, El, Key, Phase, Tx, col, el, row, spacer};
 
 use crate::finder::{self, Mode};
 use crate::rename::{self, At};
-use crate::{ProjectsHost, bits, keep};
+use crate::{ProjectsHost, bits, keep, travel};
 
 /// A window with less room than this shows the chat or the display, not both.
 pub const BOTH: f32 = 760.0;
@@ -33,7 +34,9 @@ fn column<H: ProjectsHost>(s: &H, (key, role, says): (&str, &'static str, &str),
 /// elsewhere Rune would take it for a new one, and what stands in it would lose the keyboard.
 pub fn one<H: ProjectsHost>(s: &H, content: El, is_display: bool) -> El {
     let column = column(s, if is_display { DISPLAY } else { CHAT }, content);
-    row().key("columns").w_full().h_full().min_w(0.0).child(column.grow(1.0).flex_basis(0.0))
+    // It takes the room that the other one leaves, and gives it back.
+    let column = column.grow(1.0).flex_basis(0.0).motion(motion::GLIDE);
+    row().key("columns").w_full().h_full().min_w(0.0).child(column)
 }
 
 /// Both columns, in the user's order. `room` is the width that they share, at least [`BOTH`].
@@ -46,7 +49,14 @@ pub fn view<H: ProjectsHost>(s: &H, room: f32, chat: El, display: El) -> El {
         column.motion(motion::GLIDE)
     };
     let chat = place(column(s, CHAT, chat), !kept.swapped);
-    let display = place(column(s, DISPLAY, display), kept.swapped);
+    // It opens from its side of the window. With the whole page it comes as a part of that. Its ground is there at once, or
+    // the end of the chat would shine through until that has made room.
+    let display = match travel::now(s) {
+        Some(_) => display,
+        None => motion::comes(display, Some(if kept.swapped { From::Left } else { From::Right })),
+    };
+    let ground = column(s, DISPLAY, display).clip_x().transition(rune::Transition::none());
+    let display = place(ground, kept.swapped);
     let (first, second) = if kept.swapped { (display, chat) } else { (chat, display) };
     let grip = el()
         .key("divider")
@@ -159,9 +169,9 @@ pub fn alone<H: ProjectsHost>(s: &H, session: &str, to_chat: fn(&mut H, &mut Tx)
     col().w_full().shrink_by(0.0).child(bar).child(look::line_across(look))
 }
 
-/// The heading of the chat of `session`. `to_display` is there while the window is too narrow for both columns, and shows
-/// the display in the chat's place.
-pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut H, &mut Tx)>) -> El {
+/// The heading of the chat of `session`. `to_display` is there while the display isn't, and shows it. `roomy`: the window has
+/// room for both.
+pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut H, &mut Tx)>, roomy: bool) -> El {
     let alone = to_display.is_some();
     let look = s.look();
     let root = s.store().root(session).to_owned();
@@ -186,14 +196,14 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
     });
     let search = bits::pressable(look, "search", format!("Search ({})", keys::SEARCH.shown()))
         .h(bits::low(look, size::LOW))
-        .w(if alone { size::LOW } else { 150.0 })
+        .w(if roomy { 150.0 } else { size::LOW })
         .shrink_by(0.0)
         .px(6.0)
         .gap(space::S)
         .fill(look.side)
         .border(size::LINE, look.line)
         .child(bits::glyph(look, &bits::SEARCH, size::SMALL_SIGN))
-        .children((!alone).then(|| bits::note(look, "Search")))
+        .children(roomy.then(|| bits::note(look, "Search")))
         .on_press(|s: &mut H, tx: &mut Tx| finder::open(s, Mode::Search, tx));
     // An agent changes the files of this folder, whatever the project beside it is called.
     let works_in = s.store().session(session).map(|info| &*info.directory).or_else(|| s.folder(session));
