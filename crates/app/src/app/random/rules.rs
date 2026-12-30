@@ -494,19 +494,36 @@ impl Writer {
         let own = self.requests.iter().map(|waits| format!("own-{}-k", waits.id));
         let mut fields: Vec<String> = boxes.chain(own).chain(["display-address".to_owned()]).collect();
         // A double click makes a field of its name.
-        fields.extend(SESSIONS.map(|session| format!("channel-{session}")));
+        let channels = SESSIONS.map(|session| format!("channel-{session}"));
+        fields.extend(channels.clone());
+        // Without room for them they are behind a button.
+        fields.push("show-channels".into());
         fields.retain(|key| self.used.drawn.find(key).is_some());
         if fields.is_empty() {
             return;
         }
-        let field = self.used.dice.of(&fields);
-        self.say(format!("clicks into {field}"));
-        host::click(&mut self.used.drawn, &field);
-        if field.starts_with("channel-") && !::projects::is_open(self.app()) {
-            self.frame();
-            if self.used.drawn.find(&field).is_some() {
-                host::click(&mut self.used.drawn, &field);
+        let mut field = self.used.dice.of(&fields);
+        if field == "show-channels" {
+            // Whoever opens the list writes nowhere for now.
+            self.writes = None;
+            host::click(&mut self.used.drawn, &field);
+            self.settle();
+            let shown: Vec<String> = channels.into_iter().filter(|key| self.used.drawn.find(key).is_some()).collect();
+            if shown.is_empty() {
+                return self.finds_the_keyboard();
             }
+            field = self.used.dice.of(&shown);
+        }
+        self.say(format!("clicks into {field}"));
+        let (x, y) = self.used.drawn.find(&field).expect("it was just found");
+        host::click(&mut self.used.drawn, &field);
+        // Something else can be over it now. When the folded list closed, the second click belongs to the first.
+        let is_there = self.used.drawn.find(&field).is_some() && !::projects::is_open(self.app());
+        if field.starts_with("channel-") && (is_there || self.used.drawn.find("second-click").is_some()) {
+            self.frame();
+            self.used.drawn.pointer_down(x, y);
+            self.used.drawn.pointer_up(x, y);
+            self.frame();
         }
         self.finds_the_keyboard();
     }

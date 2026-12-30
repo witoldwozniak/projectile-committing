@@ -4338,7 +4338,19 @@ fn only_the_first_conversation_of_a_project_begins_as_general() {
     assert_eq!(app.name(&next), "New conversation");
     say(&mut app, "And the pier.");
     assert_eq!(begun_as(&app), None);
+    // Two that hold words which nobody sent.
     app.open_new("/elsewhere".into(), &mut Tx::default());
+    app.writing_mut().edit = TextEdit::new("A boat");
+    let written = app.here().to_owned();
+    let later = app.start_draft("/elsewhere".into());
+    for words in ["", "A pier"] {
+        app.text_box.state.draft_mut(&later).unwrap().edit = TextEdit::new(words);
+        assert_eq!((app.starts_as(&written).as_deref(), app.starts_as(&later)), (Some("general"), None), "{words}");
+    }
+    // The first one is empty now, so the one with words is the first that goes out.
+    app.text_box.state.draft_mut(&written).unwrap().edit = TextEdit::new("");
+    assert_eq!((app.starts_as(&written), app.starts_as(&later).as_deref()), (None, Some("general")));
+    app.text_box.state.draft_mut(&written).unwrap().edit = TextEdit::new("A boat");
     say(&mut app, "Something else.");
     assert_eq!(begun_as(&app).as_deref(), Some("general"));
 }
@@ -4422,6 +4434,31 @@ fn a_new_name_is_written_in_its_field_and_nowhere_else() {
             assert!(has(&drawn, &format!("text-box-{chat}")) && renamed(&drawn).is_empty(), "{chat} {between}");
             // So that the next click is a first one again.
             frames(&mut drawn, 60);
+        }
+    }
+    // Without room for the channels they close with the first click, over the messages or over the text box.
+    for (height, letter) in [(900.0, "a"), (400.0, "b"), (300.0, "c")] {
+        for chat in [ROOT, "ses_other"] {
+            drawn.set_viewport((640.0, height), 1.0);
+            frames(&mut drawn, 60);
+            host::click(&mut drawn, "show-channels");
+            frames(&mut drawn, 60);
+            let (x, y) = drawn.find(&format!("channel-{chat}")).unwrap();
+            drawn.state.asked.clear();
+            for _ in 0..2 {
+                drawn.pointer_down(x, y);
+                drawn.pointer_up(x, y);
+                frames(&mut drawn, 3);
+            }
+            press(&mut drawn, rune::Key::Text("N".into()));
+            // Now there is room.
+            drawn.set_viewport((1300.0, 900.0), 1.0);
+            frames(&mut drawn, 30);
+            press(&mut drawn, rune::Key::Text(letter.into()));
+            assert!(has(&drawn, &format!("rename-heading-{chat}")), "{chat} {height}");
+            press(&mut drawn, rune::Key::Enter);
+            assert_eq!(renamed(&drawn), [(chat.to_owned(), format!("N{letter}"))]);
+            assert_eq!(texts(&drawn), ["half a thought", "the other one"], "{chat} {height}");
         }
     }
     assert_eq!(texts(&drawn), ["half a thought", "the other one"]);
