@@ -237,9 +237,9 @@ pub trait TextBoxHost: Host {
         None
     }
 
-    /// Reads what [`Self::keep_file`] keeps under `name`.
-    fn kept_file(&self, name: &str) -> Result<String, String> {
-        Err(format!("there is no place for {name}"))
+    /// Reads what [`Self::keep_file`] keeps under `name`. `None`: it is lost for good. An error can be over in a moment.
+    fn kept_file(&self, _name: &str) -> Result<Option<String>, String> {
+        Ok(None)
     }
 
     /// Whether the harness has said which conversations there are.

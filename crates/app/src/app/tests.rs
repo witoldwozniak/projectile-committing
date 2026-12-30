@@ -4880,7 +4880,7 @@ fn a_draft_with_large_pictures_can_be_saved_for_later() {
     text_box::save(&mut drawn.state);
     let kept = Kept::read(folder).unwrap().part("text-box").unwrap().to_string();
     let name = &kept[kept.find("draft-").unwrap()..][..74];
-    assert!(drawn.state.kept.kept_file(name).is_ok());
+    assert!(drawn.state.kept.kept_file(name).unwrap().is_some());
 
     // The words come back without the picture, when that is gone or isn't what was kept.
     for broken in [false, true] {
@@ -4900,6 +4900,20 @@ fn a_draft_with_large_pictures_can_be_saved_for_later() {
         press(&mut drawn);
         let file = std::fs::read_dir(drawn.state.kept.folder()).unwrap().map(|file| file.unwrap());
         let file = { file }.find(|file| file.file_name().to_string_lossy().starts_with("draft-")).unwrap().path();
+        // What can't be read for a moment isn't lost.
+        let away = file.with_extension("away");
+        std::fs::rename(&file, &away).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        press(&mut drawn);
+        assert!(drawn.state.text_box.state.draft(ROOT).unwrap().is_empty());
+        let said = drawn.state.problem.take().expect("it says so");
+        assert!(said.starts_with("This draft can't be brought back now, and stays saved: "), "{said}");
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&away, &file).unwrap();
+        press(&mut drawn);
+        assert_eq!(drawn.state.text_box.state.draft(ROOT).unwrap().files.len(), 1);
+        press(&mut drawn);
+
         if broken {
             std::fs::write(&file, "A").unwrap()
         } else {
