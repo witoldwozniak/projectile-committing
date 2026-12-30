@@ -363,6 +363,6 @@ pub fn folder_note<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     let words = rune::text(says).font(text::BODY).color(look.text).w_full().wrap_anywhere();
     let panel = col().key("folder-gone").role("status").w_full().padding(space::M).gap(space::S).items_start();
     let panel = panel.radius(corner::ROW).border(size::LINE, look.line).fill(look.raised);
-    let buttons = row().gap(space::S).wrap().child(button.fill(look.selected).shrink_by(0.0)).children(off);
+    let buttons = row().gap(space::S).flex_wrap().child(button.fill(look.selected).shrink_by(0.0)).children(off);
     Some(panel.child(words).child(buttons))
 }

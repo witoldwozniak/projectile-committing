@@ -209,10 +209,6 @@ pub fn project_moves(s: &mut App, plan: &projects::Plan) -> Result<bool, String>
     let mut joined = Vec::new();
     for step in &plan.steps {
         let (old, new) = (&step.part.home, &step.to);
-        // It comes back from another project, and its setup never left.
-        if old == new {
-            continue;
-        }
         let was = setups.projects.get(new).cloned();
         setups = setups.moved(old, new, step.joins, tools::limit).unwrap_or(setups);
         if step.joins {

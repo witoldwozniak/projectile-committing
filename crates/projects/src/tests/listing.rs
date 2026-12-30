@@ -620,7 +620,7 @@ fn a_project_that_joined_another_one_comes_back_when_its_folder_does() {
         }
         let wanted = [("ses_out".to_owned(), old.clone()), ("ses_deep".to_owned(), deep)];
         assert_eq!(sent_to(&stage.done), wanted.into(), "{:?}", stage.done);
-        assert_eq!(stage.part.rules, [old.clone()]);
+        assert_eq!(stage.part.rules, std::slice::from_ref(&old));
         assert!(stage.part.kept().added.contains_key(&old));
         assert_eq!(stage.part.notes.last_move(), None, "there is nothing to undo any more");
     }
