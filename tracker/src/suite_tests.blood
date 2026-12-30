@@ -518,6 +518,47 @@ test "each change is on disk before it is confirmed" {
     }
 }
 
+/// A folder whose writes fail with an armed errno (0 is off), so a full disk and no rights can be told from a damaged file.
+shareable service DiskFault { fn arm(code: i32); fn code() -> i32 }
+
+layer DiskFault.Switch: DiskFault {
+    let armed: std.sync.Atomic<i32> = std.sync.Atomic.new<i32>(0)
+    fn arm(code: i32) { std.sync.Atomic.store(armed, code, .Release) }
+    fn code() -> i32 { std.sync.Atomic.load(armed, .Acquire) }
+}
+
+/// Fails every whole-file write with the armed errno, and lets everything else through.
+layer FaultyWrites: std.sys.Fs needs { std.sys.Fs, DiskFault } {
+    fn write(path: str, bytes: std.Vec<u8>) fails { std.sys.IoError } {
+        let code = DiskFault.code()
+        if code != 0 { fail std.sys.io_of(code, path) }
+        std.sys.Fs.write(path, bytes)?
+    }
+
+    ..
+}
+
+test "a full disk or no rights is told from a damaged file, and not called damaged" {
+    provide { std.sys.Host, DiskFault.Switch, FaultyWrites } {
+        let dir = std.r#test.TempDir.with_prefix("tracker")?
+        defer dir.close()?
+        let folder = std.r#test.TempDir.path(dir)
+        let records = "$folder/tracker.sqlite"
+        // The folder can be written, so a file the package can't open really is damaged, and a backup is advised.
+        let whole = trouble(folder, records, "Error.Internal")
+        assert whole.contains("damaged") && whole.contains("move all of them")
+        // A full disk is not the file's fault: it says so and advises nothing about the file.
+        DiskFault.arm(std.os.ENOSPC)
+        let full = trouble(folder, records, "Error.Internal")
+        assert full.contains("The disk is full")
+        assert !full.contains("damaged") && !full.contains("move") && !full.contains("backup")
+        // No rights to write there, either.
+        DiskFault.arm(std.os.EACCES)
+        let denied = trouble(folder, records, "Error.Internal")
+        assert denied.contains("may not write") && !denied.contains("damaged")
+    }
+}
+
 test "a change that the disk doesn't confirm is said to be unsure until it does" {
     provide { std.sys.Host, Broken.Switch, Unreliable } {
         let folder = std.r#test.TempDir.with_prefix("tracker")?
