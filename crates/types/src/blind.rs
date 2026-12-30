@@ -931,7 +931,7 @@ impl Blind {
                 }
                 return theirs;
             }
-            Command::Changes { directory, .. }
+            Command::Changes { directory, .. } | Command::Within { directory, .. }
                 if self.sessions.values().any(|session| session.directory == *directory && self.hides(&session.id)) =>
             {
                 self.asked.insert(ticket, Asked::Changes);

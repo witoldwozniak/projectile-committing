@@ -126,6 +126,8 @@ enum Asked {
     Write(files::Id),
     List(folder::Id),
     Changes(changes::Id),
+    /// What changed in a repository inside, by its path.
+    Within(changes::Id, String),
     /// Git was started in this folder.
     StartGit(String),
     /// What runs in the terminals of this session.
@@ -728,10 +730,13 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
         }
         Update::Changes { ticket, changes } => {
             let now = s.clock();
-            if let Some(Asked::Changes(id)) = s.display_mut().asked.remove(ticket) {
-                s.display_mut().changes.answered(&id, now);
-                s.display_mut().changes.arrived(&id, changes);
-                changes::place_comments(s);
+            match s.display_mut().asked.remove(ticket) {
+                Some(Asked::Changes(id)) => {
+                    s.display_mut().changes.answered(&id, now);
+                    changes::came(s, &id, changes);
+                }
+                Some(Asked::Within(id, path)) => changes::came_inside(s, &id, &path, Ok(changes)),
+                _ => {}
             }
         }
         Update::AskedChange { request, path, patch } => {
@@ -780,7 +785,10 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
 /// their place, and the list of what can be opened leaves out what isn't known.
 pub fn shows_itself(state: &State, update: &Update) -> bool {
     let Update::Refused { ticket, .. } = update else { return false };
-    matches!(state.asked.get(ticket), Some(Asked::Changes(_) | Asked::StartGit(_) | Asked::Terminals(_)))
+    matches!(
+        state.asked.get(ticket),
+        Some(Asked::Changes(_) | Asked::Within(..) | Asked::StartGit(_) | Asked::Terminals(_))
+    )
 }
 
 fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
@@ -795,6 +803,7 @@ fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
             state.changes.answered(&id, now);
             state.changes.failed(&id, why);
         }
+        Some(Asked::Within(id, path)) => changes::came_inside(s, &id, &path, Err(why)),
         Some(Asked::StartGit(directory)) => state.changes.started(&directory, Some(why)),
         Some(Asked::Mine(_) | Asked::Terminals(_)) | None => {}
     }

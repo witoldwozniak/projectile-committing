@@ -156,6 +156,11 @@ pub enum ChangeKind {
     Added,
     Modified,
     Deleted,
+    /// The path is a repository of its own inside of the project, which Git doesn't look into. `changed` is how many of its
+    /// files changed since its last commit, or `None` when nobody knows. [`crate::Command::Within`] tells what changed.
+    Repository {
+        changed: Option<u32>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -61,6 +61,9 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   only the repository has it. When a repository inside of the project names a program, what isn't committed in it isn't shown.
   Git that agents and you run isn't touched ([more](../team/front/README.md)).
 - That holds for the server that the app starts. With a server of your own, Git does what the repository says, and settings such
-  as `color.ui=always` spoil what Changes shows.
+  as `color.ui=always` spoil what Changes shows. Unless you start it with `OPENCODE_CONFIG_PROJECT_DISABLE=1`, as the app does, it
+  also runs the plugins in `.opencode/plugins` of each folder that you open.
+- What changed in a repository inside of the project is shown only by the app's plugin, for at most 20 of them. In each, the lines
+  of 200 new files are shown, and the others are only named.
 - A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to
   exist here too.

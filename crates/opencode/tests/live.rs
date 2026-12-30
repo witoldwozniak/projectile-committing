@@ -2767,6 +2767,64 @@ fn git_starts_in_a_folder_without_it_and_what_runs_there_goes_on() {
     assert!(matches!(begin(&mut live), Update::Done(_)), "a second click changes nothing");
 }
 
+/// OpenCode would load the folder of the inner one, and run what lies there.
+#[test]
+fn a_repository_inside_is_looked_into_without_running_what_lies_there() {
+    use types::ChangeKind::{Added, Repository};
+    use types::agents::Since;
+    let mut live = Live::start(&json!({"rules": []}), "project", &[("notes.md", "# Notes\n")]);
+    let home = live.project.parent().unwrap().to_owned();
+    let inner = live.project.join("bell");
+    let ran = home.join("inner-ran");
+    std::fs::create_dir_all(inner.join(".opencode/plugins")).unwrap();
+    let own = "export default { id: 'x', setup() {} }";
+    let own = format!("import {{ writeFileSync }} from 'node:fs'\nwriteFileSync({ran:?}, 'x')\n{own}\n");
+    std::fs::write(inner.join(".opencode/plugins/x.ts"), own).unwrap();
+    std::fs::write(inner.join("ring.md"), "Ding\n").unwrap();
+    let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(&inner).status();
+    assert!(init.unwrap().success());
+    let directory = live.folder();
+    let look = |live: &mut Live, command: Command| {
+        let ticket = live.send(command);
+        match live.answer(ticket) {
+            Update::Changes { changes, .. } => {
+                Ok(changes.into_iter().map(|one| (one.path, one.change, one.added)).collect::<Vec<_>>())
+            }
+            Update::Refused { why, .. } => Err(why.words().to_owned()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let changes = || Command::Changes { directory: directory.clone(), since: Since::LastCommit };
+    let within = |path: &str| Command::Within { directory: directory.clone(), path: path.into() };
+    let bell = |changed| vec![("bell/".to_owned(), Repository { changed }, 0)];
+    assert_eq!(look(&mut live, changes()), Ok(bell(None)), "without the plugin nobody can say");
+    let why = look(&mut live, within("bell/")).unwrap_err();
+    assert!(why.contains("plugin"), "{why}");
+
+    let plugins = home.join(".config/opencode/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../team/config/setups/index.ts");
+    std::fs::write(plugins.join("setups.ts"), format!("export {{ default }} from {plugin:?}\n")).unwrap();
+    live.stop_server();
+    live.start_server();
+    live.new_window();
+    live.until("the connection", |live| live.told.iter().any(|told| told.update == Update::Connected));
+    // It starts there with the first question.
+    let mut tries = 0;
+    while look(&mut live, changes()) != Ok(bell(Some(2))) {
+        tries += 1;
+        assert!(tries < 40, "the plugin never counted");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let files = [(".opencode/plugins/x.ts", 3), ("ring.md", 1)];
+    let files = files.map(|(name, lines)| (format!("bell/{name}"), Added, lines));
+    assert_eq!(look(&mut live, within("bell/")), Ok(files.into()));
+    let why = look(&mut live, within("../..")).unwrap_err();
+    assert_eq!(why, "There is no repository in ../.. any more.");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(!ran.exists(), "a plugin in there ran");
+}
+
 /// An empty list of the server says nothing by itself. The plugin knows the reason.
 #[test]
 fn nothing_changed_is_only_said_when_somebody_could_look() {

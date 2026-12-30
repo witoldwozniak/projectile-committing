@@ -132,6 +132,13 @@ pub enum Command {
         directory: String,
         since: Since,
     },
+    /// Reads what changed since its last commit in the repository `path` inside of `directory`
+    /// ([`ChangeKind::Repository`](crate::ChangeKind::Repository)). Answered by [`Update::Changes`], with paths that begin in
+    /// `directory`'s repository.
+    Within {
+        directory: String,
+        path: String,
+    },
     /// Starts a repository in `directory`, which has none, and commits nothing. Only for a click of the user. Refused while
     /// an agent there waits for an answer: the harness would forget the question.
     StartGit {

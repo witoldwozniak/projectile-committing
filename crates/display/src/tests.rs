@@ -421,6 +421,64 @@ fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
     assert!(!is_opening(&stage));
 }
 
+#[test]
+fn a_click_shows_what_changed_in_a_repository_inside() {
+    let sent = |s: &Window, is: fn(&Command) -> bool| {
+        let all = s.done.iter().enumerate().filter(|(_, done)| matches!(done, Done::Sent(command) if is(command)));
+        all.map(|(at, _)| Ticket(at as u64 + 1)).collect::<Vec<_>>()
+    };
+    let looks = |s: &Window| sent(s, |command| matches!(command, Command::Within { path, .. } if path == "bell/"));
+    let hears = |drawn: &mut Runtime<Window>, update: Update| {
+        drawn.update(|s, tx| hear(s, &update, tx));
+        drawn.frame(1.0 / 60.0);
+        drawn.frame(1.0 / 60.0);
+    };
+    let change = |path: &str, change, patch: Option<&str>| {
+        let patch = patch.map(str::to_owned);
+        types::Change { path: path.into(), change, added: 1, removed: 0, patch }
+    };
+    let bell = change("bell/", types::ChangeKind::Repository { changed: Some(1) }, None);
+    let all = vec![types::Change { added: 0, ..bell }, change("a.md", types::ChangeKind::Added, None)];
+    let again = |drawn: &mut Runtime<Window>| {
+        drawn.update(|s, tx| {
+            s.clock += 60.0;
+            poll(s, tx);
+        });
+        let ticket = *sent(&drawn.state, |command| matches!(command, Command::Changes { .. })).last().unwrap();
+        hears(drawn, Update::Changes { ticket, changes: all.clone() });
+    };
+    let mut drawn = drawn(shows(Look::dark(), &[&[(changes(), true)]]), LONE);
+    again(&mut drawn);
+    let says = words(&mut drawn);
+    assert!(says.contains("A repository of its own, with 1 changed file") && !says.contains("Empty file"), "{says}");
+    assert!(looks(&drawn.state).is_empty(), "nobody asked for it");
+
+    click(&mut drawn, "inside-bell/");
+    let [first] = looks(&drawn.state)[..] else { panic!("one question") };
+    let ring =
+        |text: &str| vec![change("bell/ring.md", types::ChangeKind::Added, Some(&format!("@@ -0,0 +1 @@\n+{text}\n")))];
+    hears(&mut drawn, Update::Changes { ticket: first, changes: ring("Dong") });
+    let says = words(&mut drawn);
+    assert!(says.contains("bell/ring.md") && says.contains("Dong"), "{says}");
+    let id = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    assert_eq!(drawn.state.part.changes.counts(&id), Some((1, 0)), "only what changed in the project");
+
+    // It stays open, and is looked at again with the project.
+    again(&mut drawn);
+    let [_, second] = looks(&drawn.state)[..] else { panic!("another question") };
+    assert!(words(&mut drawn).contains("Dong"), "until the answer comes");
+    let why = Refusal::Failed("There is no repository in bell/ any more.".into());
+    hears(&mut drawn, Update::Refused { ticket: second, why });
+    let says = words(&mut drawn);
+    assert!(says.contains("There is no repository in bell/ any more.") && !says.contains("Dong"), "{says}");
+
+    again(&mut drawn);
+    click(&mut drawn, "inside-bell/");
+    let last = *looks(&drawn.state).last().unwrap();
+    hears(&mut drawn, Update::Changes { ticket: last, changes: ring("Ding") });
+    assert!(!words(&mut drawn).contains("Ding"), "the user closed it before the answer");
+}
+
 /// Nothing but the click starts it, and the changes are asked for at once then.
 #[test]
 fn a_click_starts_git_where_there_is_none() {

@@ -45,6 +45,8 @@ become in the [plan](plan.md).
   you wrote stays there when you press Escape or go elsewhere, until you add it or click "Discard".
 - **A folder without Git.** Changes can't be shown there. The app says so, with a button that starts Git in that folder. It commits
   nothing, and without the click nothing happens. While an agent there waits for an answer from you, you answer first.
+- **A repository inside of the project.** Git doesn't look into one. Changes says that it is a repository of its own and how many
+  files changed in it, and "Show" puts them below it. They don't count in the numbers of the project.
 - **Two chats at once.** A thread's card, and "+" on the display, open its chat there, beside the conversation that you are in.
   Both work at the same time: keys go where you clicked, and a request of the thread stands in its own chat, so you can go on
   writing in the other. A file from a thread that works in a folder of its own opens over the window, from that folder.
