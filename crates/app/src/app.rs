@@ -153,6 +153,9 @@ pub struct App {
     pub focused: bool,
     /// Whether all projects and all conversations were listed once.
     pub lists: (bool, bool),
+    /// How often the projects were put in order.
+    #[cfg(test)]
+    arranged: usize,
     /// Sessions that were deleted, and what was said, that the window has yet to act on. The store knows of both.
     gone: Vec<Gone>,
     news: Vec<Update>,
@@ -245,6 +248,8 @@ impl App {
             titled: String::new(),
             focused: false,
             lists: (false, false),
+            #[cfg(test)]
+            arranged: 0,
             gone: Vec::new(),
             looked_up: HashSet::new(),
             news: Vec::new(),
@@ -501,7 +506,13 @@ impl App {
     fn hear_news(&mut self, tx: &mut Tx) -> bool {
         let news = std::mem::take(&mut self.news);
         let changed = !news.is_empty();
-        for update in &news {
+        let is_session = |at: usize| matches!(news.get(at), Some(Update::Session(_)));
+        for (at, update) in news.iter().enumerate() {
+            // The store knows all of them already. There can be thousands in a row, and each looks at all of them.
+            let amid = at > 0 && is_session(at - 1) && is_session(at + 1);
+            if matches!(update, Update::Gone(_)) || is_session(at) && !amid {
+                self.arrange();
+            }
             // Messages that nobody read come back just before this, and move with the rest.
             if let Update::Gone(session) = update
                 && let Some(at) = self.gone.iter().position(|gone| gone.session == *session)
@@ -696,7 +707,6 @@ impl App {
                 self.lists.1 = true;
                 self.arrange();
             }
-            Update::Session(_) | Update::Gone(_) => self.arrange(),
             _ => {}
         }
         if projects::is_ours(self, update) {
@@ -1319,6 +1329,10 @@ impl App {
     pub fn arrange(&mut self) {
         if self.lists != (true, true) {
             return;
+        }
+        #[cfg(test)]
+        {
+            self.arranged += 1;
         }
         // Who starts the app in the folder of a project wants to see it, also one that they took off the list before.
         if std::mem::take(&mut self.starts) && self.names_folder() {

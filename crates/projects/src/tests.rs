@@ -864,6 +864,23 @@ fn the_search_finds_messages_channels_and_what_happened() {
     assert!(home.contains("Ask #first-room to paint") && !home.contains("ses_first_room"), "{home}");
 }
 
+/// The list ends after some rows, so one of a thousand channels has to stand at its beginning.
+#[test]
+fn the_search_shows_the_channel_with_just_that_name_first() {
+    let mut stage = start(Look::dark());
+    let one = stage.store.session(LIGHTHOUSE_COORDINATOR).expect("the sample has it").clone();
+    for at in 0..1_000 {
+        let info = types::Session { id: format!("ses_old_{at}"), title: format!("Boat {at}"), ..one.clone() };
+        stage.hear(Update::Session(Box::new(info)));
+    }
+    for words in ["boat 12", "#Boat 12"] {
+        let found = finder::found(&stage, Mode::Commands, words);
+        let titles: Vec<&str> = found.iter().map(|found| &*found.title).collect();
+        assert_eq!(titles[0], "#Boat 12");
+        assert!(titles[1..=10].iter().all(|title| title.starts_with("#Boat 12")), "{titles:?}");
+    }
+}
+
 #[test]
 fn a_folder_becomes_a_project_by_its_whole_path() {
     let mut drawn = drawn(project(Look::dark()));
