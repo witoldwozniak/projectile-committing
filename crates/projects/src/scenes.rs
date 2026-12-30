@@ -594,7 +594,7 @@ pub(crate) fn clones(look: Look) -> Window {
         id: id.into(),
         title: title.into(),
         directory: directory.into(),
-        checkout: Some("/copies/garden".into()),
+        checkout: types::Checkout::In("/copies/garden".into()),
         ..of.clone()
     };
     stage.hear(Update::Session(Box::new(at("ses_copy", "coordinator", "/copies/garden"))));

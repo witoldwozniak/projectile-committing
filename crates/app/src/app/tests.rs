@@ -1404,6 +1404,56 @@ fn a_click_on_one_clone_never_opens_a_conversation_of_another() {
     assert_eq!((app.directory_of(&new), app.home()), (Some("/clone"), "/clone"));
 }
 
+/// After a start it takes seconds until the server has said where each conversation works, and it may fail to.
+#[test]
+fn until_a_clone_is_known_nobody_is_led_into_it_and_no_words_go_astray() {
+    let begin = || {
+        let mut app = app();
+        let plain = json!({"id": "p", "canonical": "/plain", "vcs": "git", "time": {}});
+        hear(&mut app, Incoming::Projects(vec![parse_project(&plain).unwrap()]));
+        let place = json!({"directory": "/clone"});
+        let time = json!({"created": 9, "updated": 9});
+        let info = json!({"id": "ses_clone", "projectID": "p", "title": "a", "location": place, "time": time});
+        hear(&mut app, Incoming::Sessions { sessions: vec![parse_session(&info)], epoch: 0 });
+        app
+    };
+    let mut app = begin();
+    app.go(Place::Project("/plain".into()), &mut Tx::default());
+    assert_ne!(app.here(), "ses_clone", "its agent works elsewhere, maybe");
+    let here = app.here().to_owned();
+    assert_eq!(app.directory_of(&here), Some("/plain"));
+    // Nor when the window was in it before.
+    app.go(Place::Session("ses_clone".into()), &mut Tx::default());
+    app.go(Place::Project("/plain".into()), &mut Tx::default());
+    assert_ne!(app.here(), "ses_clone");
+    // The server says that it is in the project's own checkout after all.
+    app.agents.hear_checkout("p", "/clone", None);
+    listen(&mut app);
+    app.go(Place::Session("ses_clone".into()), &mut Tx::default());
+    app.go(Place::Home, &mut Tx::default());
+    app.go(Place::Project("/plain".into()), &mut Tx::default());
+    assert_eq!(app.here(), "ses_clone");
+
+    for fails in [false, true] {
+        let mut app = begin();
+        if fails {
+            let why = WireError::new("GET", "/api/worktree", WireKind::Shape("No.".into()));
+            app.agents.hear_no_checkouts("p", why);
+            listen(&mut app);
+            let says = |app: &App| app.trouble().iter().any(|says| says.contains("didn't say where they work"));
+            assert!(says(&app), "{:?}", app.trouble());
+            hear(&mut app, Incoming::Reconnected);
+            assert!(!says(&app), "it is asked again");
+        }
+        app.go(Place::Session("ses_clone".into()), &mut Tx::default());
+        app.writing_mut().edit = TextEdit::new("Change the clone");
+        app.note_known();
+        delete(&mut app, "ses_clone");
+        let words = app.text_box.state.drafts().find(|draft| draft.unarrived_text() == "Change the clone");
+        assert_eq!(words.map(|draft| &*draft.directory), Some("/clone"), "failed: {fails}");
+    }
+}
+
 /// What the version before kept for a window with two clones of a repository: the server named only the first one, so the
 /// draft in the other has the first one's folder as that of its project. `{plain}` and `{clone}` are their folders.
 const BEFORE_CLONES: &str = r#"{
@@ -1430,6 +1480,30 @@ impl opencode::Computer for Here {
     fn started(&self, _: u32, _: &str) -> Option<types::Time> {
         None
     }
+}
+
+#[test]
+fn only_what_worked_in_a_clone_is_mended() {
+    let folder = crate::kept::tests::nowhere();
+    let at = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    std::fs::create_dir_all(folder.join("plain/.git")).unwrap();
+    std::fs::create_dir_all(folder.join("clone/.git")).unwrap();
+    std::fs::create_dir_all(folder.join("clone/src")).unwrap();
+    std::fs::create_dir_all(folder.join("plain/src")).unwrap();
+    std::fs::create_dir_all(folder.join("tree")).unwrap();
+    std::fs::write(folder.join("tree/.git"), "gitdir: elsewhere").unwrap();
+    let mut app = app();
+    app.agents = opencode::testing::opencode().0.on_computer(std::sync::Arc::new(Here));
+    for (name, right) in [("clone", "clone"), ("clone/src", "clone/src"), ("tree", "plain"), ("plain/src", "plain")] {
+        let mut draft = Draft::new("ses_old".into(), at(name));
+        draft.begin();
+        draft.know(Known { name: None, folder: at("plain") });
+        app.text_box.state.insert(draft);
+        app.mend_clones();
+        assert_eq!(app.text_box.state.draft("ses_old").unwrap().known().unwrap().folder, at(right), "{name}");
+        app.text_box.state.remove("ses_old");
+    }
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
@@ -1489,17 +1563,19 @@ fn what_the_version_before_kept_goes_to_the_right_clone_and_nothing_is_lost() {
 
 #[test]
 fn a_project_that_was_taken_off_the_list_comes_back_only_for_who_asks_for_it() {
-    let begins = |by_chance: bool| {
+    let begins = |by_chance: bool, team: bool| {
         let mut app = app();
         app.by_chance = by_chance;
+        app.opened_by(team.then(|| crate::team::Team::gone("/nowhere".into())), None);
         let removed = serde_json::json!({ "removed": { "/work": 1, "/lamp": 1 }, "added": { "/new": 1 } });
         host::Host::keep(&mut app, ::projects::PART, removed);
         ::projects::poll(&mut app, &mut Tx::default());
         arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
         app
     };
-    assert_eq!(begins(true).store.projects.order(), ["/new"], "what goes on in one doesn't bring it back");
-    let mut app = begins(false);
+    assert_eq!(begins(true, false).store.projects.order(), ["/new"], "what goes on in one doesn't bring it back");
+    assert_eq!(begins(false, true).store.projects.order(), ["/new"], "the team names a folder that nobody asked for");
+    let mut app = begins(false, false);
     assert_eq!(app.store.projects.order(), ["/work", "/new"], "the window was started in it");
     ::projects::add_project(&mut app, "/lamp");
     let mut order = app.store.projects.order().to_vec();

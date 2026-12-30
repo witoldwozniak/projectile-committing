@@ -547,7 +547,9 @@ impl App {
         let title = Some(info.title.trim().to_owned()).filter(|title| !title.is_empty());
         let home = self.store.home(session).unwrap_or(&info.directory);
         // A conversation can work in a folder of its project. A thread's worktree goes with its task.
-        let stays = info.parent.is_none() && self.store.projects.around(&info.directory) == home;
+        // While it isn't known in which clone it works, only its own folder is sure to be the right one.
+        let placed = self.store.projects.is_placed(info);
+        let stays = info.parent.is_none() && (!placed || self.store.projects.around(&info.directory) == home);
         let folder = if stays { info.directory.clone() } else { home.to_owned() };
         Some(Known { name: title, folder })
     }
@@ -575,10 +577,12 @@ impl App {
             return;
         }
         let is_clone = |draft: &&Draft| {
-            let elsewhere = draft.known().is_some_and(|known| known.folder != draft.directory);
-            elsewhere
-                && self.store.session(&draft.session).is_none()
-                && std::path::Path::new(&draft.directory).join(".git").is_dir()
+            let Some(known) = draft.known().filter(|known| known.folder != draft.directory) else { return false };
+            let own = std::path::Path::new(&draft.directory);
+            let checkout = || own.ancestors().find(|above| above.join(".git").exists());
+            self.store.session(&draft.session).is_none()
+                && checkout()
+                    .is_some_and(|above| above.join(".git").is_dir() && above != std::path::Path::new(&known.folder))
         };
         let clones: Vec<String> =
             self.text_box.state.drafts().filter(is_clone).map(|draft| draft.session.clone()).collect();
@@ -844,12 +848,16 @@ impl App {
     /// what the person wrote, otherwise a new one.
     pub fn open_project(&mut self, home: &str, tx: &mut Tx) {
         // At first the server may not have said in which clone of a repository it works.
+        let placed = |id: &str| self.store.session(id).is_none_or(|info| self.store.projects.is_placed(info));
         let is_here = |id: &&String| match self.text_box.state.draft(id) {
-            Some(draft) => self.home_of(draft) == home,
-            None => self.store.home(id) == Some(home),
+            Some(draft) => self.home_of(draft) == home && placed(id),
+            None => self.store.home(id) == Some(home) && placed(id),
         };
         let last = self.last.get(home).filter(|id| self.can_open(id)).filter(is_here);
-        let latest = || self.store.conversations(home).first().map(|session| session.id.clone());
+        let latest = || {
+            let mut all = self.store.conversations(home).into_iter();
+            all.find(|session| self.store.projects.is_placed(session)).map(|session| session.id.clone())
+        };
         let written = || self.drafts_in(home).first().map(|draft| draft.session.clone());
         match last.cloned().or_else(latest).or_else(written) {
             Some(session) => self.open(&session, tx),
@@ -1130,7 +1138,8 @@ impl App {
             return;
         }
         // Who starts the app in the folder of a project wants to see it, also one that they took off the list before.
-        if std::mem::take(&mut self.starts) && !self.by_chance {
+        // The team opens each window in a folder of its own, which nobody asked for.
+        if std::mem::take(&mut self.starts) && !self.by_chance && self.team.is_none() {
             let around = self.store.projects.around(&self.directory).to_owned();
             projects::bring_back(self, &around);
         }

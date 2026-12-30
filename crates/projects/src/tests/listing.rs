@@ -56,7 +56,8 @@ fn whoever_removes_a_project_hears_of_its_agents_and_still_gets_what_they_ask() 
     let mut drawn = taken_off(home, start(Look::dark()));
     let said = words(&mut drawn);
     assert!(said.contains("still working there") && said.contains("what needs you comes to Home"), "{said}");
-    assert_eq!(waiting(&drawn.state), waits, "nothing that waits is lost");
+    let failed = goings_of(&drawn.state, home, types::State::Failed).len();
+    assert_eq!(waiting(&drawn.state), waits + failed, "nothing that waits is lost, and what failed is said here now");
     assert!(!drawn.state.done.iter().any(|done| matches!(done, Done::Sent(Command::Stop { .. }))));
 }
 
@@ -187,7 +188,7 @@ fn what_the_user_wrote_in_a_removed_project_still_waits_on_home() {
         list::remove(&mut stage, &home, &mut Tx::default());
     }
     assert!(written(&stage));
-    assert_eq!(waiting(&stage), before);
+    assert!(waiting(&stage) >= before);
 }
 
 #[test]
@@ -222,4 +223,50 @@ fn two_clones_are_told_apart_and_a_chat_names_a_folder_that_is_not_its_projects(
     drawn.update(|s, tx| s.go(Place::Session("ses_copy".into()), tx));
     drawn.frame(1.0 / 60.0);
     assert!(drawn.presented("works-in").is_none(), "it is the project's own folder");
+}
+
+/// On the list its project would say it.
+#[test]
+fn what_failed_or_was_not_sent_in_a_removed_project_comes_to_home() {
+    let home = folder("Lighthouse");
+    let mut stage = start(Look::dark());
+    let unsent = types::Draft {
+        session: LIGHTHOUSE_COORDINATOR.into(),
+        directory: home.clone(),
+        words: Some("Paint the door.".into()),
+        unsent: true,
+        was_in: None,
+        replaces: false,
+    };
+    stage.drafts.push(unsent);
+    let failed = goings_of(&stage, &home, types::State::Failed);
+    assert!(!failed.is_empty(), "one failed in the sample");
+    let before = waiting(&stage);
+    list::remove(&mut stage, &home, &mut Tx::default());
+    assert_eq!(waiting(&stage), before + 1 + failed.len());
+    let mut drawn = drawn(stage);
+    let said = words(&mut drawn);
+    assert!(said.contains("Your message wasn't sent") && said.contains("The agent failed"), "{said}");
+    click(&mut drawn, &format!("waits-{LIGHTHOUSE_COORDINATOR}"));
+    assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::Session(LIGHTHOUSE_COORDINATOR.into()))));
+    drawn.update(|s, _| list::undo(s, &home));
+    assert_eq!(waiting(&drawn.state), before, "the project says it again");
+}
+
+fn goings_of(s: &Window, home: &str, state: types::State) -> Vec<String> {
+    let ours = s.store.sessions().filter(|info| doing::home_of(s, &info.id) == Some(home));
+    let ours = ours.filter(|info| doing::state(s, &info.id) == state && doing::fresh(s, &info.id));
+    ours.map(|info| info.id.clone()).collect()
+}
+
+#[test]
+fn a_note_with_undo_stays_longer_than_others() {
+    let mut drawn = drawn(start(Look::dark()));
+    drawn.update(|s, tx| list::remove(s, "/work/garden", tx));
+    let seconds = |drawn: &mut Runtime<Window>, seconds: usize| {
+        (0..60 * seconds).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        drawn.presented("undo-removed-/work/garden").is_some()
+    };
+    assert!(seconds(&mut drawn, 18));
+    assert!(!seconds(&mut drawn, 3));
 }
