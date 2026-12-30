@@ -1,8 +1,8 @@
-// Removes the installed app. What the user made with it stays, unless they say of each part that it may go too.
+// Removes the installed app. It says first what goes and what stays, and does nothing without a yes. What the user made with it
+// stays, unless they say of each part that it may go too. No folder goes that isn't provably the app's.
 
-import { existsSync, lstatSync, realpathSync, rmSync } from "node:fs"
-import { homedir } from "node:os"
-import { join } from "node:path"
+import { existsSync, lstatSync, readdirSync, rmSync } from "node:fs"
+import { dirname, isAbsolute, join, normalize } from "node:path"
 import { ended, hold, send, teamName, works, type Work } from "./control.ts"
 import { HOME, OLD_HOME } from "./home.ts"
 import { Problem } from "./problem.ts"
@@ -17,68 +17,104 @@ const LOSES: Record<Work, string> = {
 	rests: "",
 }
 
-/** One that isn't a full path counts for nothing, as the rules of the desktops say. */
-const folder = (name: string, usual: string) => (process.env[name]?.startsWith("/") ? process.env[name] : join(homedir(), usual))
+const there = (path: string) => lstatSync(path, { throwIfNoEntry: false })
 
-/** What the user made, or may want to keep. */
-const STAYS = [
-	{
-		path: HOME,
-		what: "Your conversations, tasks, reminders and what was undone, and the sign-ins of your AI providers, which lie there without encryption. The separate copies of your projects that agents work in are there too: what they changed and nobody took over yet would be gone.",
-	},
-	{ path: join(folder("XDG_CONFIG_HOME", ".config"), "projectile-committing"), what: "Your settings, what agents may do in each project, and what you wrote and didn't send." },
-	{ path: join(folder("XDG_CACHE_HOME", ".cache"), "projectile-committing"), what: "Copies that the app makes again when it needs them." },
-]
-
-/** Where a folder really is. The user may have put it on another disk and left a link. */
-const real = (path: string) => (existsSync(path) ? realpathSync(path) : path)
-
-const there = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined
-
-function sizeOf(path: string) {
-	return Bun.spawnSync(["du", "-sh", path]).stdout.toString().split("\t")[0]
+/** The user's own folder, as the system names it. Nothing is looked for in one that is empty, `/`, or not theirs. */
+function userFolder() {
+	const home = process.env.HOME ?? ""
+	const found = isAbsolute(home) && normalize(home) === home.replace(/\/+$/, "") ? there(home.replace(/\/+$/, "") || "/") : undefined
+	if (home.replace(/\/+$/, "") === "" || !found?.isDirectory() || found.uid !== process.getuid!())
+		throw new Problem(`HOME is "${home}", and that isn't a folder of your own. Nothing was removed.`)
+	return home.replace(/\/+$/, "")
 }
 
+/** Why `path` can't be taken for a folder of the app, or nothing when it can: the way to it from `home` has no link, it is the
+ * user's, and one of `marks`, which only the app makes, is in it. */
+function doubts(path: string, home: string, marks: string[]) {
+	if (!path.startsWith(`${home}/`) || normalize(path) !== path) return `it isn't in ${home}`
+	for (let at = path; at !== home; at = dirname(at)) {
+		const found = there(at)
+		if (found?.isSymbolicLink()) return `${at} is a link to another place`
+		if (!found?.isDirectory() || found.uid !== process.getuid!()) return `${at} isn't a folder of yours`
+	}
+	const inside = readdirSync(path)
+	if (!marks.some((mark) => inside.includes(mark))) return "nothing in it shows that it belongs to the app"
+}
+
+/** One that isn't a full path counts for nothing, as the rules of the desktops say. */
+const folder = (home: string, name: string, usual: string) => (process.env[name]?.startsWith("/") ? process.env[name] : join(home, usual))
+
+const sizeOf = (path: string) => Bun.spawnSync(["du", "-sh", path]).stdout.toString().split("\t")[0]
+const list = (paths: string[]) => paths.map((path) => `  ${path}`).join("\n")
+
 async function main() {
-	if (process.argv.length > 2) throw new Problem("This takes no options. It asks before it deletes anything that you made.")
+	if (process.argv.length > 2) throw new Problem("This takes no options. It says what it does, and asks before that.")
+	const home = userFolder()
 	const { app, next, old, first, log, before, returned } = places()
+	/** What the user made, or may want to keep, and what shows that it is the app's. */
+	const parts = [
+		{
+			path: HOME,
+			marks: ["tracker.sqlite", "tracker.json", "delivery.json", "data"],
+			what: "Your conversations, tasks and reminders, and the sign-ins of your AI providers, which lie there without encryption. The separate copies of your projects that agents work in are there too: what they changed and nobody took over yet would be gone. Your projects themselves are elsewhere, and stay.",
+		},
+		{ path: join(folder(home, "XDG_CONFIG_HOME", ".config"), "projectile-committing"), marks: ["settings.json", "window.json", "setups.json", "voice.json"], what: "Your settings, what agents may do in each project, and what you wrote and didn't send." },
+		{ path: join(folder(home, "XDG_CACHE_HOME", ".cache"), "projectile-committing"), marks: ["builds"], what: "Copies that the app makes again when it needs them." },
+	]
+		.filter(({ path }) => there(path))
+		.map((part) => ({ ...part, doubt: doubts(part.path, home, part.marks) }))
+
+	const [entries, icons] = [join(menuFolder(), "applications"), join(menuFolder(), "icons/hicolor/scalable/apps")]
+	const doubt = there(HOME) ? doubts(HOME, home, ["app", "app.next", "app.old", ...parts[0]!.marks]) : undefined
+	const versions = [app, next, old, `${app}.new`, `${app}.between`, first, log, before, returned]
+	const goes = [...IDS.flatMap((id) => [join(entries, `${id}.desktop`), join(icons, `${id}.svg`)]), ...(doubt === undefined ? versions : [])].filter(there)
+	const kept = doubt === undefined ? [] : versions.filter((path) => existsSync(path))
+	if (kept.length > 0) console.log(`This command leaves the app itself alone, because ${doubt}. Remove it yourself if it is yours:\n${list(kept)}\n`)
+
+	console.log(goes.length > 0 ? `This goes:\n${list(goes)}` : "The app isn't installed.")
+	if (parts.length > 0) console.log(`\nThis stays, unless you say afterwards that it may go too:\n${list(parts.map(({ path }) => path))}`)
+	console.log(`
+This command can't remove what lies elsewhere:
+  the tokens that you made for the agents, at https://github.com/settings/tokens and in Proton Pass
+  what only building the app needed, in ~/.blood and ~/.cache/seer, and this clone
+  ~/.cache/opencode, because another OpenCode on this computer uses it too
+`)
 	const control = join(HOME, "control.sock")
 	const work = await works(control)
+	const open = work === undefined ? "" : ` The app is open, and ends for this.${LOSES[work]}`
+	if (goes.length > 0 || work !== undefined) {
+		if (!confirm(`Remove the app?${open}`)) throw new Problem("Nothing was removed.")
+	}
 	if (work !== undefined) {
-		if (!confirm(`The app is open, and has to end for this.${LOSES[work]} End it?`)) throw new Problem("Nothing was removed.")
 		await send(control, { kind: "stop" })
 		await ended(control)
 	}
 	// Nobody starts or installs it meanwhile.
 	const held = [await hold(teamName(control)), await hold(`${teamName(control)}-install`)]
 	if (held.includes(undefined)) throw new Problem("The app is just being started or installed. Wait until that is done, then try again. Nothing was removed.")
-	const [entries, icons] = [join(menuFolder(), "applications"), join(menuFolder(), "icons/hicolor/scalable/apps")]
-	const ours = [...IDS.flatMap((id) => [join(entries, `${id}.desktop`), join(icons, `${id}.svg`)]), app, next, old, `${app}.new`, `${app}.between`, first, log, before, returned]
-	const gone = ours.filter(there)
-	for (const path of gone) rmSync(path, { recursive: true, force: true })
-	console.log(gone.length > 0 ? "The app is removed." : "The app wasn't installed.")
+	for (const path of goes) rmSync(path, { recursive: true, force: true })
+	if (goes.length > 0) console.log("The app is removed.")
 
-	const stay = []
-	for (const { path, what } of STAYS) {
-		if (!there(path)) continue
-		const place = real(path)
-		console.log(`\n${what}\nThis is in ${place}${existsSync(place) ? `, ${sizeOf(place)}` : ", which isn't there now"}.`)
-		if (!existsSync(place) || !confirm("Delete it for good?")) {
-			stay.push(place)
+	const stays: string[] = []
+	for (const { path, marks, what, doubt: before } of parts) {
+		if (before !== undefined) {
+			console.log(`\n${path} stays, because ${before}.`)
+			stays.push(path)
 			continue
 		}
-		rmSync(place, { recursive: true, force: true })
-		// The link, when it was one.
+		console.log(`\n${what}\nThis is in ${path}, ${sizeOf(path)}.`)
+		// It is looked at again: the question may have stood there for long.
+		const [wants, now] = [confirm("Delete it for good?"), doubts(path, home, marks)]
+		if (!wants || now !== undefined) {
+			if (wants) console.log(`It stays, because ${now}.`)
+			stays.push(path)
+			continue
+		}
 		rmSync(path, { recursive: true, force: true })
-		// The old name leads to it.
-		if (path === HOME && lstatSync(OLD_HOME, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(OLD_HOME)
+		// The old name was a link to it.
+		if (path === HOME && there(OLD_HOME)?.isSymbolicLink() && !existsSync(OLD_HOME)) rmSync(OLD_HOME)
 	}
-	if (stay.length > 0) console.log(`\nThese stay:\n${stay.map((path) => `  ${path}`).join("\n")}`)
-	console.log(`
-This command can't remove what lies elsewhere:
-  - the tokens that you made for the agents, at https://github.com/settings/tokens and in Proton Pass
-  - what only building the app needed, in ~/.blood and ~/.cache/seer, and this clone
-  - ~/.cache/opencode, because another OpenCode on this computer uses it too`)
+	if (stays.length > 0) console.log(`\nThese stay:\n${list(stays)}`)
 }
 
 try {

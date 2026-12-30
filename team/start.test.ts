@@ -110,7 +110,10 @@ beforeEach(async () => {
 afterEach(async () => {
 	for (const each of started.splice(0)) {
 		each.kill()
+		// Some of them ignore that on purpose, and a test that failed leaves them behind.
+		const late = setTimeout(() => each.kill("SIGKILL"), 15_000)
 		await each.exited
+		clearTimeout(late)
 	}
 	// A version of the app that another one started belongs to nobody here.
 	for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
@@ -179,8 +182,9 @@ const written = (name: string) => (existsSync(join(home, name)) ? readFileSync(j
 const pids = () => written("pids").split("\n").filter(Boolean).map(Number)
 const windows = () => written("windows").split("\n").filter(Boolean)
 const project = () => join(home, ".local/share/projectile-committing/project")
+/** A single request may get lost while a server just comes up. One that stays silent answers none of them. */
 const serverRuns = () =>
-	fetch(`http://127.0.0.1:${port}`).then(
+	fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(5000) }).then(
 		() => true,
 		() => false,
 	)
