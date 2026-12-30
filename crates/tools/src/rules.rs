@@ -228,7 +228,7 @@ pub(crate) fn section_of<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
     section(
         look,
         "Rules",
-        "They come from your corrections. Every agent that one is for learns it with your next message. Agents can only suggest a rule, and it works once you accept it.",
+        "They come from your corrections. Every agent that one is for follows it from its next step on. Agents can only suggest a rule, and it works once you accept it.",
         rows,
         share.or_else(|| Some(el())),
     )

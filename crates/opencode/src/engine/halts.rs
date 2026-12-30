@@ -424,7 +424,7 @@ impl Opencode {
     pub(super) fn go_on(&mut self, ticket: Ticket, session: String, model: Option<ModelChoice>, at: Option<Time>) {
         let no = |why: &str| Refusal::Failed(why.to_owned());
         let Some(info) = self.sessions.get(&session) else {
-            return self.refuse(ticket, no("This conversation isn't there any more."));
+            return self.refuse(ticket, no("The app doesn't have this conversation."));
         };
         let halted = self.halted(info);
         if halted.is_none() && self.runs.on(&session) {

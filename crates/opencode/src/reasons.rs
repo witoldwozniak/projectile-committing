@@ -87,7 +87,7 @@ const OUT_OF_QUEUE: &str = "Pending input cannot change";
 /// OpenCode's words that say nothing to a person, by how they begin, and ours for them.
 const OURS: [(&str, &str); 4] = [
     (OUT_OF_QUEUE, "The agent has read this message already, or it was taken back"),
-    ("Session not found", "This conversation isn't there any more"),
+    ("Session not found", "The app doesn't have this conversation"),
     ("PTY session not found", "This terminal isn't there any more"),
     ("Unknown RPC method", "A part of the app can't do this. It may be of another version than the window"),
 ];
@@ -182,7 +182,7 @@ pub mod tests {
             "The app knows no project in this folder. Write the first message in it on the computer."
         );
         assert_eq!(plain_text(&refused.to_string()), words(refused));
-        assert_eq!(words(&all()[13]), "This conversation isn't there any more");
+        assert_eq!(words(&all()[13]), "The app doesn't have this conversation");
         assert_eq!(words(&all()[14]), "The agent has read this message already, or it was taken back");
         assert_eq!(words(&all()[15]), "Permission request not found");
         for (theirs, ours) in [
