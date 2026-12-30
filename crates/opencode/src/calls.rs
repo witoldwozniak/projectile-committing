@@ -1593,7 +1593,13 @@ fn is_wanted(go_on: &GoOn, note: Option<&Note>, before: Option<Time>) -> bool {
 
 async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Stopped> {
     let GoOn { session, stop, id, model, waiting, why, failed } = go_on;
-    let before = Note::valid(&server.get(&at(session, "")).await?["data"]).and_then(|note| note.stopped);
+    // Whoever archives a conversation is done with it. Only when they ask for it does it go on.
+    let is_done = |info: &Value| !matches!(why, Why::Asked { .. }) && !info["data"]["time"]["archived"].is_null();
+    let info = server.get(&at(session, "")).await?;
+    if is_done(&info) {
+        return Err(Stopped::ByPerson);
+    }
+    let before = Note::valid(&info["data"]).and_then(|note| note.stopped);
     // Another window was faster. Its run must not be touched.
     let told = match server.get(&at(session, &format!("/message/{id}"))).await {
         Ok(_) => true,
@@ -1630,8 +1636,9 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
     change_note(server, session, keep).await?;
     has_model(server, shared, session, model.as_ref(), MODEL_TRIES, id).await?;
     // The last thing before it is sent. When nobody can say what the person wants, nothing is sent.
-    let note = Note::valid(&server.get(&at(session, "")).await?["data"]);
-    if shared.is_stopped(id) || !is_wanted(go_on, note.as_ref(), before) {
+    let info = server.get(&at(session, "")).await?;
+    let note = Note::valid(&info["data"]);
+    if shared.is_stopped(id) || is_done(&info) || !is_wanted(go_on, note.as_ref(), before) {
         return Err(Stopped::ByPerson);
     }
     match waiting {
@@ -3276,6 +3283,46 @@ pub(crate) mod tests {
             while !matches!(heard.recv_timeout(Duration::from_secs(20)).unwrap(), Heard::WentOn { .. }) {}
             let wrote = asked.lock().unwrap().iter().any(|asked| !asked.starts_with("GET"));
             assert_eq!(wrote, is_there, "{:?}", asked.lock().unwrap());
+        }
+    }
+
+    /// It can be archived after the window looked, also while its model isn't there yet.
+    #[test]
+    fn a_session_that_is_archived_meanwhile_goes_on_only_when_the_person_asks() {
+        // How often the server was asked about it before it was archived. `None`: it never was.
+        for (asks, by_person, sends) in [
+            (Some(0), false, false),
+            (Some(1), false, false),
+            (None, false, true),
+            (Some(0), true, true),
+            (Some(1), true, true),
+        ] {
+            let looks = std::cell::Cell::new(0);
+            let (server, asked) = played(move |_, words| match words {
+                "GET /api/session/s" => {
+                    looks.set(looks.get() + 1);
+                    let archived = asks.is_some_and(|asks| looks.get() > asks).then_some(5);
+                    Some((200, json!({"data": {"time": {"archived": archived}}})))
+                }
+                "GET /api/session/s/message/g" => Some((404, json!({"_tag": "NotFound", "message": "No."}))),
+                "GET /api/session/s/inbox" => Some((200, json!({"data": [row("m")]}))),
+                _ => Some((200, json!({"data": {}}))),
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let note = Note { restart: true, restarts: 1, ..Note::default() };
+            let why = if by_person { Why::Asked { over: None } } else { Why::Restart(note.into()) };
+            let (id, model, waiting) = ("g".into(), None, Some("m".into()));
+            let go_on = GoOn { session: "s".into(), stop: false, id, model, waiting, why, failed: 0 };
+            calls(Call { ticket: None, what: What::GoOn(go_on.into()) });
+            let failed = loop {
+                if let Heard::WentOn { failed, .. } = heard.recv_timeout(Duration::from_secs(20)).unwrap() {
+                    break failed;
+                }
+            };
+            assert_eq!(failed, None, "nobody has to hear of it");
+            let asked = asked.lock().unwrap();
+            let woke = asked.iter().any(|asked| asked.contains("/inbox/m"));
+            assert_eq!(woke, sends, "{asks:?} {by_person}: {asked:?}");
         }
     }
 

@@ -537,7 +537,11 @@ impl Opencode {
         if self.offline || self.halts.clock.is_some() {
             return;
         }
-        let later = |info: &SessionInfo| Some((info.id.to_string(), self.note(info)?.later.clone()?));
+        // Nobody waits for one that is archived. When it comes back, its time may have come.
+        let later = |info: &SessionInfo| {
+            let note = self.note(info).filter(|_| !info.is_archived())?;
+            Some((info.id.to_string(), note.later.clone()?))
+        };
         let all: Vec<(String, Later)> = self.sessions.iter().filter_map(later).collect();
         let Some(next) = all.iter().map(|(_, later)| later.at).min() else { return };
         for (session, mut later) in all.into_iter().filter(|(_, later)| later.at <= now()) {
