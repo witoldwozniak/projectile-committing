@@ -51,6 +51,11 @@ become in the [plan](plan.md).
 - **Comments on lines.** In a file and in the changes, a plus beside the line under the pointer begins a comment, and so do a click on
   the number of a line and a drag over several. You write it below these lines, and "Add to message" puts it into the text box. What
   you wrote stays there when you press Escape or go elsewhere, until you add it or click "Discard".
+- **Files.** The tree stays as a column beside the file that you open from it, where there is room, and the arrow keys go on from the
+  row that you clicked. You can drag its edge (a double-click brings the first width back) and fold it with the button in the row of
+  tabs. The field above it finds files by their names: arrow down goes into what it found, and Escape shows all files again.
+  The right mouse button renames a file or folder, makes new ones, copies the path and moves something to the trash, from where "Undo"
+  restores it. Open tabs go along with a new name, and a file that isn't saved yet keeps its name until it is.
 - **Open and discard a change.** Each file in Changes has "Open", and since the last commit also "Discard", which asks first. The
   file is as in the last commit then, and a new one is gone. What was there goes to the project's trash for a week, and "Undo" or
   "Temporary files" under "+" brings it back, unless somebody changed the file since.
