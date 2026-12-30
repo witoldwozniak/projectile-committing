@@ -271,7 +271,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     let notes = notes.map(|words| rune::text(words).font(text::SMALL).color(look.waits).wrap().role("alert"));
     let limits = col().w_full().gap(space::S).child(bits::title(look, "Limits")).children(notes).children(limits);
     let periods: Vec<(Period, &str)> = PERIODS.iter().map(|(period, words, _)| (*period, *words)).collect();
-    let period = bits::choice(look, "period", &periods, state.period, |s: &mut H, period, _| {
+    let period = bits::choice(look, ("period", "Period"), &periods, state.period, |s: &mut H, period, _| {
         s.projects_mut().usage.period = period;
         ask(s);
     });

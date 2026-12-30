@@ -51,6 +51,8 @@ pub struct Kept {
     pub swapped: bool,
     /// How much of the room the column in the center gets. `None`: as designed.
     pub share: Option<f32>,
+    /// How wide the list of the channels is, once the user moved its edge.
+    pub channels: Option<f32>,
     /// Sections of the channels that are folded or unfolded, against how they start.
     pub turned: BTreeSet<String>,
 }

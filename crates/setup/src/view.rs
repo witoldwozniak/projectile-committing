@@ -43,7 +43,7 @@ pub fn view<H: SetupHost>(s: &H) -> El {
     let start = s.starts().then(|| {
         let ready = state.is_ready();
         let start = look::button(look, "setup-start", "Start the team").disabled(!ready);
-        let start = if ready { start.fill(look.accent) } else { start.opacity(0.5) };
+        let start = if ready { look::main(look, start) } else { start.opacity(0.5) };
         start.on_press(|s: &mut H, tx: &mut Tx| {
             // It could be pressed in the moment in which something went missing.
             if s.setup().is_ready() {

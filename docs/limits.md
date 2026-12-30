@@ -65,6 +65,12 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   read, so that they come back after a crash. They leave it when you close the tab. One with something in it that
   is named like a code or a password isn't kept, so its page doesn't come back. Anything long that is given with an address
   is left out of it.
+- Web pages are asked for unsaved changes when their tab or the window is closed: with the "×", with Alt+F4, and when you log out
+  or shut down in KDE Plasma 6, which closes the windows first. A page that doesn't answer in two seconds is closed without a
+  question. An update asks too, in the window where you click "Restart", and not in others that are open. Nobody asks when the
+  team is stopped from the app menu or a terminal, nor when the system ends the app without closing its window.
+- While such a question is open, the app doesn't hold on to the computer: Plasma says after 10 seconds which app is still open, and
+  logs out after two more minutes at the latest.
 - A page that another one opened can't answer it: the engine hands over only its address. Where a site signs you in with such a
   window ("Sign in with …"), the site doesn't hear of it. Open it in your own browser.
 - A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
