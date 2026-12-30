@@ -74,6 +74,11 @@ A start that can't write its data, for a full disk, a disk that is read-only or 
 (`room.ts`), and again when the disk gets full while it starts. From the app menu, each problem of a start can be tried again
 in its window. A team that hangs is said after five seconds.
 
+When the app isn't there after two seconds, a small window says what the start waits for (`starting.ts`), such as Proton Pass that
+is locked. That can be left out, and the page "Set up" gets it later. Without a word Proton Pass is waited for two minutes in
+all. Closing that window ends the start. Several clicks during a start open one window, and a click while the app is being set up
+brings that window to the front. Only the first start needs the internet.
+
 When OpenCode's server ends by itself, such as when the memory was full, the team ends what the commands of agents left
 running (`left.ts`) and starts the server again with the same address and password. The windows stay and say it in one line.
 A thread that was at work is told once that it was interrupted, and goes on when "Threads go on after a restart" is on. After three ends within five minutes, or when the server can't be
