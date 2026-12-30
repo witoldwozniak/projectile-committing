@@ -1,9 +1,10 @@
-//! What stays when the window crashes or is killed: copies of all that was typed on the display and that no file has. When
-//! the window closes as it should, `App::quit` keeps the same in `window.json`, and the copies go.
+//! What stays when the window crashes or is killed: copies of all that was typed on the display and that no file has, and of
+//! what is written in fields (`fields.rs`). When the window closes as it should, `App::quit` keeps what is on the display in
+//! `window.json`, and its copies go. Those of the fields are the only ones, so they stay for the next window.
 //!
 //! Each window has a folder of its own for them beside `window.json`, with one file for each thing. So only what changed is
 //! written, and a thread of its own does that. The window holds a lock on the folder for as long as it lives, whatever ends
-//! it. A folder that nobody holds is of a window that crashed, and the next one takes over what is in it. It deletes that
+//! it. A folder that nobody holds is of a window that is gone, and the next one takes over what is in it. It deletes that
 //! only once it has written copies of its own.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -13,12 +14,12 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use host::Host as _;
+use host::{Field, Host as _};
 use rune::{Tx, Waker};
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::kept;
+use crate::{fields, kept};
 
 /// Seconds between two looks at what changed. A look compares texts and copies nothing.
 const EVERY: f64 = 0.7;
@@ -31,6 +32,8 @@ const AGAIN: Duration = Duration::from_secs(10);
 
 /// In the window's folder: the folders of all windows.
 const FOLDER: &str = "unsaved";
+/// How the names of the copies of fields begin.
+const FIELDS: &str = "fields";
 /// In the folder of a window. The window holds it.
 const LOCK: &str = ".lock";
 
@@ -41,7 +44,7 @@ enum Message {
     Copy(String, Option<Make>),
     /// What earlier windows left, in these folders and in `window.json`, is in this window now. Its copies came before this.
     TookOver(Vec<Dead>),
-    /// The window closes. Whether the copies are still needed.
+    /// The window closes. Whether all copies are still needed, or only those of the fields.
     End(bool),
 }
 
@@ -62,6 +65,8 @@ pub struct Copies {
     took_over: bool,
     /// What it took over from, until that is handed on.
     dead: Vec<Dead>,
+    /// The fields as they were handed on last.
+    fields: BTreeMap<String, Field>,
     writer: Option<Writer>,
     /// Why no copies can be written.
     failed: Option<String>,
@@ -116,6 +121,7 @@ pub fn take_over(s: &mut App) {
             let taken = copy.and_then(|(name, what)| match name.split_once(' ') {
                 Some(("display", _)) => display::copies::take_over(s, what),
                 Some(("editors", _)) => editors::copies::take_over(s, what),
+                Some((FIELDS, name)) => fields::take_over(s, name, what),
                 _ => Err(format!("nobody knows \"{name}\"")),
             });
             match taken {
@@ -126,7 +132,7 @@ pub fn take_over(s: &mut App) {
         s.crash.dead.push(dead);
     }
     if !problems.is_empty() {
-        tell(s, format!("Something that you typed before the app crashed may be missing. {}", problems.join(" ")));
+        tell(s, format!("Something that you typed the last time may be missing. {}", problems.join(" ")));
     }
 }
 
@@ -134,13 +140,14 @@ pub fn take_over(s: &mut App) {
 pub fn took_over(s: &mut App) {
     let dead = std::mem::take(&mut s.crash.dead);
     if !dead.is_empty() || waits(s) {
-        look(s);
+        look(s, false);
         send(s, Message::TookOver(dead));
     }
 }
 
 fn waits(s: &App) -> bool {
-    display::copies::waits(s) || editors::copies::waits(&s.display.editors.state)
+    let display = display::copies::waits(s) || editors::copies::waits(&s.display.editors.state);
+    display || fields::written(s, false) != s.crash.fields
 }
 
 /// Has copies written of what changed. Returns whether something is to be said, or no more.
@@ -163,7 +170,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         left(s).into_iter().for_each(|left| tx.wake_after(Duration::from_secs_f64(left)));
     } else {
         s.crash.next = now + EVERY;
-        look(s);
+        look(s, false);
     }
     s.crash.failed != before
 }
@@ -173,8 +180,9 @@ pub fn left(s: &App) -> Option<f64> {
     waits(s).then(|| (s.crash.next - s.clock()).max(0.0))
 }
 
-/// Hands on what changed since the last look.
-fn look(s: &mut App) {
+/// Hands on what changed since the last look. `closes`: it is the last one.
+fn look(s: &mut App, closes: bool) {
+    look_at_fields(s, closes);
     let shown = display::copies::changed(s).into_iter().map(|(name, make)| (format!("display {name}"), make));
     let edited = editors::copies::changed(&mut s.display.editors.state);
     let edited = edited.into_iter().map(|(name, make)| (format!("editors {name}"), make));
@@ -182,19 +190,32 @@ fn look(s: &mut App) {
     changed.into_iter().for_each(|(name, make)| send(s, Message::Copy(name, make)));
 }
 
-/// The window closes. `kept`: all of it is in `window.json`.
+fn look_at_fields(s: &mut App, closes: bool) {
+    let written = fields::written(s, closes);
+    let before = std::mem::replace(&mut s.crash.fields, written.clone());
+    let gone = before.keys().filter(|name| !written.contains_key(*name)).map(|name| (name.clone(), None));
+    let gone: Vec<(String, Option<Make>)> = gone.collect();
+    let new = written.into_iter().filter(|(name, field)| before.get(name) != Some(field));
+    let new = new.map(|(name, field)| (name, Some(Box::new(move || json!(field)) as Make)));
+    let changed: Vec<_> = new.chain(gone).collect();
+    changed.into_iter().for_each(|(name, make)| send(s, Message::Copy(format!("{FIELDS} {name}"), make)));
+}
+
+/// The window closes. `kept`: what is on the display is in `window.json`.
 pub fn end(s: &mut App, kept: bool) {
-    if !kept {
-        look(s);
+    if kept {
+        look_at_fields(s, true)
+    } else {
+        look(s, true)
     }
     let Some(Writer { to, said, thread }) = s.crash.writer.take() else { return };
     // When the thread is gone, it wrote what it could.
     to.send(Message::End(!kept)).ok();
     thread.join().ok();
-    for said in said.try_iter().filter(|_| !kept) {
-        if let Said::Failed(why) = said {
-            crate::app::last_words(&format!("What you typed in a file and wasn't saved is lost. {why}"));
-        }
+    // One that failed before may have worked after all.
+    let last = said.try_iter().filter(|said| !matches!(said, Said::Written)).last();
+    if let Some(Said::Failed(why)) = last {
+        crate::app::last_words(&format!("What you typed and wasn't sent or saved may be lost. {why}"));
     }
 }
 
@@ -216,7 +237,7 @@ fn send(s: &mut App, message: Message) {
 /// What to say for as long as nothing can be written. Other messages come and go meanwhile.
 pub fn trouble(s: &App) -> Option<String> {
     let why = s.crash.failed.as_ref()?;
-    Some(format!("If the app crashes now, what isn't saved in a file is lost. {why}"))
+    Some(format!("What you type isn't kept for the next time now, so send or save it before you close the app. {why}"))
 }
 
 /// Beside what is said already.
@@ -250,6 +271,8 @@ struct Writes {
     own: Option<(PathBuf, File)>,
     /// What isn't written yet, by name. `None`: it goes.
     pending: BTreeMap<String, Option<Value>>,
+    /// The names of the copies that are there.
+    there: BTreeSet<String>,
     /// The long texts that each copy has in files of their own.
     long: HashMap<String, BTreeSet<String>>,
     /// Those that rest, and until when.
@@ -267,6 +290,7 @@ impl Writes {
             folder,
             own: None,
             pending: BTreeMap::new(),
+            there: BTreeSet::new(),
             long: HashMap::new(),
             rests: HashMap::new(),
             failed: None,
@@ -362,6 +386,7 @@ impl Writes {
             // Nothing was written yet.
             let Some((folder, _)) = &self.own else { return Ok(()) };
             remove(&folder.join(file))?;
+            self.there.remove(name);
             self.long.remove(name);
             return self.tidy();
         };
@@ -378,6 +403,7 @@ impl Writes {
         }
         let text = json!({"name": name, "what": aside.rest}).to_string();
         kept::write_text(folder, &file, &text)?;
+        self.there.insert(name.to_owned());
         self.long.insert(name.to_owned(), aside.files.into_keys().collect());
         self.tidy()
     }
@@ -395,13 +421,20 @@ impl Writes {
     }
 
     fn end(&mut self, needed: bool) {
-        if needed {
-            // Whatever rests or failed gets its last chance.
-            self.rests.clear();
-            self.failed = None;
-            self.write(Instant::now());
-            // Then what goes.
-            self.write(Instant::now());
+        if !needed {
+            let is_field = |name: &str| name.split_once(' ').is_some_and(|(part, _)| part == FIELDS);
+            self.pending.retain(|name, _| is_field(name));
+            let others = self.there.iter().filter(|name| !is_field(name)).map(|name| (name.clone(), None));
+            self.pending.extend(others);
+        }
+        // Whatever rests or failed gets its last chance.
+        self.rests.clear();
+        self.failed = None;
+        self.write(Instant::now());
+        // Then what goes.
+        self.write(Instant::now());
+        // What couldn't be written is only where it was taken over from, if it is anywhere.
+        if !self.there.is_empty() || !self.pending.is_empty() {
             return;
         }
         let own = self.own.as_ref().map(|(folder, _)| folder);
@@ -669,6 +702,38 @@ mod tests {
             names.collect::<Vec<_>>(),
             ["1798508661816184745-3", "1798508600000000000-7", "1798508590063649690-9"]
         );
+    }
+
+    #[test]
+    fn only_fields_stay_when_the_window_closes_and_what_was_taken_over_waits_for_them() {
+        let dead = |writes: &Writes| {
+            let folder = writes.folder.join("dead");
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("one.json"), "{}").unwrap();
+            let lock = File::create(folder.join(LOCK)).unwrap();
+            Dead { files: vec![folder.join("one.json")], folder, _lock: lock }
+        };
+        let (mut writes, _) = writes();
+        put(&mut writes, "editors a", Some(json!(1)));
+        writes.write(Instant::now());
+        put(&mut writes, "editors b", Some(json!(2)));
+        put(&mut writes, "fields c", Some(json!(3)));
+        writes.dead = Some(vec![dead(&writes)]);
+        writes.end(false);
+        assert_eq!(writes.there.iter().collect::<Vec<_>>(), ["fields c"]);
+        assert_eq!(
+            (files(&writes, "").len(), writes.folder.join("dead").exists()),
+            (2, false),
+            "the lock and the field"
+        );
+        // It can't be written, so it may only be where it came from.
+        let (mut writes, said) = self::writes();
+        fs::create_dir_all(&writes.folder).unwrap();
+        fs::write(writes.folder.join(FOLDER), "").unwrap();
+        put(&mut writes, "fields c", Some(json!(3)));
+        writes.dead = Some(vec![dead(&writes)]);
+        writes.end(false);
+        assert!(writes.folder.join("dead").join("one.json").exists() && said.lock().unwrap().len() == 1);
     }
 
     #[test]

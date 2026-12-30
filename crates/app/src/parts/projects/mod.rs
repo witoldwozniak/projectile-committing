@@ -255,12 +255,10 @@ pub fn taskbar(s: &App) -> El {
 }
 
 fn provider(s: &App) -> Provider {
-    let known = s.directory_of(s.here()).and_then(|directory| s.store.catalog(directory)?.as_ref().ok());
-    match known {
-        Some(catalog) if !catalog.models.is_empty() => Provider::Connected,
-        // The first list of a server that is starting can be empty.
-        _ if ::text_box::without_provider(s, s.here()).is_some() => Provider::Missing,
-        _ => Provider::Unknown,
+    match ::text_box::has_provider(s, s.here()) {
+        Some(true) => Provider::Connected,
+        Some(false) => Provider::Missing,
+        None => Provider::Unknown,
     }
 }
 
