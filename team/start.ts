@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { given as forTests, setApart } from "./apart.ts"
 import { marked, PLAIN, temporary } from "./config/setups/ours.ts"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
-import { busy, claim, ended, send, works, type Request, type Work } from "./control.ts"
+import { busy, claim, ended, place, send, works, type Request, type Work } from "./control.ts"
 import { inFront, started } from "./front/front.ts"
 import { HOME as home, moveOldHome, narrow, OLD_HOME, ownTemporary } from "./home.ts"
 import { endCommands } from "./left.ts"
@@ -1009,7 +1009,8 @@ const soon = (what: Promise<unknown>) => Promise.race([what, Bun.sleep(500)])
 
 /** Tells the program that delivers how the server is, and that one tells the windows (`crates/delivery/src/windows.rs`). */
 async function sayServer(server: "ended" | "back" | "given_up" | "fails") {
-	const socket = reach(join(home, "delivery.sock"))
+	const { near, close } = place(join(home, "delivery.sock"))
+	const socket = reach(near)
 	const said = new Promise<void>((resolve, reject) => {
 		socket.on("error", reject)
 		socket.end(`${JSON.stringify({ server })}\n`, resolve)
@@ -1021,6 +1022,7 @@ async function sayServer(server: "ended" | "back" | "given_up" | "fails") {
 		console.error(`The windows can't be told about the server: ${(problem as Error).message}`)
 	} finally {
 		socket.destroy()
+		close()
 	}
 }
 
