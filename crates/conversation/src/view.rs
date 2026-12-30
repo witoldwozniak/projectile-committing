@@ -1303,8 +1303,7 @@ fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, labe
             s.conversation_mut().room_mut(&session).toggle(&toggled, now);
         });
     let inside = room.draws(key).then(|| {
-        let words =
-            rune::text(look::unpiled(words.trim()).into_owned()).font(text::SMALL).color(look.muted).selectable(true);
+        let words = rune::text(bounds::plain(words.trim())).font(text::SMALL).color(look.muted).selectable(true);
         row()
             .w_full()
             .pl(space::XS + size::SMALL_SIGN + space::S)

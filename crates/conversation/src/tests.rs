@@ -409,10 +409,23 @@ fn no_message_covers_another_or_leaves_the_window() {
 /// Rune takes a time that grows with the square of their number: without a gap, these take more than ten seconds.
 #[test]
 fn many_joined_emoji_dont_hold_up_the_window() {
-    let messages = vec![user("m01", 1, "x"), reply("m02", 2, 9, vec![text(&"👩‍👩‍👧‍👦🏽🇵🇱".repeat(20_000))])];
-    let begun = std::time::Instant::now();
-    run(&mut open(with(Look::dark(), messages, Vec::new())), 2);
-    assert!(begun.elapsed().as_secs_f64() < 5.0, "{:?}", begun.elapsed());
+    let row = "👩‍👩‍👧‍👦🏽🇵🇱".repeat(20_000);
+    let said = types::Step {
+        output: row.clone(),
+        error: Some(row.clone()),
+        ..step("a", "light_lamp", &row, StepState::Failed)
+    };
+    let other = types::Step { error: Some(row.clone()), ..step("b", "light_lamp", "", StepState::Failed) };
+    let thought = Part::Reasoning { text: row.clone(), started: START, completed: Some(START) };
+    for part in [text(&row), Part::Step(Box::new(said)), Part::Step(Box::new(other)), thought] {
+        let messages = vec![user("m1", 1, "x"), reply("m2", 1, 1, vec![part])];
+        let mut s = with(Look::dark(), messages, Vec::new());
+        let folds = ["turn-m1".to_owned(), format!("step-{ROOM}-a"), "thought-m2-0".into()];
+        s.part.room_mut(ROOM).open.extend(folds);
+        let begun = std::time::Instant::now();
+        run(&mut open(s), 2);
+        assert!(begun.elapsed().as_secs_f64() < 5.0, "{:?}", begun.elapsed());
+    }
 }
 
 #[test]
