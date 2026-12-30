@@ -19,6 +19,7 @@ use crate::approvals::Rest;
 use crate::authors;
 use crate::catalog::Answers;
 use crate::halts;
+use crate::kinds::{Kind, Kinds};
 use crate::requests::GLOBAL;
 use crate::usage;
 
@@ -218,7 +219,7 @@ pub fn decision(answer: &Answer) -> Option<&'static str> {
     }
 }
 
-pub fn message(message: &theirs::Message) -> Message {
+pub fn message(message: &theirs::Message, kinds: &Kinds) -> Message {
     match message {
         theirs::Message::User { id, text } => Message::User(UserMessage {
             id: id.clone(),
@@ -227,9 +228,11 @@ pub fn message(message: &theirs::Message) -> Message {
             files: theirs::user_files(id).iter().map(attachment).collect(),
             by: types::Author::Unknown,
         }),
-        theirs::Message::Assistant(assistant) => Message::Reply(Box::new(reply(assistant))),
+        theirs::Message::Assistant(assistant) => Message::Reply(Box::new(reply(assistant, kinds))),
         // A command that a person ran, as the step that it is.
-        theirs::Message::Note { id, step, .. } => Message::Reply(Box::new(Reply { id: id.clone(), ..reply(step) })),
+        theirs::Message::Note { id, step, .. } => {
+            Message::Reply(Box::new(Reply { id: id.clone(), ..reply(step, kinds) }))
+        }
         theirs::Message::Compaction(compaction) => Message::Compaction(Compaction {
             id: compaction.id.clone(),
             created: compaction.created,
@@ -250,7 +253,7 @@ pub fn message(message: &theirs::Message) -> Message {
     }
 }
 
-fn reply(assistant: &theirs::Assistant) -> Reply {
+fn reply(assistant: &theirs::Assistant, kinds: &Kinds) -> Reply {
     let provider = assistant.model.as_deref().map(|model| model.provider.as_str()).unwrap_or_default();
     let ended = assistant.completed.get().unwrap_or(assistant.created);
     // Whatever follows it: with some providers a text ends only with the whole answer.
@@ -271,7 +274,7 @@ fn reply(assistant: &theirs::Assistant) -> Reply {
         model: assistant.model.as_deref().and_then(choice),
         created: assistant.created,
         completed: assistant.completed.get(),
-        parts: assistant.parts.iter().map(part).collect(),
+        parts: assistant.parts.iter().map(|one| part(one, |call| kinds.get(&assistant.id, call))).collect(),
         failure: assistant.failure().map(|error| failure(error, provider, ended)).or(said).map(
             |failure| match failure {
                 // The server writes a text down when it is done, also when somebody stops it. So the server itself went away.
@@ -311,11 +314,40 @@ fn is_stop(message: &str) -> bool {
     })
 }
 
-/// Whether the error of a tool says that the tool was stopped. A command that ran keeps what it printed, and OpenCode's
-/// notice stands below that.
-fn was_stopped(error: &str) -> bool {
-    let command = |line: &str| line.starts_with("Command interrupted by the user") && line.ends_with('.');
-    is_stop(error) || error.lines().next_back().is_some_and(command)
+/// Whether the error of a command says that it was stopped. One that ran keeps what it printed, and OpenCode's notice stands
+/// below that.
+fn is_stopped_command(error: &str) -> bool {
+    let stopped = |line: &str| line.starts_with("Command interrupted by the user") && line.ends_with('.');
+    error.lines().next_back().is_some_and(stopped)
+}
+
+/// How the message of a refusal begins, for which the person wrote what to do instead. The agent reads it, and it is
+/// recognized by that later. OpenCode itself says only the words.
+pub(crate) const REFUSED: &str = "The user refused this and says: ";
+
+/// What OpenCode says when the person refused a step or didn't answer a question.
+const DECLINED: [&str; 2] = ["The user declined this tool call", "The user dismissed this question"];
+
+/// What a step of `tool` that failed really is, and what the person said to it. The words count only with the `kind` that
+/// OpenCode gives them: any tool can write them. OpenCode names no kind for a command that was stopped, but no other tool
+/// than its own has that name.
+fn how_failed(error: &str, kind: Option<Kind>, tool: &str) -> (StepState, Option<String>) {
+    match (kind, error.strip_prefix(REFUSED)) {
+        (Some(Kind::Rejected), Some(words)) => (StepState::Refused, Some(words.to_owned())),
+        (Some(Kind::Rejected), None) if error.starts_with("Permission denied: ") => (StepState::Denied, None),
+        (Some(Kind::Aborted), _) if DECLINED.contains(&error) => (StepState::Refused, None),
+        (Some(Kind::Aborted), _) if is_stop(error) => (StepState::Stopped, None),
+        (None, _) if tool == "shell" && is_stopped_command(error) => (StepState::Stopped, None),
+        _ => (StepState::Failed, None),
+    }
+}
+
+/// The answers to a question in a line.
+fn answered(metadata: &Value) -> Option<String> {
+    let answers = metadata["answers"].as_array()?.iter();
+    let answers: Vec<&str> =
+        answers.flat_map(|one| one.as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
+    (!answers.is_empty()).then(|| answers.join(" · "))
 }
 
 /// The reason of a failure. OpenCode's own words for a missing provider only name the session.
@@ -335,17 +367,17 @@ fn failure(error: &theirs::StepError, provider: &str, at: Time) -> Failure {
     Failure { kind: error.kind.clone(), message: in_our_words(&error.message), used_up, stopped }
 }
 
-fn part(part: &theirs::Part) -> Part {
+fn part(part: &theirs::Part, kind: impl Fn(&str) -> Option<Kind>) -> Part {
     match part {
         theirs::Part::Text { text } => Part::Text { text: text.to_string() },
         theirs::Part::Reasoning { text, started, completed } => {
             Part::Reasoning { text: text.as_cow().into_owned(), started: *started, completed: completed.get() }
         }
-        theirs::Part::Tool(tool) => Part::Step(Box::new(step(tool))),
+        theirs::Part::Tool(tool) => Part::Step(Box::new(step(tool, kind(&tool.id)))),
     }
 }
 
-fn step(tool: &theirs::ToolPart) -> Step {
+fn step(tool: &theirs::ToolPart, kind: Option<Kind>) -> Step {
     let payload = &tool.payload;
     let (input, metadata) = (payload.input(), payload.metadata());
     let changes = payload.summary().files().iter().map(|file| Change {
@@ -359,6 +391,14 @@ fn step(tool: &theirs::ToolPart) -> Step {
         removed: u32::try_from(file.deletions).unwrap_or(u32::MAX),
         patch: if file.has_patch { payload.file_patch(file.raw_index) } else { None },
     });
+    let error = payload.summary().error();
+    let (failed, words) = error.map_or((StepState::Failed, None), |error| how_failed(error, kind, &tool.name));
+    let error = error.and_then(|error| match failed {
+        StepState::Refused | StepState::Denied => None,
+        // A tool that writes this wasn't stopped.
+        StepState::Failed if is_stop(error) => Some(error.to_owned()),
+        _ => Some(in_our_words(error)),
+    });
     Step {
         id: tool.id.to_string(),
         tool: tool.name.to_string(),
@@ -367,11 +407,11 @@ fn step(tool: &theirs::ToolPart) -> Step {
             ToolStatus::Pending => StepState::Waiting,
             ToolStatus::Running => StepState::Running,
             ToolStatus::Completed => StepState::Done,
-            ToolStatus::Error if payload.summary().error().is_some_and(was_stopped) => StepState::Stopped,
-            ToolStatus::Error => StepState::Failed,
+            ToolStatus::Error => failed,
         },
         output: payload.output(&tool.status).unwrap_or_default().into_owned(),
-        error: payload.summary().error().map(in_our_words),
+        error,
+        said: words.or_else(|| answered(&metadata).filter(|_| tool.name == *"question")),
         thread: theirs::subagent_session(&input, &metadata).map(str::to_owned),
         input,
         changes: changes.collect(),
@@ -387,13 +427,20 @@ fn attachment(file: &theirs::Attachment) -> Attachment {
     Attachment { name: file.name.clone(), mime: file.mime.clone(), data }
 }
 
+/// What OpenCode calls the files with instructions among all that it tells an agent (`core/src/instruction-discovery.ts`).
+const INSTRUCTION_FILES: &str = "core/instructions";
+
 fn notice(notice: &theirs::Notice) -> Notice {
     let model = |model: &theirs::ModelRef| model.display();
     let text = match &notice.kind {
         NoticeKind::Agent { agent, .. } => format!("{agent} answers from here on."),
         NoticeKind::Model { model: now, .. } => format!("The model is {} from here on.", model(now)),
         NoticeKind::Moved { directory, .. } => format!("It works in {directory} from here on."),
-        NoticeKind::Instructions { sources } => format!("The instructions changed: {}", sources.join(", ")),
+        // The rest are what OpenCode tells the agent by itself, such as the date or its tools. Nobody has to know of it.
+        NoticeKind::Instructions { sources } if sources.iter().any(|source| source == INSTRUCTION_FILES) => {
+            "The instruction files changed, such as AGENTS.md. The agent has read them again.".to_owned()
+        }
+        NoticeKind::Instructions { .. } => String::new(),
         NoticeKind::Restart => "The app restarted.".to_owned(),
         NoticeKind::Finished(finished) => {
             let who = if finished.subagent { finished.agent.as_deref().unwrap_or("A thread") } else { "A command" };
@@ -524,6 +571,39 @@ mod tests {
     use opencode_kit::model::{parse_form, parse_permission, parse_project, parse_session};
 
     #[test]
+    fn a_refusal_and_a_rule_are_no_failures() {
+        let words = format!("{REFUSED}Read the plan first.");
+        let refused = (StepState::Refused, None);
+        let known = [
+            (Kind::Rejected, &*words, (StepState::Refused, Some("Read the plan first.".into()))),
+            (Kind::Aborted, DECLINED[0], refused.clone()),
+            (Kind::Aborted, DECLINED[1], refused),
+            (Kind::Rejected, "Permission denied: shell", (StepState::Denied, None)),
+            (Kind::Aborted, "Tool execution interrupted", (StepState::Stopped, None)),
+        ];
+        for (kind, error, how) in known {
+            assert_eq!(how_failed(error, Some(kind), "notes_write"), how);
+            // Any tool can write the same.
+            let other = if kind == Kind::Aborted { Kind::Rejected } else { Kind::Aborted };
+            for kind in [None, Some(other)] {
+                assert_eq!(how_failed(error, kind, "notes_write"), (StepState::Failed, None), "{error}");
+            }
+        }
+        // What a program printed isn't what OpenCode says.
+        for failed in ["cat: a: Permission denied", "The user declined this tool call, it said", "Overloaded"] {
+            assert_eq!(how_failed(failed, Some(Kind::Aborted), "shell"), (StepState::Failed, None));
+        }
+        let stopped = "two lamps\n\nCommand interrupted by the user (shell ID: sh_1).";
+        assert_eq!(how_failed(stopped, None, "shell"), (StepState::Stopped, None));
+        assert_eq!(how_failed(stopped, None, "notes_write"), (StepState::Failed, None));
+        assert_eq!(
+            answered(&json!({"answers": [["Warm white"], [], ["Pier", "Roof"]]})).unwrap(),
+            "Warm white · Pier · Roof"
+        );
+        assert_eq!(answered(&json!({"answers": [[]]})), None);
+    }
+
+    #[test]
     fn a_missing_provider_is_said_without_the_name_of_the_session() {
         assert!(in_our_words("No model is available for session ses_abc").contains("no model provider is connected"));
         assert_eq!(in_our_words("Overloaded"), "Overloaded");
@@ -532,10 +612,21 @@ mod tests {
             assert!(is_stop(stopped), "{stopped}");
         }
         assert!(!is_stop("Step interrupted the build"));
-        assert!(was_stopped("Tool execution interrupted"));
-        assert!(was_stopped("two lamps\n\nCommand interrupted by the user (shell ID: sh_1)."));
-        assert!(was_stopped("Command interrupted by the user before it started."));
-        assert!(!was_stopped("Command interrupted by the user (shell ID: sh_1).\n\nCommand exited with code 1."));
+        assert!(is_stopped_command("two lamps\n\nCommand interrupted by the user (shell ID: sh_1)."));
+        assert!(is_stopped_command("Command interrupted by the user before it started."));
+        assert!(!is_stopped_command(
+            "Command interrupted by the user (shell ID: sh_1).\n\nCommand exited with code 1."
+        ));
+    }
+
+    #[test]
+    fn only_a_change_of_the_instruction_files_is_said() {
+        let said = |sources: &[&str]| {
+            let sources = sources.iter().map(|source| (*source).to_owned()).collect();
+            notice(&theirs::Notice { id: "msg_1".into(), kind: NoticeKind::Instructions { sources } }).text
+        };
+        assert_eq!(said(&["core/date", "core/mcp-guidance", "api/rules"]), "");
+        assert!(said(&["core/date", "core/instructions"]).contains("AGENTS.md"));
     }
 
     #[test]

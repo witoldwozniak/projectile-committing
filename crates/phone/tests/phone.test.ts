@@ -94,7 +94,9 @@ test("changes of files are allowed, once and always", async () => {
 /** Opens the conversation `session`, as a notification does. */
 async function open(page: Page, session: string) {
 	await page.evaluate((id) => (location.hash = `#session/${id}`), session)
-	await page.locator("[data-rune-a11y]").getByRole("textbox", { name: /Message #/ }).first().waitFor({ state: "attached" })
+	// What waits for an answer stands in the place of the text box.
+	const mirror = page.locator("[data-rune-a11y]")
+	await mirror.getByRole("textbox", { name: /Message #/ }).or(mirror.getByRole("button", { name: "Reject" })).first().waitFor({ state: "attached" })
 }
 
 /** Moves the page until the button `name` is in sight, as a finger does. */
@@ -381,6 +383,7 @@ for (const first of ["reason", "deletion"])
 		await page.route("**/prompt", async (route) => {
 			// Somebody deletes it on the computer while the message is on its way, and the phone hears of that first.
 			if (first === "deletion") {
+				await until("the message on its way", async () => (await drawn(page)).includes("sending"))
 				await gone(route.request().url())
 				await until("the news of it", async () => (await drawn(page)).includes("The conversation was deleted before the agent read it."))
 			}

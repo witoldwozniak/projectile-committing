@@ -76,7 +76,11 @@ pub enum Ask {
         pick: Pick,
         seen: (usize, usize),
     },
-    Copy,
+    /// Reads all that is selected, in place of the copy before.
+    Copy {
+        id: u64,
+    },
+    StopCopying,
     /// Searches from the page `from` on, in place of the search before.
     Find {
         id: u64,
@@ -167,11 +171,23 @@ pub enum Why {
     Unprotected,
 }
 
+/// Why something of a page isn't there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Missing {
+    /// It is too large to be unpacked.
+    Large,
+    /// The file is damaged.
+    Damaged,
+}
+
 /// What the engine says.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Say {
-    /// The width and height of each page.
-    Opened(Vec<[f32; 2]>),
+    /// The width and height of each page. `cut`: the end of the file is missing.
+    Opened {
+        sizes: Vec<[f32; 2]>,
+        cut: bool,
+    },
     Refused(Why),
     /// From here on the time of this job runs.
     Begins(Job),
@@ -185,19 +201,34 @@ pub enum Say {
         color: Option<[u8; 4]>,
         cut: bool,
     },
-    /// `picture`: the page is a picture without text. `cut`: something on it is too large to be unpacked.
+    /// `picture`: the page is a picture without text.
     Page {
         page: usize,
         links: Vec<Link>,
         picture: bool,
-        cut: bool,
+        missing: Option<Missing>,
     },
     /// Whether something is selected, and where it is on the pages that were asked for.
     Selected {
         any: bool,
         places: Vec<(usize, Vec<[f32; 4]>)>,
     },
-    Copied(String),
+    /// A copy takes a while: so many of its pages are read.
+    Copying {
+        id: u64,
+        done: usize,
+        of: usize,
+    },
+    /// The bytes are the next piece of what is copied. `without`: so many pages couldn't be read.
+    Copied {
+        id: u64,
+        last: bool,
+        without: usize,
+    },
+    /// It is more than [`crate::limits::COPY`], so nothing of it comes.
+    TooMuch {
+        id: u64,
+    },
     /// How many matches the page has.
     Found {
         id: u64,
