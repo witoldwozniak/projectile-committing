@@ -91,7 +91,9 @@ impl Small {
                 let scale = (most[0] / wide).min(most[1] / high).min(1.0);
                 // One that is only a line can still be clicked.
                 let [wide, high] = [wide * scale, high * scale].map(|side| side.max(LEAST));
-                square.size(wide, high).max_w_full().shrink_by(1.0).pixels_fit(image.pixels(), SurfaceFit::Fit)
+                // The height follows, so that no bars stand around it where there is less room.
+                let place = place(look).w(wide).aspect_ratio(wide / high).max_w_full().shrink_by(1.0);
+                place.pixels_fit(image.pixels(), SurfaceFit::Fit)
             }
         })
     }
@@ -99,7 +101,11 @@ impl Small {
 
 /// The place of a picture that isn't read yet.
 pub fn empty(look: &Look) -> El {
-    el().size(SIDE, SIDE).shrink_by(0.0).radius(corner::ROW).fill(look.selected)
+    place(look).size(SIDE, SIDE).shrink_by(0.0)
+}
+
+fn place(look: &Look) -> El {
+    el().radius(corner::ROW).fill(look.selected)
 }
 
 /// Whether `content` begins like one of the pictures that are shown small. An SVG is a program for drawing, and isn't.
@@ -176,6 +182,11 @@ mod tests {
             drawn.frame(0.0);
             let [_, _, wide, high] = drawn.presented("it").expect("it is drawn").0;
             assert_eq!((wide, high), (wanted, wanted), "{side}");
+            // Where there is less room it gets lower too.
+            drawn.set_viewport((60.0, 400.0), 1.0);
+            drawn.frame(0.0);
+            let [_, _, wide, high] = drawn.presented("it").expect("it is drawn").0;
+            assert_eq!((wide, high), (f32::min(wanted, 60.0), f32::min(wanted, 60.0)), "{side}");
         }
     }
 
