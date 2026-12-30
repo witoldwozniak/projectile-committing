@@ -379,6 +379,11 @@ impl Room {
     }
 }
 
+/// The fold of what a program wrote.
+pub(crate) fn program_fold(message: &str) -> String {
+    format!("program-{message}")
+}
+
 /// The fold of the reply thread on the message `root`.
 pub(crate) fn thread_fold(root: &str) -> String {
     format!("thread-{root}")
@@ -1007,6 +1012,7 @@ fn sought<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     {
         folds.push(row.key.clone());
     }
+    folds.push(program_fold(&message));
     let key = around.key.clone();
     let root = thread.map(str::to_owned);
     let clock = s.clock();

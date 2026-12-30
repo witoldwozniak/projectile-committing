@@ -284,6 +284,16 @@ impl<'a> Around<'a> {
     }
 }
 
+/// How the task `record` stands, in the words of the list on Home.
+pub fn stands<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> (&'static str, Color) {
+    let around = Around::of(s);
+    match (around.row(s, record, task), task.state) {
+        (Some((_, words, color, _)), _) => (words, color),
+        (None, TaskState::Done) => ("done", s.look().done),
+        (None, _) => around.over(s, record),
+    }
+}
+
 /// The tasks that need the user, those that run, what comes next, and what ended not long ago.
 fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
     let around = Around::of(s);

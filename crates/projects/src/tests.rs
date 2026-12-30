@@ -6576,3 +6576,71 @@ fn a_task_that_waits_for_an_approval_says_so_and_counts_once() {
         assert!(row(if asks { "needs you" } else { "working" }), "asks: {asks}");
     }
 }
+
+/// Whether some text on screen begins with `start`.
+fn shows(drawn: &Runtime<Window>, start: &str) -> bool {
+    let tree = drawn.accessibility_tree();
+    let mut said = tree.nodes.iter().filter_map(|(_, node)| node.value().or(node.label()));
+    said.any(|said| said.starts_with(start))
+}
+
+/// Without it the user reads the whole thread to learn how its task stands.
+#[test]
+fn the_head_of_a_thread_says_what_its_task_is_and_how_it_ended() {
+    let mut drawn = drawn(crate::scenes::ended(Look::dark(), tracker::TaskState::Done));
+    settle(&mut drawn);
+    let head = |drawn: &Runtime<Window>| drawn.find("head-of-ses_player_guide");
+    assert!(head(&drawn).is_some());
+    for says in ["Choose the lamp for the first room", "The lamp with the brass foot.", "Put all three lamps", "done"] {
+        assert!(shows(&drawn, says), "{says}");
+    }
+    let button = |drawn: &Runtime<Window>, name: &str| drawn.find(&format!("{name}-task_next_0")).is_some();
+    assert!(!button(&drawn, "stop") && !button(&drawn, "start"), "it is done");
+    let (x, y) = drawn.find("head-changes").unwrap();
+    drawn.pointer_down(x, y);
+    drawn.pointer_up(x, y);
+    drawn.frame(1.0 / 60.0);
+    assert!(drawn.state.done.iter().any(|done| matches!(done, Done::Showed(types::Item::Changes { .. }, _))));
+
+    drawn.update(|s, _| *s = crate::scenes::ended(Look::dark(), tracker::TaskState::Failed));
+    settle(&mut drawn);
+    assert!(shows(&drawn, "No lamp fits.") && shows(&drawn, "failed") && !button(&drawn, "stop"));
+    // An agent gave it, so the user reads all of it before they can start it again. A double click doesn't do both.
+    assert!(button(&drawn, "look") && !button(&drawn, "start") && !shows(&drawn, "Full access"));
+    let (x, y) = drawn.find("look-task_next_0").unwrap();
+    for _ in 0..2 {
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(1.0 / 60.0);
+    }
+    assert!(button(&drawn, "start") && !button(&drawn, "look") && shows(&drawn, "Full access"));
+    let saved = |drawn: &Runtime<Window>| drawn.state.done.iter().any(|done| matches!(done, Done::Saved(_)));
+    assert!(!saved(&drawn));
+    settle(&mut drawn);
+    let (x, y) = drawn.find("start-task_next_0").unwrap();
+    drawn.pointer_down(x, y);
+    drawn.pointer_up(x, y);
+    drawn.frame(1.0 / 60.0);
+    assert!(saved(&drawn), "{:?}", drawn.state.done);
+
+    // While it works there is one button that stops it, and not a second one under the messages.
+    drawn.update(|s, _| {
+        *s = crate::scenes::ended(Look::dark(), tracker::TaskState::Working);
+        s.hear(Update::Works { session: "ses_player_guide".into(), works: true });
+    });
+    settle(&mut drawn);
+    assert!(button(&drawn, "stop") && !button(&drawn, "start") && drawn.find("stop-thread").is_none());
+    assert!(!shows(&drawn, "No lamp fits."), "that was before");
+}
+
+/// Its card above the text box has them, beside all that the user agrees to.
+#[test]
+fn the_head_of_a_thread_that_is_held_back_has_no_buttons_of_its_own() {
+    let stage = crate::scenes::held(Look::dark());
+    assert!(!crate::head_stops(&stage, "ses_player_guide"));
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let head = drawn.presented("head-of-ses_player_guide").unwrap().0;
+    let start = drawn.presented("start-task_next_0").unwrap().0;
+    assert!(start[1] > head[1] + head[3], "it is below the messages");
+}

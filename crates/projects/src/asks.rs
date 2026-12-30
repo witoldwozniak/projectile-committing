@@ -63,7 +63,7 @@ pub struct Asks {
     pub all_reports: bool,
     /// Whether the end of what scrolls in a thread is in sight, for each that didn't fit.
     ends: HashMap<String, bool>,
-    /// The tasks on whose card all is shown that an agent says about it.
+    /// The tasks on whose card all is shown that an agent says about it, and the heads of threads that show all.
     unfolded: HashSet<String>,
     /// The conversations that waiting tasks name and the window didn't know, which the server was asked for.
     looked_up: HashSet<String>,
@@ -107,6 +107,19 @@ struct Asked {
 pub struct Wanted {
     pub home: String,
     pub session: String,
+}
+
+impl Asks {
+    /// Whether all of `what` is shown, a task or the head of its thread.
+    pub fn is_unfolded(&self, what: &str) -> bool {
+        self.unfolded.contains(what)
+    }
+
+    pub fn turn(&mut self, what: &str) {
+        if !self.unfolded.remove(what) {
+            self.unfolded.insert(what.to_owned());
+        }
+    }
 }
 
 pub fn wanted<H: ProjectsHost>(s: &mut H) -> Vec<Wanted> {
@@ -412,7 +425,7 @@ pub fn ask_for_a_report<H: ProjectsHost>(s: &H, home: &str) -> El {
         .child(button)
 }
 
-fn small(look: &Look, key: &str, words: &str) -> El {
+pub fn small(look: &Look, key: &str, words: &str) -> El {
     let button = look::button(look, key, words).h(bits::low(look, size::LOW)).fill(look.selected).shrink_by(0.0);
     // A click that came too soon does nothing, and the next space mustn't press it either.
     button.preserve_focus_on_press(true)
@@ -550,7 +563,7 @@ pub fn can_start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
 
 /// The task belongs to a duel, which stands under "Duels" with all that it needs. That goes for the losers after the choice too. A duel that an agent
 /// wrote takes in nobody else's task.
-fn in_duel<H: ProjectsHost>(s: &H, record: &Record) -> bool {
+pub fn in_duel<H: ProjectsHost>(s: &H, record: &Record) -> bool {
     types::blind::parts(&s.store().records).contains_key(&*record.id)
 }
 
@@ -602,19 +615,22 @@ pub fn reason<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<St
 
 /// The whole result, or the whole reason, as it was written.
 pub fn came_out<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
-    let what = match task.state {
-        TaskState::Done => Happened::Finished,
-        TaskState::Failed => Happened::Failed,
-        _ => return None,
-    };
-    let last = last_word(s, record, task, what)?;
+    let last = end(s, record, task)?;
     Some([Some(last.text.as_str()), last.why.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n\n"))
 }
 
-/// The last event with which the task ended like that.
+/// What was written down when the task ended the way it stands now.
+pub fn end<'a, H: ProjectsHost>(s: &'a H, record: &Record, task: &Task) -> Option<&'a Event> {
+    match task.state {
+        TaskState::Done => last_word(s, record, task, Happened::Finished),
+        TaskState::Failed => last_word(s, record, task, Happened::Failed),
+        TaskState::Next | TaskState::Working | TaskState::NeedsUser => None,
+    }
+}
+
+/// The last event with which the task ended like that. Any other agent can write such an event, too.
 fn last_word<'a, H: ProjectsHost>(s: &'a H, record: &Record, task: &Task, what: Happened) -> Option<&'a Event> {
     let events = s.store().records.iter().filter_map(|other| match &other.content {
-        // Any other agent can write that it is done, too.
         Content::Event(event) if event.task.as_ref() == Some(&record.id) => match &other.made.by {
             Author::Agent(session) if task.session.as_ref() != Some(session) => None,
             _ => Some(event),
@@ -1238,7 +1254,7 @@ fn reject_all<H: ProjectsHost>(s: &H, of: String, tasks: &[(&Record, &Task)]) ->
 /// What an agent says about it, folded to one line: most of it says again what the rows above say for sure.
 fn said<H: ProjectsHost>(s: &H, id: &str, words: String) -> El {
     let look = s.look();
-    let open = s.projects().asks.unfolded.contains(id);
+    let open = s.projects().asks.is_unfolded(id);
     let name = bits::note(look, "An agent says").w(98.0).shrink_by(0.0);
     let text = rune::text(if open { words.clone() } else { bits::flat(&words) });
     let text = text.font(text::SMALL).color(look.muted).grow(1.0).min_w(0.0);
@@ -1256,10 +1272,7 @@ fn said<H: ProjectsHost>(s: &H, id: &str, words: String) -> El {
         .child(text)
         .child(bits::note(look, if open { "Less" } else { "More" }).shrink_by(0.0))
         .on_press(move |s: &mut H, _: &mut Tx| {
-            let unfolded = &mut s.projects_mut().asks.unfolded;
-            if !unfolded.remove(&turns) {
-                unfolded.insert(turns.clone());
-            }
+            s.projects_mut().asks.turn(&turns);
         })
 }
 
