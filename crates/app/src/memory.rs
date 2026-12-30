@@ -4,8 +4,14 @@
 //! thread once gave back in one piece, the more glibc keeps at the end of every heap, up to 64 MB, and even Rune's
 //! `malloc_trim` at rest leaves that end alone. The large changes of a project are read again after every file that is made,
 //! on another thread each time, so the window grew by up to 10 MB with each new whiteboard. A limit that is set stays.
+//!
+//! The limits are the whole program's, and the last one to set them wins. So nothing else in it may call `mallopt`.
 
 /// What is at least this large is taken from the computer by itself and goes back at once, and no heap keeps more at its end.
+///
+/// 1 MiB: the answers and lists that made the window grow have 2 MB and more, and what is made all the time, such as words
+/// and rows, is far smaller and stays quick. With 32 heaps on four cores, the ends are 32 MB at most. Drawing a page of the
+/// browser, whose pictures are larger than this, took as long as before.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const LARGE: libc::c_int = 1024 * 1024;
 
