@@ -51,6 +51,7 @@ pub fn begin<H: ProjectsHost>(s: &mut H, session: &str, at: At, from: Option<Str
     keep(s);
     let mut name = TextEdit::new(name(s, session));
     name.set_selection(0, name.text.len());
+    name.focused = true;
     s.projects_mut().rename.now = Some(Renaming { session: session.to_owned(), at, name, from });
     tx.focus(key(at, session), false);
 }
@@ -128,7 +129,8 @@ pub fn field<H: ProjectsHost>(s: &H, session: &str, at: At) -> Option<El> {
             keep(s);
             leave(s, now, tx);
         });
-    let around = row().grow(1.0).min_w(0.0).child(field);
+    // The words stay where they were.
+    let around = row().grow(1.0).min_w(0.0).ml(-space::XS).child(field);
     let around = around.on_key_preview(|s: &mut H, pressed, tx: &mut Tx| {
         if pressed.key != Key::Escape {
             return false;
@@ -156,11 +158,7 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update) {
         // The window says why, and the old name is back.
         Update::Refused { ticket, .. } => state.sent.retain(|_, sent| sent.ticket != *ticket),
         // Whatever it is called now, that is newer.
-        Update::Session(info) => {
-            _ = state.sent.remove(&info.id).filter(|sent| info.title == sent.before).map(|sent| {
-                state.sent.insert(info.id.clone(), sent);
-            })
-        }
+        Update::Session(info) => state.sent.retain(|id, sent| *id != info.id || info.title == sent.before),
         _ => {}
     }
 }

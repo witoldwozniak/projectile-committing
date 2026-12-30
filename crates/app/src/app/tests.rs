@@ -4290,6 +4290,7 @@ fn what_was_typed_is_there_after_a_kill() {
 #[test]
 fn only_the_first_conversation_of_a_project_begins_as_general() {
     let mut app = app();
+    assert_eq!(app.name(app.here()), "New conversation", "until the server lists them, there may be others");
     arrive(&mut app, vec![]);
     let begun_as = |app: &App| match &app.asked.last().unwrap().1 {
         Command::Start(start) => start.title.clone(),

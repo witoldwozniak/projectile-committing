@@ -4384,9 +4384,8 @@ fn the_first_conversation_of_a_project_is_general() {
         let (id, directory, title) = (id.into(), directory.into(), "Rose bed".into());
         stage.hear(Update::Session(Box::new(types::Session { id, directory, title, created: 1, ..more })));
     };
-    let named = |stage: &Window| (crate::starts_as(stage, "ses_new"), stage.name("ses_new"));
-    let general = || (Some("general".to_owned()), "general".to_owned());
-    let words = || (None, "Light it".to_owned());
+    let named = |stage: &Window| crate::starts_as(stage, "ses_new");
+    let general = || Some("general".to_owned());
 
     let mut stage = begin();
     assert_eq!(named(&stage), general());
@@ -4396,16 +4395,41 @@ fn the_first_conversation_of_a_project_is_general() {
     assert_eq!(named(&stage), general());
     // Whatever that one is called, and however long nothing happened in it.
     there(&mut stage, "ses_first", home, types::Session::default());
-    assert_eq!(named(&stage), words());
+    assert_eq!(named(&stage), None);
     stage.now += 30 * bits::DAY;
-    assert_eq!(named(&stage), words());
+    assert_eq!(named(&stage), None);
     channels::put(&mut stage, "ses_first", true, &mut Tx::default());
     assert_eq!(named(&stage), general());
     channels::put(&mut stage, "ses_first", false, &mut Tx::default());
-    assert_eq!(named(&stage), words());
+    assert_eq!(named(&stage), None);
     stage.hear(Update::Gone("ses_first".into()));
     assert_eq!(named(&stage), general());
     // The server has it: its name is the server's.
     there(&mut stage, "ses_new", home, types::Session::default());
-    assert_eq!(named(&stage), (None, "Rose bed".to_owned()));
+    assert_eq!(named(&stage), None);
+}
+
+/// The list moves between the two clicks, so the second one is on another channel.
+#[test]
+fn a_second_click_on_another_channel_only_opens_it() {
+    let mut drawn = drawn(project(Look::dark()));
+    settle(&mut drawn);
+    let (x, y) = drawn.find(&format!("channel-{GUIDE}")).unwrap();
+    let click_there = |drawn: &mut Runtime<Window>| {
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(1.0 / 60.0);
+    };
+    click_there(&mut drawn);
+    assert_eq!(drawn.state.place, Place::Session(GUIDE.into()));
+    let gone = Update::Gone("ses_first_room".into());
+    drawn.update(|s, tx| {
+        s.hear(gone.clone());
+        crate::hear(s, &gone, tx);
+    });
+    (0..18).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    click_there(&mut drawn);
+    settle(&mut drawn);
+    assert_eq!(drawn.state.place, Place::Session("ses_stairs".into()));
+    assert!(drawn.elements().iter().all(|element| !element.path.contains("/rename-")));
 }

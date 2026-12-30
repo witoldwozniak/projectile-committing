@@ -324,7 +324,7 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
     });
     menu::opens::<H>(row, Of::Channel(id.to_owned()), key, Side::Bottom).on_press(move |s: &mut H, tx: &mut Tx| {
         // The first click of two has opened it, and gave the keyboard to its text box, which would get it again.
-        if tx.press_clicks() == 2 && s.place() == Place::Session(session.clone()) {
+        if tx.press_clicks() == 2 {
             return rename::begin(s, &session, At::Channels, None, tx);
         }
         // Also when it is the open one: whoever chose it wants to see it.
