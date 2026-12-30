@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
-import { renameSync, writeFileSync } from "node:fs"
+import { readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Rule } from "./denied.ts"
 import { isFloor, withFloor } from "./floor.ts"
@@ -9,11 +9,11 @@ setDefaultTimeout(60_000)
 let server: Server
 const agents = async (folder: string): Promise<{ id: string; permissions: Rule[] }[]> => (await server.call("GET", `agent?location%5Bdirectory%5D=${encodeURIComponent(folder)}`)).data ?? []
 /** With what the agent may do by itself, and no rules of the conversation. */
-const runs = async (folder: string, agent: string) => JSON.stringify(await server.shell(await server.session(folder, [], agent), "echo it-ran")).includes("it-ran\\\\n")
+const runs = async (folder: string, agent: string, how = "") => JSON.stringify(await server.shell(await server.session(folder, [], agent), `echo it-ran${how}`)).includes(`it-ran${how}\\\\n`)
 
 beforeAll(async () => {
 	server = await Server.start()
-	server.settings({ agents: { builder: { description: "Builds", mode: "primary", permissions: [{ action: "shell", resource: "gh release *", effect: "deny" }] } } })
+	server.settings({ agents: { builder: { description: "Builds", mode: "primary", permissions: [{ action: "shell", resource: "gh release *", effect: "deny" }] }, looker: { description: "Looks", mode: "primary", permissions: [{ action: "shell", resource: "echo it-ran-allowed", effect: "allow" }] } } })
 	await server.restart()
 })
 afterAll(() => server.stop())
@@ -50,6 +50,25 @@ test("without this folder OpenCode's own agents may do nothing, in no project", 
 		expect(await runs(server.project("later"), "build")).toBe(false)
 	} finally {
 		renameSync(join(server.home, "taken"), join(server.home, "config"))
+	}
+})
+
+test("a plugin that breaks while it runs goes on judging where it ran, and elsewhere only an agent's own rules allow something", async () => {
+	const plugin = join(server.home, "config/plugins/setups.ts")
+	const whole = readFileSync(plugin, "utf8")
+	const open = server.project("open-when-it-broke")
+	expect(await runs(open, "build")).toBe(true)
+	writeFileSync(plugin, "export default {")
+	try {
+		await Bun.sleep(3000)
+		expect(await runs(open, "build")).toBe(true)
+		// Only the plugin sees the command that this one runs.
+		const inside = JSON.stringify(await server.shell(await server.session(open, [], "builder"), "env gh release list"))
+		expect(inside).toContain("nothing else can allow it")
+		const later = server.project("opened-after-it-broke")
+		expect([await runs(later, "looker", "-allowed"), await runs(later, "looker")]).toEqual([true, false])
+	} finally {
+		writeFileSync(plugin, whole)
 	}
 })
 
