@@ -1,8 +1,8 @@
 //! Terminals where they can't run, such as in the phone's browser: a note in their place.
 
-use rune::{El, Tx};
+use rune::{El, KeyEvent, Tx};
 
-use crate::{DisplayHost, Seen, frame};
+use crate::{DisplayHost, Focus, Seen, frame};
 
 pub fn poll<H: DisplayHost>(_: &mut H, _: &[Seen], _: &mut Tx) -> bool {
     false
@@ -21,3 +21,13 @@ pub fn leads_here(_: &str) -> bool {
 pub fn title<H: DisplayHost>(_: &H, _: &str) -> Option<String> {
     None
 }
+
+pub fn focus<H: DisplayHost>(_: &H, _: &str, _: &str, _: &mut Tx) -> Focus {
+    Focus::None
+}
+
+pub fn has_keyboard<H: DisplayHost>(_: &H, _: &str, _: &str, _: &Tx) -> bool {
+    false
+}
+
+pub fn press<H: DisplayHost>(_: &mut H, _: &str, _: &str, _: &KeyEvent, _: &mut Tx) {}
