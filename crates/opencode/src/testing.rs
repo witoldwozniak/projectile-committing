@@ -88,6 +88,7 @@ fn call_words(what: &What) -> String {
         What::Context { session } => format!("context {session}"),
         What::Details { session } => format!("details {session}"),
         What::AllDetails { .. } => "details".to_owned(),
+        What::AllSessions { .. } => "older conversations".to_owned(),
         What::Failure { session } => format!("failure {session}"),
         What::Guard { session, .. } => format!("guard {session}"),
         What::Answer { session, .. } => format!("answer {session}"),
@@ -117,6 +118,7 @@ fn call_words(what: &What) -> String {
         What::File(files::What::StartTerminal { session, name, command, .. }) => {
             format!("terminal {session} {name}: {}", command.as_deref().unwrap_or_default())
         }
+        What::File(files::What::Background) => "background".to_owned(),
         _ => "other call".to_owned(),
     }
 }

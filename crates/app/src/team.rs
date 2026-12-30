@@ -3,9 +3,16 @@
 //! That keeps nobody out who looks for it: an agent's command runs as the same user, and can read the password in
 //! `/proc/<number>/environ`. So the window stays for what was written in it, and says so.
 
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::{BufRead as _, BufReader, Read, Write};
+use std::os::fd::{FromRawFd as _, RawFd};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::Duration;
+
+use rune::Waker;
 
 /// How many seconds pass between two looks at whether there is another team.
 pub const LOOK: f64 = 2.0;
@@ -30,6 +37,26 @@ enum State {
     Again,
 }
 
+/// Names the number of the open file in which the team says [`CLOSE`].
+const ASKS: &str = "PROJECTILE_COMMITTING_ASKS";
+/// The team stops, and asks the window to close as if the person had closed it. That way it can ask them something first.
+const CLOSE: &str = "close";
+
+/// Takes the file in which the team asks this window to close, so that no program that is started from here gets it.
+///
+/// # Safety
+///
+/// No other thread may run yet, and nothing else may have taken the file.
+pub unsafe fn take_line() -> Option<File> {
+    let number: RawFd = std::env::var(ASKS).ok()?.parse().ok()?;
+    // SAFETY: there is no other thread, as this function asks for. The flag is all that is changed on the file, and that fails
+    // when it isn't open.
+    unsafe {
+        std::env::remove_var(ASKS);
+        (libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) == 0).then(|| File::from_raw_fd(number))
+    }
+}
+
 pub struct Team {
     process: u32,
     /// Where a team listens for the next start.
@@ -37,14 +64,27 @@ pub struct Team {
     state: State,
     /// The process that started this one. The system names another when that has ended.
     parent: fn() -> u32,
+    line: Option<File>,
+    /// It asked the window to close, and nobody has seen that yet.
+    asks: Arc<AtomicBool>,
+    /// It waits for this window.
+    waits: bool,
 }
 
 impl Team {
     /// The one that this window's variables name. A window that was started by itself has none.
-    pub fn new() -> Option<Team> {
+    pub fn new(line: Option<File>) -> Option<Team> {
         let process = std::env::var("PROJECTILE_COMMITTING_TEAM").ok()?.parse().ok()?;
         let control = std::env::var_os("PROJECTILE_COMMITTING_CONTROL")?.into();
-        let team = Team { process, control, state: State::Runs, parent: std::os::unix::process::parent_id };
+        let team = Team {
+            process,
+            control,
+            state: State::Runs,
+            parent: std::os::unix::process::parent_id,
+            line,
+            asks: Arc::default(),
+            waits: false,
+        };
         // Something in between, such as a script, would look like a team that has ended.
         ((team.parent)() == process).then_some(team)
     }
@@ -59,6 +99,38 @@ impl Team {
             State::Ended
         };
         std::mem::replace(&mut self.state, state) != state
+    }
+
+    /// Hears from now on when the team asks the window to close.
+    pub fn listen(&mut self, waker: Waker) {
+        let Some(line) = self.line.take() else { return };
+        let asks = self.asks.clone();
+        // It ends with the team, which closes its end.
+        thread::spawn(move || {
+            for said in BufReader::new(line).lines().map_while(Result::ok) {
+                if said == CLOSE {
+                    asks.store(true, Ordering::Relaxed);
+                    waker();
+                }
+            }
+        });
+    }
+
+    /// Whether the team asks the window to close, and didn't before.
+    pub fn asks_to_close(&mut self) -> bool {
+        let asks = self.asks.swap(false, Ordering::Relaxed);
+        self.waits |= asks;
+        asks
+    }
+
+    /// The person keeps the window open. The team doesn't stop then, if it waits for that.
+    pub fn stays(&mut self) -> Result<(), String> {
+        if !std::mem::take(&mut self.waits) || self.state != State::Runs {
+            return Ok(());
+        }
+        let said = tell(&self.control, "stays");
+        said.map(drop)
+            .map_err(|why| format!("The app may still end, because it didn't hear that this window stays: {why}"))
     }
 
     /// Whether the team ends once this window is closed, and all that runs in terminals with it. Not when another window is
@@ -78,24 +150,32 @@ impl Team {
 
     #[cfg(test)]
     pub fn gone(control: PathBuf) -> Team {
-        Team { process: 7, control, state: State::Runs, parent: || 1 }
+        Team { process: 7, control, state: State::Runs, parent: || 1, line: None, asks: Arc::default(), waits: false }
+    }
+
+    /// One that asks by `line`.
+    #[cfg(test)]
+    pub fn asking(control: PathBuf, line: File) -> Team {
+        Team { line: Some(line), ..Team::gone(control) }
     }
 }
 
 /// Without an answer the team may end.
 fn says_no(control: &Path) -> bool {
-    let ask = || {
-        let mut team = sockets::connect(control)?;
-        team.set_read_timeout(Some(ANSWERS))?;
-        team.set_write_timeout(Some(ANSWERS))?;
-        // Its number, because two windows can close at the same time.
-        writeln!(team, "{{\"kind\":\"ends\",\"window\":{}}}", std::process::id())?;
-        let mut answer = String::new();
-        // All of it, or the team's end of the socket breaks.
-        team.read_to_string(&mut answer)?;
-        Ok::<_, std::io::Error>(answer)
-    };
-    ask().is_ok_and(|answer| answer == "no\n")
+    tell(control, "ends").is_ok_and(|answer| answer == "no\n")
+}
+
+/// Says something about this window, and returns the answer.
+fn tell(control: &Path, kind: &str) -> std::io::Result<String> {
+    let mut team = sockets::connect(control)?;
+    team.set_read_timeout(Some(ANSWERS))?;
+    team.set_write_timeout(Some(ANSWERS))?;
+    // Its number, because two windows can close at the same time.
+    writeln!(team, "{{\"kind\":\"{kind}\",\"window\":{}}}", std::process::id())?;
+    let mut answer = String::new();
+    // All of it, or the team's end of the socket breaks.
+    team.read_to_string(&mut answer)?;
+    Ok(answer)
 }
 
 #[cfg(test)]

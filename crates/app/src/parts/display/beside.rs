@@ -1037,6 +1037,27 @@ fn an_empty_display_is_closed_until_something_opens() {
     assert_eq!(width(&drawn, "display-column"), None);
 }
 
+/// Words that are in no file yet are for the user, also without a tab. Hiding them takes one click, however they came.
+#[test]
+fn unsaved_words_without_a_tab_open_the_display_and_can_be_hidden() {
+    let (mut drawn, _) = window_of(THERE, "/work", (1400.0, 900.0));
+    canvas(&mut drawn, 2, json!([]));
+    frames(&mut drawn);
+    let is_open = |drawn: &Runtime<App>| drawn.presented("display-column").is_some();
+    assert!(!is_open(&drawn));
+    let left = json!([{"directory": "/work", "path": "gone.csv", "where": "cell B4", "text": "never finished"}]);
+    drawn.update(|s, tx| {
+        s.keep(::editors::words::OPEN, left);
+        ::editors::restore(s, tx);
+    });
+    frames(&mut drawn);
+    assert!(is_open(&drawn));
+    for (open, button) in [(false, "display-hide"), (true, "show-display"), (false, "display-hide")] {
+        clicks(&mut drawn, button);
+        assert_eq!(is_open(&drawn), open, "{button}");
+    }
+}
+
 /// In a window with room for one, the user goes to the display and types there. More room brings the chat back.
 #[test]
 fn a_window_that_gets_wider_leaves_the_keyboard_where_the_user_is() {

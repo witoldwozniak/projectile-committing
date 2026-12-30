@@ -937,6 +937,39 @@ fn a_key_that_was_refused_leads_to_its_service() {
     }
 }
 
+/// The harness says which files are others after a reply than before, whoever changed them.
+#[test]
+fn a_file_that_the_agent_can_not_have_changed_is_not_said_to_be_its_work() {
+    let change = types::Change {
+        path: "guide.md".into(),
+        change: types::ChangeKind::Modified,
+        added: 1,
+        removed: 0,
+        patch: None,
+    };
+    let edit = types::Step { changes: vec![change], ..step("b", "edit", "guide.md", StepState::Done) };
+    let unnamed = step("b", "edit", "guide.md", StepState::Failed);
+    let shown = |steps: Vec<types::Step>| {
+        let parts = steps.into_iter().map(|step| Part::Step(Box::new(step))).chain([text("Done.")]).collect();
+        let mut answer = reply("m2", 1, 1, parts);
+        let Message::Reply(one) = &mut answer else { unreachable!() };
+        one.changed = vec!["guide.md".into(), "mine.md".into()];
+        words(&mut open(with(Look::dark(), vec![user("m1", 1, "Go."), answer], Vec::new())))
+    };
+    let read = || step("a", "read", "guide.md", StepState::Done);
+    let nothing = shown(vec![read()]);
+    assert!(!nothing.contains("changed") && !nothing.contains("mine.md"), "{nothing}");
+    let one = shown(vec![read(), edit.clone()]);
+    assert!(one.contains("1 file changed") && !one.contains("mine.md"), "{one}");
+    // Nobody knows what these did.
+    for unclear in
+        [step("c", "shell", "Tidy up", StepState::Done), step("c", "lamps_light", "", StepState::Done), unnamed]
+    {
+        let both = shown(vec![edit.clone(), unclear]);
+        assert!(both.contains("2 files changed") && both.contains("mine.md"), "{both}");
+    }
+}
+
 #[test]
 fn what_somebody_stopped_is_no_failure() {
     let mut stopped = reply("m2", 1, 1, vec![text("I start."), does("a", StepState::Stopped)]);
@@ -2098,6 +2131,32 @@ fn rewinding_gives_back_the_files_of_the_message_with_its_words() {
     // One without its content can't be sent again, so that is said.
     let done = back("", &[file("lost.png", None)], "Its files come back");
     assert!(matches!(&done[..], [Done::Said(says)] if says.contains("lost.png")), "{done:?}");
+}
+
+/// Also when the question about the files comes in between. What somebody else wrote isn't the user's to send again.
+#[test]
+fn a_rewind_that_leaves_the_files_gives_back_only_what_the_user_wrote() {
+    let map = types::Attachment { name: "map.png".into(), mime: "image/png".into(), data: Some("TWFw".into()) };
+    let inserted = |what| Done::Inserted(ROOM.into(), what);
+    let mine = [inserted(host::Insert::Text("See this.".into())), inserted(host::Insert::Attachment(map.clone()))];
+    let theirs = types::Author::Agent("ses_first".into());
+    for (by, back) in [(types::Author::User, &mine[..]), (theirs, &[])] {
+        let mut messages = queued();
+        let Message::User(said) = &mut messages[3] else { panic!() };
+        (said.text, said.files, said.by) = ("See this.".into(), vec![map.clone()], by);
+        let mut s = with(Look::dark(), messages, Vec::new());
+        crate::actions::open(&mut s, &On::new(ROOM, "m3"), crate::state::Kind::Rewind);
+        let mut drawn = open(s);
+        run(&mut drawn, 60);
+        assert_eq!(words(&mut drawn).contains("come back"), !back.is_empty());
+        click(&mut drawn, "rewind-files");
+        overwrites(&mut drawn, &["src/map.rs"], &[]);
+        show_for(&mut drawn, 0.6);
+        click(&mut drawn, &format!("keep-files-{ROOM}"));
+        drawn.state.done.clear();
+        drawn.update(|s, tx| tell(s, Update::Done(Ticket(2)), tx));
+        assert_eq!(drawn.state.done, back);
+    }
 }
 
 /// Otherwise they stand in the conversation and in the text box, and are sent twice.

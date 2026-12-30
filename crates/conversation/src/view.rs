@@ -302,8 +302,8 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
     };
     let anyway = anyway.map(|row| row.on_press(step(Step { overwrite: true, ..asks.step.clone() })));
     let why = asks.nothing.then(|| {
-        let why = "There is no older version of what the agent changed. That is so without Git, for files that Git ignores, \
-                   and where Git can't read the whole folder.";
+        let why = "There is no older version of what the agent changed. That is so for what a thread changed, for \
+                   files that Git ignores, without Git, and where Git can't read the whole folder.";
         let why = rune::text(why).font(text::SMALL).color(look.muted).wrap();
         row().w_full().px(space::S).pb(space::XS).child(why.shrink().min_w(0.0))
     });

@@ -256,6 +256,7 @@ pub fn message(message: &theirs::Message, kinds: &Kinds) -> Message {
 fn reply(assistant: &theirs::Assistant, kinds: &Kinds) -> Reply {
     let provider = assistant.model.as_deref().map(|model| model.provider.as_str()).unwrap_or_default();
     let ended = assistant.completed.get().unwrap_or(assistant.created);
+    // Whatever follows it: with some providers a text ends only with the whole answer.
     let last = assistant.parts.iter().rev().find_map(|part| match part {
         theirs::Part::Text { text } => Some(text.as_cow().is_empty()),
         _ => None,

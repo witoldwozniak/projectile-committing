@@ -319,10 +319,12 @@ impl Talk {
         let known = self.talk.messages.iter().rev().find(|message| message.id() == reply.id);
         let Some(Message::Assistant(known)) = known else { return };
         let Some((count, (at, last))) = texts(&reply.parts).enumerate().last() else { return };
-        let Some((_, heard)) = texts(&known.parts).nth(count).filter(|(_, heard)| !heard.is_empty()) else { return };
+        // It has the text after all.
         if !last.is_empty() {
+            self.kept.remove(&*reply.id);
             return;
         }
+        let Some((_, heard)) = texts(&known.parts).nth(count).filter(|(_, heard)| !heard.is_empty()) else { return };
         let heard = heard.into_owned();
         reply.parts.update(at, |part| {
             if let Part::Text { text } = part {
@@ -846,6 +848,9 @@ mod tests {
             assert!(text.ends_with("Second, up to he") && text.starts_with("First."), "{text}");
             assert_eq!(why.is_some_and(|why| why.contains("The agent itself doesn't have")), ended);
         }
+        // What the server has counts, also when more was heard, and the agent has that.
+        heard.messages(page("Second", true), None, 5);
+        assert_eq!(told(&heard), ("First.\n\nSecond".to_owned(), Some("It was stopped here.".to_owned())));
         // A window that is opened later never had it.
         let (mut late, _) = talk();
         late.messages(page("", true), None, 1);
@@ -857,6 +862,18 @@ mod tests {
         // The person's stop writes the text down first.
         late.messages(page("Second", true), None, 2);
         assert_eq!(told(&late).1.unwrap(), "It was stopped here.");
+        // With some providers a text ends only with the whole answer, so a step can stand behind one that is lost.
+        let mut went_on = json!({"id": "msg_2", "type": "assistant", "agent": "build", "time": {"created": 2, "completed": 3},
+            "error": {"type": "aborted", "message": "Step interrupted"}, "content": [{"type": "text", "text": ""}]});
+        let is_lost = |reply: &Value| {
+            let (mut talk, _) = talk();
+            talk.messages(opencode_kit::model::parse_messages(&json!({"data": [reply]})), None, 1);
+            told(&talk).1.unwrap().contains("lost")
+        };
+        assert!(is_lost(&went_on));
+        let step = json!({"type": "tool", "id": "c1", "name": "read", "state": {"status": "completed", "input": {}}});
+        went_on["content"].as_array_mut().unwrap().push(step);
+        assert!(is_lost(&went_on));
     }
 
     fn talk() -> (Talk, Runs) {

@@ -49,8 +49,8 @@ become in the [plan](plan.md).
   code shows at the lines the agent names, and a file that changes on disk changes on screen. You can close a pane, drag
   the dividers (a double-click centers one), switch to a file's source, and follow a link to another file of the project.
   While nothing is on it, it is closed and the chat has its room. A button in the heading opens it.
-  Chat and display swap places with a button or a key. In a narrow window the list of conversations folds
-  behind a button, and a narrower one shows the chat or the display, with a button to switch.
+  Chat and display swap places with a button or a key. The list of conversations can be
+  dragged wider and narrower at its edge. In a narrow window it folds behind a button, and a narrower one shows the chat or the display, with a button to switch.
 - **Comments on lines.** In a file and in the changes, a plus beside the line under the pointer begins a comment, and so do a click on
   the number of a line and a drag over several. You write it below these lines, and "Add to message" puts it into the text box. What
   you wrote stays there when you press Escape or go elsewhere, until you add it or click "Discard".
@@ -87,6 +87,9 @@ become in the [plan](plan.md).
   it runs on your computer. It needs [Hex](https://anoma.ly/hex/), PipeWire, and a voice, which the settings download when you
   ask for it, with its size and license shown before ([more](../crates/voice/README.md)). Approvals are read out and never
   given by voice.
+- **Commands that still run.** When an agent leaves a command running in the background, such as a server, a line above the text box
+  of its conversation says so: "Still running: bun run dev". "Show" opens the end of what it writes, and "Stop" ends it at once and
+  tells the agent that you did. Several are one line that opens. It is there on the phone too.
 - **Pointing.** Record the screen with Hex's Annotate while you speak and draw on it. A card above the text box then shows
   the words, the marked pictures, and the file and line of each mark where that is known. You decide whether it goes into
   the message, and nothing is sent before you send that.

@@ -773,16 +773,21 @@ fn going_back_names_what_a_thread_changed() {
     let write = |path: &str| json!({"tools": [{"name": "write", "input": {"path": path, "content": "new\n"}}]});
     let start_thread = json!({"tools": [{"name": "subagent", "input":
         {"agent": "general", "description": "Write", "prompt": "In the thread"}}]});
+    // While the step that started the thread hasn't ended, it sees the file too, and then nobody can tell who changed it.
+    let wait = json!({"tools": [{"name": "shell", "input":
+        {"command": "until [ -e ../ended ]; do sleep 0.1; done", "description": "Wait"}}]});
     let rules = json!({"rules": [
         {"said": "Hello", "turns": [{"text": "Hi."}]},
-        {"said": "In the thread", "turns": [write("thread.md"), {"text": "Thread done."}]},
+        {"said": "In the thread", "turns": [wait, write("thread.md"), {"text": "Thread done."}]},
         {"said": "<background-result", "turns": [{"text": "I heard."}], "again": true},
         {"said": "Begin", "turns": [write("own.md"), start_thread, {"text": "Started."}]},
     ]});
     let mut live = start(&rules);
-    let session = live.say_first("Hello");
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello");
     until_said(&mut live, &session, "Hi.");
     let to = live.say(&session, "Begin", When::Now);
+    until_said(&mut live, &session, "Started.");
+    std::fs::write(live.project.join("../ended"), "").unwrap();
     until_said(&mut live, &session, "I heard.");
     let (own, thread) = (live.project.join("own.md"), live.project.join("thread.md"));
     let back = |overwrite| Command::Rewind { session: session.clone(), to: to.clone(), files: true, overwrite };
@@ -1073,6 +1078,89 @@ fn begin(live: &mut Live, mode: types::agents::PermissionMode, text: &str) -> St
 fn until_said(live: &mut Live, session: &str, text: &str) {
     live.until(text, |live| said(live, session).last().is_some_and(|last| last == text));
     live.until_quiet(session);
+}
+
+/// The agent ends its turn, and its server runs on. The user ends it, and the agent hears who did.
+#[test]
+fn a_command_in_the_background_is_told_read_and_stopped() {
+    use types::agents::Background;
+    let serve = "echo ready on port 3000; sleep 600; echo never";
+    let background = |command: &str| json!({"tools": [{"name": "shell", "input": {"command": command, "description": "Serve", "background": true}}]});
+    let script = json!({"title": "A chat", "rules": [
+        {"said": "Serve it", "turns": [background(serve), {"text": "It runs."}]},
+        // The words that wake it are OpenCode's. Ours come right before them.
+        {"said": "background-result", "turns": [{"text": "All right."}], "again": true},
+    ]});
+    let mut live = start(&script);
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Serve it");
+    let runs = |live: &Live| -> Vec<Background> { live.store.background(&session).cloned().collect() };
+    until_said(&mut live, &session, "It runs.");
+    live.until("the command", |live| !runs(live).is_empty());
+    let [command] = &runs(&live)[..] else { panic!("one was started") };
+    assert_eq!(command.command, serve);
+    let id = command.id.clone();
+    let read = Command::BackgroundOutput { session: session.clone(), id: id.clone() };
+    let ticket = live.send(read);
+    let Update::BackgroundOutput { text, cut: false, .. } = live.answer(ticket) else { panic!("its output") };
+    assert_eq!(text, "ready on port 3000\n");
+    // Another window hears of it as well.
+    live.new_window();
+    live.until("the command in a new window", |live| !runs(live).is_empty());
+
+    let stop = Command::StopBackground { session: session.clone(), id: id.clone() };
+    live.carry_out(stop.clone());
+    live.until("the end of the command", |live| runs(live).is_empty());
+    let directory = live.folder();
+    live.send(Command::Open { session: session.clone(), directory });
+    let notices = |live: &Live| -> Vec<String> {
+        let messages = live.store.talk(&session).map(|talk| talk.messages.as_slice()).unwrap_or_default();
+        messages
+            .iter()
+            .filter_map(|message| if let Message::Notice(notice) = message { Some(notice.text.clone()) } else { None })
+            .collect()
+    };
+    live.until("what the user did", |live| {
+        notices(live).iter().any(|text| text.starts_with("You stopped a command: echo ready"))
+    });
+    let answers = live.ask("GET", &format!("/api/session/{session}/message"), &Value::Null).to_string();
+    let (told, woken) = (answers.find("The user stops this command"), answers.find("state=\\\"cancelled"));
+    assert!(told.is_some() && woken.is_some(), "{answers}");
+    // Stopping it once more says nothing to the agent.
+    live.until_quiet(&session);
+    live.carry_out(stop);
+    live.until_quiet(&session);
+    live.say(&session, "background-result, once more", When::Now);
+    let all = |live: &Live| replies(live, &session).iter().filter(|reply| reply.text() == "All right.").count();
+    live.until("the next answer", |live| all(live) == 2);
+    assert_eq!(notices(&live).iter().filter(|text| text.starts_with("You stopped")).count(), 1);
+}
+
+/// OpenCode still lists it as running then, although its process ended with the server.
+#[test]
+fn a_command_in_the_background_that_ended_with_the_server_is_not_said_to_run() {
+    let command = json!({"command": "sleep 600", "description": "Serve", "background": true});
+    let script = json!({"title": "A chat", "rules": [
+        {"said": "Serve it", "turns": [{"tools": [{"name": "shell", "input": command}]}, {"text": "It runs."}]},
+        {"said": "", "turns": [{"text": "All right."}], "again": true},
+    ]});
+    let mut live = start(&script);
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Serve it");
+    until_said(&mut live, &session, "It runs.");
+    let runs = |live: &Live| live.store.background(&session).count();
+    live.until("the command", |live| runs(live) == 1);
+    let id = live.store.background(&session).next().unwrap().id.clone();
+    live.stop_server();
+    live.until("the loss", |live| live.store.offline.is_some());
+    live.start_server();
+    live.until("the server", |live| live.store.offline.is_none());
+    live.until("the end of the line", |live| runs(live) == 0);
+    let listed = live.ask("GET", "/api/experimental/job?kind=shell&status=running", &Value::Null).to_string();
+    assert!(listed.contains(&id), "OpenCode forgets it now, so nobody has to look for its shell any more: {listed}");
+    // An older window can still have the button.
+    live.carry_out(Command::StopBackground { session: session.clone(), id });
+    live.until_quiet(&session);
+    let messages = live.ask("GET", &format!("/api/session/{session}/message"), &Value::Null).to_string();
+    assert!(!messages.contains("The user stops this command"), "{messages}");
 }
 
 /// OpenCode answers before it has read its settings, and then names agents without what is denied to them.

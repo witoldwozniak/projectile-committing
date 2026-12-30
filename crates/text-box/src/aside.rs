@@ -84,12 +84,14 @@ pub(crate) fn put<H: TextBoxHost>(s: &mut H, session: &str) {
     if let Err(why) = keep::store(s, written.files.iter_mut()) {
         return s.say(why);
     }
+    let mut stored: Vec<_> = written.files.iter().filter(|file| file.stored.0.is_some()).cloned().collect();
     keep::lighter(written.files.iter_mut().filter(|file| file.stored.0.is_some()));
     let size: usize = written.files.iter().filter_map(|file| file.data.as_ref()).map(String::len).sum();
     if size > MOST {
         return s.say("The files are too large to be saved with a draft. Remove them first.".into());
     }
-    match keep::put_aside(s, &written) {
+    // Until the saved draft names them, another window that had the same pictures could have removed their files.
+    match keep::put_aside(s, &written).and_then(|()| keep::store(s, stored.iter_mut())) {
         Ok(()) => _ = s.text_box_mut().draft_mut(session).expect("it is ready").take(),
         Err(why) => s.say(why),
     }

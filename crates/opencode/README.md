@@ -19,7 +19,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `permissions.rs` | The three permission modes as OpenCode's rules |
 | `guard.rs` | Keeps what is forbidden in force: whether the server has read its settings, files that it can't read, the plugin |
 | `going_back.rs` | Which files a step back, or forward again, would overwrite although the person changed them |
-| `files.rs` | Files, changes and terminals |
+| `files.rs` | Files, changes, terminals, and commands that agents left in the background |
 | `save.rs` | Saves a file so that never half of one stands in its place |
 | `running.rs` | What runs in the terminals of all conversations. Not in a browser build |
 | `usage.rs` | Tokens and cost, the limits of subscriptions, new versions and models |
@@ -73,9 +73,11 @@ What to know about the rest:
 - **A step that was refused, not allowed or stopped** is told by the kind that OpenCode gives its failure, with its words
   (`kinds.rs`). The words alone don't count, because every tool writes its own. A failure whose kind isn't known is
   `Failed`.
-- **A conversation that isn't on the server's list**, because it is archived or older than the newest 500, is read after
-  `LookUp`. `Open` alone can't tell it from a new one. The details of threads are asked for apart from those of
-  conversations, so many threads push no conversation off the list.
+- **The list of conversations** comes in pages of 500. The newest are told at once with `NewestSessions`, and
+  `AllSessions` comes only after the last page. When a page fails, `Trouble` says so, and the list is read again.
+- **A conversation that isn't on the server's list**, because it is archived, is read after `LookUp`. `Open` alone can't
+  tell it from a new one. The details of threads are asked for apart from those of conversations, so many threads push no
+  conversation off the list.
 - **When an agent is done** (`Works` with `false`) is told after the `Session` that says how its run ended, so nobody
   takes the end of the run before for this one. Until the server has said that, the agent counts as working. After a run
   that never ended, `outcome` is `None`.
@@ -247,6 +249,10 @@ What to know about the rest:
   because OpenCode says of a link that leads out of the project only that there is no file. A connection that may not
   run commands (`/api/shell`) can't make new files, only change those that are there.
 
+- **`Background`** is OpenCode's list of jobs of the kind "shell" (`/api/experimental/job`), read at every connection and whenever
+  a job begins or ends. A command that ended with an earlier server stays in that list as running for good, so each one counts only
+  when the server also knows its shell (`/api/shell/{id}/output`). OpenCode tells the agent only that a command was "Cancelled", and wakes it. So `StopBackground` first
+  leaves a message that the user stops it, which the agent reads with that.
 - **`StartTerminal` with a command** runs it in `sh`, then the person's shell, so the terminal stays.
 
 ### Sessions that stand still
