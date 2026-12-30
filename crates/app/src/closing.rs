@@ -18,6 +18,7 @@ use types::{Command, Ticket, Update};
 use crate::app::App;
 use crate::crash;
 use crate::parts::{display, voice};
+use crate::team::Team;
 
 /// Until then it only looks as if the window took a moment.
 const SAYS: Duration = Duration::from_secs(1);
@@ -66,6 +67,13 @@ pub fn asked(s: &mut App, tx: &mut Tx) -> CloseResponse {
         return CloseResponse::Defer;
     }
     saves(s, tx)
+}
+
+/// The team stops, and asks the window to close. What the window asks the person already goes on as it is.
+fn team_asks(s: &mut App, tx: &mut Tx) {
+    if s.leaves.is_none() && s.closing.is_none() && asked(s, tx) == CloseResponse::Close {
+        tx.close_window();
+    }
 }
 
 /// Whether `update` answers what only the dialog shows.
@@ -137,6 +145,9 @@ pub fn ends(s: &App) -> bool {
 
 /// Closes the window when there is nothing to wait for any more. Returns whether something changed that is drawn.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    if s.team.as_mut().is_some_and(Team::asks_to_close) {
+        team_asks(s, tx);
+    }
     match &s.leaves {
         Some(Leaves::Asked(_, since)) if since.elapsed() < TELLS => {
             tx.wake_after(Duration::from_millis(50));
@@ -218,6 +229,9 @@ fn ends_in_terminals(s: &App, programs: Option<&[Running]>) -> Option<El> {
 
 fn stays(s: &mut App, _: &mut Tx) {
     (s.closing, s.leaves) = (None, None);
+    if let Some(Err(why)) = s.team.as_mut().map(Team::stays) {
+        s.says(why);
+    }
 }
 
 fn dialog(s: &App, title: &str, lines: Vec<String>, words: &str, anyway: fn(&mut App, &mut Tx)) -> El {

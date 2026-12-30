@@ -117,7 +117,7 @@ pub struct App {
     /// The window's clock at the last frame, and when that was. Without a change nothing is drawn, and it stands still.
     pub frame: (f64, Instant),
     tracker_there: Tracked,
-    team: Option<Team>,
+    pub team: Option<Team>,
     /// When it was looked at the last time, by [`Self::clock`].
     team_looked: f64,
     pub page: Page,
@@ -406,6 +406,9 @@ impl App {
 
     pub fn attach(&mut self, waker: Waker) {
         self.projects.attach(&waker);
+        if let Some(team) = &mut self.team {
+            team.listen(waker.clone());
+        }
         self.waker = Some(waker);
     }
 

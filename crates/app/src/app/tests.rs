@@ -3915,6 +3915,85 @@ fn closes_with_the_team() -> (App, Ticket) {
     (app, ticket)
 }
 
+/// "Stop the team" in the icon's menu, or Ctrl+C in its terminal.
+#[test]
+fn a_team_that_stops_asks_the_window_to_close_and_hears_when_the_person_keeps_it() {
+    use std::io::{BufRead as _, Write as _};
+    let tx = &mut Tx::default();
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let control = folder.join("control.sock");
+    let team = std::os::unix::net::UnixListener::bind(&control).unwrap();
+    // What the window tells the team, which gives this answer.
+    let hears = |answer: &'static str| {
+        let team = team.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let (mut window, _) = team.accept().unwrap();
+            let mut said = String::new();
+            std::io::BufReader::new(&window).read_line(&mut said).unwrap();
+            window.write_all(answer.as_bytes()).unwrap();
+            said
+        })
+    };
+    let me = |kind: &str| format!("{{\"kind\":\"{kind}\",\"window\":{}}}\n", std::process::id());
+    let (line, mut asks) = std::io::pipe().unwrap();
+    let mut app = app();
+    let line = std::fs::File::from(std::os::fd::OwnedFd::from(line));
+    app.opened_by(Some(crate::team::Team::asking(control, line)), None);
+    let woken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let wakes = woken.clone();
+    app.attach(std::sync::Arc::new(move || {
+        wakes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }));
+    app.poll(0.0, tx);
+    assert!(app.leaves.is_none() && app.closing.is_none(), "nobody asked yet");
+
+    let asked = hears("yes\n");
+    // Other things wake the window too.
+    let before = woken.load(std::sync::atomic::Ordering::Relaxed);
+    asks.write_all(b"something else\nclose\n").unwrap();
+    until(|| woken.load(std::sync::atomic::Ordering::Relaxed) > before);
+    app.poll(0.0, tx);
+    assert_eq!(asked.join().unwrap(), me("ends"), "it asks as if the person had closed it");
+    let ticket = app.asked.iter().find(|(_, asked)| *asked == Command::Running).expect("it asks what runs").0;
+    app.hear(&Update::Running { ticket, programs: vec![runs("Terminal 1", "bun")] }, tx);
+
+    // It is asked again while its question stands there. That is no second "×".
+    let before = woken.load(std::sync::atomic::Ordering::Relaxed);
+    asks.write_all(b"close\n").unwrap();
+    until(|| woken.load(std::sync::atomic::Ordering::Relaxed) > before);
+    app.poll(0.0, tx);
+    assert!(matches!(app.leaves, Some(closing::Leaves::Runs(_))) && app.closing.is_none());
+
+    let stays = hears("ok\n");
+    let mut drawn = host::draw(app, (900.0, 700.0), crate::view::view);
+    host::click(&mut drawn, "closing-stay");
+    assert_eq!(stays.join().unwrap(), me("stays"));
+    assert!(drawn.state.leaves.is_none() && drawn.state.problem.is_none());
+
+    // The next time the team is gone when the person answers.
+    drop(team);
+    let before = woken.load(std::sync::atomic::Ordering::Relaxed);
+    asks.write_all(b"close\n").unwrap();
+    until(|| woken.load(std::sync::atomic::Ordering::Relaxed) > before);
+    drawn.frame(1.0 / 60.0);
+    drawn.update(|s, tx| {
+        s.poll(0.0, tx);
+        s.leaves = Some(closing::Leaves::Runs(None));
+    });
+    drawn.frame(1.0 / 60.0);
+    host::click(&mut drawn, "closing-stay");
+    let said = drawn.state.problem.clone().expect("it says so");
+    assert!(said.starts_with("The app may still end"), "{said}");
+    // The person closed and kept it themselves, so there is nobody to tell.
+    drawn.state.problem = None;
+    drawn.update(|s, _| s.leaves = Some(closing::Leaves::Runs(None)));
+    drawn.frame(1.0 / 60.0);
+    host::click(&mut drawn, "closing-stay");
+    assert_eq!(drawn.state.problem, None);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 fn runs(terminal: &str, program: &str) -> types::agents::Running {
     let (terminal, program) = (terminal.to_owned(), Some(program.to_owned()));
     types::agents::Running { session: ROOT.into(), terminal, program }

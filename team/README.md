@@ -67,7 +67,7 @@ brings you back to the same team. A team that waits for your answer hasn't finis
 that an agent left running in the background, such as a development server, so both stay. What you run yourself in a terminal
 on the display doesn't keep the team: the last window asks before it closes, and names what still runs there. **Stop the
 team** asks first when an agent is at work, or something runs that an agent left or that you started in a terminal, and names
-it. `bun start stop` ends all of it without a question. What goes wrong
+it. `bun start stop` ends the agents' work without a question. What goes wrong
 shows in a window, such as a Proton Pass that is signed out.
 
 A start that can't write its data, for a full disk, a disk that is read-only or missing rights, says so before anything runs
@@ -137,7 +137,9 @@ bun start stop     # stops the team, also one that was started from the app menu
 ```
 
 There, the team keeps running when you close the window, and the terminal shows what each conversation has cost. A
-subscription shows as 0. Enter opens the window again, Ctrl+C stops the team. Only one team runs at a time: a second
+subscription shows as 0. Enter opens the window again, Ctrl+C stops the team. Each window closes first then, as with its "×", and asks when something
+would be lost. When you keep one open, the team goes on. A second `bun start stop` or Ctrl+C stops it at once. When you sign
+out of the desktop, nothing is asked. Only one team runs at a time: a second
 start opens a window of the one that runs.
 
 Everything the team keeps is in `~/.local/share/projectile-committing`: its own copy of the repository, its conversations,
