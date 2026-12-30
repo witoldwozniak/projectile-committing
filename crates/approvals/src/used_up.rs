@@ -1,11 +1,12 @@
 //! The one question about a limit that is used up, for all threads that it stopped. The app never switches a model or uses
 //! a banked reset on its own: nothing happens before the button is pressed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use look::{Ringed, badge, corner, motion, space, text};
 use rune::{El, Tx, col, row, spacer};
-use types::{BankedReset, Catalog, Command, Model, ModelChoice, Session, UsedUp, UsedUpBy};
+use types::{BankedReset, Catalog, Command, Halt, Halted, Model, ModelChoice, Session, Time, UsedUp, UsedUpBy};
 
 use crate::card::{self, Card, Pick};
 use crate::{ApprovalsHost, meant, named, session_of, time};
@@ -17,10 +18,37 @@ const CHOICES: f32 = 244.0;
 /// How a thread goes on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Way {
-    /// With the model it had, once the limit renews.
+    /// With the model it had, once the limit renews. That can be over already.
     Wait,
     /// Now, with another. The effort is left to each thread.
     Model { provider: String, id: String },
+}
+
+/// When there is room again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Renews {
+    At(Time),
+    /// It happened, at this time.
+    Did(Time),
+    Unknown,
+}
+
+/// When the limit renews, as far as anyone told.
+pub fn renews<H: ApprovalsHost>(s: &H, by: &UsedUpBy) -> Renews {
+    // One that was used up again since tells so in the list of limits, or in a thread that it stopped later.
+    let plans = s.store().plans.iter().flatten().filter(|plan| plan.provider == by.used_up.provider);
+    let limits = plans.flat_map(|plan| &plan.limits);
+    let again = limits.filter(|limit| limit.used_up && Some(&limit.name) == by.used_up.limit.as_ref());
+    let last = by.used_up.renews.into_iter().chain(again.filter_map(|limit| limit.renews)).max();
+    let is_unknown = |session: &&Session| match &session.halted {
+        Some(Halted { why: Halt::UsedUp(used_up), .. }) => used_up.renews.is_none(),
+        _ => false,
+    };
+    match last {
+        Some(at) if at > s.now() => Renews::At(at),
+        Some(at) if !by.sessions.iter().any(is_unknown) => Renews::Did(at),
+        _ => Renews::Unknown,
+    }
 }
 
 /// What was chosen for one limit and isn't sent yet.
@@ -33,29 +61,52 @@ pub struct Plan {
     picked: Option<String>,
     /// Whether all models stand there, and not only the first ones.
     more: bool,
-    /// The person said "Not now". It stands as a line above the text box since.
-    pub later: bool,
+    /// The threads where the person said "Not now". It stands as a line above their text box since.
+    pub later: HashSet<String>,
 }
 
 /// So many models stand there at first.
 const FIRST: usize = 3;
 
 impl Plan {
-    fn way(&self, session: &str, used_up: &UsedUp) -> Option<Way> {
-        let all = self.all.clone().or_else(|| used_up.renews.map(|_| Way::Wait));
-        self.each.get(session).cloned().or(all)
-    }
-
     /// Lets go of what was chosen for threads that aren't in `stopped` any more.
     pub fn keep(&mut self, stopped: &HashSet<String>) {
         self.each.retain(|session, _| stopped.contains(session));
+        self.later.retain(|session| stopped.contains(session));
         self.picked = self.picked.take().filter(|session| stopped.contains(session));
     }
 }
 
-/// How `session` goes on when the button is pressed now.
-fn way(plan: &Plan, session: &str, by: &UsedUpBy, has_one_way: bool) -> Option<Way> {
-    plan.way(session, by.used_up).or_else(|| has_one_way.then_some(Way::Wait))
+/// How `session` goes on when the button is pressed now, or all without a choice of their own. A model that can't go on any more
+/// was let go of.
+fn way<H: ApprovalsHost>(s: &H, plan: &Plan, session: Option<&str>, by: &UsedUpBy) -> Option<Way> {
+    let own = session.and_then(|session| plan.each.get(session));
+    let is_there = |way: &&Way| match (way, catalog(s, by, session)) {
+        (Way::Model { provider, id }, Some(Ok(catalog))) => {
+            let choice = ModelChoice { provider: provider.clone(), id: id.clone(), effort: None };
+            catalog.model(&choice).is_some_and(|model| free(s, by.used_up, model))
+        }
+        // Not known yet, so nothing speaks against it.
+        (Way::Model { .. }, _) | (Way::Wait, _) => true,
+    };
+    let picked = own.or(plan.all.as_ref()).filter(is_there).cloned();
+    picked.or_else(|| (renews(s, by) != Renews::Unknown || has_one_way(s, by)).then_some(Way::Wait))
+}
+
+/// Everything that decides what the button does, apart from what the person picks: when the limit renews, which models there are,
+/// and what each costs. When it changes, a click has to be meant anew.
+pub fn terms<H: ApprovalsHost>(s: &H, by: &UsedUpBy) -> u64 {
+    let mut terms = DefaultHasher::new();
+    renews(s, by).hash(&mut terms);
+    let folders: BTreeSet<&String> = by.sessions.iter().map(|session| &session.directory).collect();
+    for folder in folders {
+        folder.hash(&mut terms);
+        let Some(Ok(catalog)) = s.store().catalog(folder) else { continue };
+        for model in catalog.models.iter().filter(|model| free(s, by.used_up, model)) {
+            (&model.provider, &model.id, &model.name, cost(catalog, &model.provider)).hash(&mut terms);
+        }
+    }
+    terms.finish()
 }
 
 /// Names a limit.
@@ -115,8 +166,11 @@ const MONEY: &str = ", costs money";
 fn told<H: ApprovalsHost>(s: &H, by: &UsedUpBy, session: &str, way: Option<&Way>) -> (String, bool) {
     match way {
         None => ("not chosen yet".into(), false),
-        Some(Way::Wait) if by.used_up.renews.is_none() => ("tries again now".into(), false),
-        Some(Way::Wait) => ("waits".into(), false),
+        Some(Way::Wait) => match renews(s, by) {
+            Renews::At(_) => ("waits".into(), false),
+            Renews::Did(_) => ("continues now".into(), false),
+            Renews::Unknown => ("tries again now".into(), false),
+        },
         Some(Way::Model { provider, id }) => {
             let known = catalog(s, by, Some(session)).or_else(|| catalog(s, by, None));
             let known = known.and_then(|catalog| catalog.as_ref().ok());
@@ -138,7 +192,8 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     let (used_up, id) = (by.used_up, id(by.used_up));
     let none = Plan::default();
     let plan = s.approvals().plans.get(&id).unwrap_or(&none);
-    let renews = used_up.renews.map(|at| time::moment(at, s.now()));
+    let renews = renews(s, by);
+    let moment = |at: Time| time::moment(at, s.now());
     let count = by.sessions.len();
     let sent = by.sessions.iter().any(|session| s.approvals().goes_on(&session.id));
     let live = s.approvals().places.contains_key(place) && !sent;
@@ -147,15 +202,20 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
 
     let mut card = Card::new(s, place, &id);
     let limit = used_up.limit.as_ref().map_or_else(|| "a limit".to_owned(), |limit| format!("the limit “{limit}”"));
-    let head = card::title(look, format!("{of}: {limit} is used up"));
+    let head = card::title(
+        look,
+        format!("{of}: {limit} {}", if matches!(renews, Renews::Did(_)) { "has reset" } else { "is used up" }),
+    );
     card.add(row().shrink_by(0.0).items_center().gap(space::S).child(card::waits(look, &id)).child(head.shrink()));
     let stopped = threads(count, "stopped and needs your answer", "stopped and need your answer");
-    let when = match &renews {
-        Some(renews) => format!("It resets {renews}. {stopped}."),
-        None => format!("It isn't known when it resets. {stopped}."),
+    let when = match renews {
+        Renews::At(at) => format!("It resets {}. {stopped}.", moment(at)),
+        Renews::Did(at) => format!("It reset {}. {stopped}.", moment(at)),
+        Renews::Unknown => format!("It isn't known when it resets. {stopped}."),
     };
     card.add(card::note(look, when).shrink_by(0.0));
-    if let Some(first) = banked(s, &used_up.provider).first() {
+    let banked = if matches!(renews, Renews::Did(_)) { Vec::new() } else { banked(s, &used_up.provider) };
+    if let Some(first) = banked.first() {
         let says = format!(
             "You have a saved reset for this limit, to use by {}. The app never uses one by itself.",
             time::day(first.until)
@@ -171,7 +231,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
             .map_or_else(|| "All of them".to_owned(), |session| format!("# {}", card::plain(&s.name(&session.id))));
         let project = session.filter(|_| projects.len() > 1).map(|session| home(s, session));
         let (says, costs) = match session {
-            Some(session) => told(s, by, &session.id, plan.way(&session.id, used_up).as_ref()),
+            Some(session) => told(s, by, &session.id, way(s, plan, Some(&session.id), by).as_ref()),
             None => (String::new(), false),
         };
         let says = rune::text(says).font(text::SMALL).color(if costs { look.waits } else { look.muted });
@@ -220,10 +280,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     }
 
     let picked = plan.picked.as_deref();
-    let now = match picked {
-        Some(session) => plan.way(session, used_up),
-        None => plan.all.clone().or_else(|| used_up.renews.map(|_| Way::Wait)),
-    };
+    let now = way(s, plan, picked, by);
     let choice = |key: String, label: &str, about: &str, way: Way| {
         let (which, on) = (id.clone(), now.as_ref() == Some(&way));
         let press = move |s: &mut H, _: &mut Tx| {
@@ -235,14 +292,17 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
         };
         Pick { key: format!("way-{id}-{key}"), label, about, on, square: false }.view(look, live.then_some(press))
     };
-    let mut choices = vec![match &renews {
-        Some(renews) => choice(
+    let mut choices = vec![match renews {
+        Renews::At(at) => choice(
             "wait".into(),
             "Wait until it resets",
-            &format!("Continues automatically {renews}. Costs nothing"),
+            &format!("Continues automatically {}. Costs nothing", moment(at)),
             Way::Wait,
         ),
-        None => choice("wait".into(), "Try again now", "With the same model. Costs nothing", Way::Wait),
+        Renews::Did(_) => {
+            choice("wait".into(), "Continue now", "With the same model, because the limit has reset", Way::Wait)
+        }
+        Renews::Unknown => choice("wait".into(), "Try again now", "With the same model. Costs nothing", Way::Wait),
     }];
     let models = match catalog(s, by, picked) {
         None => Err("Loading the other models".to_owned()),
@@ -291,16 +351,13 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     }
 
     // What the button does, in words.
-    let ways: Vec<Option<Way>> = by.sessions.iter().map(|session| way(plan, &session.id, by, has_one_way)).collect();
+    let ways: Vec<Option<Way>> = by.sessions.iter().map(|session| way(s, plan, Some(&session.id), by)).collect();
     let costs = by.sessions.iter().zip(&ways).filter(|(session, way)| told(s, by, &session.id, way.as_ref()).1).count();
     let ready = ways.iter().all(Option::is_some);
     let waits = ways.iter().filter(|way| **way == Some(Way::Wait)).count();
     let says = match (ready, waits) {
         (false, _) => "Choose how they continue".to_owned(),
-        (true, 0) => format!("{} now", threads(count, "continues", "continue")),
-        (true, _) if waits == count && renews.is_some() => format!("{} for the limit", threads(count, "waits", "wait")),
-        (true, _) if waits == count => format!("{} again now", threads(count, "tries", "try")),
-        (true, _) if renews.is_some() => {
+        (true, 1..) if matches!(renews, Renews::At(_)) => {
             format!(
                 "{} for the limit, {} now",
                 threads(waits, "waits", "wait"),
@@ -318,11 +375,10 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     if !says.is_empty() {
         card.add(card::note(look, says.join(". ")).color(color).shrink_by(0.0));
     }
-    let does = match (same, &renews) {
-        (Some(Way::Wait), Some(renews)) => {
-            format!("Continue automatically {renews}")
-        }
-        (Some(Way::Wait), None) => "Try again".to_owned(),
+    let does = match (same, renews) {
+        (Some(Way::Wait), Renews::At(at)) => format!("Continue automatically {}", moment(at)),
+        (Some(Way::Wait), Renews::Did(_)) => "Continue now".to_owned(),
+        (Some(Way::Wait), Renews::Unknown) => "Try again".to_owned(),
         (Some(way @ Way::Model { .. }), _) => {
             let name = told(s, by, &by.sessions[0].id, Some(way)).0;
             format!("Continue with {}", name.trim_end_matches(MONEY))
@@ -343,7 +399,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
 /// Gives the text box back. What stopped goes on waiting, and a line above the text box says so.
 fn later<H: ApprovalsHost>(s: &mut H, place: &str, id: &str, tx: &mut Tx) {
     if meant(s, place, tx) {
-        s.approvals_mut().plans.entry(id.to_owned()).or_default().later = true;
+        s.approvals_mut().plans.entry(id.to_owned()).or_default().later.insert(place.to_owned());
     }
 }
 
@@ -359,17 +415,20 @@ fn go_on<H: ApprovalsHost>(s: &mut H, place: &str, id: &str, tx: &mut Tx) {
     let commands: Vec<Command> = {
         let all = s.store().used_up();
         let Some(by) = all.iter().find(|by| self::id(by.used_up) == id) else { return };
-        // A thread that joined since the last frame wasn't in the question.
-        let drawn = s.approvals().places.get(place).and_then(|stands| stands.face.as_ref());
-        if drawn != Some(&named(by)) {
+        // A thread that joined since the last frame wasn't in the question, and the button may have said something else.
+        let Some(drawn) = s.approvals().places.get(place) else { return };
+        if drawn.face.as_ref() != Some(&named(by)) || drawn.terms != Some(terms(s, by)) {
             return;
         }
         let none = Plan::default();
         let plan = s.approvals().plans.get(id).unwrap_or(&none);
-        let has_one_way = has_one_way(s, by);
+        let at = match renews(s, by) {
+            Renews::At(at) => Some(at),
+            Renews::Did(_) | Renews::Unknown => None,
+        };
         let command = |session: &&Session| {
-            let (model, at) = match way(plan, &session.id, by, has_one_way)? {
-                Way::Wait => (None, by.used_up.renews),
+            let (model, at) = match way(s, plan, Some(&session.id), by)? {
+                Way::Wait => (None, at),
                 Way::Model { provider, id } => {
                     let mut choice = ModelChoice { provider, id, effort: None };
                     let known = catalog(s, by, Some(&session.id)).and_then(|catalog| catalog.as_ref().ok());

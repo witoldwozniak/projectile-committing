@@ -57,7 +57,8 @@ pub struct Talk {
     pub terminals: Vec<Terminal>,
 }
 
-/// A limit that is used up, and the sessions that it stopped. The user is asked once for all of them.
+/// A limit that is used up, and the sessions that it stopped. The user is asked once for all of them. It can stop one more
+/// after it renewed: `used_up` is the one that renews last.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsedUpBy<'a> {
     pub used_up: &'a UsedUp,
@@ -476,7 +477,12 @@ impl Store {
                 (&known.used_up.provider, &known.used_up.limit) == (&used_up.provider, &used_up.limit)
             };
             match found.iter_mut().find(same) {
-                Some(known) => known.sessions.push(session),
+                Some(known) => {
+                    known.sessions.push(session);
+                    if used_up.renews > known.used_up.renews {
+                        known.used_up = used_up;
+                    }
+                }
                 None => found.push(UsedUpBy { used_up, sessions: vec![session] }),
             }
         }
@@ -652,6 +658,15 @@ mod tests {
             store.used_up().iter().map(|by| by.sessions.iter().map(|session| session.id.clone()).collect()).collect()
         };
         assert_eq!(asked(&store), [vec!["a", "c"], vec!["b"]]);
+        // One that it stopped again, after it renewed.
+        let mut later = halted("d", "one", None);
+        let Update::Session(session) = &mut later else { unreachable!() };
+        let Some(Halted { why: Halt::UsedUp(used_up), .. }) = &mut session.halted else { unreachable!() };
+        used_up.renews = Some(90);
+        let mut again = store.clone();
+        again.apply(later);
+        assert_eq!(asked(&again), [vec!["a", "c", "d"], vec!["b"]]);
+        assert_eq!(again.used_up()[0].used_up.renews, Some(90));
         assert_eq!(store.state("a", None), State::Waits);
         store.apply(halted("a", "one", Some(9)));
         assert_eq!(asked(&store), [vec!["c"], vec!["b"]]);

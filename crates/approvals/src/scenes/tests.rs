@@ -1691,6 +1691,124 @@ fn a_limit_can_wait_and_the_text_box_comes_back() {
     assert_eq!(went_on(&drawn).len(), 1);
 }
 
+/// Time goes by, and what comes before every frame notices it.
+fn at(drawn: &mut Runtime<Window>, now: types::Time) {
+    drawn.update(|s, tx| {
+        s.now = now;
+        poll(s, tx);
+    });
+    drawn.frame(FRAME);
+}
+
+fn renews(drawn: &Runtime<Window>) -> types::Time {
+    drawn.state.store.used_up()[0].used_up.renews.unwrap()
+}
+
+#[test]
+fn a_limit_that_has_reset_says_so_and_goes_on_now() {
+    let mut drawn = drawn(used_up_here(Look::dark()));
+    let Place::Session(here) = drawn.state.place.clone() else { panic!("a conversation") };
+    let over = renews(&drawn);
+    at(&mut drawn, over - 1);
+    assert!(host::words(&mut drawn).contains("Continue automatically today at"));
+    drawn.state.part.shown_for(TOO_SOON);
+    // The words of the button change under the pointer.
+    at(&mut drawn, over);
+    let words = host::words(&mut drawn);
+    assert!(words.contains("has reset") && words.contains("It reset today at"), "{words}");
+    assert!(!words.contains("used up") && !words.contains("automatically"), "{words}");
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    assert_eq!(went_on(&drawn), [], "nobody has read that yet");
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &format!("later-{LIMIT}"));
+    show(&mut drawn);
+    let words = host::words(&mut drawn);
+    assert!(words.contains("has reset, and can continue now") && !words.contains("used up"), "{words}");
+    host::click(&mut drawn, &format!("thread-waits-{here}-{LIMIT}"));
+    show(&mut drawn);
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    assert_eq!(went_on(&drawn), [(here, None, false)]);
+}
+
+#[test]
+fn a_limit_that_stops_another_later_shows_its_card_and_waits_for_the_later_time() {
+    let mut drawn = drawn(used_up_here(Look::dark()));
+    let first = renews(&drawn);
+    host::click(&mut drawn, &format!("later-{LIMIT}"));
+    let day = 24 * 60 * 60 * 1000;
+    drawn.update(|s, _| {
+        let mut other = s.store.used_up()[0].sessions[0].clone();
+        other.id = "ses_other".into();
+        other.created += 1;
+        let Some(types::Halted { why: types::Halt::UsedUp(used_up), .. }) = &mut other.halted else { panic!() };
+        used_up.renews = Some(first + day);
+        s.hear(Update::Session(Box::new(other)));
+        s.place = Place::Session("ses_other".into());
+    });
+    at(&mut drawn, first + day / 2);
+    show(&mut drawn);
+    drawn.state.part.shown_for(TOO_SOON);
+    let words = host::words(&mut drawn);
+    assert!(words.contains("is used up") && words.contains("Continue automatically"), "{words}");
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    let sent = drawn.state.done.iter().filter_map(|done| match done {
+        Done::Sent(Command::GoOn { at, .. }) => Some(*at),
+        _ => None,
+    });
+    // The first would only run into the same limit again.
+    assert_eq!(sent.collect::<Vec<_>>(), [Some(first + day); 2]);
+}
+
+#[test]
+fn a_limit_is_put_away_in_one_conversation_only() {
+    let mut drawn = drawn(used_up(Look::dark()));
+    let stopped: Vec<String> =
+        drawn.state.store.used_up()[0].sessions.iter().map(|session| session.id.clone()).collect();
+    drawn.state.place = Place::Session(stopped[0].clone());
+    at(&mut drawn, 0);
+    show(&mut drawn);
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &format!("later-{LIMIT}"));
+    let stands = |id: &String| crate::card(&drawn.state, id, FOLDER).is_some();
+    assert_eq!(stopped.iter().map(stands).collect::<Vec<_>>(), [false, true, true]);
+}
+
+#[test]
+fn a_model_that_costs_money_all_at_once_is_read_first() {
+    let mut drawn = drawn(used_up_here(Look::dark()));
+    host::click(&mut drawn, &format!("way-{LIMIT}-chatgpt/wide"));
+    assert!(host::words(&mut drawn).contains("Continue with Wide"));
+    drawn.state.part.shown_for(TOO_SOON);
+    let told = |s: &Window| {
+        let directory = s.store.used_up()[0].sessions[0].directory.clone();
+        (directory.clone(), s.store.catalog(&directory).unwrap().clone().unwrap())
+    };
+    let hear = |drawn: &mut Runtime<Window>, change: fn(&mut Catalog)| {
+        drawn.update(|s, tx| {
+            let (directory, mut catalog) = told(s);
+            change(&mut catalog);
+            s.hear(Update::Catalog { directory, catalog: Ok(catalog) });
+            poll(s, tx);
+        });
+        drawn.frame(FRAME);
+    };
+    hear(&mut drawn, |catalog| catalog.providers.iter_mut().for_each(|provider| provider.subscription = false));
+    assert!(host::words(&mut drawn).contains("1 thread costs money"));
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    assert_eq!(went_on(&drawn), []);
+    drawn.state.part.shown_for(TOO_SOON);
+    // One that is gone is let go of.
+    hear(&mut drawn, |catalog| catalog.models.retain(|model| model.id != "wide"));
+    let words = host::words(&mut drawn);
+    assert!(!words.contains("Wide") && words.contains("Continue automatically"), "{words}");
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    assert_eq!(went_on(&drawn), []);
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    assert!(matches!(&went_on(&drawn)[..], [(_, None, true)]));
+}
+
 #[test]
 fn three_models_stand_there_until_somebody_wants_more() {
     let mut drawn = drawn(used_up_here(Look::dark()));
