@@ -30,7 +30,7 @@ use crate::canvas::Ask;
 use crate::files::{self, Id};
 use crate::gate::{self, Asks, Content, Gate, May};
 use crate::kind::Kind;
-use crate::{DisplayHost, Focus, Seen, State, frame, offers, opened};
+use crate::{DisplayHost, Focus, Seen, State, frame, offers, opened, shortcuts};
 
 /// The browser and the user's sign-ins are in `~/.local/state` under this name.
 pub const HOME: &str = "projectile-committing";
@@ -837,9 +837,12 @@ fn closes<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         }
     }
     for (session, tab, opener) in ends {
-        opened::close(s, &session, &tab);
-        // A window for a sign-in, say. They go on where they came from.
+        if opener.is_none() {
+            shortcuts::close_asked(s, &session, &tab);
+        }
+        // A window for a sign-in, say. They go on where they came from, and it doesn't come back.
         if let Some(opener) = opener {
+            opened::close(s, &session, &tab);
             let canvas = s.display().canvases.get(&session);
             let item = canvas.and_then(|canvas| canvas.tabs().find(|one| one.id == opener)).map(|one| one.item.clone());
             if let Some(item) = item {
@@ -870,7 +873,7 @@ fn closing<H: DisplayHost>(s: &H, session: &str, tab: &str, open: &Open) -> Opti
     });
     let (session, tab) = (session.to_owned(), tab.to_owned());
     let close = look::button(look, "web-close", "Close it").on_press(move |s: &mut H, _: &mut Tx| {
-        opened::close(s, &session, &tab);
+        shortcuts::close_asked(s, &session, &tab);
     });
     let words = rune::text(words.to_owned()).font(text::BODY).color(look.text).wrap();
     Some(question(look, "web-closing").child(words.w_full()).child(answers(vec![close, stay])))
