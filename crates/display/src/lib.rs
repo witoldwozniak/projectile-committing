@@ -27,6 +27,7 @@ mod kind;
 mod links;
 mod merge;
 mod offers;
+mod opened;
 mod scenes;
 mod shared;
 mod shown;
@@ -50,6 +51,7 @@ pub use held::{poll as hold, sent, unfocus};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use offers::{More, offers};
+pub use opened::{Focus, is_opening, let_go, press};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
 pub use shown::record;
@@ -71,6 +73,7 @@ pub struct State {
     changes: changes::All,
     attached: attached::Attached,
     looks: terminals::Looks,
+    opened: Option<opened::Opened>,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
     comments: comment::Comments,
@@ -220,6 +223,15 @@ pub trait DisplayHost: Host {
     fn editor(&self, _session: &str, file: &Id, _over: bool) -> El {
         unreachable!("no part edits {}", file.1)
     }
+
+    /// The user opened `file`, for which [`Self::edits`] is true: gives its editor the keyboard.
+    fn focus(&mut self, _file: &Id, _tx: &mut Tx) -> Focus {
+        Focus::None
+    }
+
+    /// A key that the user pressed before the editor of `file` had the keyboard. They come in order, right after
+    /// [`Focus::Has`].
+    fn pressed(&mut self, _file: &Id, _key: &KeyEvent, _tx: &mut Tx) {}
 
     /// The files in the folder `directory` with something of the user's that isn't saved and that no tab shows, such as deleted
     /// ones. "+" lists them, and opens them in the dialog.
@@ -385,6 +397,9 @@ pub fn show_from<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Besi
 
 /// Shows `item` for the user, on the display of `session` or in the dialog.
 pub fn show<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, _: &mut Tx) {
+    if how != Beside::Over {
+        opened::by_user(s, session, &item);
+    }
     put_there(s, session, item, how, false);
 }
 
@@ -779,6 +794,8 @@ pub fn hear_tracker<H: DisplayHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) 
 pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     shown::note(s);
     let changed = prepare(s, tx);
+    // After the terminals were attached to.
+    opened::poll(s, tx);
     shown::keep(s);
     changed
 }

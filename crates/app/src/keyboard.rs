@@ -46,6 +46,13 @@ pub struct Keyboard {
     /// A field, a page or a terminal on the display had the keyboard and is gone. What they type on was meant for that, such as a
     /// password, so it goes nowhere until they give the keyboard to something themselves.
     was_on_display: bool,
+    /// The conversation that opens now is instead of a deleted one, beside which they were in something on the display. So it
+    /// doesn't get the keyboard.
+    pub instead: bool,
+    /// They were told that, because they typed on.
+    told: bool,
+    /// Something that they opened is on its way to the keyboard.
+    opens: bool,
     /// So many frames the field of an answer was looked for since then.
     looked: u8,
     /// The person pressed something since the window was drawn last. When nothing has the keyboard then, they let go of it,
@@ -91,6 +98,7 @@ pub fn heard(window: El) -> El {
     window
         .on_any_press(|s: &mut App, _, _, tx: &mut Tx| {
             s.keyboard.acts.set(true);
+            ::display::let_go(s);
             let in_foot = s.chats().iter().any(|chat| tx.is_hovered(&foot_key(chat)));
             (s.keyboard.clicked, s.keyboard.presses, s.keyboard.looks) = (Some(in_foot), None, None);
             // What had the keyboard before says nothing about where they are now. A quick click is over before the next look.
@@ -102,6 +110,9 @@ pub fn heard(window: El) -> El {
         })
         .on_key_preview(|s: &mut App, pressed, tx: &mut Tx| {
             s.keyboard.acts.set(true);
+            if !covered(s) && ::display::press(s, pressed, tx) {
+                return true;
+            }
             (s.keyboard.clicked, s.keyboard.looks) = (None, None);
             if hits_enter_again(s, pressed, tx) || hits_enter_unaware(s, pressed, tx) {
                 return true;
@@ -314,6 +325,11 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     notice_menu(s, tx);
     follow(s, tx);
     hold(s, tx);
+    if ::display::is_opening(s) && !covered(s) {
+        // What they opened gets it, and until then nothing else does.
+        s.keyboard.opens = true;
+        return false;
+    }
     let lost = std::mem::take(&mut s.keyboard.lost) && tx.focused_path().is_none();
     s.keyboard.on_its_way = lost;
     let last = s.keyboard.last.clone();
@@ -324,7 +340,9 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
         s.keyboard.is_gone |= lost && !covered(s);
         return false;
     }
-    if lost && s.keyboard.clicked.is_none() && s.keyboard.place.as_ref().is_some_and(is_on_display) {
+    // What they opened didn't take the keyboard.
+    let opened_nothing = std::mem::take(&mut s.keyboard.opens) && tx.focused_path().is_none();
+    if opened_nothing || lost && was_in_display(s, last.as_ref()) {
         goes_nowhere(s, tx);
     }
     if s.keyboard.was_on_display && tx.focused_path().is_none() {
@@ -365,29 +383,40 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     goes
 }
 
-/// Whether they type in something on the display that isn't a chat there.
+const NOWHERE: &str = "Nothing has the keyboard, because what you were in is gone. Click where you want to type.";
+
+/// Whether they are in something on the display that isn't a chat there.
 pub fn is_in_display(s: &App) -> bool {
-    s.keyboard.was_on_display || s.keyboard.clicked.is_none() && s.keyboard.place.as_ref().is_some_and(is_on_display)
+    s.keyboard.was_on_display || was_in_display(s, s.keyboard.last.as_ref())
+}
+
+/// Whether `last` had the keyboard and is on the display, and in no chat there. After a click that is what they clicked in.
+fn was_in_display(s: &App, last: Option<&(String, bool)>) -> bool {
+    match last {
+        Some((path, _)) => {
+            ::projects::is_in_display(path) && !path.split('/').any(|part| part.starts_with(&foot_key("")))
+        }
+        None => {
+            let parts = &s.keyboard.clicked_in;
+            s.keyboard.clicked == Some(false) && parts.iter().any(|part| part == ::projects::COLUMNS[1])
+        }
+    }
 }
 
 /// What they type on goes nowhere, because what they typed in on the display is gone.
 pub fn goes_nowhere(s: &mut App, tx: &mut Tx) {
-    // Something may have been given the keyboard with this frame.
     tx.blur();
+    // Nothing takes it by itself as soon as it is drawn again.
+    ::display::unfocus(s, "");
     s.writing_mut().edit.focused = false;
     (s.keyboard.was_on_display, s.keyboard.is_gone, s.keyboard.place) = (true, true, None);
+    s.keyboard.told = false;
     (s.keyboard.moved, s.keyboard.begins_a_line) = (None, false);
 }
 
 /// The user goes to a conversation, which gets the keyboard.
 pub fn goes_on(s: &mut App) {
     s.keyboard.was_on_display = false;
-}
-
-/// Whether it is something on the display that isn't a chat there: a field, a page or a terminal.
-fn is_on_display(place: &Place) -> bool {
-    let in_chat = place.path.split('/').any(|part| part.starts_with(&foot_key("")));
-    !place.answers && !in_chat && ::projects::is_in_display(&place.path)
 }
 
 /// Whether they pressed a button that is gone now, and `last` had the keyboard before. Whoever did may press Enter again: for a
@@ -417,6 +446,9 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if covered(s) {
         return false;
     }
+    if ::display::press(s, ev, tx) {
+        return true;
+    }
     if tx.focused_path().is_none() {
         // The window doesn't hear of it otherwise.
         (s.keyboard.presses, s.keyboard.looks) = (None, None);
@@ -428,7 +460,11 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if s.keyboard.was_on_display && tx.focused_path().is_none() {
-        return ev.key == Key::Enter || approvals::types_words(ev);
+        let is_lost = ev.key == Key::Enter || approvals::types_words(ev);
+        if is_lost && !std::mem::replace(&mut s.keyboard.told, true) {
+            host::Host::say(s, NOWHERE.to_owned());
+        }
+        return is_lost;
     }
     if wakes(s, ev, tx) {
         return true;

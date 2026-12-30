@@ -28,7 +28,7 @@ use types::{Command, Item, Profile, Ticket};
 use crate::files::{self, Id};
 use crate::gate::{self, Asks, Content, Gate, May};
 use crate::kind::Kind;
-use crate::{DisplayHost, Seen, State, frame, offers};
+use crate::{DisplayHost, Focus, Seen, State, frame, offers, opened};
 
 /// The browser and the user's sign-ins are in `~/.local/state` under this name.
 pub const HOME: &str = "projectile-committing";
@@ -715,6 +715,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
     let (back, forward) = shown.map_or((false, false), |tab| (tab.can_go_back, tab.can_go_forward));
     let field = {
         let (edited, typed, sent) = (page.clone(), page.clone(), page.clone());
+        let goes = (session.to_owned(), Item::Web { address: address.to_owned(), profile });
         TextInput::new(&open.address)
             .label("Address")
             .on_edit_opt(move |s: &mut H| {
@@ -726,7 +727,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
                 s.display_mut().web.pages.get_mut(&typed).into_iter().for_each(|open| open.typing = focused);
             })
             .on_submit(move |s: &mut H, _: &mut Tx| {
-                let web = &mut s.display_mut().web;
+                let State { web, .. } = s.display_mut();
                 let Some(open) = web.pages.get_mut(&sent) else { return };
                 let Some(to) = self::address(&open.address.text) else {
                     open.is_wrong = true;
@@ -735,6 +736,8 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
                 open.typing = false;
                 let id = open.id;
                 web.host_mut().navigate(id, &to);
+                // What they type next is for the page.
+                opened::by_user(s, &goes.0, &goes.1);
             })
             .build(&look.kit())
             .key(format!("address-{tab}"))
@@ -984,6 +987,41 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
         },
     );
     surface.w_full().h_full()
+}
+
+/// The page at `address` on the display of `session`, when it is on screen: the browser's number for it.
+fn in_front<H: DisplayHost>(s: &H, session: &str, address: &str, profile: Profile) -> Option<u64> {
+    let state = s.display();
+    // The user's own pages stand on the display with a name in place of their address.
+    let is = |item: &Item| {
+        matches!(item, Item::Web { address: one, profile: whose }
+            if *whose == profile && (one == address || state.mine.address(one) == Some(address)))
+    };
+    let seen = crate::seen(s).into_iter().find(|seen| seen.session == session && is(&seen.item))?;
+    let page = Page::Tab(seen.session, seen.tab.unwrap_or_else(|| "over".to_owned()));
+    Some(state.web.pages.get(&page)?.id)
+}
+
+/// Gives the keyboard to a page that the user opened, once it has loaded. Until it has it, this is asked again.
+pub fn focus<H: DisplayHost>(s: &mut H, session: &str, address: &str, profile: Profile, tx: &mut Tx) -> Focus {
+    let Some(id) = in_front(s, session, address, profile) else { return Focus::Later };
+    if has_keyboard(s, session, address, profile, tx) {
+        return Focus::Has;
+    }
+    let host = s.display_mut().web.host_mut();
+    match host.tab(id) {
+        Some(tab) if tab.load_error.is_some() || tab.refusal.is_some() => return Focus::None,
+        Some(tab) if !tab.loading => {
+            host.focus_tab(id);
+            tx.focus(format!("{SURFACE}{id}"), false);
+        }
+        _ => {}
+    }
+    Focus::Later
+}
+
+pub fn has_keyboard<H: DisplayHost>(s: &H, session: &str, address: &str, profile: Profile, tx: &Tx) -> bool {
+    in_front(s, session, address, profile).is_some_and(|id| tx.focus_within(&format!("{SURFACE}{id}")))
 }
 
 /// The key of what the browser draws, before the number of its tab.
