@@ -1,11 +1,11 @@
 // OpenCode itself with the files in this folder, for tests. Nothing it does leaves its temporary home.
 
-import { mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { testPort } from "../test-port.ts"
+import { mustRun, onFreePort } from "../test-port.ts"
 
-const PLUGINS = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.setups", "projectile-committing.tasks"]
+const PLUGINS = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.links", "projectile-committing.setups", "projectile-committing.tasks"]
 const headers = { authorization: `Basic ${btoa("opencode:test")}`, "content-type": "application/json" }
 
 export class TestServer {
@@ -15,9 +15,13 @@ export class TestServer {
 		private readonly process: Bun.Subprocess,
 	) {}
 
-	static async start(): Promise<TestServer> {
+	static start(): Promise<TestServer> {
+		return onFreePort((port) => TestServer.#startOn(port))
+	}
+
+	static async #startOn(port: number): Promise<TestServer> {
 		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-test-")))
-		const port = await testPort()
+		const log = join(home, "server.log")
 		const child = Bun.spawn([join(import.meta.dir, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--port", String(port)], {
 			cwd: home,
 			env: {
@@ -30,11 +34,17 @@ export class TestServer {
 				GH_TOKEN: "test",
 			},
 			stdout: "ignore",
-			stderr: "ignore",
+			stderr: Bun.file(log),
 		})
 		const server = new TestServer(home, `http://127.0.0.1:${port}`, child)
 		let last: unknown
 		for (let tries = 0; tries < 100; tries++) {
+			try {
+				mustRun(child, port, () => readFileSync(log, "utf8"))
+			} catch (problem) {
+				await server.stop()
+				throw problem
+			}
 			try {
 				const plugins = await server.list("plugin")
 				const active = PLUGINS.filter((id) => plugins.some((plugin) => plugin.id === id && plugin.state.status === "active"))

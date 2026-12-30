@@ -86,7 +86,8 @@ pub(crate) fn recorded(look: Look) -> Window {
     Stage::new(State::default(), look, &recordings::lighthouse(), place)
 }
 
-pub(crate) fn draw(s: &Window, _: &mut Cx<Window>) -> El {
+pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
+    cx.press_on_return();
     let Place::Session(session) = &s.place else { unreachable!("a scene shows a session") };
     col().w_full().h_full().child(view(s, session))
 }
@@ -224,7 +225,8 @@ pub(crate) fn chat(look: Look) -> Window {
 }
 
 fn failed(look: Look) -> Window {
-    let failure = |message: &str| Failure { kind: "test".into(), message: message.into(), used_up: None };
+    let failure =
+        |message: &str| Failure { kind: "test".into(), message: message.into(), used_up: None, stopped: false };
     let tests = |id: &str| Step {
         error: Some("2 of 40 tests failed".into()),
         ..step(id, "shell", "Run the tests", StepState::Failed)
@@ -235,6 +237,11 @@ fn failed(look: Look) -> Window {
     }
     let ended =
         Notice { id: "m09".into(), ends_turn: true, failure: Some(failure("No credit left.")), ..Notice::default() };
+    let sketch = does(step("c3", "write", "harbor.svg", StepState::Stopped));
+    let mut stopped = reply("m11", 10, 9, vec![text("I draw the piers first."), sketch]);
+    if let Message::Reply(reply) = &mut stopped {
+        reply.failure = Some(Failure { stopped: true, ..failure("It was stopped here.") });
+    }
     let link = "Sign in at [https://bank.example](https://evil.example/x) first.";
     let messages = vec![
         user("m01", 1, "Is it tested?"),
@@ -246,6 +253,8 @@ fn failed(look: Look) -> Window {
         cut,
         user("m08", 9, "Go on."),
         Message::Notice(ended),
+        user("m10", 10, "Draw the whole harbor."),
+        stopped,
     ];
     with(look, messages, Vec::new())
 }
@@ -383,7 +392,8 @@ fn writing(look: Look) -> Window {
     let mut refused = reply("m04", 5, 1, Vec::new());
     if let Message::Reply(reply) = &mut refused {
         let message = "This model can't make pictures.".into();
-        reply.failure = Some(Failure { kind: "provider.invalid-request".into(), message, used_up: None });
+        reply.failure =
+            Some(Failure { kind: "provider.invalid-request".into(), message, used_up: None, stopped: false });
     }
     let messages = vec![
         shown,
@@ -403,12 +413,13 @@ fn thread(look: Look) -> Window {
 }
 
 fn edited(look: Look) -> Window {
+    let next = format!("The harbour comes next. {} has its map.", types::naming::name("#paint-the-lamp", "ses_paint"));
     let messages = vec![
         user("m01", 1, "Bring a lamp."),
         reply("m02", 2, 3, vec![text("I will.")]),
         user("m03", 3, "This was a mistake."),
         reply("m04", 4, 3, vec![text("All right.")]),
-        user("m05", 5, "The harbour comes next."),
+        user("m05", 5, &next),
         reply("m06", 6, 3, vec![text("Then the harbor.")]),
         user("m07", 7, "And the crane."),
         reply("m08", 8, 3, vec![text("And the crane.")]),
@@ -416,7 +427,7 @@ fn edited(look: Look) -> Window {
     let mut s = with(look, messages, vec![edit("e1", "m01", Some("Bring the *small* lamp.")), edit("e2", "m03", None)]);
     let known = s.store.session(ROOM).cloned().expect("it was made above");
     s.hear(Update::Session(Box::new(Session { rewound_to: Some("m07".into()), ..known })));
-    let words = crate::actions::focused("The harbour comes next.");
+    let words = crate::actions::corrected(&next);
     s.part.room_mut(ROOM).edits.insert("m05".into(), Writing { edit: words, saving: false });
     s
 }

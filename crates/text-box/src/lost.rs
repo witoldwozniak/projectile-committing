@@ -26,7 +26,7 @@ const CTRL: Mods = Mods { cmd: true, ctrl: true, ..Mods::NONE };
 struct Voice(std::rc::Rc<std::cell::RefCell<Vec<Heard>>>);
 
 impl Ears for Voice {
-    fn listen(&mut self, _: rune::Waker) {}
+    fn listen(&mut self, _: Option<crate::dictation::First>, _: rune::Waker) {}
     fn finish(&mut self) {}
     fn discard(&mut self) {
         self.0.borrow_mut().clear();
@@ -402,7 +402,8 @@ impl World {
                 std::mem::take(words).iter().for_each(|word| _ = self.out.remove(word));
             }
         }
-        let moved = self.s.part.draft(&gone).unwrap().moved_to(instead.clone());
+        let moved = self.s.part.draft(&gone).unwrap();
+        let moved = moved.moved_to(instead.clone(), moved.directory.clone(), Some(types::Deleted::default()));
         self.s.part.insert(moved);
         crate::hear(&mut self.s, &Update::Gone(gone.clone()), &mut Tx::default());
         self.s.part.remove(&gone);

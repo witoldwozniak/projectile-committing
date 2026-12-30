@@ -3,18 +3,24 @@
 
 mod app;
 mod closing;
+mod crash;
 mod kept;
+mod keyboard;
+mod larger;
 mod launch;
+mod missing;
+mod no_github;
 mod notice;
 mod parts;
 mod right_click;
+mod setting_up;
+mod stopping;
 mod team;
 mod unsaved;
 mod view;
 
 use std::process::ExitCode;
 
-use opencode_ui::popup;
 use rune::{AppSpec, KeyEvent, Tx};
 
 use app::App;
@@ -22,16 +28,15 @@ use app::App;
 /// Names the window to the desktop, which finds its icon and launcher by it.
 const APP_ID: &str = "dev.witoldwozniak.projectile-committing";
 
-fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    s.poll(now, tx) | popup::poll(s, tx) | session_view::poll(s, now, tx)
-}
-
-/// Keys the focused control left alone: the topmost thing that's open gets them first.
+/// Keys the focused control left alone: the topmost thing that's open gets them first. While the window asks whether it may
+/// close, they do nothing.
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    parts::display::presenting(s, ev, tx) || popup::key(s, ev, tx) || s.key(ev, tx)
+    closing::layer(s).is_some() || parts::display::presenting(s, ev, tx) || s.key(ev, tx)
 }
 
 fn main() -> ExitCode {
+    // SAFETY: nothing ran before this, so there is no other thread.
+    unsafe { opencode::take_password() };
     // This program is also the process that reads a PDF, and then it does nothing else.
     if pdf::is_reader() {
         return pdf::read_for_the_window();
@@ -54,6 +59,14 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Some(works) = stopping::asked(args) {
+        stopping::ask(works);
+        return ExitCode::SUCCESS;
+    }
+    if setting_up::asked(args) {
+        setting_up::open();
+        return ExitCode::SUCCESS;
+    }
     let launch = match launch::parse(args).and_then(|options| launch::launch(&options)) {
         Ok(launch) => launch,
         Err(problem) => {
@@ -62,18 +75,21 @@ fn main() -> ExitCode {
         }
     };
     let mut app = App::new(launch);
+    app.larger = larger::by_plasma();
     app.opened_by(team::Team::new(), team::says());
+    app.no_github = no_github::says();
     let spec = AppSpec {
-        fonts: rune_theme_opencode::FONTS,
-        families: rune_theme_opencode::FAMILIES,
+        fonts: look::FONTS,
+        families: look::FAMILIES,
         setup: Some(App::connect),
-        poll: Some(poll),
+        poll: Some(App::poll),
         on_key: Some(on_key),
         ..AppSpec::new(app.title(), (1400.0, 900.0), || unreachable!("the state is made below"), view::view)
     };
     spec.with_state(app)
         // The app is always dark, so its title bar and the system's menus are too.
         .color_scheme(rune::ColorScheme::Dark)
+        .on_key_up_capture(parts::voice::key_up)
         .on_focus(|s, focused, _| s.looks(focused))
         .on_ime(|s, ime, _| parts::display::ime(s, ime))
         .on_close_request(closing::asked)
@@ -81,4 +97,33 @@ fn main() -> ExitCode {
         .on_quit(|s, _| s.quit())
         .run();
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    const SAYS: &str = "echo \"it has: [$OPENCODE_SERVER_PASSWORD]\"";
+
+    /// It runs in a process of its own, because variables belong to the whole process.
+    #[test]
+    fn a_program_that_the_window_starts_does_not_get_the_password() {
+        let mut window = Command::new(std::env::current_exe().unwrap());
+        window.args(["--exact", "tests::starts_a_program_for_the_test_of_the_password", "--nocapture"]);
+        let window = window.env("STARTS_A_PROGRAM", "yes");
+        let said = window.env(opencode::PASSWORD, "secret").output().unwrap();
+        let said = String::from_utf8_lossy(&said.stdout).into_owned();
+        assert!(said.contains("it has: []\nby name: [secret]"), "{said}");
+    }
+
+    #[test]
+    fn starts_a_program_for_the_test_of_the_password() {
+        if std::env::var_os("STARTS_A_PROGRAM").is_none() {
+            return;
+        }
+        // SAFETY: this process runs nothing but this test, and the thread that started it only waits.
+        unsafe { opencode::take_password() };
+        assert!(Command::new("sh").args(["-c", SAYS]).status().unwrap().success());
+        println!("by name: [{}]", opencode::password().unwrap());
+    }
 }

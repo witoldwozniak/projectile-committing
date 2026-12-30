@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { setTimeout as sleep } from "node:timers/promises"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Browser, type Page, chromium } from "@playwright/test"
@@ -30,6 +30,7 @@ export async function open(name: string, text?: string, clipboard?: string) {
   const child = spawn(program, [folder, name], { stdio: ["pipe", "pipe", "inherit"], env })
   let file: Stands = { stands: "reads" }
   let address: string | undefined
+  let typed: { path: string; where: string; text: string }[] = []
   const heard: any[] = []
   const said: string[] = []
   let ended: string | undefined
@@ -40,6 +41,7 @@ export async function open(name: string, text?: string, clipboard?: string) {
     rest = lines.pop()!
     for (const line of lines.map((line) => JSON.parse(line))) {
       if (line.file) ({ file, address } = line)
+      else if (line.open) typed = line.open
       else heard.push(line)
       if (line.said) said.push(line.said)
     }
@@ -83,13 +85,19 @@ export async function open(name: string, text?: string, clipboard?: string) {
     page: undefined as unknown as Page,
     view,
     stands: () => file,
+    /** What the window knows of what is typed and in no change yet. */
+    typed: () => typed.map(({ where, text }) => `${where}: ${text}`),
     /** What was said to the user. */
     said: () => said,
     address: () => address,
     text: () => readFileSync(path, "utf8"),
     json: () => JSON.parse(readFileSync(path, "utf8")),
     /** Somebody else writes the file. */
-    write: (text: string) => writeFileSync(path, text),
+    write(text: string) {
+      // In one step, so that nobody reads half of it.
+      writeFileSync(`${path}.half`, text)
+      renameSync(`${path}.half`, path)
+    },
     say(line: string) {
       child.stdin.write(`${line}\n`)
     },
@@ -107,7 +115,7 @@ export async function open(name: string, text?: string, clipboard?: string) {
   }
   const about = () => {
     const text = existsSync(path) ? it.text() : "There is no file."
-    const seen = [`${name}: ${JSON.stringify(file)}`, ended ?? "the program runs", ...said, text, ...log, ...problems]
+    const seen = [`${name}: ${JSON.stringify(file)}`, `typed: ${JSON.stringify(typed)}`, ended ?? "the program runs", ...said, text, ...log, ...problems]
     return seen.join("\n")
   }
   files.add(about)

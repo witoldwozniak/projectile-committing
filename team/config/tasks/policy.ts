@@ -33,11 +33,14 @@ export interface Policy {
 	check_every_seconds: number
 	/** The branch that work goes into, when the repository doesn't say which one it is. */
 	base: string
+	/** A duel is between so many models at most, and the worktrees of those that didn't win are kept so many days. An attempt from
+	 * which nothing came for so many minutes is ended, so that the user can choose without it. A command may take 10 of them. */
+	duel: { most: number; keep_days: number; quiet_minutes: number }
 }
 
 export function policy(options: { readonly [name: string]: unknown }): Policy {
 	const wrong = (what: string) => new Error(`tasks: ${what} (team/config/opencode.json)`)
-	const { ready, base, ...rest } = options
+	const { ready, base, duel, ...rest } = options
 	for (const name of ["nudges", "answer_minutes", "restarts_a_day", "starts_an_hour", "report_after_idle_minutes", "report_every_minutes", "look_every_seconds", "check_every_seconds"])
 		if (typeof rest[name] !== "number" || !(rest[name] >= 0)) throw wrong(`the option "${name}" has to be a number`)
 	if (typeof base !== "string") throw wrong('the option "base" has to be the name of a branch')
@@ -47,5 +50,7 @@ export function policy(options: { readonly [name: string]: unknown }): Policy {
 		if (typeof check !== "string") throw wrong(`"${role}" needs a "check"`)
 		if (permissions !== undefined && !MODES.includes(permissions)) throw wrong(`"permissions" of "${role}" is one of ${MODES.join(", ")}`)
 	}
+	const { most, keep_days, quiet_minutes } = (duel ?? {}) as Partial<Policy["duel"]>
+	if (typeof most !== "number" || most < 2 || most > 26 || typeof keep_days !== "number" || keep_days < 0 || typeof quiet_minutes !== "number" || quiet_minutes <= 0) throw wrong('the option "duel" needs "most", from 2 to 26, "keep_days" and "quiet_minutes"')
 	return options as unknown as Policy
 }

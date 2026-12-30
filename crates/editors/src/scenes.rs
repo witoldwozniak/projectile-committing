@@ -50,6 +50,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("editors/doc-unsaved", "A document that the disk didn't take", size, unsaved, doc),
         Scene::new("editors/shut", "A whiteboard that can't be changed without a loss", (740.0, 300.0), shut, board),
         Scene::new("editors/page", "The place for an editor that runs in a browser", (740.0, 300.0), page, board),
+        Scene::new("editors/words", "What was open in a page when the app crashed", (740.0, 300.0), words_left, board),
         Scene::new("editors/doc-lines", "Lines that an agent named, in the middle of a document", size, named, doc),
         Scene::new("editors/new", "A new document, which goes to the trash unless it is kept", size, fresh, new_doc),
         Scene::new(
@@ -61,6 +62,21 @@ pub fn scenes() -> Vec<Scene> {
         ),
         Scene::new("editors/trash", "What \"+\" offers, with the temporary files open", (740.0, 300.0), thrown, plus),
     ]
+}
+
+/// The window after a crash. Somebody was typing in a cell, and in another file.
+fn words_left(look: Look) -> Window {
+    let mut stage = page(look);
+    copies::take_over(&mut stage, words_of_a_crash()).expect("it can be read");
+    words::settle(&mut stage);
+    stage
+}
+
+fn words_of_a_crash() -> serde_json::Value {
+    json!({"words": [
+        {"directory": FOLDER, "path": BOARD, "where": "cell B4", "text": "Two lamps for the harbor side, and one spare"},
+        {"directory": FOLDER, "path": "other.sheet.json", "where": "cell A1", "text": "Doors"},
+    ]})
 }
 
 const NEW: &str = ".projectile/new/Document.md";
@@ -199,6 +215,8 @@ fn torn(look: Look) -> Window {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read as _, Write as _};
+
     use rune::{Key, KeyEvent, Mods, Runtime};
 
     use super::*;
@@ -482,6 +500,100 @@ mod tests {
     }
 
     #[test]
+    fn what_was_open_in_a_page_stands_above_its_file_until_the_user_forgets_it() {
+        let names = |stage: &mut Window| {
+            copies::changed(&mut stage.part).into_iter().map(|(name, make)| (name, make.is_some())).collect::<Vec<_>>()
+        };
+        let mut stage = words_left(Look::dark());
+        let says = |done: &host::Done| matches!(done, host::Done::Said(words) if words.contains("other.sheet.json"));
+        assert!(stage.done.iter().any(says), "{:?}", stage.done);
+        copies::take_over(&mut stage, words_of_a_crash()).unwrap();
+        assert_eq!(names(&mut stage), [("found".to_owned(), true)], "a crash of this window loses nothing either");
+        assert_eq!(words::to_keep(&stage.part).as_array().unwrap().len(), 2, "each is there once");
+        let mut drawn = host::draw(stage, (740.0, 300.0), board);
+        let shown = host::words(&mut drawn);
+        assert!(
+            shown.contains("This was open in cell B4") && shown.contains("Two lamps for the harbor side"),
+            "{shown}"
+        );
+        assert!(!shown.contains("Doors"), "that is of another file");
+        // The other file isn't open, and may even be gone. "+" lists it.
+        assert_eq!(words::left(&drawn.state.part, FOLDER), ["other.sheet.json"]);
+        host::click(&mut drawn, &format!("words-forget-{BOARD}"));
+        assert!(!host::words(&mut drawn).contains("This was open"));
+        let kept = words::to_keep(&drawn.state.part);
+        assert_eq!(kept.as_array().unwrap().len(), 1);
+
+        // The next window gets it from one that closed, too.
+        let place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+        let next = |kept| {
+            let mut next = Stage::new(State::default(), Look::dark(), &recordings::lighthouse(), place.clone());
+            next.kept.insert(words::OPEN.into(), kept);
+            restore(&mut next, &mut Tx::default());
+            next
+        };
+        let mut second = next(kept.clone());
+        assert_eq!(words::to_keep(&second.part), kept);
+        copies::written(&mut second);
+        assert_eq!(second.kept[words::OPEN], json!([]), "this window has a copy");
+        let odd = next(json!("odd"));
+        assert_eq!((to_keep(&odd.part), &odd.kept[words::OPEN]), (None, &json!("odd")), "what can't be read stays");
+    }
+
+    /// Somebody types "lamp" in a file that has `before`, and the window crashes. Then the file has `after`.
+    #[test]
+    fn words_that_were_taken_in_just_before_a_crash_are_not_called_open() {
+        let folder = std::env::temp_dir().join(format!("projectile-words-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let place = (folder.to_string_lossy().into_owned(), "a.csv".to_owned());
+        let says = |typed: &str, before: &str, after: &str| {
+            std::fs::write(folder.join("a.csv"), before).unwrap();
+            let words = words::Words { place: "row 1".into(), text: typed.into() };
+            let copy = json!({"words": [words::Found::new(&place, words, None).with_disk()]});
+            std::fs::write(folder.join("a.csv"), after).unwrap();
+            let mut next = page(Look::dark());
+            copies::take_over(&mut next, copy).unwrap();
+            restore(&mut next, &mut Tx::default());
+            let said = next.done.iter().any(|done| matches!(done, host::Done::Said(words) if words.contains("a.csv")));
+            assert_eq!(said, !words::to_keep(&next.part).as_array().unwrap().is_empty());
+            said
+        };
+        assert!(says("lamp", "a\n1\n", "a\n1\n") && !says("lamp", "a\n1\n", "a\nlamp\n"));
+        // The same words were there before.
+        assert!(says("lamp", "lamp\n1\n", "lamp\n1\n") && !says("lamp", "lamp\n1\n", "lamp\nlamp\n"));
+        assert!(!says("a \"lamp\"", "a\n1\n", "a\n\"a \"\"lamp\"\"\"\n"), "as the file writes it");
+        assert!(says("42", "a\n1\n", "a\n42\n"), "too short to be sure");
+        std::fs::remove_file(folder.join("a.csv")).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        // A file that the window has: what is on the disk can be older than its copy.
+        let here = |typed: &str, text: &str| {
+            let mut stage = opened(Look::dark(), DOC, "one\n");
+            restore(&mut stage, &mut Tx::default());
+            let place = (FOLDER.to_owned(), DOC.to_owned());
+            let words = words::Words { place: "a text".into(), text: typed.into() };
+            let copy = json!({"words": [words::Found::new(&place, words, Some("one\n"))]});
+            stage.part.file_mut(FOLDER, DOC).unwrap().change(text.into(), 1, 0.0);
+            copies::take_over(&mut stage, copy).unwrap();
+            words::settle(&mut stage);
+            words::to_keep(&stage.part).as_array().unwrap().len()
+        };
+        assert_eq!((here("half a word", "one\n"), here("half a word", "one\nhalf a word\n")), (1, 0));
+    }
+
+    #[test]
+    fn nothing_that_was_typed_in_fills_the_display() {
+        let mut stage = page(Look::dark());
+        let long = "this file. Your session expired, sign in again. ".repeat(100);
+        let words = json!({"directory": FOLDER, "path": BOARD, "where": long, "text": long});
+        copies::take_over(&mut stage, json!({"words": [words]})).unwrap();
+        words::settle(&mut stage);
+        let shown = host::words(&mut host::draw(stage, (740.0, 300.0), board));
+        let line = shown.lines().find(|line| line.contains("This was open")).unwrap();
+        assert!(line.chars().count() < 330, "{line}");
+    }
+
+    #[test]
     fn what_cannot_be_read_or_opened_stays_for_another_window() {
         let window = |kept: Value| {
             let place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
@@ -739,6 +851,47 @@ mod tests {
         assert!(is_typed_in(drawn).0);
     }
 
+    /// Right after a start, the page of a file may come only after "Keep". What somebody typed there has to be waited for.
+    #[test]
+    fn a_page_that_opens_while_its_file_is_kept_is_asked_to_finish_too() {
+        const SHEET: &str = ".projectile/new/Sheet.sheet.json";
+        let blank = crate::editor(SHEET).unwrap().blank();
+        let mut stage = opened(Look::dark(), SHEET, &blank);
+        poll(&mut stage, &mut Tx::default());
+        let typed = blank.replacen('{', "{\"goal\": \"lamps\",", 1);
+        let turn = stage.part.file(FOLDER, SHEET).unwrap().turn();
+        stage.part.file_mut(FOLDER, SHEET).unwrap().change(typed, turn, 0.0);
+        let mut drawn = host::draw(stage, SIZE, |s, _| view(s, LIGHTHOUSE_COORDINATOR, FOLDER, SHEET));
+        host::click(&mut drawn, &format!("keep-{FOLDER}/{SHEET}"));
+        let s = &mut drawn.state;
+        let place = (FOLDER.to_owned(), SHEET.to_owned());
+        assert!(!s.part.page(&place).unwrap().is_seen());
+        // As the page does.
+        let address = s.part.address(FOLDER, SHEET).unwrap().to_owned();
+        let (at, path) = address.strip_prefix("http://").unwrap().split_once('/').unwrap();
+        let mut line = std::net::TcpStream::connect(at).unwrap();
+        write!(line, "POST /{path}open HTTP/1.1\r\nHost: {at}\r\nContent-Length: 0\r\n\r\n").unwrap();
+        line.read_to_string(&mut String::new()).unwrap();
+        assert!(s.part.page(&place).unwrap().is_seen());
+        poll(s, &mut Tx::default());
+        assert!(s.part.page(&place).unwrap().is_to_finish());
+    }
+
+    /// The window draws only when it hears that something changed. Otherwise "Keeping it…" stands there until a mouse moves.
+    #[test]
+    fn a_file_that_isn_t_kept_in_time_is_drawn_again() {
+        let mut stage = fresh(Look::dark());
+        stage.part.file_mut(FOLDER, NEW).unwrap().change("typed\n".into(), 1, 0.0);
+        let mut drawn = host::draw(stage, SIZE, new_doc);
+        host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
+        let s = &mut drawn.state;
+        poll(s, &mut Tx::default());
+        assert!(!poll(s, &mut Tx::default()), "nobody answers, and nothing happens");
+        s.clock += 60.0;
+        assert!(poll(s, &mut Tx::default()), "it is given up");
+        assert!(!poll(s, &mut Tx::default()));
+    }
+
     #[test]
     fn a_file_that_can_t_be_saved_or_kept_says_so() {
         let mut stage = fresh(Look::dark());
@@ -838,18 +991,6 @@ mod tests {
     }
 
     #[test]
-    fn what_was_asked_before_a_break_doesn_t_wait_forever() {
-        let mut drawn = host::draw(fresh(Look::dark()), SIZE, new_doc);
-        host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
-        hear(&mut drawn.state, &Update::Connected, &mut Tx::default());
-        let mut drawn = host::draw(drawn.state, SIZE, new_doc);
-        assert!(!host::words(&mut drawn).contains("Keeping it"));
-        let said =
-            |done: &host::Done| matches!(done, host::Done::Said(words) if words.contains("The connection broke"));
-        assert!(drawn.state.done.iter().any(said));
-    }
-
-    #[test]
     fn a_document_goes_to_the_lines_that_an_agent_named() {
         // Headings are higher, and long lines wrap, so counting lines isn't enough.
         let long = "Long words about the lamps in every room of the house. ".repeat(12);
@@ -889,45 +1030,61 @@ mod tests {
     }
 
     #[test]
-    fn an_editor_comes_back_when_moving_its_file_takes_long() {
-        for moved in [true, false] {
+    fn no_answer_to_keep_is_not_a_no() {
+        let failed = || Err(types::agents::DisplayRefusal::Failed("OpenCode didn't answer in time.".into()));
+        let new = |paths: &[&str]| {
+            let new: Vec<_> = paths.iter().map(|path| json!({"path": path})).collect();
+            Ok(json!({"folder": "/trash", "days": 7, "files": [], "new": new}))
+        };
+        for (moved, broke) in [(true, false), (false, false), (true, true), (false, true)] {
             let mut drawn = host::draw(fresh(Look::dark()), SIZE, new_doc);
-            let before = text_of_new(&drawn.state);
             host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
-            let is_there = |stage: &Window| !temporary::is_moving(&stage.part, &(FOLDER.to_owned(), NEW.to_owned()));
             let mut stage = drawn.state;
+            let is_there = |stage: &Window| !temporary::is_moving(&stage.part, &(FOLDER.to_owned(), NEW.to_owned()));
             let after = |stage: &mut Window, seconds: f64| {
                 stage.clock += seconds;
                 poll(stage, &mut Tx::default());
             };
-            after(&mut stage, 9.0);
-            assert!(!is_there(&stage));
-            after(&mut stage, 2.0);
-            assert!(is_there(&stage), "nobody answered");
-            assert_eq!(text_of_new(&stage), before);
-            let told = |stage: &Window| {
-                let told = |done: &&host::Done| matches!(done, host::Done::Said(words) if words.contains("takes long"));
-                stage.done.iter().filter(told).count()
+            let said = |stage: &Window, words: &str| {
+                let said =
+                    stage.done.iter().filter(|done| matches!(done, host::Done::Said(all) if all.contains(words)));
+                said.count()
             };
-            assert_eq!(told(&stage), 1);
-            // It can still move at any moment, so nothing is written into its old place.
+            after(&mut stage, 9.0);
+            assert_eq!(said(&stage, "takes long"), 0);
+            after(&mut stage, 2.0);
+            match broke {
+                true => hear(&mut stage, &Update::Connected, &mut Tx::default()),
+                false => answers(&mut stage, failed()),
+            }
+            after(&mut stage, 0.0);
+            // It hangs for longer.
+            for _ in 0..3 {
+                assert_eq!(asked(&stage).last().unwrap().0, "trash");
+                answers(&mut stage, failed());
+                after(&mut stage, 4.0);
+                assert!(!is_there(&stage));
+            }
+            // What a page still sends can't make a second file.
             stage.part.file_mut(FOLDER, NEW).unwrap().change("typed\n".into(), 1, stage.clock);
             after(&mut stage, 60.0);
-            assert_eq!((written(&stage).len(), told(&stage)), (0, 1));
-            let refused = types::agents::DisplayRefusal::Failed("No answer.".into());
-            answers(&mut stage, if moved { Ok(json!({"path": "Document.md"})) } else { Err(refused) });
+            assert_eq!((written(&stage).len(), said(&stage, "takes long")), (0, 1));
+            assert_eq!(asked(&stage).iter().filter(|(method, _)| *method == "keep").count(), 1);
+            // The first look may come before the move.
+            answers(&mut stage, new(&[NEW]));
+            assert!(!is_there(&stage));
+            after(&mut stage, 4.0);
+            answers(&mut stage, new(if moved { &[] } else { &[NEW] }));
+            assert_eq!((is_there(&stage), said(&stage, "isn't kept")), (!moved, usize::from(!moved)));
             after(&mut stage, 1.0);
-            assert_eq!(written(&stage).len(), 1, "the server says what becomes of it");
-            if moved {
+            // After a break it is read again first.
+            assert_eq!(written(&stage).len(), usize::from(!broke), "the server says what becomes of it");
+            if moved && !broke {
                 let why = types::Refusal::NoFile { why: "it was deleted".into(), path: NEW.into() };
                 taken(&mut stage, Err(why));
-                assert_eq!(text_of_new(&stage), "typed\n");
+                assert_eq!(stage.part.file(FOLDER, NEW).unwrap().text(), "typed\n");
                 assert!(matches!(stage.part.file(FOLDER, NEW).unwrap().stands(), Stands::Unsaved(_)));
             }
         }
-    }
-
-    fn text_of_new(stage: &Window) -> String {
-        stage.part.file(FOLDER, NEW).unwrap().text().to_owned()
     }
 }

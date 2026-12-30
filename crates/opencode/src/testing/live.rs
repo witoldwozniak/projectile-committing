@@ -13,6 +13,7 @@ use types::agents::{PermissionMode, Place, Start, When};
 use types::recordings::Told;
 use types::{Agents, Command, Prompt, Store, Ticket, Update};
 
+use crate::computer::ThisComputer;
 use crate::engine::now;
 use crate::testing::own::{free_port, own_folder};
 use crate::{Computer, Opencode};
@@ -69,6 +70,10 @@ impl Computer for Recorded {
     fn keep(&self, name: &str, text: &str) -> Result<(), String> {
         self.0.lock().expect("nobody panics while holding it").insert(name.to_owned(), text.to_owned());
         Ok(())
+    }
+
+    fn started(&self, pid: u32, host: &str) -> Option<types::Time> {
+        ThisComputer.started(pid, host)
     }
 }
 
@@ -162,6 +167,11 @@ impl Live {
             live.told.iter().any(|told| told.update == Update::Connected) && live.store.offline.is_none()
         });
         live
+    }
+
+    /// What the server wrote so far.
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.home.join("server.log")).expect("the server's log")
     }
 
     /// Ends the server as a crash does.
@@ -266,7 +276,9 @@ impl Live {
             | Update::Listed { ticket: about, .. }
             | Update::File { ticket: about, .. }
             | Update::Written { ticket: about, .. }
-            | Update::Changes { ticket: about, .. } => *about == ticket,
+            | Update::Changes { ticket: about, .. }
+            | Update::Accounts { ticket: about, .. }
+            | Update::Running { ticket: about, .. } => *about == ticket,
             _ => false,
         };
         self.until("an answer", |live| live.told.iter().any(|told| about(&told.update)));

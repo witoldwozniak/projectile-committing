@@ -20,18 +20,18 @@ a change elsewhere asks the coordinator.
 | `team/`, apart from `team/config/canvas/` | Tasks and messages between agents |
 | `crates/phone/` (the entry for the browser), `crates/phone-server/` (the program that serves it) | Phone |
 | `crates/tools/` | Tools and project setups |
-| `crates/duel/` | Duel |
+| `crates/setup/`, `crates/app/src/setting_up.rs`, `team/setup/` apart from `accounts.ts` | Setting up |
+| `crates/duel/`, `crates/app/src/parts/duel.rs`, `crates/types/src/blind.rs`, `team/config/tasks/duel*.ts`, `team/config/tasks/alone.ts`, `team/config/tasks/names.ts` | Duel |
 | `crates/voice/` (a program of its own), `crates/voice-view/` | Voice |
 | `crates/pdf/` | PDFs |
 | `crates/editors/` | Editors. With several builders, one module for each editor |
 | `crates/pointing/`, `crates/app/src/parts/pointing.rs`, `crates/display/src/shown.rs` | Pointing at the display |
 | `crates/overview/`, `crates/app/src/parts/overview.rs`, `team/config/compose.test.ts` | Overview assistant |
-| `crates/opencode-crates.json` | Everybody takes off what they replaced, and nobody adds anything |
+| `crates/opencode-crates.json` | Which crate uses which of OpenCode's, and why. Nobody adds anything |
 | `format/README.md` | Tracker and Display, each its own section |
 
-`tools`, `duel`, `voice-view` and `phone` are empty, and the gallery and the browser check know them already.
-`phone-server` doesn't exist yet. A program that runs beside the window
-also has to be left out of the browser check in `check.yml`. A new folder with a `Cargo.toml` in `crates/` joins the workspace by
+A program with a store of its own puts `types::Blind` in front of it and sends what `Blind::commands` wants, so that it doesn't
+say whose an attempt in a duel is. A program that runs beside the window also has to be left out of the browser check in `check.yml`. A new folder with a `Cargo.toml` in `crates/` joins the workspace by
 itself. The gallery and the app name the crates they use, so a new one with scenes needs a line in both from the
 coordinator. The same goes for a part that adds a dependency: `Cargo.lock` changes, and the pull request says so.
 
@@ -61,6 +61,8 @@ flowchart TD
   - `recordings/` has conversations as OpenCode told them, for scenes and tests.
 - **`look`** has every color, corner, size, style of text and movement (`motion.rs`), and small elements that all parts share: pictures, badges,
   buttons, marks. `Look::kit()` gives Rune's own components the same look.
+  What has the keyboard gets its ring with `Ringed::ring`, or `ring_inside` where the edge is cut off. Nothing else sets one: a test in `look`
+  reads all crates for it.
 - **`host`** is what a part can ask of the window: go somewhere, show something on the display, put words into the text
   box, send a command, save a record, read and change the settings, keep something small for the next window. `Stage` is a window without a server for scenes and tests. It writes down what was
   asked of it.
@@ -76,11 +78,11 @@ build for one. GitHub checks it (the job `browser` in `check.yml`). What compile
 - There are no threads and nothing can wait: use `opencode_kit::async_task` in the adapter, and nothing of it elsewhere.
 - Files and processes belong behind an interface that `app` carries out, as `host::Host` does with the settings.
 
-The scenes have drawn in a browser once, the adapter hasn't run in one yet ("Rune in the browser" in
-[docs/plan.md](../docs/plan.md)). The part "Phone" does the rest.
+`crates/phone` runs all of it there. Its tests use the app in Chromium with a real OpenCode server
+([crates/phone-server/README.md](phone-server/README.md), "Work on it"), so run them when you change what the phone draws.
 
 ```sh
-cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery -- -D warnings
+cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery --exclude phone-server -- -D warnings
 ```
 
 ## Building a part
@@ -99,11 +101,7 @@ The phone draws the same views with `Look::for_touch`. So whatever can be presse
 height, and nothing is reachable only by hovering or a right click.
 
 The window calls `hear`, `hear_tracker`, `poll` and `key` of all five parts already, through their files in
-`crates/app/src/parts/`. It draws `projects`, but not the `view` of the other four yet: for those it shows OpenCode's views, connected in the
-same files. To put yours in their place, change the file of your part there: call your functions instead, delete what connected OpenCode's view, and
-take the crates that are no longer used off `crates/app/Cargo.toml` and `opencode-crates.json`. OpenCode's text box and
-approvals build on its message view (`ComposerHost` and `DockHost` need `TimelineHost`), so `session-view` can only go
-with the last of the three. Until then, an implementation that another part's old view needs has to stay.
+`crates/app/src/parts/`, and puts what they draw together in `crates/app/src/view.rs`.
 
 ```sh
 cargo run -p gallery                                       # the scenes there are
@@ -135,6 +133,11 @@ Whatever shows approvals and questions calls `approvals::poll` before each frame
 whether the window has the focus, as `crates/app/src/parts/approvals.rs` does. A click counts only when the card could be
 read before, and without this call its buttons don't work.
 
+Two chats can be on screen: the main one, and that of a thread or another conversation on the display
+(`crates/app/src/view.rs`, `chat_beside`). `App::chats` has both. `App::talks_in` is the one with the keyboard, which gets the
+keys that nothing with the focus takes. So a part never asks `Host::place` whose chat something is in, and every key names its
+session. The request of a thread whose chat is on the display stands only there, and the main chat keeps its text box.
+
 Two windows can change what is kept at the same time: `crates/app/src/kept.rs` merges their changes key by key, and lists
 entry by entry. So whatever belongs together stands under a key of its own, and an entry of a list that can be there twice
 has an id, such as `BankedReset::id`. A part that keeps only the keys it knows adds the others again
@@ -144,11 +147,6 @@ What other parts fill or connect later:
 
 - `projects::Places` holds what stands on the start screen below the projects. The app fills only the overview, in
   `crates/app/src/view.rs`. The timeline, tasks, reports, bookmarks and reminders then come from the tracker's records.
-- `DisplayHost::chat` draws the chat of a thread on the display. It has a note in its place until "Putting it together"
-  draws the messages, the text box and the requests there. Then a file's card in that chat needs a look: it asks whether
-  the file has a tab on the display of its own session (`ConversationHost::has_tab`), while a click opens it on the display
-  of the session that is open. So the card could keep the name of a tab that is there (`display::name_of`), and Rune matches
-  only one of two elements with the same name.
 - `tracker::Nowhere` refuses every change. It stands in for the tracker in a browser and in tests.
 - The settings page has a place for every setting, but the window acts on few of them yet. Each part acts on its own.
 - `Command::GoOnAfterRestart` is sent once at the start and with each change of `Settings::go_on`. Before the first one the
@@ -175,6 +173,6 @@ Two things that are known:
 | Rules out of corrections | The record `rule` of the tracker. `tools::contradicted` says which others a rule contradicts and what becomes of them, and `tools::switched_off` gives the changes for that |
 | Where a link opens | The settings `web_links` and `file_links`, the parameter `other` of `Host::follow`, and `Beside::Over` for the dialog |
 | Data for scenes about usage, limits, the queue and terminals | `recordings::usage()` |
-| Terminals | `Talk::terminals`, and the commands `StartTerminal` and `EndTerminal`. How the display gets one to draw is in `crates/opencode/src/terminal.rs` |
+| Terminals | `Talk::terminals`, and the commands `StartTerminal` and `EndTerminal`. `Command::Running` says what runs in all of them. How the display gets one to draw is in `crates/opencode/src/terminal.rs` |
 | A file that the user and an agent change at once | `Command::Write` names the version that it was made from, and is refused with `Refusal::Changed` |
 | Whose sign-ins a web page gets | `Item::Web`. The display's plugin sets `profile` to `agents` for every page that an agent opens |

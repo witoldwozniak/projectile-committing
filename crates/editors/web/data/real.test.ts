@@ -97,6 +97,19 @@ test("a broken file says so, and is shown once it is whole", async () => {
   await it.close()
 })
 
+test("a file that somebody else is still writing isn't called broken", async () => {
+  const it = await open("a.json", '[{"a": 1}]')
+  await cell(it.page, 0, 0).filter({ hasText: "1" }).waitFor()
+  // In pieces, as a program does that is slow. Each is there long enough to be read.
+  for (const piece of ["", '[{"a"', '[{"a": 2}, {"a"', '[{"a": 2}, {"a": 3}]']) {
+    it.write(piece)
+    await sleep(400)
+  }
+  await cell(it.page, 1, 0).filter({ hasText: "3" }).waitFor()
+  expect([it.heard, it.problems]).toEqual([[], []])
+  await it.close()
+})
+
 test("a refused value goes back into its own row, or into none", async () => {
   const it = await open("a.csv", "name,size\nAnn,1\nBob,2\n")
   // An agent puts a row above while the user types into Bob's.

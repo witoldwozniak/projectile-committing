@@ -347,6 +347,8 @@ export function data(root, port) {
     field = make("textarea");
     field.value = typed ?? (at.cell === undefined ? "" : wordsOf(at.cell));
     field.setAttribute("aria-label", "Cell");
+    const column = open.columns[picked.column].name;
+    field.dataset.where = picked.row < 0 ? `the name of the column "${column}"` : `row ${picked.row + 1}, "${column}"`;
     spot.append(field);
     spot.classList.add("typed");
     field.focus();
@@ -424,6 +426,7 @@ export function data(root, port) {
       const what = typeof asked === "function" ? await asked() : asked;
       if (!what) return;
       let refused = false;
+      let told = false;
       const wanted = what.set?.row ?? what.remove_row?.row;
       const { stamp: from, row: now, rewrote } = along(stamp, wanted, undefined, what.set?.column);
       const place = what.remove_row ?? (what.set?.row === null ? undefined : what.set);
@@ -438,7 +441,8 @@ export function data(root, port) {
         else if (rewrote !== undefined) {
           // The person may not have seen their own last words there yet. What is in it now is theirs all the same.
           const there = await port.ask({ ask: "rows", table: open.table, first: now, count: 1 });
-          if (there.stamp === from) what.set.was = there.rows[0][what.set.column];
+          // When somebody else saved the file since, the window refuses this, and that is said.
+          what.set.was = there.stamp === from ? there.rows[0][what.set.column] : { text: rewrote };
         }
         if (what.set && wordsOf(what.set.was) === what.set.to) return;
         const answer = await port.ask({ ask: "change", change: what, stamp: from });
@@ -446,11 +450,19 @@ export function data(root, port) {
       } catch (problem) {
         refused = true;
         // Somebody who is typing in another cell by now isn't taken out of it.
-        port.say((field || ends) && what.set ? `${problem.message} You wrote: ${what.set.to}` : problem.message);
+        told = !!(field || ends);
+        port.say(told && what.set ? `${problem.message} You wrote: ${what.set.to}` : problem.message);
       }
       await load();
       // Emptying a cell with Delete can simply be done again.
-      if (!refused || !seen || field || ends) return;
+      if (!refused || !seen) return;
+      // They can begin to type, or the file can close, at any moment until it is back in its field.
+      const away = () => {
+        if (!field && !ends) return false;
+        if (!told) port.say(`This wasn't saved. You wrote: ${what.set.to}`);
+        return true;
+      };
+      if (away()) return;
       let row = -1;
       for (let from; what.set.row !== null && from !== blocks; ) {
         // Again, when the file changed once more meanwhile.
@@ -458,7 +470,7 @@ export function data(root, port) {
         from = blocks;
         row = await findRow(seen.row, what.set.row);
       }
-      if (field) return;
+      if (away()) return;
       if (row === undefined || seen.names[what.set.column] !== columnNames()[what.set.column]) {
         // Writing it into a cell that only stands in the same place would be worse than typing it again.
         return port.say(`What you wrote has no clear place any more, because the rows changed: ${what.set.to}`);

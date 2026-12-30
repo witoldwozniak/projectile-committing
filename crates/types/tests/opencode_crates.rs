@@ -1,5 +1,5 @@
-//! Which of our crates may use which of OpenCode's is in `crates/opencode-crates.json`. Nothing may be added to it: every
-//! part takes away what it replaces.
+//! Which of our crates may use which of OpenCode's is in `crates/opencode-crates.json`: the adapter, and the wrappers of
+//! the browser, the terminal and Hex.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -7,20 +7,14 @@ use std::process::Command;
 
 use serde::Deserialize;
 
-const PARTS: [&str; 5] =
-    ["Conversation", "Text box", "Approvals and questions", "Projects, channels and home", "Display"];
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     #[serde(rename = "crate")]
     ours: String,
     uses: String,
-    /// The parts that replace it. It goes with the last of them.
-    #[serde(default)]
-    until: Vec<String>,
-    /// Why it stays for good.
-    stays: Option<String>,
+    /// Why it isn't replaced by something of ours.
+    stays: String,
     /// It may be used, and isn't yet.
     #[serde(default)]
     unused: bool,
@@ -52,10 +46,7 @@ fn used() -> BTreeSet<(String, String)> {
 fn only_what_is_on_the_list_uses_opencode() {
     let entries: Vec<Entry> = serde_json::from_str(include_str!("../../opencode-crates.json")).expect("the list");
     for entry in &entries {
-        let name = format!("{} uses {}", entry.ours, entry.uses);
-        assert!(entry.stays.is_some() == entry.until.is_empty(), "{name}: until when, or why does it stay?");
-        assert!(entry.until.iter().all(|part| PARTS.contains(&&**part)), "{name} until an unknown part");
-        assert!(entry.stays.is_some() || !entry.unused, "{name}: what goes is not worth reserving");
+        assert!(!entry.stays.is_empty(), "{} uses {}: why does it stay?", entry.ours, entry.uses);
     }
     let listed: BTreeSet<(String, String)> =
         entries.iter().map(|entry| (entry.ours.clone(), entry.uses.clone())).collect();

@@ -414,7 +414,7 @@ fn everything_to_press_is_large_enough_for_a_finger() {
 // What failed
 
 fn failure(message: &str) -> types::Failure {
-    types::Failure { kind: "test".into(), message: message.into(), used_up: None }
+    types::Failure { kind: "test".into(), message: message.into(), used_up: None, stopped: false }
 }
 
 fn does(id: &str, state: StepState) -> Part {
@@ -443,6 +443,55 @@ fn a_run_that_fails_before_its_first_reply_says_why() {
     assert_eq!(alerts, 1, "{shown}");
     assert!(shown.find("No credit left.") < shown.find("Again."), "it stands where it happened");
     assert!(!shown.contains("sending"), "{shown}");
+}
+
+#[test]
+fn a_key_that_was_refused_leads_to_its_service() {
+    const KEY: &str = "accounts-turn-m1";
+    for (kind, model) in
+        [("provider.auth", Some("openai")), ("provider.auth", None), ("provider.timeout", Some("openai"))]
+    {
+        let mut failed = reply("m2", 1, 1, Vec::new());
+        let Message::Reply(one) = &mut failed else { unreachable!() };
+        one.failure = Some(types::Failure { kind: kind.into(), ..failure("Incorrect API key provided.") });
+        // An attempt in a duel doesn't say whose it is, and the way there doesn't either.
+        one.model = model.map(|provider| types::ModelChoice { provider: provider.into(), ..Default::default() });
+        let s = with(Look::dark(), vec![user("m1", 1, "Hello?"), failed], Vec::new());
+        let mut drawn = drawn_as(s, (760.0, 600.0), |s: &Window, _| view(s, ROOM));
+        drawn.frame(1.0);
+        assert_eq!(drawn.find(KEY).is_some(), kind == "provider.auth");
+        if kind != "provider.auth" {
+            continue;
+        }
+        click(&mut drawn, KEY);
+        let went = Done::Went(Place::Accounts(model.map(str::to_owned)));
+        assert_eq!(drawn.state.done.last(), Some(&went));
+    }
+}
+
+#[test]
+fn what_somebody_stopped_is_no_failure() {
+    let mut stopped = reply("m2", 1, 1, vec![text("I start."), does("a", StepState::Stopped)]);
+    let Message::Reply(one) = &mut stopped else { unreachable!() };
+    one.failure = Some(types::Failure { stopped: true, ..failure("It was stopped here.") });
+    let messages = vec![user("m1", 1, "Go."), stopped];
+    for open_turn in [false, true] {
+        let mut s = with(Look::dark(), messages.clone(), Vec::new());
+        if open_turn {
+            s.part.room_mut(ROOM).open.insert("turn-m1".into());
+        }
+        let mut drawn = open(s);
+        let shown = words(&mut drawn);
+        assert!(shown.contains("It was stopped here."), "{shown}");
+        assert_eq!(shown.contains("Stopped: a.md"), open_turn, "{shown}");
+        assert!(!shown.to_lowercase().contains("failed") && !shown.contains("roke off"), "{shown}");
+        assert!(drawn.elements().iter().all(|element| element.role != "alert"), "{shown}");
+    }
+
+    // The agent went on without a new message of the user, so the stopped reply isn't the last one of its turn.
+    let messages = [messages, vec![reply("m3", 2, 1, vec![text("Done.")])]].concat();
+    let shown = words(&mut open(with(Look::dark(), messages, Vec::new())));
+    assert!(shown.contains("Done.") && !shown.contains("failed"), "{shown}");
 }
 
 #[test]
@@ -679,6 +728,36 @@ fn a_correction_stays_in_its_field_until_the_tracker_has_it() {
     assert_eq!(drawn.state.done.len(), 2, "it can be tried again");
     done(&mut drawn, 2);
     assert!(!has(&drawn, "edit-m08"));
+}
+
+#[test]
+fn a_correction_shows_the_names_of_threads_and_the_agent_still_gets_their_ids() {
+    let (one, other) = (types::naming::name("#lamp", "ses_one"), types::naming::name("#lamp", "ses_other"));
+    let said = format!("Look at {one} and {other}, please.");
+    let mut drawn = open(with(Look::dark(), vec![user("m01", 1, &said)], Vec::new()));
+    let says = |drawn: &Runtime<Window>| drawn.state.part.room(ROOM).edits["m01"].edit.text.clone();
+    let begin = |drawn: &mut Runtime<Window>| {
+        press(drawn, "m01", "more-m01");
+        run(drawn, 60);
+        click(drawn, "do-edit-m01");
+        run(drawn, 5);
+    };
+    begin(&mut drawn);
+    assert_eq!(says(&drawn), "Look at #lamp and #lamp, please.");
+    assert!(!words(&mut drawn).contains("ses_"), "nobody reads an id");
+    enter(&mut drawn, Mods::NONE);
+    assert!(drawn.state.done.is_empty(), "nothing was corrected");
+
+    // The second of the two threads has the same name as the first, which goes.
+    begin(&mut drawn);
+    drawn.update(|s, _| {
+        let edit = &mut s.part.room_mut(ROOM).edits.get_mut("m01").expect("it is corrected").edit;
+        edit.set_selection(8, 18);
+    });
+    typed(&mut drawn, "only ");
+    assert_eq!(says(&drawn), "Look at only #lamp, please.");
+    enter(&mut drawn, Mods::NONE);
+    assert_eq!(stored(&drawn)["fields"]["text"], format!("Look at only {other}, please."));
 }
 
 #[test]
@@ -1557,18 +1636,26 @@ fn a_click_that_was_meant_for_something_else_answers_nothing() {
 }
 
 #[test]
-fn escape_belongs_to_the_question_only_when_the_keyboard_is_there() {
-    let mut drawn = asked(&["src/map.rs"], &[]);
+fn escape_leaves_the_files_once_the_question_could_be_read() {
     let there = |drawn: &Runtime<Window>| drawn.state.part.room(ROOM).asks.is_some();
-    drawn.key(key(Key::Escape, Mods::NONE));
-    drawn.frame(FRAME);
-    assert!(there(&drawn));
-    drawn.update(|_, tx| tx.focus(format!("overwrite-{ROOM}"), true));
-    drawn.frame(FRAME);
-    drawn.key(key(Key::Escape, Mods::NONE));
-    drawn.frame(FRAME);
-    assert!(!there(&drawn));
-    assert_eq!(drawn.state.done, [back(true, false)]);
+    let escape = |drawn: &mut Runtime<Window>| {
+        drawn.key(key(Key::Escape, Mods::NONE));
+        drawn.frame(FRAME);
+    };
+    let mut drawn = just_asked(&["src/map.rs"], &[]);
+    escape(&mut drawn);
+    assert!(there(&drawn), "it was meant for something else");
+    // Wherever the keyboard is.
+    for on_a_button in [false, true] {
+        let mut drawn = asked(&["src/map.rs"], &[]);
+        if on_a_button {
+            drawn.update(|_, tx| tx.focus(format!("overwrite-{ROOM}"), true));
+            drawn.frame(FRAME);
+        }
+        escape(&mut drawn);
+        assert!(!there(&drawn), "{on_a_button}");
+        assert_eq!(drawn.state.done, [back(true, false)]);
+    }
 }
 
 #[test]
@@ -1954,6 +2041,17 @@ fn a_double_click_on_a_file_shows_it_once() {
     assert_eq!(drawn.state.done.len(), 2, "later it brings the tab to the front");
 }
 
+/// The agent needs the id, and the user knows the thread by its name.
+#[test]
+fn the_user_reads_the_name_of_a_thread_and_not_its_id() {
+    let said = "Look at #the-map (session ses_map), please.";
+    let edit = edit("e1", "m2", Some("Then #the-map (session ses_map) again."));
+    let messages = vec![user("m1", 1, said), user("m2", 2, "And then?")];
+    let shown = words(&mut open(with(Look::dark(), messages, vec![edit])));
+    assert!(shown.contains("Look at #the-map, please.") && shown.contains("Then #the-map again."), "{shown}");
+    assert!(!shown.contains("ses_map"), "{shown}");
+}
+
 #[test]
 fn a_program_and_an_unknown_agent_do_not_pass_for_somebody_else() {
     use types::Author as By;
@@ -1991,7 +2089,7 @@ fn only_the_card_that_was_opened_turns_into_the_tab() {
     let mut open = |card: &str| {
         drawn.update(|s, tx| {
             let item = Item::File { path: "src/map.rs".into(), lines: None };
-            s.part.room_mut(ROOM).turns("tab".into(), card.into(), item);
+            s.part.turns(ROOM, "tab".into(), card.into(), item);
             // Two at once would turn into each other.
             assert!(s.part.room(ROOM).cards.get("tab").is_none_or(|known| known.key == card));
             poll(s, tx);
@@ -2001,6 +2099,16 @@ fn only_the_card_that_was_opened_turns_into_the_tab() {
     open("one");
     open("two");
     open("two");
+    // The same file has a card in the chat of a thread on the display, and that one is clicked.
+    let item = Item::File { path: "src/map.rs".into(), lines: None };
+    drawn.state.part.turns("ses_beside", "tab".into(), "three".into(), item.clone());
+    assert!(cards(&drawn).is_empty(), "only one element may have the tab's name");
+    drawn.state.part.turns(ROOM, "tab".into(), "two".into(), item);
+    drawn.update(|s, tx| {
+        poll(s, tx);
+    });
+    assert!(drawn.state.part.room("ses_beside").cards.is_empty(), "it let go before it ever turned");
+    assert_eq!(cards(&drawn)["tab"].key, "two");
     // A tab of this session that goes with it must not turn into a card of the next one.
     drawn.update(|s, tx| {
         s.place = Place::Home;
@@ -2100,4 +2208,109 @@ fn a_flight_is_over_after_a_moment() {
         assert!(poll(s, tx), "it is drawn again");
     });
     assert!(!flies(&drawn));
+}
+
+/// A message takes Enter for its menu, but only when it has the keyboard itself.
+#[test]
+fn enter_presses_the_button_inside_a_message() {
+    let on = |key: &'static str| {
+        let mut drawn = scene("conversation/chat");
+        drawn.update(move |s, tx| {
+            // The window comes here, which closes every menu.
+            poll(s, tx);
+            tx.focus(key, true);
+        });
+        drawn.frame(FRAME);
+        assert_eq!(drawn.presented_focus_key(), Some(key));
+        enter(&mut drawn, Mods::NONE);
+        drawn.update(|s, tx| {
+            poll(s, tx);
+        });
+        drawn
+    };
+    let menu = |drawn: &Runtime<Window>| drawn.state.part.menu.is_some();
+    let drawn = on("reaction-👍-m01");
+    assert!(!menu(&drawn) && matches!(drawn.state.done[..], [Done::Saved(_)]), "{:?}", drawn.state.done);
+    let drawn = on("answers-m08");
+    let to = drawn.state.part.room(ROOM).flash.clone().map(|(message, _)| message);
+    assert_eq!((menu(&drawn), to.as_deref()), (false, Some("m08")));
+    assert!(menu(&on("message-m01")));
+}
+
+#[test]
+fn a_click_beside_the_chat_closes_the_menu() {
+    let makes = made();
+    let (_, make) = makes.iter().find(|(name, _)| *name == "conversation/menu").unwrap();
+    let mut drawn = drawn_as(make(Look::dark()), (1060.0, 900.0), beside_the_display);
+    run(&mut drawn, 60);
+    let ([x, y, w, _], _) = drawn.presented("display").unwrap();
+    drawn.pointer_down(x + w / 2.0, y + 300.0);
+    drawn.pointer_up(x + w / 2.0, y + 300.0);
+    drawn.frame(FRAME);
+    assert!(drawn.state.part.menu.is_none());
+}
+
+/// Its content came with the message, so the display can have it from there.
+#[test]
+fn a_file_of_a_message_or_a_step_opens_or_says_why_not() {
+    let data = Some("aGk=".to_owned());
+    let file = |name: &str, mime: &str| types::Attachment { name: name.into(), mime: mime.into(), data: data.clone() };
+    let mut asks = user("m1", 1, "Is this right?");
+    if let Message::User(message) = &mut asks {
+        let lost = types::Attachment { data: None, ..file("lost.png", "image/png") };
+        message.files = vec![
+            file("notes.pdf", "application/pdf"),
+            file("map.png", "image/png"),
+            file("costs.json", "application/json"),
+            file("lamp.blend", "application/octet-stream"),
+            lost,
+        ];
+    }
+    let read = vec![
+        file("/work/lighthouse/docs/pier 100%.pdf", "application/pdf"),
+        file("/work/lighthouse/docs/pier.png", "image/png"),
+        file("/work/lighthouse-elsewhere/secret/plan.pdf", "application/pdf"),
+        file("/work/lighthouse/../etc/plan.pdf", "application/pdf"),
+        file("docs/costs.pdf", "application/pdf"),
+    ];
+    let made = vec![file("chart.pdf", "application/pdf")];
+    let makes = types::Step { files: made, ..step("c2", "charts_draw", "chart", StepState::Done) };
+    let looks = types::Step { files: read, ..step("c1", "read", "map.png", StepState::Done) };
+    let messages =
+        vec![asks, reply("m2", 2, 1, vec![Part::Step(Box::new(looks)), Part::Step(Box::new(makes)), text("It is.")])];
+    let attached = |message: &str, step: Option<&str>, at| Item::Attached {
+        session: ROOM.into(),
+        message: message.into(),
+        step: step.map(str::to_owned),
+        at,
+    };
+    for (links, how) in [(types::FileLinks::Dialog, host::Beside::Over), (types::FileLinks::Display, host::Beside::Tab)]
+    {
+        let mut s = with(Look::dark(), messages.clone(), Vec::new());
+        assert_eq!(s.store.session(ROOM).unwrap().directory, "/work/lighthouse");
+        s.settings.file_links = links;
+        s.part.room_mut(ROOM).open.insert("turn-m1".into());
+        let mut drawn = open(s);
+        run(&mut drawn, 60);
+        click(&mut drawn, &format!("step-{ROOM}-c1"));
+        run(&mut drawn, 60);
+        let shown = words(&mut drawn);
+        assert!(shown.contains("Show pier.png") && !shown.contains("lighthouse/docs"), "{shown}");
+        assert!(!shown.contains("Show lamp.blend") && !shown.contains("Show lost.png"), "{shown}");
+        for at in 0..5 {
+            click(&mut drawn, &format!("attached-m1--{at}"));
+        }
+        for at in 0..5 {
+            click(&mut drawn, &format!("attached-m2-c1-{at}"));
+        }
+        click(&mut drawn, &format!("step-{ROOM}-c2"));
+        run(&mut drawn, 60);
+        click(&mut drawn, "attached-m2-c2-0");
+        let mine = (0..3).map(|at| Done::Showed(attached("m1", None, at), how));
+        let link = Done::Followed("/work/lighthouse/docs/pier 100%25.pdf".into(), false);
+        let tools = (1..4).map(|at| Done::Showed(attached("m2", Some("c1"), at), how));
+        let short = Done::Followed("/work/lighthouse/docs/costs.pdf".into(), false);
+        let made = Done::Showed(attached("m2", Some("c2"), 0), how);
+        assert_eq!(drawn.state.done, mine.chain([link]).chain(tools).chain([short, made]).collect::<Vec<_>>());
+    }
 }

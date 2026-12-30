@@ -175,7 +175,7 @@ test("after a backup took the place of the records, an old revision is nobody's 
 	const { revision } = await world.save("task_backup", fields)
 	await until("the plugin to see it", async () => (await heard(coordinator)).some((text) => text.includes("task_backup")))
 	world.tracker!.history = "history_2"
-	await world.save("task_backup", { ...fields, state: "working" }, revision)
+	await world.start("task_backup", { ...fields }, revision)
 	await until("it to be shown", async () => (await world.task("task_backup")).fields.state === "needs_user")
 }, LIMIT)
 
@@ -210,5 +210,21 @@ test("a stranger where the tracker was gets no token", async () => {
 	} finally {
 		writeFileSync(path, before)
 		await stranger.stop(true)
+	}
+}, LIMIT)
+
+test("a server whose port somebody took while it was gone starts on another one", async () => {
+	const { folder } = await world.project("moved")
+	const session = await world.session(folder)
+	await world.kill()
+	const thief = Bun.serve({ hostname: "127.0.0.1", port: world.port, fetch: () => new Response("no") })
+	try {
+		const start = Date.now()
+		await world.serve()
+		expect(Date.now() - start).toBeLessThan(20_000)
+		expect(world.port).not.toBe(thief.port)
+		expect((await world.sessions()).map(({ id }) => id)).toContain(session)
+	} finally {
+		await thief.stop(true)
 	}
 }, LIMIT)

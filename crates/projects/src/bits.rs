@@ -1,6 +1,6 @@
 //! Small things that several views of this part draw or say the same way.
 
-use look::{Look, corner, motion, size, space, text};
+use look::{Look, Ringed, corner, motion, size, space, text};
 use rune::{El, Icon, LocalTime, Tx, col, el, icon, row};
 use types::Time;
 
@@ -39,6 +39,7 @@ icons! {
     PUT_AWAY r#"<path d="M3 8.4L6.4 11.8L13 4.6"/>"#
     BRING_BACK r#"<path d="M6 3.5L3 6.5L6 9.5M3 6.5H9.5A3.2 3.2 0 0 1 9.5 12.9H6"/>"#
     CLOSE r#"<path d="M4 4L12 12M12 4L4 12"/>"#
+    CHANNELS r#"<path d="M2.5 4H13.5M2.5 8H13.5M2.5 12H13.5"/>"#
     DISPLAY r#"<path d="M2.5 3H13.5V13H2.5ZM9 3V13"/>"#
 }
 
@@ -67,7 +68,7 @@ pub fn pressable(look: &Look, key: impl Into<String>, says: impl Into<String>) -
         .min_h(low(look, 0.0))
         .radius(corner::ROW)
         .hover(look.hover)
-        .focus_ring(2.0, -2.0, look.accent)
+        .ring_inside(look)
 }
 
 /// The heading of a part of a page.
@@ -126,7 +127,7 @@ pub fn choice<S: 'static, T: Copy + PartialEq + 'static>(
         let option = if here { option.fill(look.selected) } else { option.fill(look.raised) };
         option.on_press(move |s: &mut S, tx: &mut Tx| pick(s, value, tx))
     });
-    row().key(key.to_owned()).role("radiogroup").gap(2.0).children(options)
+    row().key(key.to_owned()).role("radiogroup").flex_wrap().gap(2.0).children(options)
 }
 
 /// A button with a picture that fits into a row.
@@ -182,11 +183,22 @@ pub fn with_edges<S: 'static>(look: &Look, name: &str, list: El, at: Option<Scro
     col().w_full().grow(1.0).min_h(0.0).child(list).children(marks.into_iter().flatten())
 }
 
-/// The number of things that wait for the user, on the corner of an icon.
-pub fn badge(look: &Look, count: usize) -> El {
-    let words = if count > 9 { "9+".to_owned() } else { count.to_string() };
+/// The number of things that wait for the user, on the corner of an icon. `unsure`: there may be more of them.
+pub fn badge(look: &Look, count: usize, unsure: bool) -> El {
+    let words = match (count, unsure) {
+        (0, true) => "?".to_owned(),
+        (10.., _) => "9+".to_owned(),
+        (_, true) => format!("{count}+"),
+        (_, false) => count.to_string(),
+    };
+    let fill = if count > 0 { look.waits } else { look.muted };
     let words = rune::text(words).font(text::BADGE).color(look.side).nowrap();
-    row().min_w(18.0).h(18.0).px(space::XS).center().radius(9.0).fill(look.waits).border(2.0, look.side).child(words)
+    row().min_w(18.0).h(18.0).px(space::XS).center().radius(9.0).fill(fill).border(2.0, look.side).child(words)
+}
+
+/// Without line breaks, for a place that shows only the beginning of `words`.
+pub fn flat(words: &str) -> String {
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// How long ago `then` was.
