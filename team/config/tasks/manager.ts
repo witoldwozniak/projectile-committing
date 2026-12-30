@@ -2413,7 +2413,7 @@ const who = (by: Author) => (isUser(by) ? "the user" : "agent" in by ? `the agen
 const BORN = Date.now() - process.uptime() * 1000
 /** Whether a run goes on, or was cut off by the end of a server. */
 const unfinished = ({ time }: Session) => time.busy !== undefined && (time.idle === undefined || time.busy > time.idle)
-const works = (session: Session) => unfinished(session) && session.time.busy! >= BORN
+export const works = (session: Session) => unfinished(session) && session.time.busy! >= BORN
 /** Its last run ended with an earlier server, or never began before that ended. OpenCode doesn't take it up again. */
 const died = (session: Session) => (unfinished(session) ? session.time.busy! < BORN : session.outcome === undefined ? session.time.created < BORN : session.outcome === "interrupted" && (session.time.idle ?? 0) < BORN)
 

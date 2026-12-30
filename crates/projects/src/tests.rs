@@ -5075,3 +5075,25 @@ fn a_second_click_on_another_channel_only_opens_it() {
     assert_eq!(drawn.state.place, Place::Session("ses_stairs".into()));
     assert!(drawn.elements().iter().all(|element| !element.path.contains("/rename-")));
 }
+
+#[test]
+fn a_worker_without_a_network_says_that_it_waits_for_it() {
+    let id = "ses_first_room";
+    let mut stage = worked_on(tracker::TaskState::Working, vec![]);
+    let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+    asked.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+    stage.hear(Update::Works { session: id.into(), works: true });
+    for no_network in [false, true] {
+        let info = types::Session { no_network, ..stage.store.session(id).unwrap().clone() };
+        stage.hear(Update::Session(Box::new(info)));
+        let says = if no_network { "waits for the network" } else { "works" };
+        assert_eq!(doing::words(&stage, id).1, says);
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let row = drawn.accessibility_tree().nodes.iter().any(|(_, node)| {
+            node.label().is_some_and(|label| label.contains("lamp") && label.ends_with(&format!(", {says}")))
+        });
+        assert!(row, "{says}");
+        stage = drawn.state;
+    }
+}

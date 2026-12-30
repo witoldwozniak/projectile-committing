@@ -6,7 +6,8 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 
-/** A turn that says something once the test lets it (`go` in the folder). */
+/** A turn that says something once the test lets it (`go` in the folder). With `away` there, no service can be reached. Then it says
+ * what the real one says after ten tries of its own. */
 async function answers(session_id: string, replies: string) {
 	const say = (message: object) => console.log(JSON.stringify({ session_id, uuid: crypto.randomUUID(), parent_tool_use_id: null, ...message }))
 	const usage = { input_tokens: 1, output_tokens: 1 }
@@ -14,6 +15,12 @@ async function answers(session_id: string, replies: string) {
 	say({ type: "system", subtype: "init", claude_code_version: version, model: "lamp", tools: [], mcp_servers: [{ name: "opencode", status: "connected" }], cwd: process.cwd() })
 	appendFileSync(join(folder, "ran"), `answers ${replies}\n`)
 	while (!existsSync(join(folder, "go"))) await Bun.sleep(20)
+	if (existsSync(join(folder, "away"))) {
+		const gone = "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)"
+		say({ type: "assistant", error: "unknown", message: { id: "msg_1", type: "message", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: gone }], usage, stop_reason: "stop_sequence" } })
+		say({ type: "result", subtype: "success", is_error: true, api_error_status: null, result: gone, num_turns: 1, duration_ms: 1, duration_api_ms: 0, total_cost_usd: 0, usage, modelUsage: {} })
+		return
+	}
 	const event = (event: object) => say({ type: "stream_event", event })
 	event({ type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "lamp", content: [], usage } })
 	event({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })

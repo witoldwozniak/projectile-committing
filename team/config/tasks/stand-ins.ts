@@ -224,6 +224,10 @@ export class World {
 	#delivery: Bun.Subprocess | ReturnType<typeof setInterval> | undefined
 	#url = ""
 	#port = 0
+	/** Where the server finds the model, when it isn't to go there directly. It counts from the next start. */
+	door: string | undefined
+	/** More variables for the server. They count from the next start, too. */
+	readonly variables: Record<string, string> = {}
 	/** What Delivery's stand-in told. */
 	readonly #told = new Set<string>()
 
@@ -320,13 +324,14 @@ export class World {
 		const provider = (name: string) => ({
 			name,
 			package: "@opencode/ai/providers/openai-compatible",
-			settings: { baseURL: this.#model.url, apiKey: "none" },
+			settings: { baseURL: this.door ?? this.#model.url, apiKey: "none" },
 			models: { standin: { name: "Stand-in", variants: ["low", "high"].map((id) => ({ id, settings: { reasoningEffort: id } })) }, other: { name: "Other stand-in" }, "heron-2": { name: "Heron 2" }, "wagtail-3": { name: "Wagtail 3" }, "reed-4": { name: "Reed 4" }, [PATCHES]: { name: "A stand-in that patches" } },
 		})
 		this.#server = Bun.spawn([join(CONFIG, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--print-logs", "--port", String(port)], {
 			cwd: this.home,
 			env: {
 				...this.#env,
+				...this.variables,
 				OPENCODE_CONFIG_DIR: join(this.home, "config"),
 				OPENCODE_CONFIG_PROJECT_DISABLE: "1",
 				OPENCODE_DISABLE_MODELS_FETCH: "1",
@@ -637,6 +642,10 @@ export class World {
 
 	async idle(session: string) {
 		await until(`${session} to be idle`, async () => !(await this.active()).includes(session))
+	}
+
+	get model() {
+		return this.#model.url
 	}
 
 	/** The calls to the model so far. */
