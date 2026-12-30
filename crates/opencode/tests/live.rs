@@ -876,7 +876,7 @@ fn a_copy_ends_before_the_message_that_was_named() {
     live.until("the second answer", |live| replies(live, &session).len() == 2);
     live.until_quiet(&session);
     for (before, texts) in [(Some(before), &["One", "Yes."][..]), (None, &["One", "Yes.", "Two", "Yes."])] {
-        let ticket = live.send(Command::Fork { session: session.clone(), before });
+        let ticket = live.send(Command::Fork { session: session.clone(), before, agent: None });
         let Update::Forked { session: copy, .. } = live.answer(ticket) else { panic!("no copy") };
         assert_eq!(live.store.session(&copy).unwrap().forked_from.as_ref(), Some(&session));
         let directory = live.folder();
@@ -884,7 +884,16 @@ fn a_copy_ends_before_the_message_that_was_named() {
         live.until("its messages", |live| live.store.talk(&copy).is_some_and(|talk| talk.loaded));
         assert_eq!(said(&live, &copy), texts);
     }
-    let ticket = live.send(Command::Fork { session: "ses_no".into(), before: None });
+    // With somebody else, who then answers.
+    let agent = Some("plan".to_owned());
+    let ticket = live.send(Command::Fork { session: session.clone(), before: None, agent: agent.clone() });
+    let Update::Forked { session: copy, .. } = live.answer(ticket) else { panic!("no copy") };
+    assert_eq!(live.store.session(&copy).unwrap().agent, agent);
+    assert_ne!(live.store.session(&session).unwrap().agent, agent);
+    let path = format!("/api/session/{copy}");
+    let there = opencode_kit::async_task::block_on_fast(live.opencode.raw_server().get(&path)).unwrap();
+    assert_eq!(there["data"]["agent"], "plan");
+    let ticket = live.send(Command::Fork { session: "ses_no".into(), before: None, agent: None });
     assert!(matches!(live.answer(ticket), Update::Refused { why: Refusal::Failed(_), .. }));
 }
 
@@ -1616,6 +1625,38 @@ fn a_message_brings_files_and_shortcuts() {
     prompt.shortcut = Some("command:say".into());
     live.send(Command::Send { session: session.clone(), prompt, when: When::Now });
     live.until("what it says", |live| said(live, &session).last().is_some_and(|text| text == "The sea."));
+}
+
+/// The main channel of a project is found by its agent, so a command that names another one doesn't keep it.
+#[test]
+fn a_command_does_not_take_a_conversation_from_the_coordinator() {
+    let mut live = Live::start(
+        &answers(&[("", json!({"text": "Yes."}))]),
+        "project",
+        &[
+            (".opencode/agents/coordinator.md", "---\ndescription: Leads\nmode: primary\n---\nYou lead."),
+            (".opencode/commands/say.md", "---\ndescription: Says it\nagent: plan\n---\nSay it of $ARGUMENTS"),
+        ],
+    );
+    let place = types::agents::Place::Folder(live.folder());
+    let say = |live: &Live, agent: &str| {
+        let mut prompt = live.prompt("the sea");
+        (prompt.shortcut, prompt.agent) = (Some("command:say".into()), Some(agent.into()));
+        prompt
+    };
+    for (agent, stays) in [("coordinator", "coordinator"), ("build", "plan")] {
+        let prompt = say(&live, agent);
+        let session = live.begin(place.clone(), None, None, prompt);
+        for count in 1..=2 {
+            live.until("the answer", |live| replies(live, &session).len() == count);
+            live.until_quiet(&session);
+            live.until("the agent", |live| live.store.session(&session).unwrap().agent.as_deref() == Some(stays));
+            if count == 1 {
+                let prompt = say(&live, agent);
+                live.send(Command::Send { session: session.clone(), prompt, when: When::Now });
+            }
+        }
+    }
 }
 
 #[test]

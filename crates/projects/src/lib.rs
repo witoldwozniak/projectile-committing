@@ -11,6 +11,7 @@ mod columns;
 mod doing;
 mod finder;
 mod first;
+mod general;
 mod home;
 mod icons;
 pub mod kept;
@@ -45,6 +46,7 @@ pub use channels::view as channels;
 pub use columns::{BOTH, COLUMNS, alone, heading, is_in_display, one, swap, typing_in_display, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, Offered, open as open_finder};
+pub use general::{may_begin, may_begin_afresh, starts_as};
 pub use icons::{
     all_chosen as chosen_pictures, chose as chose_picture, found as found_icon, icon, show_chosen as show_picture,
 };
@@ -55,6 +57,7 @@ pub use notes::{
     questions, questions_gone, show as show_note, take_back as take_back_note,
 };
 pub use scenes::scenes;
+pub use settings::More as MoreSettings;
 pub use settings::{delivered as delivered_versions, delivers, rest};
 pub use strip::view as strip;
 
@@ -81,6 +84,7 @@ pub struct State {
     timeline: timeline::State,
     usage: usage::State,
     versions: settings::Versions,
+    settings: settings::Page,
     notes: notes::Notes,
     asks: asks::Asks,
     settled: settled::Settled,
@@ -97,8 +101,8 @@ pub struct State {
     hidden: bool,
     /// In such a window, the channels lie over this session.
     channels_over: Option<Place>,
-    /// They closed with a click on this channel, and until then, on the window's clock, a second one renames it.
-    clicked: Option<(String, f64)>,
+    /// The click on a channel that closed them.
+    clicked: Option<channels::Clicked>,
     /// Until when chat and display are covered, on the window's clock.
     covered: Option<f64>,
     /// How far the strip and the channels are scrolled.
@@ -160,6 +164,10 @@ pub trait ProjectsHost: Host {
     /// Shows a duel, to choose in it or to help an attempt. The "Duel" part does it.
     fn open_duel(&mut self, duel: &str, tx: &mut Tx);
 
+    /// Whether `session` is the main channel of its project, or will be once it begins: only the Coordinator answers there, and
+    /// it can't be archived. `None`: nobody knows that the harness has a Coordinator. The "Text box" part says it.
+    fn leads(&self, session: &str) -> Option<bool>;
+
     /// The conversations of the project in the folder `home` that the harness hasn't heard of and that hold something
     /// the person wrote, the latest first.
     fn written_in(&self, home: &str) -> Vec<&str>;
@@ -198,9 +206,14 @@ pub trait ProjectsHost: Host {
     /// Changes that. It is kept with the overview and isn't a field of [`types::Settings`].
     fn sum_up(&mut self, _on: bool) {}
 
-    /// Sections of other parts for the settings page, each with its title.
-    fn more_settings(&self) -> Vec<(&'static str, El)> {
+    /// Sections of other parts for the settings page.
+    fn more_settings(&self) -> Vec<settings::More> {
         Vec::new()
+    }
+
+    /// What is on the page `place` that the settings lead to, in words, so that the search finds it there.
+    fn stands_on(&self, _: &Place) -> String {
+        String::new()
     }
 }
 
@@ -223,20 +236,6 @@ pub fn waiting_words<H: ProjectsHost>(s: &H) -> Option<String> {
         (n, false) => Some(format!("{n} need you")),
         (n, true) => Some(format!("{n} or more need you")),
     }
-}
-
-/// What the first conversation of a project is called.
-const FIRST: &str = "general";
-
-/// What the conversation `session` will be called, when nothing was sent from it yet and it is the first of its project. Those
-/// that the user put away don't count.
-pub fn starts_as<H: ProjectsHost>(s: &H, session: &str) -> Option<String> {
-    let store = s.store();
-    if !s.listed() || store.session(session).is_some() {
-        return None;
-    }
-    let others = store.conversations(doing::home_of(s, session)?);
-    others.iter().all(|info| doing::was_put_away(s, info)).then(|| FIRST.to_owned())
 }
 
 /// The conversation that stands on top of the channels of the project in the folder `home`, and the others below it.
@@ -347,6 +346,10 @@ pub fn page<H: ProjectsHost>(s: &H) -> Place {
 
 /// Turns to the page `place`. The window calls it before it shows the start screen.
 pub fn turn_to<H: ProjectsHost>(s: &mut H, place: Place) {
+    let leaves = s.projects().page == Page::Settings && place != Place::Settings;
+    if leaves {
+        settings::leave(s);
+    }
     s.projects_mut().page = match place {
         Place::Usage => Page::Usage,
         Place::Settings => Page::Settings,
@@ -372,7 +375,7 @@ pub fn open<H: ProjectsHost>(s: &H) -> Option<String> {
         Place::Session(session) | Place::Message(tracker::MessageRef { session, .. }) => {
             doing::home_of(s, &session).map(str::to_owned)
         }
-        Place::Project(home) | Place::New(home) => Some(home),
+        Place::Project(home) | Place::New(home) | Place::Afresh(home) => Some(home),
         Place::Home
         | Place::Request(_)
         | Place::Usage
@@ -386,10 +389,10 @@ pub fn open<H: ProjectsHost>(s: &H) -> Option<String> {
 use open as home_open;
 
 /// What a window that is `width` wide has beside [`side`]. Without room there for the chat and the display, the channels
-/// fold, and a button in the heading lays them over the session.
+/// fold, and a button in the heading lays them over the session. While a name is written in them they stay as they are.
 pub fn beside<H: ProjectsHost>(s: &H, width: f32) -> f32 {
     let room = width - STRIP - CHANNELS;
-    let narrow = s.projects().hidden || room < BOTH;
+    let narrow = if rename::holds_the_list(s) { s.projects().narrow.get() } else { s.projects().hidden || room < BOTH };
     s.projects().narrow.set(narrow);
     if narrow { width - STRIP } else { room }
 }
@@ -482,7 +485,7 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
         words += &format!(" Write to #{} instead.", s.name(&root));
     }
     let back = (root != session && !open && s.store().session(&root).is_some()).then(|| {
-        look::button(look, "to-coordinator", "Open the conversation")
+        look::button(look, "to-coordinator", "Open the channel")
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(root.clone()), tx))
     });
     let bar = row()
@@ -540,13 +543,14 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
         s.projects_mut().channels_over = None;
     }
     changed |= channels::poll(s, tx);
+    changed |= general::poll(s, tx);
     changed |= icons::give_colors(s);
     changed |= icons::poll(s);
     changed |= timeline::poll(s, tx);
     changed |= columns::poll(s, tx);
     changed |= finder::poll(s, tx);
     usage::poll(s, tx);
-    changed |= settings::poll(s, tx);
+    changed |= settings::poll(s, tx) | settings::poll_page(s, tx);
     changed |= asks::poll(s, tx);
     changed |= read_thread(s);
     changed |= notes::poll(s, tx);
@@ -612,6 +616,8 @@ pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if commands {
         finder::open(s, Mode::Commands, tx);
+    } else if keys::SEARCH.is(ev, tx) && s.place() == Place::Settings && !covered {
+        settings::search(s, tx);
     } else if searches {
         finder::open(s, Mode::Search, tx);
     } else if keys::SETTINGS.is(ev, tx) {
