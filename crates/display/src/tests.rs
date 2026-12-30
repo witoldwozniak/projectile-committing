@@ -47,6 +47,35 @@ fn what_is_not_there_is_said() {
     assert!(words(&mut drawn).contains("There is no file gone.md."));
 }
 
+/// The keyboard is in a file when it is deleted.
+#[test]
+fn an_open_file_stays_when_it_is_deleted() {
+    let mut drawn = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+    let why = Refusal::NoFile { why: "There is no file src/lamp.rs.".into(), path: "src/lamp.rs".into() };
+    drawn.update(|s, _| s.part.files.unread(&id("src/lamp.rs"), &why));
+    drawn.frame(1.0 / 60.0);
+    let says = words(&mut drawn);
+    assert!(says.contains("This file was deleted. This is what was in it.") && says.contains("const TURN"), "{says}");
+    click(&mut drawn, "file-discard");
+    assert!(words(&mut drawn).contains("There is no file src/lamp.rs."));
+}
+
+/// "+" lists only the files of the project that is open.
+#[test]
+fn files_of_another_project_are_named_with_it() {
+    let stage = one(Look::dark(), a("src/lamp.rs"));
+    let id = |directory: &str, path: &str| (directory.to_owned(), path.to_owned());
+    let here = id("/work/lighthouse", "docs/a.md");
+    assert_eq!(
+        undecided(&stage, std::slice::from_ref(&here)),
+        "What you typed last time isn't saved yet. Decide under \"+\": docs/a.md"
+    );
+    assert_eq!(
+        undecided(&stage, &[here, id("/work/harbor", "b.md")]),
+        "What you typed last time isn't saved yet. Decide under \"+\" of their project: docs/a.md, b.md in the project harbor"
+    );
+}
+
 #[test]
 fn another_part_draws_and_saves_its_files_and_agents_wait() {
     let mut stage = one(Look::dark(), a("a.tide"));

@@ -708,8 +708,10 @@ impl Writer {
             12 => {
                 let session = self.used.dice.of(&SESSIONS);
                 let ty = self.used.dice.of(&["session.execution.started", "session.execution.succeeded"]);
-                let writes =
-                    self.writes == Some(At::Draft(session.into())) && self.app().store.family.parent(session).is_some();
+                // One that is done keeps the text box that it has.
+                let writes = ty == "session.execution.started"
+                    && self.writes == Some(At::Draft(session.into()))
+                    && self.app().store.family.parent(session).is_some();
                 if self.app().store.session(session).is_some() {
                     self.event(session, ty, json!({}));
                 }
@@ -1085,6 +1087,7 @@ impl Writer {
                     let one = types::agents::Terminal {
                         id: format!("pty_{session}"),
                         name: "Terminal 1".into(),
+                        named: true,
                         runs: true,
                         ..Default::default()
                     };

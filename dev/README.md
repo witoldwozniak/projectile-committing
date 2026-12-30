@@ -155,7 +155,9 @@ fills in the page "Set up", while agents ask and show things, conversations are 
 Every letter is another one, and after each step these rules hold:
 
 - A letter is in the message, the answer or the field that it was typed in, once, and in no other conversation.
-- When that field goes away under whoever types, what they type next stands in the message of the chat that got the
+- When what they type in on the display goes away, what they type next is nowhere: no message gets it, and the window says so.
+  What they type into a terminal, which can be a password, is never in a message.
+- When another field goes away under whoever types, what they type next stands in the message of the chat that got the
   keyboard, whole and in order. Only the letters that came before the window was drawn without it can still be in the message
   that they were typed in. No key of the same run of typing sends it.
 - No button gets the keyboard while somebody writes.
@@ -172,7 +174,7 @@ Every letter is another one, and after each step these rules hold:
 
 It says how often each thing happened, and fails when one never did. It runs only by hand, for the
 same reason as the second one. It doesn't cover: taking back letters, the place of the cursor in a text, pasting, files
-and chips, text files, tables and web pages on the display, what is typed while a terminal or an editor opens (`crates/display/src/tests.rs` does), terminals, dictation, more than one window, and answers given
+and chips, text files, tables and web pages on the display, what is typed while a terminal or an editor opens (`crates/display/src/tests.rs` does), dictation, more than one window, and answers given
 with the keyboard. Of the page "Accounts", it doesn't cover a sign-in in the browser, its code, what else a service asks, and
 what a real server keeps or logs of a key. Of the page "Set up", it plays the program behind it, with rows for Git and for the
 token only.
