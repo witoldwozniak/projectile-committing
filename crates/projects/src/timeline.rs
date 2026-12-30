@@ -11,7 +11,7 @@ use types::tracker::{Author, Content, Event, Happened, LeadsTo, Task};
 
 use crate::bits::{self, count, matches};
 use crate::kept::Looked;
-use crate::{ProjectsHost, keep};
+use crate::{ProjectsHost, home, keep};
 
 /// How many entries come at once.
 const STEP: usize = 30;
@@ -160,7 +160,7 @@ pub fn summary<H: ProjectsHost>(s: &H, entries: &[Entry], line: Time) -> String 
         (how("finished"), "finished"),
         (how("failed"), "failed"),
         (how("stopped"), "stopped"),
-        (how("taken back"), "taken back"),
+        (how("undone"), "undone"),
         (how("started"), "still going"),
         (waits, if waits == 1 { "needs you" } else { "need you" }),
     ];
@@ -346,7 +346,7 @@ fn word(event: &Event) -> &'static str {
         Happened::Finished => "finished",
         Happened::Failed => "failed",
         Happened::Merged => "merged",
-        Happened::Undone => "taken back",
+        Happened::Undone => "undone",
         Happened::Decided => "decided",
         Happened::Wrote => "wrote",
         Happened::Asked => "asked",
@@ -366,7 +366,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     let summary = rune::text(summary(s, &all, line)).font(text::NAME).color(look.text).wrap().grow(1.0).min_w(0.0);
     let before = earliest(s).map(|before| {
         chip(s, "earlier".into(), &format!("Since {}", bits::when(now, before)), state.earlier)
-            .help("Everything since you were here first within the last day")
+            .help("Show everything since your first visit in the last 24 hours")
             .on_press(|s: &mut H, _: &mut Tx| {
                 let timeline = &mut s.projects_mut().timeline;
                 timeline.earlier = !timeline.earlier;
@@ -396,9 +396,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .gap(space::S)
         .py(space::XS)
         .child(rule())
-        .child(rune::text("You left off here").font(text::SMALL).color(look.text).nowrap())
+        .child(rune::text("New since your last visit").font(text::SMALL).color(look.text).nowrap())
         .child(rule());
-    let nothing = fitting.is_empty().then(|| bits::note(look, "Nothing fits."));
+    let nothing = fitting.is_empty().then(|| bits::note(look, "Nothing found."));
     let list = col()
         .key("timeline")
         .role("list")
@@ -476,7 +476,7 @@ fn filters<H: ProjectsHost>(s: &H, all: &[Entry]) -> El {
 
 fn project_name<H: ProjectsHost>(s: &H, id: &str) -> String {
     match s.store().records.get(id).map(|record| &record.content) {
-        Some(Content::Project(project)) => project.name.clone(),
+        Some(Content::Project(project)) => home::name_of(s, project).to_owned(),
         _ => "A project".to_owned(),
     }
 }

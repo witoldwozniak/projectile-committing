@@ -22,13 +22,14 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     let look = s.look();
     let works = s.store().works(session);
     let words = match (works, count) {
-        (true, 1) => "1 message waits".to_owned(),
-        (true, count) => format!("{count} messages wait"),
-        (false, _) => "The queue waits until you go on".to_owned(),
+        (true, 1) => "1 queued message".to_owned(),
+        (true, count) => format!("{count} queued messages"),
+        (false, 1) => "1 queued message, paused".to_owned(),
+        (false, count) => format!("{count} queued messages, paused"),
     };
     let here = session.to_owned();
     let go_on = (!works).then(|| {
-        small_button(look, &format!("go-on-{session}"), "Go on")
+        small_button(look, &format!("go-on-{session}"), if count == 1 { "Send it" } else { "Send them" })
             .on_press(move |s: &mut H, tx: &mut Tx| submit::go_on(s, &here, tx))
     });
     let changes = |id: &str| draft.changing() == Some(id);
@@ -56,11 +57,11 @@ fn draw_later<H: TextBoxHost>(s: &H, session: &str, later: &Later, can: (bool, b
         }
     });
     let with = choice::words(s, session, &later.pick);
-    let when = if s.store().works(session) { "this is done" } else { "you go on" };
+    let when = if s.store().works(session) { "when the agent is done" } else { "when you send the queue" };
     let says = match (changing, with.is_empty()) {
         (true, _) => "In the text box".to_owned(),
-        (_, true) => format!("Goes out when {when}"),
-        (_, false) => format!("Goes out when {when}, with {with}"),
+        (_, true) => format!("Sent {when}"),
+        (_, false) => format!("Sent {when}, with {with}"),
     };
     let says = rune::text(says).font(text::SMALL).color(look.muted).wrap().w_full().min_w(0.0).pb(space::XS);
     let written = &later.written;
@@ -130,14 +131,14 @@ pub fn left<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     let mut rows: Vec<El> = Vec::new();
     for unsent in draft.listed() {
         let thrown = unsent.is_thrown().then_some(unsent.id);
-        let why = if thrown.is_some() { "Thrown away" } else { &unsent.why };
+        let why = if thrown.is_some() { "Discarded" } else { &unsent.why };
         let discard = |s: &mut H, session: &str, id| stand(s, session, id, Stands::Thrown(None));
         rows.push(row(&unsent.id.to_string(), &unsent.written, why, thrown, discard, unsent.id));
     }
     let own = draft.written();
     if !own.is_empty() && draft.changing().is_none() {
         let why = draft.problem.as_deref().unwrap_or(NOT_TRIED);
-        let why = &format!("{why} It is back in the text box when this thread asks you something.");
+        let why = &format!("{why} It is back in the text box when this agent asks you something.");
         rows.push(row("own", &own, why, None, |s, session, _| throw_away(s, session), 0));
     }
     // Whether it was sent is said for each of them: one may have arrived, and one was thrown away.
@@ -189,9 +190,9 @@ fn didnt_arrive<H: TextBoxHost>(s: &H, session: &str, unsent: &Unsent) -> El {
             ],
         ),
         Stands::Thrown(_) => (
-            "Thrown away".into(),
+            "Discarded".into(),
             look.muted,
-            vec![button("undo", "Undo", "Take it back", |s, session, id, _| stand(s, session, id, Stands::Waits))],
+            vec![button("undo", "Undo", "Bring it back", |s, session, id, _| stand(s, session, id, Stands::Waits))],
         ),
     };
     let written = &unsent.written;
@@ -200,7 +201,7 @@ fn didnt_arrive<H: TextBoxHost>(s: &H, session: &str, unsent: &Unsent) -> El {
     let why = rune::text(why).font(text::SMALL).color(color).wrap().w_full().min_w(0.0).pb(space::XS);
     let with = choice::words(s, session, &unsent.pick.within(choice::now(s, session).permissions));
     let with = (!with.is_empty() && unsent.stands == Stands::Waits)
-        .then(|| rune::text(format!("Goes out with {with}")).font(text::SMALL).color(look.muted).wrap().w_full());
+        .then(|| rune::text(format!("Will be sent with {with}")).font(text::SMALL).color(look.muted).wrap().w_full());
     let below = col().w_full().child(why).children(with.map(|with| with.min_w(0.0).pb(space::XS)));
     entry(look, format!("unsent-{session}-{id}"), words, written.files.len(), None, Some(below), buttons)
 }
@@ -275,16 +276,17 @@ fn tools<H: TextBoxHost>(
     let up = step("up", "Move it up", up, true);
     let down = step("down", "Move it down", glyph(&icons::CHEVRON_DOWN), false);
     let (changes, takes) = (here(), here());
-    let change = button("change", "Change it", glyph(&icons::EDIT)).on_press(move |s: &mut H, tx: &mut Tx| {
+    let change = button("change", "Edit it", glyph(&icons::EDIT)).on_press(move |s: &mut H, tx: &mut Tx| {
         if is_still(s, &changes.0) {
             submit::start_change(s, &changes.0, &changes.1, tx);
         }
     });
-    let back = button("back", "Take it back", glyph(&icons::CLOSE_SMALL)).on_press(move |s: &mut H, _: &mut Tx| {
-        if is_still(s, &takes.0) {
-            back(s, &takes.0, &takes.1);
-        }
-    });
+    let back =
+        button("back", "Remove from the queue", glyph(&icons::CLOSE_SMALL)).on_press(move |s: &mut H, _: &mut Tx| {
+            if is_still(s, &takes.0) {
+                back(s, &takes.0, &takes.1);
+            }
+        });
     vec![change, if can.0 { up } else { place() }, if can.1 { down } else { place() }, back]
 }
 
@@ -292,8 +294,8 @@ fn tools<H: TextBoxHost>(
 fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool, bool), changing: bool) -> El {
     let id = &waits.message.id;
     let (says, to, does, help) = match waits.when {
-        When::Now => ("next step", When::Queued, "Queue", "Keep it until the work is finished"),
-        When::Queued => ("queued", When::Now, "Send now", "Send it into the work that goes on"),
+        When::Now => ("sends next", When::Queued, "Queue", "Send it when the agent is done"),
+        When::Queued => ("queued", When::Now, "Send now", "The agent reads it while it works"),
     };
     let (here, message) = (session.to_owned(), id.clone());
     let send = small_button(look, &format!("move-{session}-{id}"), does).shrink_by(0.0).help(help).on_press(

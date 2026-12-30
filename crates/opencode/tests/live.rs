@@ -2748,6 +2748,95 @@ fn files_are_found_read_written_and_watched() {
     assert!(changes[0].patch.as_ref().unwrap().contains("-Old\n+Newer"));
 }
 
+/// The server loads the folder anew for that, while an agent works in it and a terminal runs.
+#[test]
+fn git_starts_in_a_folder_without_it_and_what_runs_there_goes_on() {
+    use types::agents::Since;
+    let question = json!({"questions": [{"header": "Color", "question": "Which color?",
+        "options": [{"label": "Blue", "description": "Like the sea"}]}]});
+    let script = turns("Ask", json!([{"tools": [{"name": "question", "input": question}]}, {"text": "Asked."}]));
+    let mut script = script;
+    let more = turns("Sleep", json!([slow(6), {"text": "Rested."}]));
+    script["rules"].as_array_mut().unwrap().extend(more["rules"].as_array().unwrap().iter().cloned());
+    let mut live = start(&script);
+    std::fs::remove_dir_all(live.project.join(".git")).unwrap();
+    live.stop_server();
+    live.start_server();
+    live.new_window();
+    live.until("the connection", |live| live.told.iter().any(|told| told.update == Update::Connected));
+    let directory = live.folder();
+    let look = |live: &mut Live, since| {
+        let ticket = live.send(Command::Changes { directory: directory.clone(), since });
+        live.answer(ticket)
+    };
+    let begin = |live: &mut Live| {
+        let ticket = live.send(Command::StartGit { directory: directory.clone() });
+        live.answer(ticket)
+    };
+    let session = live.say_first("Ask");
+    let terminal = Command::StartTerminal { session: session.clone(), name: "Plain".into(), command: None };
+    live.carry_out(terminal);
+    live.until("the terminal", |live| live.store.talk(&session).unwrap().terminals.len() == 1);
+    live.until("the question", |live| !live.store.requests().is_empty());
+    let answer = begin(&mut live);
+    assert!(
+        matches!(&answer, Update::Refused { why: Refusal::Failed(why), .. } if why.contains("Answer it first")),
+        "{answer:?}"
+    );
+    assert!(!live.project.join(".git").exists());
+
+    live.carry_out(Command::Stop { session: session.clone() });
+    live.until("nothing waits", |live| live.store.requests().is_empty());
+    live.until_quiet(&session);
+    live.say(&session, "Sleep", When::Now);
+    live.until("the work", |live| live.store.works(&session));
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(matches!(begin(&mut live), Update::Done(_)));
+    assert!(live.project.join(".git").exists());
+    assert!(live.store.works(&session), "the agent goes on");
+    for since in [Since::LastCommit, Since::MainBranch] {
+        let answer = look(&mut live, since);
+        let Update::Changes { changes, .. } = answer else { panic!("{answer:?}") };
+        let found: Vec<_> = changes.iter().map(|one| (one.path.as_str(), one.change)).collect();
+        assert_eq!(found, [("notes.md", types::ChangeKind::Added)], "nothing is committed");
+    }
+    live.until_quiet(&session);
+    let last = replies(&live, &session).last().copied().cloned().expect("a reply");
+    assert!(last.completed.is_some() && last.failure.is_none(), "{last:?}");
+    let terminals = &live.store.talk(&session).unwrap().terminals;
+    assert!(terminals.len() == 1 && terminals[0].runs, "{terminals:?}");
+    assert!(matches!(begin(&mut live), Update::Done(_)), "a second click changes nothing");
+}
+
+/// Only what waits in the very folder is dropped, so nobody has to answer this one first.
+#[test]
+fn a_question_from_a_folder_below_stays_when_git_starts() {
+    let question = json!({"questions": [{"header": "Color", "question": "Which color?",
+        "options": [{"label": "Blue", "description": "Like the sea"}]}]});
+    let question = json!([{"tools": [{"name": "question", "input": question}]}, {"text": "Asked."}]);
+    let mut live = Live::start(&turns("Ask", question), "project", &[("below/notes.md", "# Notes\n")]);
+    std::fs::remove_dir_all(live.project.join(".git")).unwrap();
+    live.stop_server();
+    live.start_server();
+    live.new_window();
+    live.until("the connection", |live| live.told.iter().any(|told| told.update == Update::Connected));
+    let (directory, prompt) = (live.folder(), live.prompt("Ask"));
+    let session = live.begin(types::agents::Place::Folder(format!("{directory}/below")), None, None, prompt);
+    live.until("the question", |live| !live.store.requests().is_empty());
+    let types::Request { id: asked, ask, .. } = live.store.requests()[0].clone();
+    let Ask::Questions(questions) = ask else { panic!("{ask:?}") };
+    live.carry_out(Command::StartGit { directory });
+    assert!(live.project.join(".git").exists());
+    let known = live.ask("GET", &format!("/api/session/{session}/form"), &Value::Null).to_string();
+    assert!(known.contains(&asked), "{known}");
+    let first = &questions.questions[0];
+    let answer = Answer::Answers(json!({ first.key.clone(): first.options[0].value }));
+    live.carry_out(Command::Answer { request: asked, answer });
+    live.until_quiet(&session);
+    let last = replies(&live, &session).last().copied().cloned().expect("a reply");
+    assert_eq!((last.text().as_str(), &last.failure), ("Asked.", &None));
+}
+
 /// An empty list of the server says nothing by itself. The plugin knows the reason.
 #[test]
 fn nothing_changed_is_only_said_when_somebody_could_look() {
@@ -2773,7 +2862,11 @@ fn nothing_changed_is_only_said_when_somebody_could_look() {
         let ticket = live.send(Command::Changes { directory, since: Since::LastCommit });
         match live.answer(ticket) {
             Update::Changes { changes, .. } => Ok(changes.len()),
-            Update::Refused { why, .. } => Err(why.words().to_owned()),
+            Update::Refused { why, .. } => {
+                let none = matches!(why, Refusal::NoRepository(_));
+                assert_eq!(none, why.words().contains("has no Git"), "only then it can be started");
+                Err(why.words().to_owned())
+            }
             other => panic!("{other:?}"),
         }
     };
@@ -3269,4 +3362,42 @@ fn accounts_come_and_go_while_the_server_runs_and_a_key_is_told_to_nobody() {
     let ticket = live.send(Command::Accounts(Ask::HowIs { service, sign_in: id }));
     assert!(matches!(live.answer(ticket), Update::Refused { .. }));
     assert!(!live.log().contains(KEY));
+}
+
+/// All clones of a repository are one project for the server, which has one folder for them.
+#[test]
+fn a_conversation_belongs_to_the_clone_that_it_works_in() {
+    let mut live = start(&turns("Hello", json!([{"text": "Here."}])));
+    let plain = live.folder();
+    let work = std::path::Path::new(&plain).parent().unwrap().to_owned();
+    let git = |arguments: &[&str]| {
+        let ran = std::process::Command::new("git").current_dir(&work).args(arguments).output().unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    };
+    let folder = |name: &str| work.join(name).to_str().unwrap().to_owned();
+    let [clone, of_clone, of_plain] = ["clone", "tree-of-clone", "tree-of-plain"].map(folder);
+    git(&["clone", "-q", &plain, &clone]);
+    git(&["-C", &clone, "worktree", "add", "-q", "--detach", &of_clone]);
+    git(&["-C", &plain, "worktree", "add", "-q", "--detach", &of_plain]);
+    let begin = |live: &mut Live, directory: &String| {
+        let prompt = live.prompt("Hello");
+        let session = live.begin(types::agents::Place::Folder(directory.clone()), None, None, prompt);
+        live.until_quiet(&session);
+        session
+    };
+    let begun = [&plain, &clone, &of_clone, &of_plain].map(|directory| begin(&mut live, directory));
+    let homes = |live: &Live| begun.each_ref().map(|session| live.store.home(session).unwrap_or_default().to_owned());
+    let right = [&plain, &clone, &clone, &plain].map(String::clone);
+    live.until("the server's word about the clone", |live| homes(live) == right);
+    // A window that opens later is told the same.
+    live.new_window();
+    live.until("the same in the next window", |live| homes(live) == right);
+
+    // The folder that the server names is renamed. What was said in it goes with the project, and the clone stays apart.
+    let renamed = folder("renamed");
+    std::fs::rename(&plain, &renamed).unwrap();
+    begin(&mut live, &renamed);
+    live.new_window();
+    let right = [&renamed, &clone, &clone].map(String::clone);
+    live.until("the new name of the folder", |live| homes(live)[..3] == right);
 }

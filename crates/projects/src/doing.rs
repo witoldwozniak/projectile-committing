@@ -229,7 +229,7 @@ fn say<H: ProjectsHost>(s: &H, session: &str, state: Doing) -> (Mark, &'static s
         (Doing::Works, _) => (Mark::Works, "working"),
         (Doing::Failed, _) => (Mark::Failed, "failed"),
         (Doing::NewReply, _) => (Mark::Done, "new reply"),
-        (Doing::Later, _) => (Mark::Quiet, "goes on later"),
+        (Doing::Later, _) => (Mark::Quiet, "continues later"),
         (Doing::Draft, _) => (Mark::Quiet, "draft"),
         (Doing::Idle, Some(Outcome::Succeeded)) => (Mark::Done, "done"),
         (Doing::Idle, Some(Outcome::Stopped)) => (Mark::Quiet, "stopped"),

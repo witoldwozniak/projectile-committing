@@ -11,12 +11,12 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use host::{Host, Insert, Place, Scene};
+use host::{Field, Host, Insert, Place, Scene};
 use look::{space, text};
 use question::Given;
 use rune::{El, KeyEvent, PresentedOutcome, PressActivation, Tx, col, row};
 use rune_core::time::Instant;
-use types::{Answer, Ask, Automation, Command, Fits, Refusal, Request, Ticket, Update, UsedUpBy, tracker};
+use types::{Answer, Ask, Automation, Command, Fits, Questions, Refusal, Request, Ticket, Update, UsedUpBy, tracker};
 
 mod approval;
 mod card;
@@ -28,6 +28,11 @@ mod used_up;
 pub use scenes::scenes;
 
 pub use look::motion::TOO_SOON;
+
+/// The kind of [`Field`] that this part has.
+const ANSWER: &str = "answer";
+/// Seconds after the connection in which the harness has told of every question that still waits.
+const ASKED_AGAIN: f64 = 10.0;
 
 /// What stands in the text box's place, since when, and what was picked in it and not sent.
 #[derive(Default)]
@@ -44,6 +49,10 @@ pub struct State {
     press: Option<(Instant, bool)>,
     /// By [`Request::id`].
     given: HashMap<String, Given>,
+    /// What an earlier window left in the fields of questions that aren't here yet.
+    left: Vec<Field>,
+    /// When the harness was heard for the first time or again.
+    heard: Option<f64>,
     /// By [`used_up::id`].
     plans: HashMap<String, used_up::Plan>,
     /// Sessions that were told how to go on, until the harness answered.
@@ -99,8 +108,8 @@ struct New {
 
 /// Nothing that a duel holds back should take as long as this. Then it can be refused.
 const LASTS: Duration = Duration::from_secs(10);
-const MORE: &str = "This card changed: more is known now. Read it again.";
-const OTHER: &str = "This card changed: it asks for something else now. Read it again.";
+const MORE: &str = "This request has changed: more is known now. Read it again.";
+const OTHER: &str = "This request has changed: it asks for something else now. Read it again.";
 
 /// Files that somebody changed after an agent asked to change them.
 #[derive(Clone, Default, PartialEq)]
@@ -360,7 +369,8 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<E
         let who = next.session.as_deref().map_or_else(|| "a tool".to_owned(), |asker| s.name(asker));
         format!("Next, {who}: {}", next.words())
     });
-    let after = after.or_else(|| limits.get(usize::from(requests.is_empty())).map(|_| "Next: a used-up limit".into()));
+    let after =
+        after.or_else(|| limits.get(usize::from(requests.is_empty())).map(|_| "Next: a limit is used up".into()));
     let more = requests.len() + limits.len() - 1;
     let line = after.map(|next| {
         let count = rune::text(format!("{more} more")).font(text::SMALL).color(look.waits).nowrap().shrink_by(0.0);
@@ -496,36 +506,116 @@ pub fn give<H: ApprovalsHost>(s: &mut H, session: &str, request: &str, answer: A
     sent.insert(ticket, Sent { request: request.to_owned(), typed, failed: false });
 }
 
+/// What is written for questions and went nowhere yet, for the next window.
+pub fn fields(state: &State) -> Vec<Field> {
+    let of = |(request, given): (&String, &Given)| -> Vec<Field> {
+        let session = given.session.as_deref().unwrap_or_default();
+        given.written().filter_map(|(key, words)| Field::new(&[ANSWER, session, request, key], words)).collect()
+    };
+    state.given.iter().flat_map(of).chain(state.left.iter().cloned()).collect()
+}
+
+/// Takes what an earlier window left. It goes into its field as soon as the harness tells of the question. `Err`: this part
+/// has no such field.
+pub fn take_field(state: &mut State, field: Field) -> Result<(), String> {
+    if !matches!(field.of()[..], [ANSWER, _, _, _]) {
+        return Err(format!("nobody knows the field {:?}", field.of));
+    }
+    state.left.push(field);
+    Ok(())
+}
+
+/// Puts what an earlier window left into the fields of the questions that are here. When a question still isn't here after
+/// [`ASKED_AGAIN`], it is gone, and the words go into the text box as they do when that happens in front of the person.
+fn hand_out<H: ApprovalsHost>(s: &mut H, tx: &mut Tx) {
+    if s.approvals().left.is_empty() {
+        return;
+    }
+    let asked: HashMap<String, Questions> = s
+        .store()
+        .requests()
+        .iter()
+        .filter_map(|request| match &request.ask {
+            Ask::Questions(questions) => Some((request.id.clone(), questions.clone())),
+            Ask::Approval(_) => None,
+        })
+        .collect();
+    let state = s.approvals_mut();
+    let mut left = Vec::new();
+    for field in std::mem::take(&mut state.left) {
+        let [_, _, request, key] = field.of()[..] else { unreachable!("take_field looked") };
+        let question = asked.get(request).and_then(|all| all.questions.iter().find(|question| question.key == key));
+        match question.zip(state.given.get_mut(request)) {
+            Some((question, given)) => {
+                let there = given.written().find(|(known, _)| *known == key).map_or("", |(_, there)| there);
+                let words = field.before(there);
+                given.write(question, &words);
+            }
+            None => left.push(field),
+        }
+    }
+    state.left = left;
+    let (clock, Some(heard)) = (s.clock(), s.approvals().heard) else { return };
+    if clock < heard + ASKED_AGAIN {
+        return tx.wake_after(Duration::from_secs_f64(heard + ASKED_AGAIN - clock));
+    }
+    let gone = |field: &Field| {
+        let session = Some(field.of[1].clone()).filter(|session| !session.is_empty());
+        text_box_of(s, session.as_deref()).map(|root| (root, session))
+    };
+    // Where nobody sees them yet, they wait.
+    let (gone, left): (Vec<_>, Vec<_>) = s.approvals().left.iter().cloned().partition(|field| gone(field).is_some());
+    s.approvals_mut().left = left;
+    let mut all: Vec<Typed> = Vec::new();
+    for field in gone {
+        let session = Some(field.of[1].clone()).filter(|session| !session.is_empty());
+        match all.iter_mut().find(|typed| typed.session == session) {
+            Some(typed) => typed.words = format!("{}\n{}", typed.words, field.words),
+            None => all.push(Typed { session, words: field.words }),
+        }
+    }
+    all.into_iter().for_each(|typed| give_back(s, typed, tx));
+}
+
 /// What was typed for the questions of `request`, also when another answer is picked now.
 fn typed<H: ApprovalsHost>(s: &H, request: &str) -> Option<Typed> {
     let given = s.approvals().given.get(request)?;
     Some(Typed { session: given.session.clone(), words: given.typed()? })
 }
 
+/// The session that is open.
+fn here<H: ApprovalsHost>(s: &H) -> Option<String> {
+    match s.place() {
+        Place::Session(here) => Some(here),
+        _ => None,
+    }
+}
+
+/// The session whose text box takes the words that were meant for one that asked, if it has one by now. A thread seldom has a
+/// text box, and its conversation has one only when it was opened.
+fn text_box_of<H: ApprovalsHost>(s: &H, session: Option<&str>) -> Option<String> {
+    let here = here(s);
+    let session = session.or(here.as_deref())?;
+    let own = s.has_text_box(session) && s.draft(session).is_some();
+    let root = if own { session } else { s.store().root(session) };
+    (here.as_deref() == Some(root) || s.draft(root).is_some()).then(|| root.to_owned())
+}
+
 /// Puts what was typed for a question that is gone into the text box, and says so. `dev/whole.ts` looks for these words, to
 /// see that nobody reads them after an answer that was taken.
 fn give_back<H: ApprovalsHost>(s: &mut H, typed: Typed, tx: &mut Tx) {
     let Typed { session, words } = typed;
-    let here = match s.place() {
-        Place::Session(here) => Some(here),
-        _ => None,
-    };
-    // A thread seldom has a text box, and its conversation has one only when it was opened.
-    let of = |session: String| {
-        let own = s.has_text_box(&session) && s.draft(&session).is_some();
-        if own { session } else { s.store().root(&session).to_owned() }
-    };
-    let root = session.or_else(|| here.clone()).map(of);
-    match root.filter(|root| here.as_ref() == Some(root) || s.draft(root).is_some()) {
+    let here = here(s);
+    match text_box_of(s, session.as_deref()) {
         Some(root) => {
             s.insert(&root, Insert::Text(words), tx);
-            let whose = if here.as_ref() == Some(&root) { "the text box" } else { "the text box of its conversation" };
+            let whose = if here.as_ref() == Some(&root) { "the text box" } else { "the text box of its channel" };
             s.say(format!(
-                "The question is gone: it was answered elsewhere or taken back. What you wrote is in {whose}."
+                "The question is gone: it was answered elsewhere or withdrawn. What you wrote is in {whose}."
             ));
         }
         None => {
-            s.say(format!("The question is gone: it was answered elsewhere or taken back. You wrote: {words}"));
+            s.say(format!("The question is gone: it was answered elsewhere or withdrawn. You wrote: {words}"));
         }
     }
 }
@@ -539,6 +629,7 @@ pub fn shows_itself<H: ApprovalsHost>(s: &H, update: &Update) -> bool {
 /// Takes in what the store doesn't keep, such as an answer that was refused.
 pub fn hear<H: ApprovalsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     match update {
+        Update::Connected => s.approvals_mut().heard = Some(s.clock()),
         // An answer that got through stays in `sent`: only then is it known to be ours when the request is over, which the
         // harness says after this.
         Update::Done(ticket) => _ = s.approvals_mut().going.remove(ticket),
@@ -610,6 +701,7 @@ pub fn poll<H: ApprovalsHost>(s: &mut H, on_screen: OnScreen, tx: &mut Tx) -> Po
         tx.animated();
     }
     keep_answers(s);
+    hand_out(s, tx);
     ask_for_models(s);
     let changed = look_at_held(s, tx) | changed;
     Polled { changed, swapped }

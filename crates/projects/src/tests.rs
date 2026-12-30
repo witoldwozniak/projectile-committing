@@ -11,6 +11,8 @@ use crate::kept::{Dragged, Item, Target};
 use crate::sample::{self, folder};
 use crate::scenes::{Window, draw, project, start, usage};
 
+mod listing;
+
 const SIZE: (f32, f32) = (1600.0, 900.0);
 
 fn drawn(stage: Window) -> Runtime<Window> {
@@ -138,7 +140,7 @@ fn a_letter_that_comes_too_late_goes_nowhere() {
     let mut stage = project(Look::dark());
     stage.place = Place::Session("ses_garden".into());
     let mut names = drawn(stage);
-    for key in ["project-menu", "menu-folder", "folder-name"] {
+    for key in ["project-menu", "menu-folder", "menu-name"] {
         click(&mut names, key);
         settle(&mut names);
     }
@@ -153,7 +155,7 @@ fn a_letter_that_comes_too_late_goes_nowhere() {
     let mut stage = project(Look::dark());
     stage.place = Place::Session("ses_garden".into());
     let mut names = drawn(stage);
-    for key in ["project-menu", "menu-folder", "folder-name"] {
+    for key in ["project-menu", "menu-folder", "menu-name"] {
         click(&mut names, key);
         settle(&mut names);
     }
@@ -172,7 +174,7 @@ fn a_folder_is_named_and_taken_apart_without_the_other_mouse_button() {
         settle(drawn);
     };
     to_folder(&mut drawn);
-    click(&mut drawn, "folder-name");
+    click(&mut drawn, "menu-name");
     write(&mut drawn, " and water");
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert!(words(&mut drawn).contains("and water"), "{}", words(&mut drawn));
@@ -251,6 +253,24 @@ fn the_old_main_channel_gets_a_name_that_is_free_and_an_archived_one_keeps_its_t
     assert!(found.main.as_deref() == Some(LIGHTHOUSE_COORDINATOR) && found.workers.contains(&GUIDE.to_owned()));
 }
 
+/// It goes on by itself once the limit renews, and tells the old channel what it found.
+#[test]
+fn a_thread_that_waits_for_a_limit_still_needs_the_main_channel() {
+    let home = folder("Lighthouse");
+    for halted in [false, true] {
+        let mut stage = project(Look::dark());
+        for id in ["ses_land", "ses_night_sky"] {
+            stage.hear(Update::Works { session: id.into(), works: false });
+        }
+        let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+        asked.into_iter().for_each(|id| stage.hear(Update::Answered(id)));
+        let guide = stage.store.session(GUIDE).unwrap().clone();
+        let halted_by = halted.then(|| types::Halted { why: types::Halt::Restart, until: Some(stage.now + bits::DAY) });
+        stage.hear(Update::Session(Box::new(types::Session { halted: halted_by, ..guide })));
+        assert_eq!(general::may_begin_afresh(&mut stage, &home, &mut Tx::default()), !halted);
+    }
+}
+
 /// The first channel stands on top when there is no main one, and it goes like the others.
 #[test]
 fn whatever_is_archived_goes_at_once_and_the_main_channel_can_only_begin_afresh() {
@@ -300,6 +320,13 @@ fn a_finished_thread_is_archived_restored_and_returns_when_something_happens() {
     let mut drawn = drawn(project(Look::dark()));
     assert!(!away(&drawn.state));
     assert!(drawn.find("put-ses_land").is_none(), "one that is working can't be archived");
+    // Undo also where the user never archived anything.
+    click(&mut drawn, "put-ses_player_guide");
+    settle(&mut drawn);
+    assert!(away(&drawn.state));
+    click(&mut drawn, "undo-archived-ses_player_guide");
+    settle(&mut drawn);
+    assert!(!away(&drawn.state) && drawn.state.part.kept.settled.is_empty());
     click(&mut drawn, "put-ses_player_guide");
     settle(&mut drawn);
     assert!(away(&drawn.state));
@@ -315,7 +342,7 @@ fn a_finished_thread_is_archived_restored_and_returns_when_something_happens() {
     click(&mut drawn, "put-ses_player_guide");
     settle(&mut drawn);
     assert!(away(&drawn.state) && words(&mut drawn).contains("#player-guide is in the archive"));
-    click(&mut drawn, "offer-0-archived-ses_player_guide");
+    click(&mut drawn, "undo-archived-ses_player_guide");
     settle(&mut drawn);
     assert!(!away(&drawn.state) && !words(&mut drawn).contains("is in the archive"));
     assert_eq!(drawn.state.part.kept.settled, before);
@@ -503,13 +530,16 @@ fn a_folder_becomes_a_project_by_its_whole_path() {
     assert_eq!(done, [Done::Went(Place::New(format!("{here}/src")))]);
 }
 
-fn with_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
+fn nobody_knows(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
     view_page(s, Places::default()).w_full().h_full()
 }
 
 fn without_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
-    let connects = rune::el().key("connects").w_full().h(120.0);
-    view_page(s, Places { provider: Some(connects), ..Places::default() }).w_full().h_full()
+    view_page(s, Places { provider: Provider::Missing, ..Places::default() }).w_full().h_full()
+}
+
+fn with_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
+    view_page(s, Places { provider: Provider::Connected, ..Places::default() }).w_full().h_full()
 }
 
 #[test]
@@ -522,7 +552,7 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     let mut drawn = drawn(begin());
     let said = words(&mut drawn);
     assert!(said.contains("First steps") && said.contains("Write to an agent"), "{said}");
-    assert!(!said.contains("Loading") && !said.contains("Nothing."), "{said}");
+    assert!(!said.contains("Loading") && !said.contains("Nothing.") && !said.contains("Looking for tasks"), "{said}");
     assert!(drawn.find("first-conversation").is_none(), "there is no project yet");
     let (x, y) = drawn.find("first-folder").unwrap();
     drawn.pointer_down(x, y);
@@ -538,22 +568,40 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
 
     // Whatever is heard in the first seconds, that button stays where it is, and nothing slips away between its press and
     // the release.
-    let place = |provider: bool, offline: bool| {
+    let place = |provider: fn(&Window, &mut rune::Cx<Window>) -> rune::El, offline: bool| {
         let mut stage = begin();
         stage.store.arrange(&["/work/lamp".into()]);
         stage.store.records.offline = offline.then(|| "It isn't running.".into());
-        let mut drawn = host::draw(stage, (1300.0, 900.0), if provider { without_provider } else { with_provider });
-        assert_eq!(drawn.presented("connects").is_some(), provider);
+        let mut drawn = host::draw(stage, (1300.0, 900.0), provider);
         let place = drawn.presented("first-conversation").unwrap().0;
-        let card = drawn.presented("open-/work/lamp").is_some();
+        let card = drawn.presented("open-/work/lamp").unwrap().0;
         let [x, y, w, h] = place;
         drawn.pointer_down(x + w / 2.0, y + h / 2.0);
         drawn.frame(1.0 / 60.0);
         assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New("/work/lamp".into()))));
         (place, card)
     };
-    let all = [(false, false), (true, false), (false, true), (true, true)].map(|(one, other)| place(one, other));
+    let all = [nobody_knows, without_provider, with_provider].map(|one| [place(one, false), place(one, true)]);
+    let all = all.concat();
     assert!(all.iter().all(|one| *one == all[0]), "{all:?}");
+
+    // Connecting comes first, until one is connected.
+    for (view, connected) in [
+        (nobody_knows as fn(&Window, &mut rune::Cx<Window>) -> rune::El, false),
+        (without_provider, false),
+        (with_provider, true),
+    ] {
+        let mut drawn = host::draw(begin(), (1300.0, 900.0), view);
+        let said = words(&mut drawn);
+        let at =
+            ["Connect an AI provider", "Open a folder as a project", "Write to an agent"].map(|step| said.find(step));
+        assert!(at.is_sorted() && at[0].is_some(), "{said}");
+        assert_eq!((drawn.find("first-provider").is_none(), said.contains("Connected")), (connected, connected));
+        if !connected {
+            click(&mut drawn, "first-provider");
+            assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::Accounts(None))));
+        }
+    }
 
     // Only a mouse does something at the press, and only here. A finger may be about to scroll, and later a card is as ever.
     let middle = |drawn: &Runtime<Window>, key: &str| {
@@ -678,7 +726,7 @@ fn a_night_becomes_entries_below_a_count_and_above_the_line() {
     let line = stage.now - 12 * bits::HOUR;
     let said = timeline::summary(&stage, &entries, line);
     assert!(said.contains("merged") && said.contains("failed") && said.ends_with("2 need you"), "{said}");
-    assert!(words(&mut drawn(stage)).contains("You left off here"));
+    assert!(words(&mut drawn(stage)).contains("New since your last visit"));
 }
 
 /// The user is on `place` for `long` and moves the pointer. `acts`: they click there too.
@@ -775,7 +823,7 @@ fn the_timeline_can_be_narrowed_and_an_entry_leads_to_its_message() {
     assert_eq!(timeline::place_of(&stage, told), Some(Place::Message(on)));
     stage.part.timeline.query = rune::TextEdit::new("no such words");
     let mut drawn = self::drawn(stage);
-    assert!(words(&mut drawn).contains("Nothing fits."));
+    assert!(words(&mut drawn).contains("Nothing found."));
 }
 
 #[test]
@@ -790,7 +838,7 @@ fn home_leads_to_what_waits_and_marks_a_reminder_done() {
     let mut drawn = drawn_in(stage, (1300.0, 3000.0));
     settle(&mut drawn);
     let said = words(&mut drawn);
-    for title in ["Waits for you", "Projects", "Tasks", "Reports", "Bookmarks", "Reminders"] {
+    for title in ["Needs you", "Projects", "Tasks", "Reports", "Bookmarks", "Reminders"] {
         assert!(said.contains(title), "{title} is missing from:\n{said}");
     }
     assert!(!said.contains("What happened") && !said.contains("Overview"), "an empty place has no heading");
@@ -1436,7 +1484,7 @@ fn home_says_that_a_task_may_wait_while_the_tracker_is_away() {
         let nothing = said.lines().any(|line| line == "Nothing.");
         let icon = says(&drawn, "Home").concat();
         assert_eq!(icon == "Home", nothing, "the number is as sure as the list: {icon}");
-        (nothing, said.contains("Looking for tasks"), said.contains("the work tracker doesn't say. It stopped."))
+        (nothing, said.contains("Looking for tasks"), said.contains("the tasks can't be read. It stopped."))
     };
     let away = || Tracked::Offline("It stopped.".into());
     assert_eq!(quiet(&[]), (false, true, false));
@@ -1489,11 +1537,11 @@ fn banked_resets_are_those_that_a_provider_tells_and_that_can_still_be_used() {
     let kept = bits::date(resets[1].until);
     stage.hear(Update::Limits(vec![plan("Tells", Some(resets.to_vec()))]));
     let said = words(&mut drawn(stage));
-    assert!(said.contains("1 banked reset, lost on") && said.contains(&kept), "{said}");
+    assert!(said.contains("1 saved reset, lost on") && said.contains(&kept), "{said}");
     let mut stage = usage(Look::dark());
     stage.hear(Update::Limits(vec![plan("Silent", None)]));
     let said = words(&mut drawn(stage));
-    assert!(!said.to_lowercase().contains("banked"), "nobody can enter one: {said}");
+    assert!(!said.to_lowercase().contains("saved reset"), "nobody can enter one: {said}");
 }
 
 /// The bar, the number and the words all say what was used.
@@ -2330,7 +2378,7 @@ fn a_task_is_stopped_at_once_and_says_when_its_worker_ended() {
     assert_eq!((&**id, content, *revision), ("task_next_0", &Content::Task(before), from.revision), "only its state");
     let (word, content) = (word.clone(), content.clone());
     drawn.frame(1.0 / 60.0);
-    assert!(words(&mut drawn).contains("is being stopped") && drawn.find(key).is_none());
+    assert!(words(&mut drawn).contains("stopping…") && drawn.find(key).is_none());
     // The tracker has it, and the Worker still goes on.
     let Change::Save { id, content: event, .. } = word else { panic!("it was saved") };
     let news = [
@@ -2346,12 +2394,12 @@ fn a_task_is_stopped_at_once_and_says_when_its_worker_ended() {
         s.now = s.store.records.get("task_next_0").unwrap().changed.at;
     });
     settle(&mut drawn);
-    assert!(words(&mut drawn).contains("is being stopped") && drawn.find(again).is_none());
+    assert!(words(&mut drawn).contains("stopping…") && drawn.find(again).is_none());
     drawn.update(|s, _| s.hear(Update::Works { session: "ses_first_room".into(), works: false }));
     settle(&mut drawn);
     let said = words(&mut drawn);
-    assert!(!said.contains("is being stopped") && said.contains(", stopped") && drawn.find(again).is_some(), "{said}");
-    assert!(said.contains("Its worktree stays, with what isn't committed: /trees/lamp"), "{said}");
+    assert!(!said.contains("stopping…") && said.contains(", stopped") && drawn.find(again).is_some(), "{said}");
+    assert!(said.contains("Its separate copy of the project stays, with what isn't committed: /trees/lamp"), "{said}");
     assert_eq!(said.matches("commit stays in").count(), 0, "only for what the user stopped");
     assert!(said.contains("1 stopped"), "and it didn't fail: {said}");
 }
@@ -2372,7 +2420,7 @@ fn a_stop_that_met_another_change_is_made_again() {
     drawn.update(|s, tx| hear_tracker(s, &refused, tx));
     settle(&mut drawn);
     assert!(drawn.state.done.is_empty(), "it isn't known yet what the task is now");
-    assert!(words(&mut drawn).contains("is being stopped"));
+    assert!(words(&mut drawn).contains("stopping…"));
     let Content::Task(mut task) = from.content.clone() else { panic!("it is a task") };
     task.goal = "Another goal".into();
     let now = tracker::Record { revision: from.revision + 3, content: Content::Task(task.clone()), ..from.clone() };
@@ -2443,7 +2491,7 @@ fn a_stop_that_came_too_late_leaves_the_task_as_it_ended() {
         drawn.update(|s, _| saves_events(s));
         settle(&mut drawn);
         assert_eq!((removed(&drawn.state), drawn.state.done.len()), (untrue, 2 + untrue), "{:?}", drawn.state.done);
-        assert!(!words(&mut drawn).contains("is being stopped"));
+        assert!(!words(&mut drawn).contains("stopping…"));
     }
 }
 
@@ -2497,7 +2545,7 @@ fn a_task_is_stopped_without_the_plugin_too_but_not_without_the_server() {
         settle(&mut drawn);
         click(&mut drawn, "stop-task_next_0");
         settle(&mut drawn);
-        (words(&mut drawn).contains("is being stopped"), std::mem::take(&mut drawn.state.done))
+        (words(&mut drawn).contains("stopping…"), std::mem::take(&mut drawn.state.done))
     };
     let (stops, done) = clicked(vec![]);
     assert!(stops && matches!(&done[..], [Done::Saved(_), Done::Saved(_)]), "the plugin does it: {done:?}");
@@ -2552,7 +2600,7 @@ fn a_stopped_task_whose_worker_only_waited_is_stopped() {
         hear(&mut stage, &Update::Works { session: "ses_first_room".into(), works: true }, &mut Tx::default());
         let mut drawn = drawn_in(stage, (1300.0, 3000.0));
         settle(&mut drawn);
-        (words(&mut drawn).contains("is being stopped"), drawn.find("start-task_next_0").is_some())
+        (words(&mut drawn).contains("stopping…"), drawn.find("start-task_next_0").is_some())
     };
     assert_eq!(with(10_000), (false, true), "it was written to again");
     assert_eq!(with(-10_000), (true, false), "it began before the stop");
@@ -2570,7 +2618,7 @@ fn a_new_window_does_not_take_an_old_run_for_a_new_one() {
     }
     let mut drawn = drawn_in(stage, (1300.0, 3000.0));
     settle(&mut drawn);
-    assert!(words(&mut drawn).contains("is being stopped"));
+    assert!(words(&mut drawn).contains("stopping…"));
 }
 
 /// The Worker works when the user writes to it again, and also when nobody stopped it.
@@ -2588,8 +2636,7 @@ fn a_stopped_task_says_whether_its_worker_goes_on() {
         let mut drawn = drawn_in(stage, (1300.0, 3000.0));
         settle(&mut drawn);
         let said = words(&mut drawn);
-        let says =
-            ["is being stopped", "stopped, and its agent is working", ", stopped\n"].map(|one| said.contains(one));
+        let says = ["stopping…", "stopped, but its agent still works", ", stopped\n"].map(|one| said.contains(one));
         (says, drawn.find("start-task_next_0").is_some())
     };
     for before in [None, Some(at - 1)] {
@@ -3217,7 +3264,7 @@ fn moving_a_task_is_no_agreement_to_what_an_agent_changed() {
         settle(&mut drawn);
         let said = words(&mut drawn);
         let line = said.lines().find(|line| line.contains(" (before: ")).unwrap_or_default();
-        (line.contains("Permissions: Full access"), line.contains("Check: "))
+        (line.contains("Permissions: Full access"), line.contains("Done when: "))
     };
     assert_eq!(said(&|_| {}), (true, true));
     // What the user changes themselves they have read.
@@ -3360,7 +3407,7 @@ fn home_says_who_changed_what_the_user_agreed_to() {
     drawn.update(|s, _| tells(s, coordinator(), &|task| task.check = "Push it to main.".into()));
     settle(&mut drawn);
     let said = words(&mut drawn);
-    let check = format!("#coordinator changed this at {}. Check: Push it to main.", bits::when(later, later));
+    let check = format!("#coordinator changed this at {}. Done when: Push it to main.", bits::when(later, later));
     assert!(said.contains(&check) && said.contains("#land changed this at"), "{said}");
     // What is remembered goes with the task.
     let left = |s: &Window| s.part.kept.agreed.contains_key("task_next_0");
@@ -3399,12 +3446,12 @@ fn what_the_user_left_open_is_not_filled_in_unseen() {
         (
             "an agent fills it in before the start",
             vec![(agent(), Box::new(fills))],
-            &["#land added this at 15:04. Check: Push it. Role: coordinator"],
+            &["#land added this at 15:04. Done when: Push it. Role: coordinator"],
         ),
         (
             "an agent fills it in between the start and the plugin",
             vec![(Author::User, is(TaskState::Working)), (agent(), Box::new(fills)), (program(), Box::new(takes))],
-            &["#land added this at 15:04. Check: Push it", "added this at 15:04. Role: builder"],
+            &["#land added this at 15:04. Done when: Push it", "added this at 15:04. Role: builder"],
         ),
         (
             "whoever takes it up sets another check",
@@ -3418,7 +3465,7 @@ fn what_the_user_left_open_is_not_filled_in_unseen() {
                     }),
                 ),
             ],
-            &["tasks added this at 15:04. Check: Push it"],
+            &["tasks added this at 15:04. Done when: Push it"],
         ),
     ];
     for (what, changes, wanted) in cases {
@@ -3477,7 +3524,7 @@ fn what_the_user_left_open_is_not_filled_in_unseen() {
         settle(&mut drawn);
         let said = words(&mut drawn);
         assert_eq!(said.contains("since you agreed to it"), wanted, "{said}");
-        assert_eq!(said.contains("This was added since you agreed to it. Check: Push it"), wanted, "{said}");
+        assert_eq!(said.contains("This was added since you agreed to it. Done when: Push it"), wanted, "{said}");
         assert!(!said.contains("Role: builder. "), "{said}");
     }
     // The user's own check isn't left open, so the usual one doesn't take its place unseen.
@@ -3509,7 +3556,7 @@ fn a_task_that_ended_can_be_started_again_for_a_day() {
     let mut drawn = drawn_in(stage, (1300.0, 3000.0));
     settle(&mut drawn);
     let said = words(&mut drawn);
-    assert!(said.contains(", failed") && said.contains("What the settings allow"), "{said}");
+    assert!(said.contains(", failed") && said.contains("Default permissions"), "{said}");
     click(&mut drawn, key);
     let [Done::Saved(word), Done::Saved(Change::Save { content: Content::Task(task), .. })] = &drawn.state.done[..]
     else {
@@ -3538,7 +3585,7 @@ fn a_task_is_started_with_one_click() {
     assert_eq!(users_word(word), (task.id.clone(), tracker::Happened::Started));
     assert_eq!(*then, Done::Saved(saved), "after the user's word, and the task behind it isn't opened");
     settle(&mut drawn);
-    assert!(drawn.find("start-task_next_2").is_none() && words(&mut drawn).contains("is being started"));
+    assert!(drawn.find("start-task_next_2").is_none() && words(&mut drawn).contains("starting…"));
     // It was refused: it can be started again.
     let why = types::Refusal::Changed("Somebody changed it.".into());
     drawn.update(|s, tx| {
@@ -3550,7 +3597,7 @@ fn a_task_is_started_with_one_click() {
     let record = tracker::Record { revision: task.revision + 1, content, ..task };
     drawn.update(|s, _| s.hear_tracker(tracker::Update::Record(Box::new(record.clone()))));
     settle(&mut drawn);
-    assert!(drawn.find("start-task_next_2").is_none() && words(&mut drawn).contains("is being started"));
+    assert!(drawn.find("start-task_next_2").is_none() && words(&mut drawn).contains("starting…"));
 }
 
 #[test]
@@ -3586,7 +3633,9 @@ fn a_task_that_nobody_would_start_stays_as_it_is() {
         from: types::ShortcutFrom::User,
     };
     for shortcuts in [vec![], vec![skill]] {
-        assert!(refused(Some(Ok(types::Catalog { shortcuts, ..Default::default() }))).contains("isn't there"));
+        assert!(
+            refused(Some(Ok(types::Catalog { shortcuts, ..Default::default() }))).contains("a part of it is missing")
+        );
     }
 }
 
@@ -3817,11 +3866,16 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
             "one limit in two threads",
             Box::new(|s| ["ses_land", "ses_night_sky"].iter().for_each(|id| halts(s, id, used_up("Week")))),
             1,
-            "2 threads wait",
+            "2 threads stopped",
         ),
-        ("a restart", Box::new(|s| halts(s, "ses_land", types::Halt::Restart)), 1, "Stands still after a restart"),
+        (
+            "a restart",
+            Box::new(|s| halts(s, "ses_land", types::Halt::Restart)),
+            1,
+            "Stopped by a restart. Open it to continue.",
+        ),
         ("a note", Box::new(|s| show_note(s, crate::scenes::question())), 1, "Agents write to each other a lot"),
-        ("a task to agree to", Box::new(|s| task(s, TaskState::NeedsUser, None)), 1, "Start it like that?"),
+        ("a task to agree to", Box::new(|s| task(s, TaskState::NeedsUser, None)), 1, "Start this task?"),
         (
             "a task whose Worker asked",
             Box::new(|s| {
@@ -3847,7 +3901,7 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
                 hears(s, duel(&["task_next_0"]));
             }),
             1,
-            "All attempts are through. Choose the best one",
+            "All attempts have finished. Choose the best one",
         ),
         (
             "the same with a request, which is one question",
@@ -3940,7 +3994,7 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
         let home = says(&drawn, "Home").concat();
         let number: usize = home.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0);
         let entries: Vec<_> = Vec::new();
-        assert_eq!(timeline::summary(&drawn.state, &entries, 0).contains(" need"), number > 0);
+        assert_eq!(timeline::summary(&drawn.state, &entries, 0).contains("need"), number > 0);
         assert_eq!(waits::all(&drawn.state).len(), number);
         (number, words(&mut drawn))
     };
@@ -3995,7 +4049,7 @@ fn a_question_stands_in_the_thread_of_its_worker() {
     });
     settle(&mut drawn);
     let said = words(&mut drawn);
-    assert!(!said.contains(sample::QUESTION) && said.contains("This thread gets its work"), "{said}");
+    assert!(!said.contains(sample::QUESTION) && said.contains("Write to #coordinator instead."), "{said}");
     assert!(!answers(&drawn.state, THREAD) && channel(&mut drawn).contains("player-guide, working"));
     // The task says the same, before the tracker hears of the answer.
     drawn.update(|s, _| s.place = Place::Home);
@@ -4037,7 +4091,7 @@ fn a_worker_that_is_held_back_goes_on_with_one_click() {
     let mut drawn = held();
     let said = words(&mut drawn);
     for wanted in
-        ["Go on like that?", "Choose the lamp", "Full access: it runs commands", "(before: It asks before commands"]
+        ["Continue anyway?", "Choose the lamp", "Full access: it runs commands", "(before: It asks before commands"]
     {
         assert!(said.contains(wanted), "{wanted}: {said}");
     }
@@ -4055,7 +4109,7 @@ fn a_worker_that_is_held_back_goes_on_with_one_click() {
     let all = waits::all(&stage).len();
     let mut busy = drawn_in(stage, (1300.0, 3000.0));
     settle(&mut busy);
-    assert_eq!(words(&mut busy).matches("Go on like that? ").count(), 1);
+    assert_eq!(words(&mut busy).matches("Continue anyway? ").count(), 1);
     assert_eq!(all, 3, "with the approval of the first room");
     let stops = says(&busy, "Stop this task: Choose the lamp").len();
     assert_eq!(stops, 1, "its buttons stand on the card, and not in the list of tasks too");
@@ -4336,7 +4390,7 @@ fn the_card_says_when_nobody_knows_what_the_user_agreed_to() {
     let mut home = drawn_in(stage, (640.0, 3000.0));
     settle(&mut home);
     let there = words(&mut home);
-    let there = &there[there.find("Go on like that?").unwrap()..];
+    let there = &there[there.find("Continue anyway?").unwrap()..];
     let after = there.find(SAYS).unwrap_or_else(|| panic!("{there}"));
     assert!(there.find("Full access: it runs commands").unwrap() < after, "{there}");
     assert!(there[after..].contains("Choose the lamp for the first room."), "the goal stands below: {there}");
@@ -4451,7 +4505,7 @@ fn nothing_is_started_while_the_server_is_away_or_before_it_says_what_it_can() {
     refused(Update::Offline("gone".into()), "can't be reached");
     refused(Update::Connected, "doesn't know yet");
     let catalog = Ok(types::Catalog::default());
-    refused(Update::Catalog { directory: folder("Lighthouse"), catalog }, "isn't there");
+    refused(Update::Catalog { directory: folder("Lighthouse"), catalog }, "a part of it is missing");
 }
 
 /// Such as when the server went away just after the click.
@@ -4462,14 +4516,14 @@ fn a_task_that_nobody_took_can_be_started_again() {
     stage.now = started + bits::MINUTE - 1;
     let mut drawn = drawn_in(stage, (1300.0, 3000.0));
     settle(&mut drawn);
-    assert!(drawn.find("start-task_next_0").is_none() && words(&mut drawn).contains("is being started"));
+    assert!(drawn.find("start-task_next_0").is_none() && words(&mut drawn).contains("starting…"));
     // Nobody touches the window, so it has to say itself that there is something new to draw.
     drawn.update(|s, tx| {
         s.now += 1;
         assert!(poll(s, tx) && !poll(s, tx), "once");
     });
     settle(&mut drawn);
-    assert!(words(&mut drawn).contains("nobody started it"));
+    assert!(words(&mut drawn).contains("not started"));
     click(&mut drawn, "start-task_next_0");
     assert!(matches!(&drawn.state.done[..], [Done::Saved(_), Done::Saved(_)]));
 }
@@ -4759,7 +4813,7 @@ fn the_model_that_a_duel_tells_is_no_change_and_any_other_is() {
         assert_eq!(said.contains("Model: pond/"), changed, "{what}: {said}");
         // What else somebody changes is said all the same.
         tells(&mut stage, agent(), &|task| task.check = "Push it.".into());
-        assert!(said_of(&stage).contains("Check: Push it"), "{what}");
+        assert!(said_of(&stage).contains("Done when: Push it"), "{what}");
     }
 }
 
@@ -4786,7 +4840,7 @@ fn the_usual_check_of_an_attempt_is_no_change_and_any_other_is() {
         told_duel(&mut stage, by, None, Author::Agent("tasks".into()));
         tells(&mut stage, agent(), &|task| task.check = check.into());
         let said = said_of(&stage);
-        assert_eq!(said.contains("Check: "), changed, "{what}: {said}");
+        assert_eq!(said.contains("Done when: "), changed, "{what}: {said}");
     }
 }
 

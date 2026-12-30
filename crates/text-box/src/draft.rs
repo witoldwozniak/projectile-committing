@@ -260,7 +260,7 @@ pub(crate) const NOT_SENT: &str = "Your message wasn't sent: ";
 pub(crate) const NOT_TRIED: &str = "You didn't send this.";
 
 /// Why something can't be done with the text box now.
-pub(crate) const CHANGES: &str = "Finish the change to the message that waits first.";
+pub(crate) const CHANGES: &str = "Finish editing the queued message first.";
 pub(crate) const LISTENS: &str = "Finish the dictation first.";
 
 impl Draft {
@@ -542,7 +542,7 @@ impl Draft {
         if self.recalled().is_none() && !self.box_is_empty() {
             let problem = self.problem.take();
             let here = self.take();
-            let why = problem.unwrap_or_else(|| "You put it back to write something else.".into());
+            let why = problem.unwrap_or_else(|| "You put it aside to write something else.".into());
             self.list(here, why, None);
         }
         self.fill(written);
@@ -688,7 +688,7 @@ impl Draft {
         }
         if self.changed().is_none() && !self.listens {
             self.end_change();
-            self.notice = Some("That message no longer waits.".into());
+            self.notice = Some("That message isn't queued any more.".into());
             return;
         }
         // It stays where the person writes it, and their own message makes room.
@@ -696,9 +696,9 @@ impl Draft {
         self.change = None;
         self.files.clear();
         if !own.is_empty() {
-            self.list(own, "You wrote this before you changed the other message.".into(), None);
+            self.list(own, "You wrote this before you edited the queued message.".into(), None);
         }
-        self.notice = Some("That message no longer waits. What you wrote would go out as a new one.".into());
+        self.notice = Some("That message isn't queued any more. What you wrote will be sent as a new one.".into());
         self.touched = true;
     }
 
@@ -777,7 +777,7 @@ impl Draft {
             return Err(LISTENS);
         }
         if let Some(later) = self.take_later(id) {
-            self.keep_with(later.written, "You took it back.".into(), later.pick);
+            self.keep_with(later.written, "You removed it from the queue.".into(), later.pick);
         }
         Ok(())
     }
@@ -865,7 +865,7 @@ impl Draft {
         let pick = self.picked_for.remove(id).unwrap_or_default();
         if unsure {
             // It may run with what went out with it.
-            let why = format!("The server didn't confirm it ({words}). {LOOK}");
+            let why = format!("It isn't known whether this was sent ({words}). {LOOK}");
             self.list_with(back, why, Some(id.to_owned()), pick);
         } else {
             self.unconfirmed = Picked::default();
@@ -928,7 +928,7 @@ impl Draft {
         self.recalled = None;
         self.touched = true;
         if self.change.is_some() {
-            self.notice = Some("It is in your own message, which comes back after this change.".into());
+            self.notice = Some("It is in your own message, which comes back after this edit.".into());
         }
     }
 
@@ -1003,16 +1003,17 @@ impl Draft {
         let own = std::mem::replace(&mut saved.written, spoken);
         let picked = if pick == Picked::default() { pick } else { std::mem::replace(&mut saved.pick, pick) };
         if !own.is_empty() {
-            let why = "You wrote this before you changed the other message.".to_owned();
+            let why = "You wrote this before you edited the queued message.".to_owned();
             saved.unsent.push(Unsent { written: own, why, pick: picked, ..Unsent::default() });
         }
     }
 
     /// What to keep for the next window, or `None` when there is nothing.
     pub(crate) fn to_save(&self) -> Option<Saved> {
-        let going =
-            |id: &str| (format!("The window closed before the server confirmed it. {LOOK}"), Some(id.to_owned()));
-        let saved = self.saved(going, "It waited for the agent to be done, and the window closed before that.");
+        let going = |id: &str| {
+            (format!("The window closed before it was known whether this was sent. {LOOK}"), Some(id.to_owned()))
+        };
+        let saved = self.saved(going, "It was queued, and the window closed before the agent was done.");
         let nothing = saved.written.is_empty() && saved.unsent.is_empty() && saved.pick == Picked::default();
         (!nothing).then_some(saved)
     }
@@ -1033,7 +1034,7 @@ impl Draft {
             ..Unsent::default()
         });
         let changed = self.lost_change().map(|written| {
-            let why = "This change to a message that waited wasn't taken over.".to_owned();
+            let why = "This edit to a queued message wasn't saved.".to_owned();
             Unsent { written, why, ..Unsent::default() }
         });
         Saved {
@@ -1232,7 +1233,7 @@ mod tests {
         draft.give_back("one", "one", &[], &Refusal::Unsure("no answer".into()));
         // It would go out twice with the next Enter if it were in the text box.
         assert!(draft.box_is_empty() && draft.unsent());
-        assert!(draft.listed()[0].why.contains("didn't confirm"));
+        assert!(draft.listed()[0].why.contains("isn't known whether"));
         draft.give_back("two", "two", &[], &refused());
         assert_eq!((&*draft.edit.text, texts(&draft)), ("two", vec!["one".to_owned()]));
         // Then it turns out that the harness has it.

@@ -34,12 +34,12 @@
         },
         {
           "id": "models",
-          "group": "extra",
-          "title": "Model providers",
-          "why": "Agents answer with the models of a provider: with a key, or signed in with a subscription.",
+          "group": "needed",
+          "title": "An AI provider",
+          "why": "Agents answer with the models of a provider, such as Claude or ChatGPT: with a subscription that you have, or with a key.",
           "state": "missing",
           "says": "None is connected, so no agent can answer yet.",
-          "goes": { "label": "Open Accounts", "page": "accounts" }
+          "goes": { "label": "Open AI providers", "page": "accounts" }
         },
         {
           "id": "claude_update",

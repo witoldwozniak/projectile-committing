@@ -1,5 +1,5 @@
-//! The window closes, and something is still on its way to a file or the tracker. It waits, says after a moment what for, and
-//! ends after a while whatever comes of it. What didn't get through is kept for the next window.
+//! The window closes, and something is still on its way to a file, the tracker or an agent. It waits, says after a moment
+//! what for, and ends after a while whatever comes of it. What didn't get through is kept for the next window.
 //!
 //! Before that it asks, when the team ends with the window and something runs in a terminal: that ends too, and nobody could
 //! get it back.
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use look::{Look, size, space, text};
 use rune::{CloseResponse, El, Tx, col, row};
+use text_box::Draft;
 use types::agents::Running;
 use types::{Command, Ticket, Update};
 
@@ -36,8 +37,14 @@ pub enum Leaves {
 
 /// What the parts are still saving, by the name that the person knows it by.
 fn waits_for(s: &App) -> Vec<String> {
-    let tracker = s.tracker_waits().then(|| "changes in the work tracker".to_owned());
-    display::saving(s).into_iter().chain(tracker).collect()
+    let tracker = s.tracker_waits().then(|| "changes to tasks, reactions or reminders".to_owned());
+    display::saving(s).into_iter().chain(tracker).chain(sends(s).then(|| "a message to an agent".to_owned())).collect()
+}
+
+/// Whether a message is on its way, and somebody is there to take it. The first one of a conversation goes out only once the
+/// server has made that, so without the window it wouldn't go at all.
+fn sends(s: &App) -> bool {
+    s.store.offline.is_none() && s.text_box.state.drafts().any(Draft::sending)
 }
 
 /// The person closes the window. A second time means at once.
@@ -131,15 +138,19 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 pub fn layer(s: &App) -> Option<El> {
     match &s.leaves {
         Some(Leaves::Asked(_, since)) if since.elapsed() >= SAYS => {
-            let words = "Whatever it is ends when the app closes.";
-            return Some(dialog(s, "Looking at what runs in your terminals", Vec::new(), words, goes_on));
+            let words = "It ends when the app closes.";
+            return Some(dialog(s, "Checking what runs in your terminals", Vec::new(), words, goes_on));
         }
         Some(Leaves::Asked(..)) => return None,
         Some(Leaves::Runs(programs)) => return ends_in_terminals(s, programs.as_deref()),
         None => {}
     }
     s.closing.filter(|since| since.elapsed() >= SAYS)?;
-    let words = "What isn't saved when the window closes is kept, and the next window saves it.";
+    let words = if sends(s) {
+        "If you close now, the rest is kept for the next time you open the app. The message is in its text box then."
+    } else {
+        "If you close now, the rest is kept and saved the next time you open the app."
+    };
     let anyway = |_: &mut App, tx: &mut Tx| tx.close_window();
     Some(dialog(s, "Still saving", waits_for(s), words, anyway))
 }
@@ -151,10 +162,10 @@ fn ends_in_terminals(s: &App, programs: Option<&[Running]>) -> Option<El> {
         Some([]) => return None,
         Some(programs) => {
             let line = |one: &Running| {
-                let place = format!("{} of #{}", one.terminal, host::Host::name(s, &one.session));
+                let place = format!("{} in #{}", one.terminal, host::Host::name(s, &one.session));
                 let line = match &one.program {
-                    Some(program) => format!("{program}, in {place}"),
-                    None => format!("Maybe something, in {place}"),
+                    Some(program) => format!("{program}, {place}"),
+                    None => format!("{place} may still be running something"),
                 };
                 look::unseen::spelled(&line)
             };
@@ -162,7 +173,7 @@ fn ends_in_terminals(s: &App, programs: Option<&[Running]>) -> Option<El> {
             (title, programs.iter().map(line).collect(), "It ends when the app closes.")
         }
         None => {
-            let words = "The server didn't say what runs in your terminals. Whatever it is ends when the app closes.";
+            let words = "It isn't known what runs in your terminals. It ends when the app closes.";
             ("Something may still run in a terminal", Vec::new(), words)
         }
     };

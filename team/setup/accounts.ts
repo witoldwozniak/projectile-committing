@@ -89,7 +89,7 @@ export const claude: Row = {
 				return (JSON.parse(out) as { loggedIn?: unknown }).loggedIn
 			} catch {}
 		})()
-		if (signedIn === true) return { state: "there", says: `Claude Code ${version} says that you are signed in. Connect it on the page "Accounts", if it isn't yet.` }
+		if (signedIn === true) return { state: "there", says: `Claude Code ${version} says that you are signed in. Connect it on the page "AI providers", if it isn't yet.` }
 		if (signedIn !== false) return { state: "unknown", says: `Claude Code ${version} doesn't say whether you are signed in.` }
 		return {
 			state: "missing",
@@ -108,7 +108,7 @@ export const claude: Row = {
 			{ limit: LOGIN_MS },
 		)
 		// What it writes can hold the page's address, so it isn't repeated.
-		if (code !== 0) throw new Problem('The sign-in didn\'t work, took too long or was given up. "Sign in to Claude…" on the page "Accounts" does it in a terminal, where Claude Code says more.')
+		if (code !== 0) throw new Problem('The sign-in didn\'t work, took too long or was given up. "Sign in to Claude…" on the page "AI providers" does it in a terminal, where Claude Code says more.')
 	},
 }
 
@@ -125,15 +125,15 @@ const NEW = `${TOKENS}/new?${new URLSearchParams({
 
 export const models: Row = {
 	id: "models",
-	group: "extra",
-	title: "Model providers",
-	why: "Agents answer with the models of a provider: with a key, or signed in with a subscription.",
+	group: "needed",
+	title: "An AI provider",
+	why: "Agents answer with the models of a provider, such as Claude or ChatGPT: with a subscription that you have, or with a key.",
 	async check(at) {
 		if (!at.server) return { state: "unknown", says: "You connect them once the team runs." }
 		const { data } = await server<{ data: { name: string; source?: string; connections: unknown[] }[] }>(at, "integration")
 		// Those of MCP servers belong to the tools.
 		const connected = data.filter(({ source, connections }) => source !== "mcp" && connections.length > 0).map(({ name }) => name)
-		const goes = { label: "Open Accounts", page: "accounts" } as const
+		const goes = { label: "Open AI providers", page: "accounts" } as const
 		if (connected.length === 0) return { state: "missing", says: "None is connected, so no agent can answer yet.", goes }
 		return { state: "there", says: `Connected: ${connected.join(", ")}.`, goes }
 	},
@@ -213,7 +213,7 @@ export const token: Row = {
 	id: "github_token",
 	group: "extra",
 	title: "GitHub for the team",
-	why: "With a token of its own the team pushes branches, opens pull requests and merges them. Without one nothing leaves this computer.",
+	why: "With a token of its own the team pushes branches, opens pull requests and merges them. Without one nothing leaves this computer. It is kept in Proton Pass, where agents' secrets are too, so that this app keeps none itself.",
 	async check(at) {
 		if (!at.server) return { state: "unknown", says: "The team looks for its token when it starts. After that this page says whether there is one." }
 		const { output } = await server<{ output: { github: boolean } }>(at, `${RPC}/version`, {})
