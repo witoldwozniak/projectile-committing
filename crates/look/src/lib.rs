@@ -8,6 +8,7 @@ mod entries;
 pub mod motion;
 pub mod page;
 mod piled;
+mod plain;
 pub mod small;
 
 use std::sync::Arc;
@@ -28,6 +29,7 @@ pub use entries::{
 };
 
 pub use piled::unpiled;
+pub use plain::{gapped, plain};
 
 /// The fonts, for `AppSpec::fonts` and `AppSpec::families`: Inter and IBM Plex Mono, both under the SIL Open Font License.
 pub const FONTS: &[&[u8]] = rune_theme_opencode::FONTS;

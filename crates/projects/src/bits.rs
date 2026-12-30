@@ -46,12 +46,13 @@ icons! {
 }
 
 /// A line of small, muted words.
+/// Much of it is written by agents, so these two and what stands in a head keep it in its bounds.
 pub fn note(look: &Look, words: impl Into<String>) -> El {
-    rune::text(words.into()).font(text::SMALL).color(look.muted)
+    rune::text(look::plain(&words.into())).font(text::SMALL).color(look.muted)
 }
 
 pub fn body(look: &Look, words: impl Into<String>) -> El {
-    rune::text(words.into()).font(text::BODY).color(look.text)
+    rune::text(look::plain(&words.into())).font(text::BODY).color(look.text)
 }
 
 /// The height of something lower than a row. A finger needs as much as for a row.
