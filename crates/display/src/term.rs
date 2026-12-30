@@ -455,7 +455,7 @@ pub(crate) fn end_terminal<H: DisplayHost>(s: &mut H, id: &str) {
 
 /// The menu of the other mouse button on a terminal: copy what is marked, paste, or end it. A program that is using the
 /// mouse gets the right button itself instead — there is no way to read Shift on a press to ask for the menu over it, so
-/// in the pane the menu is for when the program isn't using the mouse; the tab's menu always has these (frame.rs).
+/// in the pane the menu is for when the program isn't using the mouse; the tab's menu always has these (tabs.rs).
 fn menu<H: DisplayHost>(s: &mut H, id: &str, at: (f32, f32), tx: &mut Tx) {
     if with(s, id, |open| open.session.snapshot().mouse_tracking) == Some(true) {
         with(s, id, |open| {
