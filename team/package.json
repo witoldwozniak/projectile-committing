@@ -5,6 +5,7 @@
 	"scripts": {
 		"start": "bun start.ts",
 		"install-app": "bun install.ts",
+		"uninstall-app": "bun uninstall.ts",
 		"check": "tsc --noEmit && bun test && bun test ../dev"
 	},
 	"dependencies": {
