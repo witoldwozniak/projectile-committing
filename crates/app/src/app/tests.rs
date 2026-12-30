@@ -727,16 +727,22 @@ fn the_first_conversation_of_a_project_is_the_coordinators_whoever_was_picked_la
 /// Who clicks into the text box just then would hit a button below it.
 #[test]
 fn the_text_box_of_a_new_project_stands_still_when_its_models_are_known() {
-    for size in [(700.0, 700.0), (1300.0, 900.0)] {
+    for size in [(700.0, 700.0), (1300.0, 900.0), (1400.0, 900.0)] {
         let mut app = app();
         arrive(&mut app, vec![]);
         app.go(Place::New("/new".into()), &mut Tx::default());
+        // It stands above the text box as long as the folder loads.
+        let starts = "The agents are still starting in /new. What you send there waits until they are ready.";
+        app.store.apply(Update::Trouble(vec![starts.into()]));
         let here = app.here().to_owned();
         let mut drawn = in_window(app, size);
         let mut places = Vec::new();
         for frame in 0..180 {
             if frame == 60 {
-                drawn.update(|app, _| offers_in(app, "/new", &["build", "coordinator", "plan"]));
+                drawn.update(|app, _| {
+                    app.store.apply(Update::Trouble(Vec::new()));
+                    offers_in(app, "/new", &["build", "coordinator", "plan"]);
+                });
             }
             drawn.frame(1.0 / 60.0);
             places.push(drawn.presented(&format!("text-box-{here}")).map(|place| place.0));
