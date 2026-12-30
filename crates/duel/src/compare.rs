@@ -508,10 +508,13 @@ fn verdict<H: DuelHost>(s: &H, duel: &Duel) -> El {
         Some(Verdict::None) => "None was good enough. No attempt goes on to review.".to_owned(),
         None => "An agent suggested this duel, and it hasn't begun.".to_owned(),
     };
-    // What the program for tasks says of the worktrees: that one stays and why, or on which branch its commits are.
-    let kept = duel.attempts.iter().filter_map(|id| {
-        event(s, id, |event| event.what == Happened::Decided && event.text.starts_with("The worktree "))
-    });
+    // What the program for tasks says of the copies: that one stays and why, or on which branch its commits are. Events from
+    // before call it a worktree.
+    let of_a_copy = |text: &str| ["The separate copy ", "The worktree "].iter().any(|copy| text.starts_with(copy));
+    let kept = duel
+        .attempts
+        .iter()
+        .filter_map(|id| event(s, id, |event| event.what == Happened::Decided && of_a_copy(&event.text)));
     let kept: Vec<String> = kept
         .map(|event| {
             [Some(event.text.as_str()), event.why.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(". ")
