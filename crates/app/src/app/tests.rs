@@ -1507,6 +1507,43 @@ fn a_project_that_was_taken_off_the_list_comes_back_only_for_who_asks_for_it() {
     assert_eq!(order, ["/lamp", "/new", "/work"]);
 }
 
+/// The folder is looked at again and again, and only what changed draws the window again. Git begins with a click, and the
+/// server hears of it once nothing waits: it takes back every question then.
+#[test]
+fn the_server_looks_at_folders_anew_only_while_nothing_waits() {
+    use ::projects::{OnDisk, ProjectsHost as _};
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let home = folder.to_str().unwrap().to_owned();
+    let (mut app, asked) = asking_in(&home, false);
+    arrive(&mut app, vec![session("ses_a", None, &home, 1)]);
+    app.store.offline = None;
+    let until = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
+        for _ in 0..200 {
+            crate::parts::projects::poll(app, &mut Tx::default());
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("waited too long for {what}");
+    };
+    until(&mut app, "the folder", &|app| app.folder_is(&home) == OnDisk::There { git: false });
+    assert!(!folder.join(".git").exists());
+    app.store.apply(Update::Works { session: "ses_a".into(), works: true });
+    app.start_git(&home);
+    until(&mut app, "Git", &|app| app.folder_is(&home) == OnDisk::There { git: true });
+    assert!(folder.join(".git").is_dir());
+    let looks = |app: &App| asked.take(&app.agents).iter().any(|asked| asked == "look again");
+    assert!(!looks(&app), "an agent works, and what it asks would be taken back");
+    app.store.apply(Update::Works { session: "ses_a".into(), works: false });
+    crate::parts::projects::poll(&mut app, &mut Tx::default());
+    assert!(looks(&app));
+    crate::parts::projects::poll(&mut app, &mut Tx::default());
+    assert!(!looks(&app), "once");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 /// Its folder was renamed, and the user showed where it is now.
 #[test]
 fn a_moved_project_leaves_nothing_in_the_old_folder() {

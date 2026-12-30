@@ -86,18 +86,22 @@ pub fn poll(s: &mut App) -> bool {
     }
     let mut changed = false;
     while let Ok(heard) = s.projects.folders.heard.1.try_recv() {
-        changed = true;
         match heard {
             Heard::Is(folder, is) => {
                 s.projects.folders.flying.remove(&folder);
-                s.projects.folders.known.insert(folder, is);
+                // Most answers are the same as before, and need no new picture.
+                changed |= s.projects.folders.known.insert(folder, is).unwrap_or_default() != is;
             }
             Heard::Git(folder, Ok(())) => {
                 s.projects.folders.known.insert(folder.clone(), OnDisk::There { git: true });
                 s.projects.folders.tells = true;
+                changed = true;
                 projects::git_started(s, &folder, waits(s));
             }
-            Heard::Git(folder, Err(why)) => s.say(format!("Git couldn't be started in {folder}: {why}")),
+            Heard::Git(folder, Err(why)) => {
+                changed = true;
+                s.say(format!("Git couldn't be started in {folder}: {why}"));
+            }
         }
     }
     if s.projects.folders.tells && !waits(s) {
