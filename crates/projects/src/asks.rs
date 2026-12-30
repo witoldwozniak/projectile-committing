@@ -17,6 +17,10 @@ const WAITS: Time = 10 * bits::MINUTE;
 
 /// How high a question above the text box may be. A longer one scrolls.
 const QUESTION: f32 = 160.0;
+/// How much of the window's height the card of a waiting task may take above the text box.
+const CARD: f32 = 0.5;
+/// What of that its buttons, its edges and the line under what scrolls take.
+const AROUND: f32 = 88.0;
 
 /// How much sooner the card of a Worker gets lower than the approval below it.
 const GIVES_WAY: f32 = 1000.0;
@@ -1119,8 +1123,14 @@ fn asked<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String>
     Some(format!("{}: {}", name_of(s, &asked.made.by), event.why.as_ref()?))
 }
 
+/// How high what a card in a thread says may get. What usual tasks say fits, so that one click answers.
+fn room() -> f32 {
+    rune::memo::window_size().map_or(QUESTION, |(_, high)| (high * CARD - AROUND).max(QUESTION))
+}
+
 /// A task that waits for the user's word. Everything that they agree to stands below the buttons, whole.
-/// `in_thread`: there is little room, so that scrolls, and the buttons stay in sight.
+/// `in_thread`: there is little room, so what doesn't fit scrolls, the buttons stay in sight, and the task starts only once
+/// the end of it was.
 pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: bool) -> El {
     let look = s.look();
     let line = |name: &str, words: String, color| {
@@ -1143,7 +1153,10 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
     let badge = (!in_thread).then(|| look::badge(look, home::project_of(s, record)));
     let asked_for = group().child(title).children(badge);
     let stop = can_stop(s, record, task).then(|| stop(s, record, task));
-    let buttons = group().children(stop).child(start(s, record, task));
+    // Somebody can change the task while it is read.
+    let key = format!("gives-{}-{}", record.id, record.revision);
+    let start = if in_thread { start_once_read(s, record, task, &key) } else { start(s, record, task) };
+    let buttons = group().children(stop).child(start);
     let goal = rune::text(task.goal.clone()).font(text::BODY).color(look.text).wrap_anywhere();
     // A task that a Coordinator started, for example.
     let unknown = goes_on && !s.projects().kept().agreed.contains_key(&record.id);
@@ -1153,7 +1166,7 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
     let first = rights.into_iter().chain(changed).chain([goal]);
     let said = asked(s, record, task).map(|words| said(s, &record.id, words));
     let all = col().w_full().shrink_by(0.0).gap(space::XS).children(first).children(gives).children(said);
-    let all = if in_thread { scrolls(s, format!("gives-{}", record.id), QUESTION, all) } else { all };
+    let all = if in_thread { scrolls(s, key, room(), all) } else { all };
     col()
         .key(format!("waits-{}", record.id))
         .role("group")

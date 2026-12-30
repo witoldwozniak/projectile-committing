@@ -2479,7 +2479,12 @@ fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_te
         let card = whole("waits-task_lamp", 40.0);
         let below = if waits { whole(&format!("waits-in-{THREAD}"), WHOLE) } else { whole(&field, 24.0) };
         assert!(card.1 <= below.0 + 0.5, "{card:?} {below:?}: {case}");
-        for button in ["start-task_lamp", "stop-task_lamp"] {
+        // Until its end was in sight, the button that starts it has another key.
+        let unread = drawn.presented("unread-task_lamp").is_some();
+        assert_eq!(unread, size.1 < 700.0 && long > 40 || long == 2000, "{case}");
+        // It can be read to its end wherever that is asked for.
+        assert!(!unread || place("gives-task_lamp-1")[3] >= 60.0, "{case}");
+        for button in [if unread { "unread-task_lamp" } else { "start-task_lamp" }, "stop-task_lamp"] {
             let (top, end) = whole(button, 20.0);
             assert!(card.0 <= top && end <= card.1, "{button}: {case}");
         }
