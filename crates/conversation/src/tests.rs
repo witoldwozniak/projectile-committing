@@ -406,6 +406,15 @@ fn no_message_covers_another_or_leaves_the_window() {
     assert!(x < SIZE.0 / 2.0 && width > 60.0, "{x}, {width} wide");
 }
 
+/// Rune takes a time that grows with the square of their number: without a gap, these take more than ten seconds.
+#[test]
+fn many_joined_emoji_dont_hold_up_the_window() {
+    let messages = vec![user("m01", 1, "x"), reply("m02", 2, 9, vec![text(&"👩‍👩‍👧‍👦🏽🇵🇱".repeat(20_000))])];
+    let begun = std::time::Instant::now();
+    run(&mut open(with(Look::dark(), messages, Vec::new())), 2);
+    assert!(begun.elapsed().as_secs_f64() < 5.0, "{:?}", begun.elapsed());
+}
+
 /// A table opens downward, and must not fall behind its rows.
 #[test]
 fn a_fast_table_is_never_far_behind() {
