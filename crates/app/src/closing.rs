@@ -1,5 +1,5 @@
-//! The window closes, and something is still on its way to a file, the tracker or an agent. It waits, says after a moment what for, and
-//! ends after a while whatever comes of it. What didn't get through is kept for the next window.
+//! The window closes, and something is still on its way to a file, the tracker or an agent. It waits, says after a moment
+//! what for, and ends after a while whatever comes of it. What didn't get through is kept for the next window.
 //!
 //! Before that it asks, when the team ends with the window and something runs in a terminal: that ends too, and nobody could
 //! get it back.
