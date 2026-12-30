@@ -652,10 +652,17 @@ pub struct Entry {
 }
 
 /// A terminal on the server. It runs on when nobody looks.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Terminal {
     pub id: String,
+    /// What it was called when it was started. It stays, whatever the shell calls itself.
     pub name: String,
+    /// Where it was started. Empty when nobody knows.
+    #[serde(default)]
+    pub folder: String,
+    /// What runs in it besides its shell.
+    #[serde(default)]
+    pub program: Option<String>,
     /// Whether the program in it still runs.
     pub runs: bool,
 }

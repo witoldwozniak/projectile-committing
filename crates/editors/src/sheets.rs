@@ -25,6 +25,9 @@ impl Editor for Sheets {
     fn name(&self) -> &'static str {
         "sheet"
     }
+    fn kind(&self) -> look::Kind {
+        look::Kind::Sheet
+    }
     fn endings(&self) -> &'static [&'static str] {
         &[".sheet.json", ".univer.json"]
     }

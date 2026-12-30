@@ -63,6 +63,8 @@ pub trait Ringed {
     fn ring(self, look: &Look) -> El;
     /// Along its edge, inside: for what touches the next thing, or is cut off at its edge.
     fn ring_inside(self, look: &Look) -> El;
+    /// Along its edge too, while something in it has the keyboard that draws no ring, such as a field without a box.
+    fn ring_within(self, look: &Look) -> El;
 }
 
 impl Ringed for El {
@@ -71,6 +73,9 @@ impl Ringed for El {
     }
     fn ring_inside(self, look: &Look) -> El {
         self.focus_ring(size::RING, -size::RING, look.text)
+    }
+    fn ring_within(self, look: &Look) -> El {
+        self.focus_visible_within_ring(size::RING, -size::RING, look.text)
     }
 }
 

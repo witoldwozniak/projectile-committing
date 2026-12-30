@@ -41,13 +41,21 @@ test("a changed text changes nothing else in the file", async () => {
   await shut();
 });
 
-test("Escape forgets what was typed", async () => {
+test("Escape keeps what was typed, and undoing takes it back", async () => {
   const { page, inside, saved, shut } = await editor();
   await inside.locator("h1").dblclick();
-  await page.keyboard.type("Oops");
+  await page.keyboard.type("Mine");
   await page.keyboard.press("Escape");
+  await inside.locator("h1:not([contenteditable])", { hasText: "Mine" }).waitFor({ timeout: 2000 });
+  expect((await saved()).at(-1)).toBe(DECK.replace("Harbor   lights", "Mine"));
+  await page.click("[data-do=undo]");
   await inside.locator("h1", { hasText: "Harbor" }).waitFor({ timeout: 2000 });
-  expect(await saved()).toEqual([]);
+  expect((await saved()).at(-1)).toBe(DECK);
+  // Without a change there is nothing to save.
+  const before = (await saved()).length;
+  await inside.locator("h1").dblclick();
+  await page.keyboard.press("Escape");
+  expect((await saved()).length).toBe(before);
   await shut();
 });
 
@@ -68,7 +76,6 @@ test("what an agent writes while someone types waits", async () => {
   expect(await inside.locator("h1").textContent()).toBe("Mine");
   // Without a change of the user, it is shown as it came.
   await inside.locator("h1").dblclick();
-  await page.keyboard.type("Oops");
   await page.evaluate((text) => void editor.show(text), theirs);
   await page.keyboard.press("Escape");
   await inside.locator("h1", { hasText: "Harbor" }).waitFor();
