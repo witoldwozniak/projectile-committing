@@ -150,6 +150,19 @@ export function writesGuarded(command: string, folder: string, home: string, use
 const READS = /^(less|more|jq|yq|g?awk|sort|uniq|cut|tr|tree|du|od|xxd|hexdump|nl|tac|column|realpath|readlink|basename|dirname|cd|\w+sum|git -C \S+ (blame|diff|grep|log|ls-files|show|status))( |$)/
 const onlyReads = (words: Word[], spoken: string) => LEAVES.test(spoken) || (READS.test(spoken) && !words.some(({ text }) => /^(-i|--in-place|-o|--output)/.test(text))) || (/^sed( |$)/.test(spoken) && !words.some(({ text }) => /^(-[a-zA-Z]*i|--in-place)/.test(text)))
 
+const PLACES = "(\\.(git|opencode|claude|agents)(?![\\w-])|opencode\\.jsonc?\\b)"
+const NAMED = new RegExp(`(^|[^\\w.-])${PLACES}`)
+/** `sed` writes to what stands behind its command `w`. */
+const SED_WRITES = new RegExp(`(^|[^a-zA-Z])[wW]\\s*[^\\s;]*${PLACES}`)
+
+/** Whether a program that is written into the command itself names such a place: that of `awk`, `sed -n 'w …'` or `python -c`. What it does
+ * there isn't read, so naming one is enough. A plain path is a file that it is given, which is looked at elsewhere. */
+function programNames(name: string, words: Word[], input: string[]) {
+	const programs = [...words.map(({ text }) => text).filter((text) => /[\s"'(){};|>]/.test(text)), ...input]
+	if (/^g?sed$/.test(name)) return words.some(({ text }) => SED_WRITES.test(text))
+	return (CODE.test(name) || /^[gmn]?awk$/.test(name)) && programs.some((text) => NAMED.test(text))
+}
+
 const SHELL = /^((ba|z|da|k|mk|a|fi)?sh|eval|su|watch|busybox|trap|env)$/
 const CODE = /^(python|pypy|node|nodejs|bun|deno|perl|ruby|php|lua)[\d.]*$/
 /** Programs, and commands of Git, that leave alone what they name. */
@@ -203,6 +216,7 @@ function touches(command: string, folder: string, paths: Paths, changing: boolea
 		}
 		if (!changing && name === "ps" && surroundings(rest)) found.push("deny")
 		if (/^(find|fd|fdfind)$/.test(name)) return worst([...found, search(name, rest), ...(changing ? [] : rest.map((word) => hit(word, false)))])
+		if (changing === "writes" && programNames(name, rest, input)) found.push("deny")
 		const leaves = changing && (changing === "writes" ? onlyReads(rest, spoken(words)) : LEAVES.test(spoken(words)))
 		if (leaves) return worst(found)
 		if (changing === "writes" && COPIES_TO.test(name)) {
