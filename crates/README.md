@@ -143,6 +143,11 @@ entry by entry. So whatever belongs together stands under a key of its own, and 
 has an id. A part that keeps only the keys it knows adds the others again
 (`projects::kept::with_unknown`), and `Kept::take` takes something out for one window alone.
 
+What somebody writes in a field and hasn't sent yet, such as a reply or an answer, is in no file of the window's while it
+is open. A part with such a field hands its words out as `host::Field`s and takes them back (`fields` and `take_field`), and
+`crates/app/src/fields.rs` lists these parts. The window copies them to the disk, so they are there again after it closed or
+crashed. A field for something secret must not be among them.
+
 What other parts fill or connect later:
 
 - `projects::Places` holds what stands on the start screen below the projects. The app fills only the overview, in

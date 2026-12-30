@@ -20,8 +20,43 @@ pub use stage::{Done, Drawn, Stage, click, draw, words};
 
 use look::Look;
 use rune::Tx;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use types::{Command, Draft, Item, Settings, Store, Ticket, Time, tracker};
+
+/// What stands in a field and went nowhere yet, such as a reply that somebody is writing. A part hands out its own with
+/// `fields`, and takes back with `take_field` what an earlier window left. In between, the window keeps them, whether it
+/// closes or crashes (`crates/app/src/crash.rs`). The text box has its own way, because a message has files too.
+///
+/// It is written to the disk as it is, so nothing secret may be in one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Field {
+    /// Which field it is: its kind, and what it belongs to, such as a session and a message. No two have the same.
+    pub of: Vec<String>,
+    pub words: String,
+}
+
+impl Field {
+    /// `None` when nothing is written in it.
+    pub fn new(of: &[&str], words: &str) -> Option<Field> {
+        let of = of.iter().map(|part| (*part).to_owned()).collect();
+        (!words.trim().is_empty()).then(|| Field { of, words: words.to_owned() })
+    }
+
+    /// What it is and belongs to, to match on.
+    pub fn of(&self) -> Vec<&str> {
+        self.of.iter().map(String::as_str).collect()
+    }
+
+    /// The words, with `there` behind them when that has others: two windows can leave something for one field.
+    pub fn before(&self, there: &str) -> String {
+        match there.trim() {
+            "" => self.words.clone(),
+            _ if self.words.trim() == there.trim() => self.words.clone(),
+            _ => format!("{}\n\n{there}", self.words),
+        }
+    }
+}
 
 /// The window, as each part sees it.
 pub trait Host: Sized + 'static {

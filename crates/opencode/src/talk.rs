@@ -64,7 +64,7 @@ pub struct Talk {
     changing: Option<Changing>,
     /// Those that a change of this window takes out of the queue. The server's word that they are out may come late.
     taken_out: HashSet<String>,
-    /// Messages that were taken back, each with the number of the last list that was asked for before that.
+    /// Messages that were taken back or read, each with the number of the last list that was asked for before that.
     gone: HashMap<String, u64>,
     /// What the person wrote since the last step back, and no page has named yet.
     mine: HashSet<String>,
@@ -554,7 +554,14 @@ impl Talk {
             if let (Some(changing), Some(id)) = (&mut self.changing, data["inboxID"].as_str()) {
                 changing.waiting.retain(|waiting| waiting.message.id != id);
             }
-            self.delivered.extend(data["inboxID"].as_str().map(str::to_owned));
+            if let Some(id) = data["inboxID"].as_str() {
+                self.delivered.insert(id.to_owned());
+                // It doesn't wait any more. When the agent reads it as soon as it is sent, no list says so: each was asked for
+                // before the server had said that it took the message.
+                self.posted.retain(|posted| posted.waiting.message.id != id);
+                self.waiting.retain(|waiting| waiting.message.id != id);
+                self.gone.insert(id.to_owned(), self.asked);
+            }
             self.unread.retain(|unread| data["inboxID"] != *unread.message.id);
         }
         let messages = &self.talk.messages;
