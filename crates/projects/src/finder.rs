@@ -6,13 +6,13 @@ use std::collections::HashMap;
 use host::{Beside, Place};
 use look::{corner, motion, size, space, text};
 use rune::{Align, Color, El, FileDialogOptions, Key, ScrollSpec, TextEdit, Tx, col, row};
-use types::agents::Since;
+use types::agents::{Since, Terminal};
 use types::tracker::{Content, MessageRef};
 use types::{Command, Item, Message, Time};
 
 use crate::bits;
 use crate::doing::{is_away, rests, whole_words, words};
-use crate::{ProjectsHost, channels, columns, home_open, menu, timeline, work};
+use crate::{ProjectsHost, channels, columns, home_open, list, menu, timeline, work};
 
 /// The most that is listed of one kind.
 const MOST: usize = 40;
@@ -443,10 +443,10 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
         Act::Mute(home, muted) => menu::mute(s, &home, muted),
         Act::Show(item) => s.show(item, Beside::Tab, tx),
         Act::Terminal(session) => {
-            let taken = s.store().talk(&session).map(|talk| talk.terminals.len()).unwrap_or_default();
-            let name = format!("Terminal {}", taken + 1);
+            let all = s.store().talk(&session).map(|talk| talk.terminals.as_slice()).unwrap_or_default();
+            let name = Terminal::free_name(all);
             s.send(Command::StartTerminal { session, name: name.clone(), command: None });
-            s.show(Item::Terminal { name }, Beside::Tab, tx);
+            s.show(Item::Terminal { name, id: None }, Beside::Tab, tx);
         }
     }
 }
@@ -480,6 +480,7 @@ fn open_folder<H: ProjectsHost>(s: &mut H, folder: String, tx: &mut Tx) {
         finder.fails(why);
         return tx.focus("finder-field", false);
     }
+    list::add(s, &folder);
     run(s, Act::Go(Place::New(folder)), tx);
 }
 

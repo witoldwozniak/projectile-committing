@@ -285,7 +285,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         let open = state.open.as_ref() == Some(home);
         let told = state.told.get(&name_of(&UsageOf::Project(project.id.clone())));
         let folder = home.clone();
-        let head = amount(s, format!("usage-{home}"), &project.name, told, 0.0)
+        let head = amount(s, format!("usage-{home}"), projects.name(home), told, 0.0)
             .expanded(open)
             .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, size::ARROW))
             .on_press(move |s: &mut H, _: &mut Tx| {
