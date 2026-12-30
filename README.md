@@ -80,7 +80,8 @@ You can also leave the team out and only talk with one agent.
   to the command, and the password that your desktop asks for.
 - **"Always allow" allows more than the command you see,** for every agent in the project, and can't be taken back in the app. The card shows
   the rule. It doesn't offer it when it isn't known what the rule covers or what will run. For one file it covers all files,
-  except those with secrets such as `.env`: those are asked about each time, but not in "ask first".
+  except those with secrets such as `.env`, and a change of those from which Git or OpenCode takes programs or settings, such as
+  `.git/config` and `opencode.json`: these are asked about each time.
 - **A secret that you give a project is in the hands of its agents.** Where a command prints it, the app hides it, also as hex, Base64 and
   other forms that programs print by themselves. That is against accidents: an agent that wants to can print it changed or in pieces.
   Only leaving the secret out, or a sandbox, prevents that.

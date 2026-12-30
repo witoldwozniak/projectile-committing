@@ -10,7 +10,7 @@ use types::tracker::{
 };
 use types::{Command, Refusal, ShortcutKind, Ticket, Time, Update};
 
-use crate::{ProjectsHost, bits, home, keep, settled, waits};
+use crate::{ProjectsHost, bits, home, keep, settled, steady, waits};
 
 /// How long a report is waited for. An agent has to write it, after what it does now.
 const WAITS: Time = 10 * bits::MINUTE;
@@ -422,14 +422,15 @@ pub fn starting<H: ProjectsHost>(s: &H, record: &Record) -> bool {
 }
 
 /// The folders of the projects that something can be asked of here. The window reads their catalogs, because only they tell
-/// whether the server has the plugin that does it.
+/// whether the server has the plugin that does it. The page "Usage" needs one too, for the names of the models.
 pub fn need_catalogs<H: ProjectsHost>(s: &H) -> BTreeSet<String> {
     let starts = s.store().records.iter().filter_map(|record| match &record.content {
         Content::Task(task) if runs(task) || can_start(s, record, task) => home_of(s, record),
         _ => None,
     });
     let waiting = waiting(s).into_iter().filter_map(|(record, ..)| home_of(s, record));
-    starts.chain(waiting).chain(can_report(s)).map(str::to_owned).collect()
+    let names = s.store().projects.order().first().filter(|_| s.place() == host::Place::Usage).map(String::as_str);
+    starts.chain(waiting).chain(can_report(s)).chain(names).map(str::to_owned).collect()
 }
 
 /// Why nobody would do now what is asked of the project in the folder `home`: `what`, such as "start tasks".
@@ -584,6 +585,30 @@ pub fn stopping<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     stops(s, record, task) == Some(Stops::Soon)
 }
 
+/// What came out of a task that is done, as its Worker said it.
+pub fn result<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
+    let events = s.store().records.iter().filter_map(|other| match &other.content {
+        // Any other agent can write that it is done, too.
+        Content::Event(event) if event.task.as_ref() == Some(&record.id) => match &other.made.by {
+            Author::Agent(session) if task.session.as_ref() != Some(session) => None,
+            _ => Some(event),
+        },
+        _ => None,
+    });
+    let last = events.filter(|event| event.what == Happened::Finished).last()?;
+    Some(without_goal(&last.text, &task.goal))
+}
+
+/// `text` without the goal of its task at its beginning, where the plugin for tasks writes it, cut when it is long.
+fn without_goal(text: &str, goal: &str) -> String {
+    let (text, goal) = (bits::flat(text), bits::flat(goal));
+    let rest = text.strip_prefix(&goal).or_else(|| {
+        let (before, rest) = text.split_once('…')?;
+        goal.starts_with(before).then_some(rest)
+    });
+    rest.and_then(|rest| rest.strip_prefix(": ")).map_or(text.clone(), str::to_owned)
+}
+
 /// Where the task worked, and that nothing there is taken away when it ends.
 pub fn leaves<H: ProjectsHost>(s: &H, task: &Task) -> Option<String> {
     let folder = &s.store().session(task.session.as_ref()?)?.directory;
@@ -609,7 +634,7 @@ pub fn gives_line<H: ProjectsHost>(s: &H, task: &Task) -> El {
         .flex_wrap()
         .gap(space::S)
         .child(bits::note(look, told(name, &mode)).color(if free { look.waits } else { look.muted }))
-        .child(bits::note(look, others.join("  ")).wrap_anywhere().min_w(0.0))
+        .child(bits::note(look, others.join("  ")).wrap_anywhere().shrink().min_w(0.0))
 }
 
 /// Says in the user's name what they did with a task. An agent can change the task's record too, but no agent can write
@@ -654,7 +679,7 @@ pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
             return;
         }
         if !settled::settled(s, &pressed) {
-            return settled::miss(s, &record.id);
+            return settled::miss(s, &record.id, &pressed);
         }
         // Its agent would go on, and the task stand there as stopped.
         if s.store().offline.is_some() {
@@ -1155,14 +1180,14 @@ pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
         if starting(s, &this) {
             return;
         }
-        if !settled::settled(s, &pressed) || !settled::read(s, &id) {
-            return settled::miss(s, &id);
+        let Content::Task(task) = &content else { unreachable!("it was made of one") };
+        if !settled::settled(s, &pressed) || !settled::read(s, &id) || steady::hides(s, &id, &parts(task)) {
+            return settled::miss(s, &id, &pressed);
         }
         // Without anybody to start it, it would stand there as one that is worked on.
         if let Some(why) = nobody_for(s, &this, "start tasks") {
             return s.say(why);
         }
-        let Content::Task(task) = &content else { unreachable!("it was made of one") };
         let word = word(s, &id, task, Happened::Started, "Started it.");
         let ticket = s.save(Change::Save { id: id.clone(), content: content.clone(), revision });
         s.projects_mut().asks.starting.insert(ticket, Starting { task: id.clone(), word });

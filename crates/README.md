@@ -143,7 +143,7 @@ session. The request of a thread whose chat is on the display stands only there,
 
 Two windows can change what is kept at the same time: `crates/app/src/kept.rs` merges their changes key by key, and lists
 entry by entry. So whatever belongs together stands under a key of its own, and an entry of a list that can be there twice
-has an id, such as `BankedReset::id`. A part that keeps only the keys it knows adds the others again
+has an id. A part that keeps only the keys it knows adds the others again
 (`projects::kept::with_unknown`), and `Kept::take` takes something out for one window alone.
 
 What other parts fill or connect later:
@@ -168,7 +168,7 @@ Two things that are known:
 |---|---|
 | Messages that wait in the queue | `Update::Queue`, kept in `Talk::waiting`. `Move`, `Order`, `Rewrite` and `Withdraw` change them |
 | How full a conversation is, and how much a model holds | `Talk::context`, `Model::holds` |
-| Limits, banked resets, tokens and cost | `Store::plans`, `Settings::resets` for those the user enters, `Command::Usage` |
+| Limits, banked resets that the provider tells, tokens and cost | `Store::plans`, `Limit::pace`, `Command::Usage` |
 | The one question about a used-up limit | `Store::used_up()` gives each limit with the sessions it stopped. The answer is `Command::GoOn` for each session, with `at` to wait for the limit or with another `model` |
 | A session that stands still after a restart | `Session::halted`, and `Command::GoOn` |
 | The timeline, and which commits a task led to | The records `event` and `task` of the tracker |

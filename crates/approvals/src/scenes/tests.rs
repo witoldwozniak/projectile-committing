@@ -1214,7 +1214,7 @@ fn went_on(drawn: &Runtime<Window>) -> Vec<(String, Option<String>, bool)> {
 fn a_used_up_limit_is_asked_about_once_for_all_threads() {
     let mut drawn = drawn(used_up(Look::dark()));
     let words = host::words(&mut drawn);
-    for wanted in ["Claude Max: the limit “5 hours” is used up", "It resets", "3 threads stopped", "Costs money"] {
+    for wanted in ["Claude: the limit “5 hours” is used up", "It resets", "3 threads stopped", "Costs money"] {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
     assert!(!words.contains("Continue now with Large\nContinue now with Large"));
@@ -1274,23 +1274,38 @@ fn each_thread_can_go_on_in_its_own_way() {
 #[test]
 fn a_limit_that_nobody_knows_the_end_of_is_never_waited_for_unasked() {
     let mut stage = used_up(Look::dark());
+    // The refusal didn't say when it renews. The list of limits may still know.
+    let mut plans = stage.store.plans.clone().unwrap();
+    plans.iter_mut().flat_map(|plan| &mut plan.limits).for_each(|limit| limit.renews = None);
+    stage.hear(Update::Limits(plans));
     for id in ["ses_maps", "ses_lamps", "ses_stairs"] {
         let mut session = stage.store.session(id).unwrap().clone();
         let Some(types::Halted { why: types::Halt::UsedUp(used_up), .. }) = &mut session.halted else { panic!() };
         used_up.renews = None;
         stage.hear(Update::Session(Box::new(session)));
     }
-    let mut drawn = drawn(ready(stage));
-    assert!(host::words(&mut drawn).contains("Choose how they continue"));
-    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
-    assert_eq!(went_on(&drawn), []);
+    let known = stage.store.clone();
+    let mut unknown = drawn(ready(stage));
+    let words = host::words(&mut unknown);
+    assert!(words.contains("Choose how they continue") && words.contains("It isn't known when it resets"), "{words}");
+    host::click(&mut unknown, &format!("go-on-{LIMIT}"));
+    assert_eq!(went_on(&unknown), []);
+
+    let mut stage = used_up(Look::dark());
+    let plans = stage.store.plans.clone().unwrap();
+    stage.store = known;
+    stage.hear(Update::Limits(plans));
+    let words = host::words(&mut drawn(ready(stage)));
+    assert!(words.contains("It resets") && !words.contains("It isn't known"), "{words}");
 }
 
 #[test]
 fn a_banked_reset_is_mentioned() {
     let mut stage = used_up(Look::dark());
     let until = stage.now + 1_000_000_000;
-    stage.settings.resets.insert("claude".into(), vec![types::BankedReset { id: "kept".into(), until }]);
+    let mut plans = stage.store.plans.clone().unwrap();
+    plans.iter_mut().find(|plan| plan.provider == "claude").unwrap().resets = Some(vec![types::BankedReset { until }]);
+    stage.hear(Update::Limits(plans));
     assert!(host::words(&mut drawn(stage)).contains("You have a saved reset"));
 }
 
