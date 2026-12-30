@@ -17,15 +17,13 @@ const RIGHT: [(&str, &str); 4] = [
 
 /// What is still to be mended: the beginning of the scenes' names, and the word. It goes from here with its text, because one
 /// that is in none of these scenes any more fails the test. Nothing is added here.
-const TO_MEND: [(&str, &str); 19] = [
+const TO_MEND: [(&str, &str); 17] = [
     ("accounts/", "opencode"),
     ("accounts/", "server"),
     ("accounts/", "token"),
     ("display/", "opencode"),
     ("display/", "plugin"),
     ("display/", "server"),
-    ("overview/", "opencode"),
-    ("overview/", "server"),
     ("projects/", "worktree"),
     ("projects/old-limits", "opencode"),
     ("projects/settings", "harness"),
