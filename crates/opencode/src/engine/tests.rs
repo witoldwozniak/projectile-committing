@@ -1463,7 +1463,7 @@ fn what_a_server_loses_without_a_word_comes_back() {
     code.hear(Incoming::Active { ids: Vec::new(), epoch });
     assert!(!code.runs.on(ROOT));
 
-    let mut lists = |code: &mut Opencode, page: Vec<theirs::Message>, older: Option<&str>| {
+    let lists = |code: &mut Opencode, page: Vec<theirs::Message>, older: Option<&str>| {
         let asked = code.talks.get_mut(ROOT).unwrap().ask_page();
         let messages = page_of(page, older.map(str::to_owned));
         code.hear_call(Heard::Page { session: ROOT.into(), asked, messages });
