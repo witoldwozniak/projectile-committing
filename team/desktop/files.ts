@@ -7,6 +7,7 @@ import { places } from "../versions.ts"
 /** What `start.ts` consists of. The installed app has a copy of each, and doesn't start when one is missing. */
 export const START = [
 	"start.ts",
+	"apart.ts",
 	"control.ts",
 	"front/front.ts",
 	"front/git",
@@ -14,6 +15,7 @@ export const START = [
 	"home.ts",
 	"problem.ts",
 	"repository.ts",
+	"rules.ts",
 	"needs.ts",
 	"versions.ts",
 	"setup/accounts.ts",
