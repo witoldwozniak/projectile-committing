@@ -628,6 +628,19 @@ fn the_table_counts_wins_ties_and_none_and_says_when_that_means_little() {
     }
 }
 
+/// The program for tasks (`team/config/tasks/duels.ts`) says it, and events that were saved before keep its older words.
+#[test]
+fn what_became_of_the_copies_is_said_in_the_old_words_and_in_the_new() {
+    for copy in ["The separate copy", "The worktree"] {
+        let mut window = decided(Look::dark());
+        let text = format!("{copy} of attempt B stays for now");
+        scenes::says(&mut window, "lamp", 1, Happened::Decided, &text, Some("Something in it isn't committed"));
+        let shown = words(&mut draw(window, SIZE, one));
+        assert!(shown.contains(&format!("{text}. Something in it isn't committed")), "{shown}");
+        assert!(!shown.contains("are kept for a week"), "{shown}");
+    }
+}
+
 #[test]
 fn a_duel_whose_models_nobody_knows_and_one_that_an_agent_decided_are_not_counted() {
     let mut window = empty(Look::dark());

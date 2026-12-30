@@ -77,7 +77,7 @@ fn known(record: Value) -> Result<Option<Record>, String> {
         return Ok(None);
     }
     let read = serde_json::from_value(record);
-    read.map(Some).map_err(|e| format!("The work tracker has a record that this version can't read: {e}."))
+    read.map(Some).map_err(|e| format!("One of the saved tasks or notes can't be read by this version: {e}."))
 }
 
 /// An answer as JSON, and null when it isn't any.
@@ -90,7 +90,7 @@ fn message(status: u16, text: &str) -> String {
     match answer(text)["message"].as_str() {
         Some(message) => message.to_owned(),
         None if status == 0 => "The computer doesn't answer.".to_owned(),
-        None => format!("The work tracker refused it with status {status}."),
+        None => format!("The part of the app that keeps tasks refused it (status {status})."),
     }
 }
 
@@ -111,7 +111,7 @@ impl<F: Fetcher> Records<F> {
 
     fn take(&mut self, heard: Heard, news: &mut Vec<Update>) -> Result<(), String> {
         match heard {
-            Heard::Lost => return Err("There is no connection to the work tracker.".into()),
+            Heard::Lost => return Err("Tasks can't be reached right now.".into()),
             Heard::List(200, text) => {
                 let list: List = serde_json::from_str(&text).map_err(|e| unreadable(&e))?;
                 let mut records = Vec::new();
@@ -154,7 +154,9 @@ impl<F: Fetcher> Records<F> {
                 match serde_json::from_str::<Value>(text).ok().and_then(|saved| saved["revision"].as_u64()) {
                     Some(revision) => Until::Revision(revision),
                     None => {
-                        return news.push(refuse(Refusal::Unsure("The work tracker's answer can't be read.".into())));
+                        return news.push(refuse(Refusal::Unsure(
+                            "Whether it was saved isn't known: the answer can't be read.".into(),
+                        )));
                     }
                 }
             }
@@ -198,7 +200,7 @@ impl<F: Fetcher> Records<F> {
 }
 
 fn unreadable(e: &serde_json::Error) -> String {
-    format!("The work tracker answered something that this version can't read: {e}.")
+    format!("The saved tasks can't be read by this version: {e}.")
 }
 
 impl<F: Fetcher> Tracker for Records<F> {

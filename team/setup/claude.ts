@@ -109,7 +109,7 @@ export const claudeUpdate: Row = {
 		if (isNewer(before, after)) throw new Problem(`Claude Code went back from ${before} to ${after}. Its channel at the time decides that: claude doctor in a terminal says which it is.`)
 		if (after === before) throw new Problem(`Claude Code is still ${before}. It says: ${said(wrote || errors).split("\n").slice(-6).join("\n")}`)
 		say(`Claude Code is ${after} now.`)
-		if (at.server) await readAnew(at).catch(() => { throw new Problem(`Claude Code is ${after} now, but OpenCode didn't read its models anew. That happens with your next new chat with a Claude model, or with "Check again" on the page "AI providers".`) })
+		if (at.server) await readAnew(at).catch(() => { throw new Problem(`Claude Code is ${after} now, but the app didn't read its models again. That happens with your next new channel with a Claude model, or with "Check again" on the page "AI providers".`) })
 	},
 }
 
