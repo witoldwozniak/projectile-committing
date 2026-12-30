@@ -23,6 +23,7 @@ overview.workspace = true
 pdf.workspace = true
 pointing.workspace = true
 projects.workspace = true
+setup.workspace = true
 text-box.workspace = true
 tools.workspace = true
 tracker.workspace = true

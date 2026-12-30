@@ -24,6 +24,7 @@ use crate::launch::{Conversation, Launch};
 use crate::parts::{
     approvals, conversation, display, overview, pointing, projects, text_box as text_box_part, tools, voice,
 };
+use crate::setting_up;
 use crate::team::{self, Team};
 use crate::unsaved::{self, Answered, Unsaved};
 
@@ -43,6 +44,10 @@ pub enum Page {
     Talk,
     /// What agents have to work with.
     Setup,
+    /// What the app needs from this computer.
+    SetUp,
+    /// The accounts at services with models.
+    Accounts,
 }
 
 /// For what goes wrong when there is no window any more to say it in. Whoever listened may be gone too, and `eprintln!`
@@ -67,6 +72,11 @@ struct Gone {
     /// `None`: nobody told what it was.
     known: Option<Known>,
 }
+
+/// So many letters of a conversation's name stand in a line about it.
+const NAMED: usize = 24;
+/// The end of the line about a chat that was deleted while somebody wrote in it.
+const GOES_HERE: &str = " What you type now goes in here.";
 
 pub struct App {
     /// Whatever runs the agents. It is named here and in `launch.rs` only, and by OpenCode's own views in `parts/`.
@@ -118,6 +128,9 @@ pub struct App {
     /// Something was said that may not be drawn yet.
     said: bool,
     pub missing: crate::missing::Part,
+    /// Why agents can't push or merge yet.
+    pub no_github: Option<String>,
+    pub setting_up: setting_up::Part,
     /// The person can see the window. The system says so when it changes.
     pub focused: bool,
     /// Whether all projects and all conversations were listed once.
@@ -192,6 +205,8 @@ impl App {
             frame: (0.0, Instant::now()),
             tracker_there: Tracked::There,
             missing: crate::missing::Part::default(),
+            no_github: None,
+            setting_up: setting_up::Part::default(),
             team: None,
             team_looked: f64::NEG_INFINITY,
             page,
@@ -232,6 +247,10 @@ impl App {
     }
 
     pub fn connect(&mut self, waker: Waker) {
+        // Rune calls it again after each change that `bun dev/hot.ts` puts into the window.
+        if self.waker.is_some() {
+            return;
+        }
         self.agents.connect(waker.clone());
         self.tracker.connect(waker.clone());
         self.save_what_was_left();
@@ -286,6 +305,10 @@ impl App {
         if focused {
             // They may come from another one that they closed.
             text_box::restore(self);
+            // They may have run a command in a terminal.
+            if self.page == Page::SetUp {
+                setup::check(self);
+            }
         }
     }
 
@@ -359,6 +382,7 @@ impl App {
         changed |= display::poll(self, tx) | tools::poll(self, tx);
         ::duel::poll(self, tx);
         changed |= crash::poll(self, tx);
+        changed |= setting_up::poll(self);
         changed |= pointing::poll(self, tx);
         self.mark_viewed();
         changed |= closing::poll(self, tx);
@@ -367,7 +391,7 @@ impl App {
         let (cards, swapped) = approvals::poll(self, tx);
         changed |= cards | conversation::poll(self, tx) | text_box_part::poll(self, tx);
         // Last, because each of them can give the keyboard to something.
-        changed |= keyboard::poll(self, &swapped, tx);
+        changed |= keyboard::poll(self, &swapped, tx) | keyboard::link(self, tx);
         // No part has to remember that it said something.
         changed | std::mem::take(&mut self.said)
     }
@@ -742,6 +766,12 @@ impl App {
         self.bring(id, tx);
     }
 
+    /// A new conversation in the project in the folder `home`, or one that nothing was sent from yet, by the id it will have.
+    pub fn new_in(&mut self, home: &str) -> String {
+        let blank = self.blank(|draft| self.home_of(draft) == home);
+        blank.unwrap_or_else(|| self.start_draft(home.to_owned()))
+    }
+
     /// Makes room for a new conversation. Returns the id it will have.
     fn start_draft(&mut self, directory: String) -> String {
         let id = self.agents.session_id();
@@ -808,6 +838,22 @@ impl App {
         self.page = Page::Setup;
         self.tools.home = home;
         self.writing_mut().edit.focused = false;
+        self.moved(tx);
+    }
+
+    /// Shows what the app needs from this computer.
+    fn open_set_up(&mut self, tx: &mut Tx) {
+        self.page = Page::SetUp;
+        self.writing_mut().edit.focused = false;
+        self.moved(tx);
+        setup::check(self);
+    }
+
+    /// Shows the accounts at services with models, with a way in at `service`.
+    fn open_accounts(&mut self, service: Option<&str>, tx: &mut Tx) {
+        self.page = Page::Accounts;
+        self.writing_mut().edit.focused = false;
+        ::tools::accounts::open(self, service);
         self.moved(tx);
     }
 
@@ -881,15 +927,27 @@ impl App {
             let directory = self.writing().directory.clone();
             self.instead = instead.or(home).or_else(|| Some(self.start_draft(directory)));
         } else {
-            if let Some(new) = instead.filter(|_| keyboard::writes_beside(self, session)) {
-                let new = host::Host::name(self, &new);
-                let goes = if self.writes() { " What you type now goes into this message." } else { "" };
-                let words = "The conversation on the display was deleted. What you wrote there waits in a new one";
-                let words = format!("{words}, \"{new}\".{goes}");
-                host::Host::say(self, words);
+            if keyboard::writes_beside(self, session) {
+                self.say_deleted(instead.as_deref());
             }
             self.let_go(session);
         }
+    }
+
+    /// Says that the chat on the display in which somebody writes was deleted. `instead` has their words, if there were any.
+    fn say_deleted(&mut self, instead: Option<&str>) {
+        let kept = instead.map(|new| {
+            let name = host::Host::name(self, new);
+            let mut short: String = name.chars().take(NAMED).collect();
+            if short.len() < name.len() {
+                short.truncate(short.trim_end().len());
+                short.push('…');
+            }
+            format!(" Your words there are in \u{201c}{short}\u{201d}.")
+        });
+        let kept = format!("The chat on the display was deleted.{}", kept.unwrap_or_default());
+        let line = if self.writes() { format!("{kept}{GOES_HERE}") } else { kept };
+        host::Host::say(self, line);
     }
 
     /// The folder for the words of a conversation that nobody knows any more: its own when that is in a project, otherwise
@@ -929,6 +987,10 @@ impl App {
 
     /// Something else is under the pointer now, so a click on its way isn't meant for it.
     fn moved(&mut self, tx: &mut Tx) {
+        // It was true where they were.
+        if let Some(kept) = self.problem.as_ref().and_then(|line| line.strip_suffix(GOES_HERE)) {
+            self.problem = Some(kept.to_owned());
+        }
         if (self.page != Page::Talk || !self.writes()) && !::projects::searches(self) {
             tx.blur();
         }
@@ -941,6 +1003,8 @@ impl App {
         match self.page {
             Page::Start => NAME.to_owned(),
             Page::Setup => format!("What agents have to work with - {NAME}"),
+            Page::SetUp => format!("Set up - {NAME}"),
+            Page::Accounts => format!("Accounts - {NAME}"),
             Page::Talk => format!("{} - {NAME}", self.store.projects.name(self.home())),
         }
     }
@@ -1096,6 +1160,8 @@ impl Host for App {
             Page::Start => projects::start_page(self),
             Page::Talk => Place::Session(self.open.clone()),
             Page::Setup => Place::Setup(self.tools.home.clone()),
+            Page::SetUp => Place::SetUp,
+            Page::Accounts => Place::Accounts(None),
         }
     }
     fn settings(&self) -> &Settings {
@@ -1153,6 +1219,8 @@ impl Host for App {
             }
             Place::Request(request) => self.open_request(&request, tx),
             Place::Setup(home) => self.open_setup(home, tx),
+            Place::SetUp => self.open_set_up(tx),
+            Place::Accounts(service) => self.open_accounts(service.as_deref(), tx),
         }
     }
     fn show(&mut self, item: Item, how: Beside, tx: &mut Tx) {
@@ -1176,6 +1244,9 @@ impl Host for App {
     fn say(&mut self, problem: String) {
         self.problem = Some(problem);
         self.said = true;
+    }
+    fn focused_link(&self) -> Option<(&str, &str)> {
+        self.keyboard.link()
     }
 }
 

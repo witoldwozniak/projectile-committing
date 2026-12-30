@@ -82,8 +82,12 @@ const plugin: Plugin.Plugin = {
 			if (event.source && approvedCalls.has(`${event.sessionID} ${event.source.messageID} ${event.action}`)) return
 			const held = await holds(event.sessionID)
 			if (!held) return
-			// What the lower mode allows by itself is no question. When that can't be told, it is one.
-			const allowed = async (mode: Mode, agent: string) => allows(mode, (await manager.harness.agent(ctx.location.directory, agent)).permissions, event.action, event.resources)
+			// What the lower mode allows by itself is no question. When that can't be told, it is one. ../links has looked before this at
+			// what is behind a path, by the rules of the lower mode, and then the effect isn't "allow" any more.
+			const allowed = async (mode: Mode, agent: string) => {
+				const { permissions } = await manager.harness.agent(ctx.location.directory, agent)
+				return allows(mode, permissions, event.action, event.resources)
+			}
 			if (held.mode && event.agent && event.effect === "allow" && !event.metadata?.[STEP] && (await allowed(held.mode, event.agent).catch(() => false))) return
 			event.effect = held.effect
 			event.message = [held.why, event.metadata?.[STEP], event.message].filter(Boolean).join("\n")

@@ -1,7 +1,7 @@
 //! The lists above the text box: what a `/` or an `@` offers while it is typed, and what the buttons open. All of them
 //! are rows that the arrow keys and Enter pick, so there is one place that draws them and one that acts on them.
 
-use look::{Look, corner, size, space, text};
+use look::{Look, Ringed, corner, size, space, text};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
@@ -123,8 +123,8 @@ pub(crate) enum Does {
     ThrowAway(Broken),
     /// Sends what is in the text box now, as the agent works now, or keeps it until that is done.
     Steer(bool),
-    /// Copies this command, which connects a provider.
-    Connect(String),
+    /// Goes where a provider is connected.
+    Connect,
     /// Leaves everything as it is.
     Nothing,
 }
@@ -458,7 +458,7 @@ fn question<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
         let mut drawn = draw_row::<H>(look, session, row, false, answer);
         // Nothing in the list has the keyboard, so Tab goes to each of its answers.
         let line = drawn.pop().map(|line| match row.does {
-            Some(_) => line.role("button").focusable(true).press_on_return().focus_ring(2.0, 0.0, look.accent),
+            Some(_) => line.role("button").focusable(true).press_on_return().ring(look),
             None => line,
         });
         drawn.into_iter().chain(line).collect::<Vec<_>>()
@@ -590,12 +590,7 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         }
         Does::Steer(now) => submit::steer(s, session, now, tx),
         Does::ThrowAway(broken) => aside::throw_away(s, &broken),
-        Does::Connect(command) => {
-            tx.copy(command);
-            if let Some(draft) = s.text_box_mut().draft_mut(session) {
-                draft.notice = Some("The command is copied. Run it in a terminal, and pick a provider there.".into());
-            }
-        }
+        Does::Connect => s.go(host::Place::Accounts(None), tx),
         Does::Nothing => {}
     }
 }

@@ -26,6 +26,9 @@ use crate::usage;
 const COMMAND: &str = "command";
 const SKILL: &str = "skill";
 
+/// How the words of an approval end that an "always" doesn't answer for good: `format/each-time.json`.
+const EACH_TIME: &str = "This is asked about each time, so “Always allow” isn't offered.";
+
 fn some(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
@@ -144,7 +147,7 @@ pub fn request(pending: &Pending, rest: &Rest) -> Request {
                 resources: resources.clone(),
                 message: message.clone(),
                 input: input.as_deref().map_or_else(Vec::new, inputs),
-                can_always: *can_save,
+                can_always: *can_save && !message.ends_with(EACH_TIME),
                 always: rest.always.clone(),
                 automation: rest.automation.clone(),
                 step: rest.step.clone(),
@@ -522,6 +525,20 @@ mod tests {
         let rest = Rest { cut: vec!["a".into()], ..Rest::default() };
         let Ask::Approval(approval) = request(&parse_permission(&approval).unwrap(), &rest).ask else { panic!() };
         assert_eq!(approval.cut, ["a"]);
+    }
+
+    #[test]
+    fn what_is_asked_about_each_time_can_not_be_allowed_for_good() {
+        let example = include_str!("../../../format/each-time.json");
+        let example: Value = serde_json::from_str(example).unwrap();
+        assert_eq!(example, json!({"ends": EACH_TIME}));
+        for (message, can) in [(format!("“.env”.\n{EACH_TIME}"), false), (format!("{EACH_TIME} No."), true)] {
+            let approval = json!({"id": "p", "sessionID": "s", "action": "edit", "resources": [".env"], "save": ["*"], "message": message});
+            let Ask::Approval(approval) = request(&parse_permission(&approval).unwrap(), &Rest::default()).ask else {
+                panic!()
+            };
+            assert_eq!((approval.can_always, approval.message), (can, message));
+        }
     }
 
     #[test]

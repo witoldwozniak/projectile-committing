@@ -29,8 +29,54 @@ export const OWN: Record<Mode, Rule[]> = {
 		rule("glob", "*", "allow"),
 		rule("grep", "*", "allow"),
 		rule("edit", "*", "allow"),
+		rule("edit", "*.env", "ask"),
+		rule("edit", "*.env.*", "ask"),
+		rule("edit", "*.env.example", "allow"),
 	],
 	full_access: [rule("*", "*", "allow")],
+}
+
+/** As many patterns are written down for an overlap. */
+const MOST = 32
+
+/** Patterns that together fit exactly what both `one` and `other` fit. Nothing when it takes too many. */
+export function overlap(one: string, other: string): string[] | undefined {
+	const known = new Map<string, Set<string>>()
+	let steps = 0
+	const head = (text: string) => String.fromCodePoint(text.codePointAt(0)!)
+	const meet = (a: string, b: string): Set<string> => {
+		const key = `${a}\0${b}`
+		let found = known.get(key)
+		if (found) return found
+		found = new Set()
+		if (++steps > MOST * MOST) return found
+		const add = (start: string, rest: Set<string>) => {
+			for (const pattern of rest) found.add(start + pattern)
+		}
+		if (a === "" || b === "") {
+			if (/^\**$/.test(a + b)) found.add("")
+		} else {
+			const [x, y] = [head(a), head(b)]
+			const [after_x, after_y] = [a.slice(x.length), b.slice(y.length)]
+			if (x === "*" && y === "*") {
+				add("*", meet(after_x, b))
+				add("*", meet(a, after_y))
+			} else if (x === "*") {
+				add("", meet(after_x, b))
+				add(y, meet(a, after_y))
+			} else if (y === "*") {
+				add("", meet(a, after_y))
+				add(x, meet(after_x, b))
+			} else if (x === y || x === "?" || y === "?") add(x === "?" ? y : x, meet(after_x, after_y))
+		}
+		known.set(key, found)
+		if (found.size > MOST) steps = Number.POSITIVE_INFINITY
+		return found
+	}
+	// A pattern that ends with " *" fits what is before that alone, too.
+	const forms = (pattern: string) => (pattern.endsWith(" *") ? [pattern, pattern.slice(0, -2)] : [pattern])
+	const all = new Set(forms(one).flatMap((a) => forms(other).flatMap((b) => [...meet(a, b)])))
+	return steps > MOST * MOST || all.size > MOST ? undefined : [...all]
 }
 
 /** The rules of a session with `mode`, whose agent has the rules `agents`. OpenCode puts them behind the agent's and lets the
@@ -51,8 +97,11 @@ export function rules(mode: Mode, agents: readonly Rule[]): Rule[] {
 		const ofAction = own.filter((one) => one.action === action)
 		if (resource === "*" && ofAction.length > 0) denied.push(...ofAction)
 		else {
-			const free = mode === "full_access" || (ofAction.length > 0 && ofAction.every((one) => one.effect === "allow"))
-			denied.push(rule(action, resource, free ? "allow" : "ask"))
+			// The mode's narrower rules, such as the one for `*.env`, count there too, and only there: elsewhere it stays denied.
+			const [all, ...narrower] = ofAction
+			const there = narrower.flatMap((one) => overlap(resource, one.resource)?.map((both) => rule(action, both, one.effect)) ?? [undefined])
+			const free = mode === "full_access" || (all?.effect === "allow" && there.every((one) => one !== undefined))
+			denied.push(rule(action, resource, free ? "allow" : "ask"), ...(free ? there.map((one) => one!) : []))
 		}
 	}
 	return [...own, ...denied, END]

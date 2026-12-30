@@ -1,7 +1,7 @@
 //! The chat and the display beside each other. Either can be in the center, and both glide to their new places.
 
 use host::Place;
-use look::{motion, size, space, text};
+use look::{Ringed, motion, size, space, text};
 use rune::{Cursor, El, Key, Phase, Tx, col, el, row, spacer};
 
 use crate::finder::{self, Mode};
@@ -52,7 +52,7 @@ pub fn view<H: ProjectsHost>(s: &H, room: f32, chat: El, display: El) -> El {
         .role("separator")
         .label("Resize the chat and the display")
         .focusable(true)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .pin(Some(-3.0), Some(0.0), None, Some(0.0))
         .w(7.0)
         .cursor(Cursor::ResizeColumn)

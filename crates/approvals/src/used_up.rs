@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use look::{badge, corner, motion, space, text};
+use look::{Ringed, badge, corner, motion, space, text};
 use rune::{El, Tx, col, row, spacer};
 use types::{BankedReset, Catalog, Command, Model, ModelChoice, Session, UsedUp, UsedUpBy};
 
@@ -160,7 +160,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
             .label(name.clone())
             .checked(on)
             .focusable(true)
-            .focus_ring(2.0, 0.0, look.accent)
+            .ring(look)
             .w_full()
             .shrink_by(0.0)
             .items_center()

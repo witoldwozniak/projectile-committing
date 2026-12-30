@@ -13,6 +13,7 @@ of one exchange, and the tests of every side read the same files: `crates/types/
 | Window and tracker | HTTP and an event stream | [The tracker](#the-tracker) |
 | Agents and tracker | MCP over HTTP | [The tools of agents](#the-tools-of-agents) |
 | Window and the program that delivers to agents | A file with the settings | [The settings](#the-settings) |
+| Window and what sets this computer up | Lines of JSON over the input and output of a program | [Setting up](#setting-up) |
 | Window and the program that serves the phone | The same, and the colors of the projects in another | [The settings](#the-settings) |
 
 Which conversation of a project is the one with its Coordinator, the window, the program that delivers and the tasks' plugin
@@ -24,6 +25,12 @@ While the tasks' plugin holds a Worker back because it missed a change, OpenCode
 of these approvals begin as in `held.json`. The window shows one card for all of them, and lists every other approval.
 That beginning is a mark: whoever rewords it changes the file and both sides. OpenCode lets a plugin put no other mark on an
 approval, and nothing that an agent writes can stand there.
+
+What a permission mode allows is written into a session as OpenCode's rules, by the window (`crates/opencode`) and by the tasks'
+plugin (`team/config/tasks`). `modes.json` has what both write for some roles.
+
+The words of an approval end as in `each-time.json` when it comes again each time, whatever the user allowed for good: for a
+file with secrets, and for a link that leads out. The window then offers no "Always allow". This is a mark too.
 
 Times are milliseconds since the start of 1970. Names are in `snake_case`. A field that isn't there and one that is
 `null` mean the same, except in an edit, where `null` as the text means that the message was deleted. A reader skips
@@ -359,8 +366,27 @@ window calls `POST /api/rpc/projectile-committing.setups/look?location[directory
 (`setups/look.json`). `held` are the automations that are held back, and `mark` names the end or limit of the task that
 they are held back for. The method `let_go` takes the `id` of one back with its `runs`, `to`, `when`, `why` and `mark`
 as they were shown, and refuses when one is another by now. `pass` is the agents' sign-in at Proton Pass: `state` is
-`works`, `no_program`, `missing`, `refused` or `ended`, and `soon` says that its token ends within a week. The method
+`works`, `no_program`, `missing`, `refused` or `ended`, `soon` says that its token ends within a week, and `opens` are the items that it opens, or `null` when it wasn't made on the
+page "Set up". The method
 `check_sign_in` takes the token that the user has saved by now, and answers like `pass`, or refuses with what is wrong.
 `problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is refused with its
 reason. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
 answered with `rpc.unavailable` while the plugin starts there.
+
+## Setting up
+
+The window starts `team/setup/run.ts` beside itself while its page "Set up" is open, with the command in
+`PROJECTILE_COMMITTING_SETUP`, a list of words in JSON that `team/start.ts` gives to every window. They talk over its input and
+output, one line of JSON each way: `setup.json`. It listens nowhere, and it ends after the step that it is at when its input
+does.
+
+- `server` comes first from the window of a team that runs, with the server's address and password. It has no answer. The
+  password is in no variable of the program and not in how it is called, because others can read those.
+- `check` asks for `rows`: what the app needs from this computer, and whether it is `there`, `missing` or `unknown`. Only what
+  is `missing` in the group `start` keeps the team from starting. `shows` is what the button will do, and `copy` a command for
+  a terminal, where no button can do it. `steps` are what the user does first, and `link` is a page of the web that a button
+  opens, only with `https`. `goes` names another page of the window, where the user does it: `accounts` or `tools`. A field that is `secret` is drawn covered, and is empty after the click and once the page is left.
+- `do` does what the button of the row with this `id` says, with what was typed in its `fields`. `shown` is what
+  `shows` said beside the button: when that is another by now, nothing is done, and the `problem` says so. `wrote` are the lines that
+  the step writes, and `link` is a page that the user has to go to for the step to go on. At its end come the `rows` anew and then `ended`, with the `problem` when it didn't work.
+- What was typed is never written to a log or into a message, also not when a line can't be read.

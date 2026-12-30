@@ -97,7 +97,8 @@ class StandInTracker {
 		const problem = (status: number, error: string, message: string, more = {}) => Response.json({ error, message, ...more }, { status })
 		if (request.headers.has("origin")) return problem(403, "not_allowed", "This is a web page.")
 		const signed = request.headers.get("authorization")
-		if (signed !== `Bearer ${TOKENS.window}` && signed !== `Bearer ${TOKENS.delivery}`) return problem(401, "signed_out", "No token.")
+		const agent = signed === `Bearer ${TOKENS.agents}` ? request.headers.get("x-agent") : null
+		if (!agent && signed !== `Bearer ${TOKENS.window}` && signed !== `Bearer ${TOKENS.delivery}`) return problem(401, "signed_out", "No token.")
 		if (pathname === "/v1/changes") {
 			let end = () => {}
 			let told = Number(searchParams.get("after"))
@@ -129,7 +130,7 @@ class StandInTracker {
 		if (request.method === "PUT") {
 			const { kind, fields, revision } = (await request.json()) as { kind: string; fields: unknown; revision: number }
 			if ((known?.revision ?? this.removed.get(id) ?? 0) !== revision) return changed()
-			const mark = { by: signed.endsWith(TOKENS.window) ? "user" : { program: "delivery" }, at: Date.now() }
+			const mark = { by: agent ? { agent } : signed!.endsWith(TOKENS.window) ? "user" : { program: "delivery" }, at: Date.now() }
 			const record = { id, kind, fields, revision: ++this.revision, changed_from: revision, made: known?.made ?? mark, changed: mark }
 			this.records.set(id, record)
 			this.removed.delete(id)
@@ -151,19 +152,43 @@ class StandInTracker {
 class StandInDelivery {
 	/** The phones that it was told of. */
 	readonly told: { id: string; name: string; at: number }[] = []
+	/** What was answered, to any of its questions. The real program takes each answer from whoever is connected. */
+	readonly chose: { key: string; choice: string }[] = []
+	/** The notes with answers that wait, by their keys. */
+	private readonly asks = new Map<string, object>()
+	private readonly lines = new Set<{ write(text: string): unknown }>()
 	private readonly server
 	constructor(private readonly folder: string) {
-		const { told } = this
+		const { told, chose, asks, lines } = this
 		this.server = Bun.listen({
 			unix: join(folder, "delivery.sock"),
 			socket: {
-				data(socket, bytes) {
-					const { paired } = JSON.parse(bytes.toString())
+				open(socket) {
+					lines.add(socket)
+					for (const note of asks.values()) socket.write(`${JSON.stringify({ note })}\n`)
+				},
+				close: (socket) => void lines.delete(socket),
+				data: (socket, bytes) => {
+					const { paired, chose: answer } = JSON.parse(bytes.toString())
+					if (answer) {
+						chose.push(answer)
+						return this.settle(answer.key)
+					}
 					if (!told.some(({ id }) => id === paired.id)) told.push(paired)
 					socket.write(`{"rests":false}\n${JSON.stringify({ paired: paired.id })}\n`)
 				},
 			},
 		})
+	}
+	/** Asks something with `choices`, as the real program does in every window (`crates/delivery/format/told.json`). */
+	ask(note: { key: string; choices: { id: string; label: string }[]; [more: string]: unknown }) {
+		this.asks.set(note.key, note)
+		for (const line of this.lines) line.write(`${JSON.stringify({ note })}\n`)
+	}
+	/** The question with this key was answered. */
+	settle(key: string) {
+		this.asks.delete(key)
+		for (const line of this.lines) line.write(`${JSON.stringify({ note_gone: key })}\n`)
 	}
 	/** Hands on what the user said about a phone. Returns the answer. */
 	say(what: "keep" | "remove", id: string) {
@@ -377,8 +402,8 @@ export class World {
 		await until("the tracker", () => fetch(`${this.trackerUrl}/v1/health`).then((health) => health.ok, () => false))
 		await this.record("project_lighthouse", "project", { name: "lighthouse", directory: this.project, state: "active" })
 	}
-	private async ask(path: string, init?: RequestInit) {
-		const answer = await fetch(`${this.trackerUrl}/v1/records${path}`, { ...init, headers: { authorization: `Bearer ${TOKENS.delivery}` } })
+	private async ask(path: string, init?: RequestInit, signs: Record<string, string> = { authorization: `Bearer ${TOKENS.delivery}` }) {
+		const answer = await fetch(`${this.trackerUrl}/v1/records${path}`, { ...init, headers: signs })
 		if (!answer.ok) throw new Error(`The tracker said ${answer.status}: ${await answer.text()}`)
 		return (await answer.json()) as any
 	}
@@ -386,6 +411,8 @@ export class World {
 	records = async (kind: string): Promise<any[]> => (await this.ask("")).records.filter((record: any) => record.kind === kind)
 	/** Makes or changes a record, as the program that delivers to agents does. */
 	record = (id: string, kind: string, fields: unknown, revision = 0) => this.ask(`/${id}`, { method: "PUT", body: JSON.stringify({ kind, fields, revision }) })
+	/** Makes a record as the agent in `session` does. The real tracker takes that from its tools only. */
+	agentRecord = (session: string, id: string, kind: string, fields: unknown) => this.ask(`/${id}`, { method: "PUT", body: JSON.stringify({ kind, fields, revision: 0 }) }, { authorization: `Bearer ${TOKENS.agents}`, "x-agent": session })
 
 	/** Starts a conversation on the computer. Returns its id. */
 	async say(text: string, agent?: string) {

@@ -92,6 +92,11 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// A name that nobody can guess, and that is never used again.
+pub fn new_id() -> String {
+    hex(&random::<16>())
+}
+
 fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
     SystemRandom::new().fill(&mut bytes).expect("the system has random numbers");
@@ -143,7 +148,7 @@ impl Phones {
             return Err(format!("{MOST} phones are paired already. Remove one first."));
         }
         let secrets = Secrets { cookie: hex(&random::<32>()), page: hex(&random::<32>()) };
-        let (id, name) = (hex(&random::<16>()), self.free_name(name));
+        let (id, name) = (new_id(), self.free_name(name));
         self.all.iter_mut().for_each(|phone| phone.newer.push(id.clone()));
         self.all.push(Phone {
             id,

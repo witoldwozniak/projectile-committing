@@ -4,8 +4,9 @@
 use opencode_kit::model::{StepError, parse_session};
 use serde_json::{Value, json};
 use types::agents::PermissionMode;
-use types::{ModelChoice, Time, UsedUp};
+use types::{Author, ModelChoice, Time, UsedUp};
 
+use crate::authors;
 use crate::permissions;
 use crate::usage::claudes_limit;
 
@@ -55,6 +56,35 @@ pub fn used_up(error: &StepError, provider: &str, at: Time) -> Option<UsedUp> {
         limit: window.or(named.map(str::to_owned)),
         renews: renews.or(error.retry_after_ms.map(|wait| at + wait)),
     })
+}
+
+/// Marks a message, in its metadata, that is meant to wake its session. OpenCode's inbox doesn't say so, and a notice that
+/// is only read in the next run lies there in the same way.
+pub const WAKES: &str = "projectile-committing-wakes";
+/// Marks one that was put back without waking its session: the person had stopped the agent. OpenCode takes it for a new
+/// one, so its time says nothing about that.
+pub const RESTS: &str = "projectile-committing-rests";
+
+/// The message that the session `info` should have gone to work on, when OpenCode was killed before it did. OpenCode takes a
+/// message, says so, and only then begins the run that reads it. After that the session looks idle, and nothing wakes it.
+/// `rows` is what lies in its inbox, `started` when the server started that runs now. Only what came between its last run
+/// and that start counts, and not before `since`: nobody expects an answer to something of long ago.
+pub fn left_unread(info: &Value, rows: &[Value], started: Time, since: Time) -> Option<String> {
+    // One that was taken back to an earlier message waits for the person.
+    if !info["revert"].is_null() || !info["time"]["archived"].is_null() {
+        return None;
+    }
+    let time = |of: &Value, name: &str| of["time"][name].as_i64();
+    let last = time(info, "busy").max(time(info, "idle")).unwrap_or(0);
+    let wakes = |row: &&Value| {
+        let metadata = &row["payload"]["metadata"];
+        // What a program or another agent sends has to say so, although it is the user's for OpenCode.
+        let is_users = row["type"] == "user" && matches!(authors::named(metadata), Author::User | Author::Unknown);
+        let came = time(row, "created").unwrap_or(0);
+        let wakes = is_users || metadata[WAKES] == json!(true);
+        wakes && metadata[RESTS] != json!(true) && came > last.max(since) && came < started
+    };
+    rows.iter().find(wakes)?["id"].as_str().map(str::to_owned)
 }
 
 /// A session that goes on by itself at `at`.
@@ -167,6 +197,38 @@ impl Details {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_message_that_was_to_wake_its_session_before_the_start_counts_as_left() {
+        let info = json!({"id": "s", "time": {"created": 1, "updated": 150, "busy": 90, "idle": 100}});
+        let row = |kind: &str, created: Time, metadata: Value| json!({"id": "m", "type": kind, "time": {"created": created}, "payload": {"text": "Hello", "metadata": metadata}});
+        let left = |info: &Value, row: Value| left_unread(info, &[row], 200, 50).is_some();
+        let (mark, none) = (json!({WAKES: true}), Value::Null);
+        assert!(left(&info, row("user", 150, none.clone())) && left(&info, row("synthetic", 150, mark.clone())));
+        assert!(left(&info, row("user", 150, json!({"projectile-committing-by": "user"}))));
+        // A notice for the next run, and what a program or another agent sends without the mark.
+        assert!(!left(&info, row("synthetic", 150, none.clone())));
+        assert!(!left(&info, row("user", 150, json!({"projectile-committing-by": {"program": "tasks"}}))));
+        assert!(!left(&info, row("user", 150, json!({"sessionOrigin": {"sessionID": "ses_a"}}))));
+        assert!(!left(&info, row("synthetic", 150, json!({WAKES: "true"}))));
+        assert!(!left(&info, row("user", 150, json!({RESTS: true}))), "put back after a stop");
+        // It came before the last run ended, such as one that a stop left in the queue, or after the start. That is also so
+        // when the clock was set back in between.
+        for at in [80, 100, 200, 250] {
+            assert!(!left(&info, row("user", at, none.clone())), "{at}");
+        }
+        // Too long ago.
+        let old = json!({"id": "s", "time": {"created": 1, "busy": 5, "idle": 10}});
+        assert!(!left(&old, row("user", 50, none.clone())) && left(&old, row("user", 51, none.clone())));
+        // Its first message never got there, or its run did begin.
+        assert!(left(&json!({"id": "s", "time": {"created": 140}}), row("user", 150, none.clone())));
+        assert!(!left(&json!({"id": "s", "time": {"busy": 160, "idle": 100}}), row("user", 150, none.clone())));
+        for (name, value) in [("revert", json!({"messageID": "m"})), ("time", json!({"idle": 100, "archived": 120}))] {
+            let mut info = info.clone();
+            info[name] = value;
+            assert!(!left(&info, row("user", 150, none.clone())), "{name}");
+        }
+    }
 
     fn error(kind: &str, message: &str, body: &Value) -> StepError {
         let error = json!({"type": kind, "message": message, "response": {"body": body.to_string()}});

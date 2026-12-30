@@ -1,11 +1,18 @@
 //! Somebody who writes, while agents ask, conversations are deleted and the window changes its size. Every letter is another
 //! one, so it is always known where each of them has to be. `dev/README.md` lists the rules, and what they leave out.
 
+use std::cell::RefCell;
+
 use opencode::testing::Incoming;
 
 use super::*;
 
+mod key;
+mod set_up;
+
 const LONG: usize = 120;
+/// Two sides of the display need so much width.
+const TWO_SIDES: f32 = 2.0 * look::size::BESIDE + look::size::LINE;
 /// How many letters one step can have.
 const WORD: usize = 5;
 
@@ -16,6 +23,10 @@ enum At {
     Draft(String),
     /// In another field, by its key.
     Field(String),
+    /// Of a key for a service. It goes to the server once, as the key, and is nowhere else.
+    Key,
+    /// Of a token, on the page "Set up". The same goes for it.
+    Token,
     /// The server has the message of this conversation, and no agent has read it.
     Unread(String),
     /// An agent has the message, or the answer.
@@ -24,6 +35,12 @@ enum At {
     Adrift,
     /// It went with its field, or was told. No message has it.
     Gone,
+}
+
+impl At {
+    fn is_secret(&self) -> bool {
+        matches!(self, At::Key | At::Token)
+    }
 }
 
 /// A message, from Enter until the server has it.
@@ -51,6 +68,10 @@ struct Writer {
     before: Option<String>,
     /// They went to a card, typed nothing there yet, and wrote elsewhere before. The cursor may still go back there.
     looks: bool,
+    /// The conversation whose text box went away under them last. What they typed before the next picture can still get there.
+    left: Option<String>,
+    /// They typed something since they saw where the cursor is.
+    wrote: bool,
     going: Vec<Going>,
     /// Those that the server has and no agent has read.
     unread: Vec<Going>,
@@ -61,6 +82,8 @@ struct Writer {
     means: Option<String>,
     /// Enter was pressed in the text box of this conversation.
     sends: Option<String>,
+    accounts: key::Accounts,
+    set_up: set_up::SetUp,
     did: Did,
 }
 
@@ -75,6 +98,10 @@ struct Did {
     too_soon: usize,
     deleted: usize,
     adrift: usize,
+    gone: usize,
+    of_a_key: usize,
+    keys: usize,
+    set_up: usize,
 }
 
 #[test]
@@ -100,20 +127,41 @@ fn what_somebody_types_ends_up_where_they_typed_it() {
             all.too_soon += did.too_soon;
             all.deleted += did.deleted;
             all.adrift += did.adrift;
+            all.gone += did.gone;
+            all.of_a_key += did.of_a_key;
+            all.keys += did.keys;
+            all.set_up += did.set_up;
         }
-        let Did { letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift } = all;
+        let Did {
+            letters,
+            under_a_card,
+            sent,
+            refused,
+            answered,
+            too_soon,
+            deleted,
+            adrift,
+            gone,
+            of_a_key,
+            keys,
+            set_up,
+        } = all;
         println!(
             "{windows} windows were used, {broken} broke a rule: {letters} letters, {under_a_card} of them under a card, {sent} messages sent, \
-             {refused} refused, {answered} answers, {too_soon} clicks that came too soon, {deleted} conversations deleted, {adrift} letters after their field was gone"
+             {refused} refused, {answered} answers, {too_soon} clicks that came too soon, {deleted} conversations deleted, {adrift} letters after their field was gone, {gone} buttons that went, \
+             {of_a_key} letters of keys, {keys} keys handed over, {set_up} times what Set up needs"
         );
-        (broken, [letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift])
+        (
+            broken,
+            [letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift, gone, of_a_key, keys, set_up],
+        )
     };
-    let did: Vec<(usize, [usize; 8])> = std::thread::scope(|threads| {
+    let did: Vec<(usize, [usize; 12])> = std::thread::scope(|threads| {
         let all: Vec<_> = (0..side_by_side()).map(|nth| threads.spawn(move || work(nth))).collect();
         all.into_iter().map(|one| one.join().expect("it catches what goes wrong")).collect()
     });
     assert_eq!(did.iter().map(|(broken, _)| broken).sum::<usize>(), 0, "windows broke a rule");
-    let never = (0..8).filter(|which| did.iter().all(|(_, did)| did[*which] == 0)).count();
+    let never = (0..12).filter(|which| did.iter().all(|(_, did)| did[*which] == 0)).count();
     assert_eq!(never, 0, "something never happened, so nothing was found out about it");
 }
 
@@ -126,25 +174,64 @@ fn write_in_a_window(seed: u64) -> Did {
         writes: Some(At::Draft("ses_a".into())),
         before: None,
         looks: false,
+        left: None,
+        wrote: false,
         going: Vec::new(),
         unread: Vec::new(),
         requests: Vec::new(),
         old: Vec::new(),
         means: None,
         sends: None,
+        accounts: Default::default(),
+        set_up: Default::default(),
         did: Did::default(),
     };
+    writer.used.drawn.state.setting_up.instead = Some(set_up::program(&home));
     // The order of news, keys and what is drawn has to be the one of the window: `frame` does all three.
-    writer.used.drawn.poll = Some(App::poll);
+    writer.used.drawn.poll = Some(poll);
+    NEWS.take();
     writer.settle();
-    writer.writes = writer.keyboard();
+    writer.writes = writer.sees_the_cursor();
     for _ in 0..LONG {
         writer.step();
     }
+    writer.presses_a_button_that_goes();
+    writer.looks_for_the_key_in(&home);
     let did = std::mem::take(&mut writer.did);
     drop(writer);
     std::fs::remove_dir_all(home).unwrap();
     did
+}
+
+enum News {
+    Server(Box<Update>),
+    /// From the program behind the page "Set up".
+    SetUp(setup::Tell),
+}
+
+thread_local! {
+    /// What the server says next, besides what goes through the adapter.
+    static NEWS: RefCell<Vec<News>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Hears the news as a window does: before the keys that came since the last picture, and with a picture after that.
+fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
+    let news = NEWS.take();
+    let has_news = !news.is_empty();
+    for news in news {
+        match news {
+            News::Server(update) => {
+                app.store.apply((*update).clone());
+                app.hear(&update, tx);
+            }
+            // Nobody listens to that program once the page is closed, unless a step goes on.
+            News::SetUp(tell) if app.page == Page::SetUp || setup::SetupHost::setup(app).is_busy() => {
+                setup::hear(app, tell)
+            }
+            News::SetUp(_) => {}
+        }
+    }
+    App::poll(app, now, tx) || has_news
 }
 
 /// The request that a card or something on it is about.
@@ -184,8 +271,19 @@ impl Writer {
             let to = At::Field(key);
             return self.letters.values_mut().filter(|at| **at == At::Adrift).for_each(|at| *at = to.clone());
         }
+        // The first of them came while that field still showed, and stay in the message that they were typed in.
+        if let Some(stays) = found.iter().position(|(session, _)| self.left.as_ref() == Some(session))
+            && let [_, _] = &found[..]
+            && format!("{}{}", found[stays].1, found[1 - stays].1) == adrift
+        {
+            for (session, letters) in &found {
+                self.puts(letters, At::Draft(session.clone()));
+            }
+            self.did.adrift += adrift.chars().count();
+            return;
+        }
         // A thread can have no text box, and then there is no message that they could go to.
-        let nowhere = found.is_empty() && !self.app().writes_in(self.app().talks_in());
+        let nowhere = found.is_empty() && !self.app().writes_in(self.app().here());
         self.rule(nowhere || matches!(&found[..], [(_, letters)] if *letters == adrift), || {
             format!("{adrift} was typed after the field was gone, and is in {found:?}")
         });
@@ -203,6 +301,11 @@ impl Writer {
         }
     }
 
+    fn hears(&mut self, update: Update) {
+        self.say(format!("hears {}", format!("{update:?}").chars().take(140).collect::<String>()));
+        NEWS.with_borrow_mut(|news| news.push(News::Server(update.into())));
+    }
+
     /// Something happens elsewhere. The window hears of it before the next frame.
     fn event(&mut self, session: &str, ty: &str, mut data: Value) {
         data["sessionID"] = session.into();
@@ -214,6 +317,12 @@ impl Writer {
         if self.looks || matches!(self.writes, Some(At::Adrift)) {
             // By now they see that their field is gone, and where the cursor is.
             self.writes = self.sees_the_cursor();
+        }
+        if self.looks_up_from_the_key() {
+            self.writes = self.sees_the_cursor();
+        }
+        if self.waits_for_set_up() {
+            self.writes = None;
         }
         let types = self.used.dice.one_in(2);
         // Before the letters, between them, or after them. What comes from outside doesn't wait for a frame.
@@ -249,14 +358,16 @@ impl Writer {
         self.settle();
     }
 
+    /// No longer than this: in a longer one, a window that isn't on screen polls and draws several times, which a real one
+    /// doesn't, and a letter meets a later state than it would there.
     fn frame(&mut self) {
-        self.used.drawn.frame(0.05);
+        self.used.drawn.frame(1.0 / 60.0);
     }
 
     fn settle(&mut self) {
-        (0..5).for_each(|_| self.frame());
+        (0..15).for_each(|_| self.frame());
         self.look_at_what_was_asked();
-        (0..4).for_each(|_| self.frame());
+        (0..12).for_each(|_| self.frame());
         self.old.retain(|id| self.used.drawn.find(&format!("request-{id}")).is_some());
         if ::projects::is_open(self.app()) {
             // It lies over the cards.
@@ -264,6 +375,7 @@ impl Writer {
         }
         self.find_what_went_adrift();
         self.check();
+        self.check_set_up();
     }
 
     // What the person does
@@ -279,6 +391,10 @@ impl Writer {
         let Some(at) = self.writes.clone() else { return };
         if self.used.dice.one_in(4) {
             self.say(format!("types a space in {at:?}"));
+            if at == At::Key {
+                self.types_for_the_key(" ");
+            }
+            self.types_on_set_up(&at, " ");
             return self.key(Key::Text(" ".into()), Mods::NONE);
         }
         // Letters that a font has, and none that is put together with the one before.
@@ -290,7 +406,17 @@ impl Writer {
             self.did.under_a_card += 1;
         }
         self.say(format!("types {letter} in {at:?}, with the keyboard in {:?}", self.focus()));
+        if at == At::Key {
+            self.did.of_a_key += 1;
+            self.types_for_the_key(&letter.to_string());
+        }
+        self.types_on_set_up(&at, &letter.to_string());
         self.letters.insert(letter, at);
+        self.wrote = true;
+        if let Some(path) = self.focus().filter(|path| path.contains("/waits-in-")) {
+            // Whoever writes over a card is there, and comes back to it.
+            self.before = Some(path);
+        }
         self.key(Key::Text(letter.to_string()), Mods::NONE);
         if std::mem::take(&mut self.looks) {
             self.frame();
@@ -298,7 +424,13 @@ impl Writer {
     }
 
     fn does(&mut self) {
-        match self.used.dice.upto(12) {
+        if self.on_the_accounts() {
+            return self.does_on_the_accounts();
+        }
+        if self.is_on_set_up() {
+            return self.does_on_set_up();
+        }
+        match self.used.dice.upto(15) {
             0..=2 => self.sends(),
             3..=5 => self.goes_to_a_field(),
             // What lies behind the search can't be clicked.
@@ -310,6 +442,8 @@ impl Writer {
                 if self.app().store.session(&session).is_none() && self.app().directory_of(&session).is_none() {
                     return;
                 }
+                // They see what the last news changed first: words for a thread can go on in another chat once it is open.
+                self.frame();
                 self.say(format!("opens {session}"));
                 self.used.drawn.update(|app, tx| app.open(&session, tx));
                 self.finds_the_keyboard();
@@ -324,6 +458,8 @@ impl Writer {
                 self.key(Key::Escape, Mods::NONE);
                 self.finds_the_keyboard();
             }
+            9 | 10 if !::projects::is_open(self.app()) => self.opens_the_accounts(),
+            11 if !::projects::is_open(self.app()) => self.opens_set_up(),
             _ => self.answers(),
         }
     }
@@ -395,7 +531,10 @@ impl Writer {
         } else {
             self.did.too_soon += 1
         }
-        let before = self.writes.take();
+        // Whoever is on a card and typed nothing has no place there to come back to.
+        let on_a_card = self.focus().is_some_and(|path| path.contains("/waits-in-"));
+        let no_place = on_a_card && !self.wrote;
+        let before = self.writes.take().filter(|_| !no_place);
         host::click(&mut self.used.drawn, &key);
         self.settle();
         self.means = None;
@@ -425,7 +564,14 @@ impl Writer {
         if let Some(own) = part("own-") {
             return Some(At::Field(own));
         }
-        if let Some(field) = part("finder-field").or_else(|| part("display-address")) {
+        if part("service-key").is_some() {
+            return Some(At::Key);
+        }
+        if part("setup-github_token-token").is_some() {
+            return Some(At::Token);
+        }
+        let fields = ["finder-field", "display-address", "find-service", "setup-git-name", "setup-git-email"];
+        if let Some(field) = fields.into_iter().find_map(part) {
             return Some(At::Field(field));
         }
         if let Some(session) = part("text-box-") {
@@ -440,7 +586,7 @@ impl Writer {
     fn sees_the_cursor(&mut self) -> Option<At> {
         let at = self.keyboard()?;
         let path = self.focus().unwrap_or_default();
-        self.looks = false;
+        (self.looks, self.wrote) = (false, false);
         // The same chat can stand on the display and be the main one later, which is another place.
         let Some((foot, _)) = path.split_once("/waits-in-") else {
             self.before = Some(path);
@@ -464,9 +610,24 @@ impl Writer {
     // What comes from outside
 
     fn news(&mut self) {
+        let before = self.writes.clone();
+        self.something_comes();
+        if let (Some(At::Draft(session)), Some(At::Adrift)) = (before, &self.writes) {
+            self.left = Some(session);
+        }
+    }
+
+    fn something_comes(&mut self) {
         if self.looks {
             // They haven't begun, so they see where the cursor is after this.
             self.writes = None;
+        }
+        if self.waits_for_the_accounts() && self.used.dice.one_in(2) {
+            // Otherwise the page would stay empty for most of the time that somebody is there.
+            return self.accounts_are_told();
+        }
+        if self.is_on_set_up() && self.used.dice.one_in(2) {
+            return self.set_up_is_told();
         }
         match self.used.dice.upto(16) {
             0..=4 => self.asks(),
@@ -481,10 +642,17 @@ impl Writer {
             12 => {
                 let session = self.used.dice.of(&SESSIONS);
                 let ty = self.used.dice.of(&["session.execution.started", "session.execution.succeeded"]);
+                let writes =
+                    self.writes == Some(At::Draft(session.into())) && self.app().store.family.parent(session).is_some();
                 if self.app().store.session(session).is_some() {
                     self.event(session, ty, json!({}));
                 }
+                if writes {
+                    // A thread that goes on has no text box.
+                    self.writes = Some(At::Adrift);
+                }
             }
+            13 => self.accounts_are_told(),
             _ => self.shows(),
         }
     }
@@ -522,7 +690,7 @@ impl Writer {
     fn is_answered(&mut self, nth: usize, here: bool) {
         let Waits { id, session, asks } = self.requests.remove(nth);
         if here {
-            self.used.hear(Update::Answered(id.clone()));
+            self.hears(Update::Answered(id.clone()));
         } else {
             let ty = if asks { "form.replied" } else { "permission.replied" };
             self.event(&session, ty, json!({"id": id, "requestID": id}));
@@ -603,9 +771,16 @@ impl Writer {
         // An answer that nobody gets any more goes to where the conversation goes on, or is told where there is none.
         for waits in gone {
             let field = At::Field(format!("own-{}-k", waits.id));
-            let home = if root == session { new.first() } else { Some(&root) };
-            let kept = home.and_then(|home| self.app().text_box.state.draft(home)).map(|draft| draft.unarrived_text());
-            let kept = kept.unwrap_or_default();
+            // With a message that they had begun in the thread, it goes into the new conversation.
+            let written = |home: &&String| {
+                self.app().text_box.state.draft(home).map(|draft| draft.unarrived_text()).unwrap_or_default()
+            };
+            let holds = |home: &&String| {
+                self.letters.iter().any(|(letter, at)| *at == field && written(home).contains(*letter))
+            };
+            let homes = new.first().into_iter().chain((root != session).then_some(&root));
+            let home = homes.into_iter().find(holds);
+            let kept = home.as_ref().map(written).unwrap_or_default();
             let told = self.app().problem.clone().unwrap_or_default();
             let mine: Vec<char> =
                 self.letters.iter().filter(|(_, at)| **at == field).map(|(letter, _)| *letter).collect();
@@ -688,20 +863,32 @@ impl Writer {
         };
         let beside = self.used.dice.one_in(3);
         let typed_in = self.focus();
+        // A narrow display shows one side only.
+        let folds = self
+            .used
+            .drawn
+            .elements()
+            .into_iter()
+            .any(|element| element.path.ends_with(&format!("/display-{session}")) && element.rect[2] < TWO_SIDES);
         let display = self.used.displays.entry(session.clone()).or_default();
         let open = |display: &Canvas| display.sides.iter().map(|(open, _)| open.clone()).collect::<Vec<_>>();
         let before = open(display);
         display.show_unless_held(item, beside);
         // The tab in which they type can stay where it is while another side shows something else.
-        let after = open(display);
+        let mut after = open(display);
+        if folds {
+            after = vec![after[display.front].clone()];
+        }
         let covers =
             |path: String| before.iter().any(|tab| path.contains(&format!("%2F{tab}/")) && !after.contains(tab));
         let covers = before.is_empty() || typed_in.is_some_and(covers);
         let answer = Ok(display.told());
         let (here, main) = (At::Draft(session.clone()), self.app().talks_in() == session);
-        self.used.hear(Update::Display { ticket: None, session, answer });
+        self.hears(Update::Display { ticket: None, session, answer });
         // The search lies over everything, the main chat isn't on the display, and an address that somebody types stays there.
         let stays = !covers
+            || self.on_the_accounts()
+            || self.is_on_set_up()
             || matches!(&self.writes, Some(At::Field(key)) if main || ["finder-field", "display-address"].contains(&&**key));
         self.writes = match self.writes.take() {
             Some(at) if at == here || stays => Some(at),
@@ -710,11 +897,86 @@ impl Writer {
         };
     }
 
+    /// At the end, somebody who has written something clicks on a button, and it goes. They go on with Tab and press Enter,
+    /// which sends nothing. The button can be any in the window, and nobody knows what the rest looks like after it, so
+    /// nothing comes after this.
+    fn presses_a_button_that_goes(&mut self) {
+        if self.on_the_accounts() {
+            if ::projects::is_open(self.app()) {
+                self.key(Key::Escape, Mods::NONE);
+            }
+            self.leaves_the_accounts();
+        }
+        if self.is_on_set_up() {
+            if ::projects::is_open(self.app()) {
+                self.key(Key::Escape, Mods::NONE);
+            }
+            self.leaves_set_up();
+        }
+        self.settle();
+        let boxes = self.app().text_box.state.drafts().map(|draft| format!("text-box-{}/prompt", draft.session));
+        let boxes: Vec<String> = boxes.filter(|key| self.used.drawn.find(key).is_some()).collect();
+        if boxes.is_empty() || ::projects::is_open(self.app()) {
+            return;
+        }
+        let into = self.used.dice.of(&boxes);
+        self.say(format!("clicks into {into}, and writes"));
+        host::click(&mut self.used.drawn, &into);
+        self.key(Key::Text("half a word".into()), Mods::NONE);
+        if self.used.dice.one_in(2) {
+            self.used.drawn.state.problem = Some("Something is wrong.".into());
+        }
+        (0..10).for_each(|_| self.frame());
+        let is_button = |element: &rune::ElementInfo| {
+            let [x, y, width, height] = element.rect;
+            element.role == "button"
+                && !element.exiting
+                && !element.disabled
+                && width * height > 0.0
+                && x > 0.0
+                && y > 0.0
+        };
+        let buttons: Vec<_> = self.used.drawn.elements().into_iter().filter(is_button).collect();
+        let button = match buttons.iter().find(|button| button.key.as_deref() == Some("close-problem")) {
+            Some(close) => close.clone(),
+            None if buttons.is_empty() => return,
+            None => self.used.dice.of(&buttons),
+        };
+        let ([x, y, width, height], path) = (button.rect, button.path);
+        self.say(format!("clicks on {path}"));
+        self.used.drawn.pointer_move(x + width / 2.0, y + height / 2.0);
+        self.used.drawn.pointer_down(x + width / 2.0, y + height / 2.0);
+        // A quick click is over before the next frame.
+        if self.used.dice.one_in(2) {
+            self.frame();
+        }
+        self.used.drawn.pointer_up(x + width / 2.0, y + height / 2.0);
+        (0..1 + self.used.dice.upto(10)).for_each(|_| self.frame());
+        let is_there = self.used.drawn.elements().iter().any(|element| element.path == path && !element.exiting);
+        if is_there || self.focus().is_some() {
+            return;
+        }
+        self.did.gone += 1;
+        // What the button itself did counts for it.
+        self.used.drawn.state.asked.clear();
+        let shift = self.used.dice.one_in(2);
+        self.say(format!("goes on with Tab, backward: {shift}"));
+        self.key(Key::Tab, Mods { shift, ..Mods::NONE });
+        (0..self.used.dice.upto(6)).for_each(|_| self.frame());
+        self.say(format!("presses Enter, with the keyboard in {:?}", self.focus()));
+        self.key(Key::Enter, Mods::NONE);
+        (0..6).for_each(|_| self.frame());
+        let asked = std::mem::take(&mut self.used.drawn.state.asked);
+        let sent = asked.iter().find(|(_, asked)| matches!(asked, Command::Send { .. } | Command::Start(_)));
+        self.rule(sent.is_none(), || format!("a button went, and Enter after Tab sends {sent:?}"));
+    }
+
     // The rules
 
     /// What the window asked the server for.
     fn look_at_what_was_asked(&mut self) {
         for (ticket, command) in std::mem::take(&mut self.used.drawn.state.asked) {
+            self.has_no_key(&format!("{command:?}"));
             match command {
                 Command::Send { session, prompt, .. } => self.is_sent(session, prompt),
                 // The first message of a new conversation.
@@ -728,12 +990,14 @@ impl Writer {
                     self.did.answered += 1;
                     let nth = self.requests.iter().position(|waits| waits.id == request).expect("it waits");
                     // That it got through comes first, and that the request is over after that.
-                    self.used.hear(Update::Done(ticket));
+                    self.hears(Update::Done(ticket));
                     self.is_answered(nth, true);
                 }
+                Command::Accounts(ask) => self.accounts_are_asked(ticket, ask),
                 Command::Display { .. } => {
                     self.used.waiting.push_front((ticket, command));
                     self.used.answer();
+                    self.used.drawn.update(|_, _| {});
                 }
                 // Nobody asked for these. A space can press a button.
                 Command::Stop { .. } | Command::Move { .. } | Command::Order { .. } => {
@@ -768,6 +1032,7 @@ impl Writer {
         self.rule(button.is_none(), || {
             format!("they write in {:?}, and a button has the keyboard: {:?}", self.writes, self.focus())
         });
+        self.check_the_key();
         let drafts: Vec<(&str, String)> =
             self.app().text_box.state.drafts().map(|draft| (&*draft.session, draft.unarrived_text())).collect();
         let value = |key: &str| self.value(key);
@@ -794,6 +1059,7 @@ impl Writer {
                     let there = value.is_none_or(|value| holds(&value) == 1);
                     self.rule(there, || format!("{letter} was typed in {key}, and isn't there"));
                 }
+                At::Key | At::Token => self.rule(found.is_empty(), || format!("{letter} of a key is in {found:?}")),
                 At::Gone => {
                     self.rule(found.is_empty(), || format!("{letter} went with its field, and is in {found:?}"))
                 }
