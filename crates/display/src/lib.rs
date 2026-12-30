@@ -18,6 +18,8 @@ mod changes;
 mod comment;
 pub mod copies;
 mod discard;
+#[cfg(not(target_arch = "wasm32"))]
+mod engine;
 mod files;
 mod folder;
 mod frame;
@@ -48,13 +50,17 @@ mod term;
 mod web;
 
 pub use canvas::{Ask, By, Canvas, Canvases, Missing, Question, Side, Tab};
+#[cfg(not(target_arch = "wasm32"))]
+pub use engine::count_window;
 pub use files::{Drawn, Id, Raw, typing};
 pub use frame::{layer, name_of, parts, view};
 pub use held::{poll as hold, sent, unfocus};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use offers::{More, offers};
-pub use opened::{Focus, is_opening, let_go, press};
+pub use opened::{
+    Focus, Leaves, Writable, closed_over, is_opening, leaves_keyboard, let_go, opens_page, press, writable,
+};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
 pub use shortcuts::{Pressed, press as shortcut};
@@ -81,6 +87,8 @@ pub struct State {
     /// Which terminal each name on a tab means.
     names: terminals::Names,
     opened: Option<opened::Opened>,
+    leaves_keyboard: Option<opened::Leaves>,
+    closes_over: Option<Vec<opened::Writable>>,
     /// The terminal that the user typed into last, by its id, in each session.
     used: HashMap<String, String>,
     before: shortcuts::Before,
