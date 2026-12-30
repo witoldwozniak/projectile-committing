@@ -4472,5 +4472,5 @@ fn the_settings_find_what_is_on_the_pages_behind_them() {
     assert!(on(Place::Setup(None)).contains("secrets"));
     let more = app.more_settings();
     let computer = more.iter().find(|more| more.key == "computer").expect("it has a section");
-    assert!(computer.words.contains("Git"), "{}", computer.words);
+    assert!(computer.words.contains("email"), "{}", computer.words);
 }
