@@ -257,6 +257,8 @@ fn hear(s: &mut App, news: News, tx: &mut Tx) {
             projects::not_passed_on(s, &key);
             s.say("Your answer didn't get through, because the program that delivers to agents isn't running.".into());
         }
+        // The note would lie over what it is about.
+        News::Told(Told::Note(notice)) if is_in_sight(s, &notice) => {}
         News::Told(Told::Note(notice)) => projects::show_note(s, note(notice)),
         News::Told(Told::NoteGone(key)) => projects::take_back_note(s, &key),
         News::Told(Told::Open { opens, .. }) => {
@@ -316,6 +318,13 @@ fn place(opens: Opens) -> Place {
         Opens::Home => Place::Home,
         Opens::Usage => Place::Usage,
     }
+}
+
+/// Whether the duel that `notice` is about is on screen. The program that delivers knows only which conversations are.
+fn is_in_sight(s: &App, notice: &Notice) -> bool {
+    let duel = notice.key.strip_prefix(delivery::service::EVENT).and_then(|event| ::duel::told_in(s, event));
+    let drawn = s.page == crate::app::Page::Talk && s.display.drawn.get();
+    s.focused && duel.is_some_and(|duel| display::duels(s, drawn).iter().any(|shown| shown == duel))
 }
 
 fn note(notice: Notice) -> Note {
