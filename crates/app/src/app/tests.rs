@@ -3610,6 +3610,35 @@ fn what_a_part_says_is_drawn_at_once() {
     assert!(app.poll(4.0, tx) && !app.poll(5.0, tx), "once is enough");
 }
 
+/// The first message goes out after its conversation was made, so it needs the window for longer than others.
+#[test]
+fn a_window_that_closes_waits_for_a_message_on_its_way() {
+    let tx = &mut Tx::default();
+    let sending = || {
+        let mut app = app();
+        exists(&mut app);
+        let id = say(&mut app, "hello");
+        (app, id)
+    };
+    let (mut app, id) = sending();
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    app.closing = Some(Instant::now() - Duration::from_secs(1));
+    app.poll(0.0, tx);
+    assert!(!closing::ends(&app) && closing::layer(&app).is_some());
+    hear(&mut app, Incoming::PromptAccepted { session: ROOT.into(), id });
+    app.poll(0.0, tx);
+    assert!(closing::ends(&app), "the server has it");
+    // One that is refused is in the text box, which is kept.
+    let (mut app, id) = sending();
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    hear(&mut app, Incoming::SendFailed { session: ROOT.into(), id, error: refused() });
+    assert!(closing::ends(&app));
+    // Without a connection nobody would take it.
+    let (mut app, _) = sending();
+    app.store.offline = Some("It isn't running.".into());
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close);
+}
+
 #[test]
 fn a_window_closes_at_once_when_all_is_saved() {
     assert_eq!(closing::asked(&mut app(), &mut Tx::default()), rune::CloseResponse::Close);
