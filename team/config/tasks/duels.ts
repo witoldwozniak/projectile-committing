@@ -552,11 +552,11 @@ export class Duels {
 			const of = "new_worktree" in task.fields.place ? task.fields.place.new_worktree.of : undefined
 			if (typeof stays !== "string" && of) await git(of, "branch", "-D", branchOf(session!))
 			if (typeof stays === "string") {
-				if (loser.kept !== stays) await say(`The worktree of attempt ${letter} stays for now`, stays, "stays", stays)
+				if (loser.kept !== stays) await say(`The separate copy of attempt ${letter} stays for now`, stays, "stays", stays)
 				await this.around.storage.set(`loser:${loser.task}`, { ...loser, kept: stays, due: now + DAY } satisfies Loser)
 				continue
 			}
-			if (stays.branch) await say(`The worktree of attempt ${letter} is gone, and its commits are on the branch ${stays.branch}`, `Its duel was decided more than ${this.around.policy.duel.keep_days} days ago. The branch is only on this computer, and \`git branch -D ${stays.branch}\` removes it.`, "gone")
+			if (stays.branch) await say(`The separate copy of attempt ${letter} is gone, and its commits are on the branch ${stays.branch}`, `Its duel was decided more than ${this.around.policy.duel.keep_days} days ago. The branch is only on this computer, and \`git branch -D ${stays.branch}\` removes it.`, "gone")
 			await forget()
 		}
 	}

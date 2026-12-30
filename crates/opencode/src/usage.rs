@@ -57,7 +57,7 @@ pub async fn spent(server: &Server, of: UsageOf, from: Time, to: Time) -> Result
                 if let UsageOf::Project(id) = &of { format!("&project={}", encode(id)) } else { String::new() };
             let path = format!("/api/experimental/session/stats?from={from}&to={to}&tools=none{project}");
             let stats = server.get(&path).await.map_err(said)?;
-            let rows = stats["data"]["models"].as_array().ok_or("OpenCode's statistics name no models.")?;
+            let rows = stats["data"]["models"].as_array().ok_or("The statistics name no models.")?;
             rows.iter().map(|row| entry(row, &row["model"])).collect()
         }
     };
@@ -189,7 +189,7 @@ pub async fn limits(server: &Server, computer: Option<&dyn Computer>) -> (Vec<Pl
     let (mut plans, mut problems) = (Vec::new(), Vec::new());
     match server.get("/api/experimental/usage/limits").await {
         Ok(answer) => plans.extend(go(&answer["data"])),
-        Err(error) => problems.push(format!("OpenCode didn't say its limits: {}", plain(&error))),
+        Err(error) => problems.push(format!("The limits of OpenCode Go couldn't be read: {}", plain(&error))),
     }
     if let Some(computer) = computer {
         for plan in [ask_claude(computer), ask_chatgpt(computer)] {
@@ -439,7 +439,10 @@ const OPENCODE: &str = "@opencode/cli";
 const MODELS: &str = "models.json";
 
 pub async fn versions(server: &Server, computer: Option<&dyn Computer>) -> Result<Versions, String> {
-    let info = server.get("/api/info").await.map_err(|e| format!("OpenCode didn't say its version: {}", plain(&e)))?;
+    let info = server
+        .get("/api/info")
+        .await
+        .map_err(|e| format!("The version of the part that runs the agents couldn't be read: {}", plain(&e)))?;
     let installed = info["version"].as_str().map(str::to_owned);
     let mut programs = vec![Version { program: "OpenCode".into(), installed, newest: newest(OPENCODE).await }];
     let mut models = Vec::new();

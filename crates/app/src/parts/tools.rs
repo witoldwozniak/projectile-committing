@@ -177,8 +177,8 @@ pub fn view(s: &App) -> El {
 /// Opens the terminal once its display answered.
 fn open(s: &mut App, session: String, run: Run, answer: &Result<serde_json::Value, DisplayRefusal>, tx: &mut Tx) {
     if *answer == Err(DisplayRefusal::NoPlugin) {
-        let why = "This server has no display, so a terminal can't be shown";
-        return s.say(format!("{why}. Add the display's plugin to it, or {}.", run.by_hand));
+        let why = "The display is missing here, so a terminal can't be shown";
+        return s.say(format!("{why}. Instead, {}.", run.by_hand));
     }
     let taken =
         |name: &str| s.store.talk(&session).is_some_and(|talk| talk.terminals.iter().any(|one| one.name == name));

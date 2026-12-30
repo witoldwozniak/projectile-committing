@@ -78,9 +78,9 @@ pub fn named(service: &Service, way: &Way) -> Says {
         ("xai", WayKind::Browser) => "With your SuperGrok subscription",
         ("github-copilot", WayKind::Browser) => "With your GitHub Copilot subscription",
         ("opencode", WayKind::Browser) => "With your OpenCode account",
-        ("opencode", WayKind::Key) => "With the key of a service account",
+        ("opencode", WayKind::Key) => "With the API key of a service account",
         // The provider says already which one.
-        (_, WayKind::Key) if label.to_lowercase().ends_with("api key") => "With a key",
+        (_, WayKind::Key) if label.to_lowercase().ends_with("api key") => "With an API key",
         _ => new.unwrap_or(label),
     };
     Says { says: says.to_owned(), old: new.is_some() }
@@ -103,7 +103,7 @@ mod tests {
         for service in services() {
             let Named { name, about } = shown(&service);
             assert!(!about.is_empty(), "{name}");
-            for raw in ["Agent", "Manually", "legacy", "API key", "Login"] {
+            for raw in ["Agent", "Manually", "legacy", "Login"] {
                 let ways: Vec<String> = service.ways.iter().map(|way| named(&service, way).says).collect();
                 assert!(
                     ![&name, &about].iter().any(|one| one.contains(raw)) && !ways.join(" ").contains(raw),
@@ -121,12 +121,12 @@ mod tests {
             sorted(openai).iter().map(|(_, way)| named(openai, way)).map(|way| (way.says, way.old)).collect();
         let wanted = [
             ("With your ChatGPT subscription", false),
-            ("With a key", false),
+            ("With an API key", false),
             ("Codex browser", true),
             ("Codex device code", true),
         ];
         assert_eq!(ways, wanted.map(|(says, old)| (says.to_owned(), old)));
-        assert_eq!(shown(openai).about, "with your ChatGPT subscription, or with a key");
+        assert_eq!(shown(openai).about, "with your ChatGPT subscription, or with an API key");
     }
 
     #[test]
