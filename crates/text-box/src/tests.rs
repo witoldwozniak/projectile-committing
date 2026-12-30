@@ -456,6 +456,41 @@ fn a_click_right_after_the_queue_moved_does_nothing() {
     assert_eq!(asked(&drawn), [Ask::Withdraw { session: HARBOR.into(), message: "msg_3".into() }]);
 }
 
+/// Nobody else has its words and its files. A message that this window holds back comes into the text box in the same way.
+#[test]
+fn what_is_removed_from_the_queue_comes_into_the_text_box() {
+    let removed = |typed: &str| {
+        let mut drawn = on(window(Look::dark(), HARBOR));
+        let mut waiting = drawn.state.store.talk(HARBOR).unwrap().waiting.clone();
+        let message = &mut waiting.iter_mut().find(|waiting| waiting.message.id == "msg_3").unwrap().message;
+        (message.text, message.files) = ("Paint it red.".into(), vec![picture()]);
+        hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting });
+        settle(&mut drawn);
+        if !typed.is_empty() {
+            drawn.update(|s, _| s.part.draft_mut(HARBOR).unwrap().edit = TextEdit::new(typed));
+        }
+        click(&mut drawn, "back-ses_harbor-msg_3");
+        assert_eq!(asked(&drawn).len(), 1);
+        assert_eq!(draft(&drawn).edit.text, typed, "not before it is out of the queue");
+        drawn
+    };
+    let mut drawn = removed("");
+    hear(&mut drawn, Update::Done(Ticket(1)));
+    let written = draft(&drawn).written();
+    assert_eq!((&*written.text, written.files.len()), ("Paint it red.", 1));
+    // What stands there stays, and it waits beside that.
+    let mut drawn = removed("half a thought");
+    hear(&mut drawn, Update::Done(Ticket(1)));
+    assert_eq!(draft(&drawn).edit.text, "half a thought");
+    let beside: Vec<_> = draft(&drawn).listed().iter().map(|unsent| unsent.written.clone()).collect();
+    assert!(beside.iter().any(|written| written.text == "Paint it red." && written.files.len() == 1), "{beside:?}");
+    // The agent has read it in this moment.
+    let mut drawn = removed("");
+    let why = Refusal::Failed("It isn't there.".into());
+    hear(&mut drawn, Update::Refused { ticket: Ticket(1), why });
+    assert_eq!(draft(&drawn).edit.text, "");
+}
+
 /// The keyboard stays on the arrow while the message moves.
 #[test]
 fn a_message_moves_as_often_as_its_arrow_is_pressed() {
