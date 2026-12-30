@@ -65,6 +65,21 @@ test("each level holds on the server, and the stricter rule wins", async () => {
 	expect((await server.shell(strict, "gh pr view 3")).output).toContain("permission.rejected")
 }, LIMIT)
 
+test("writing to Git's folder is asked for, whatever is allowed", async () => {
+	const project = server.project("hooks")
+	mkdirSync(join(project, ".claude"))
+	writeFileSync(join(project, ".claude/a.md"), "Lamps\n")
+	// As after "Always allow" for `echo`, and in a thread that may do everything.
+	for (const allowed of [[{ action: "shell", resource: "echo *", effect: "allow" }], undefined]) {
+		const session = await server.session(project, allowed)
+		expect((await server.shell(session, "echo touch ../ran > .git/hooks/post-commit")).asked).toContain("This writes to `.git`")
+		expect((await server.shell(session, "echo x >> .claude/a.md")).asked).toContain("so it is asked for each time")
+		expect((await server.shell(session, "echo x > lamps.txt")).asked).toBeUndefined()
+	}
+	expect((await server.shell(await server.session(project), "cat .claude/a.md .git/HEAD")).output).toContain("Lamps")
+	expect(existsSync(join(project, ".git/hooks/post-commit"))).toBe(false)
+}, LIMIT)
+
 test("a tool that may not be used can't be reached through a script either", async () => {
 	const project = server.project("scripts", { "merge.sh": "gh pr merge 99\n" })
 	await server.setups({ general: { tools: { gh: "never" } } })

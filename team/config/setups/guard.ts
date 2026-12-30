@@ -136,6 +136,20 @@ export const names = (command: string, folder: string, kept = new Kept()): Touch
 /** Whether a command may change one of `files`, or something in it. */
 export const changes = (command: string, folder: string, files: string[], home = homedir()) => touches(command, folder, new Paths(files, home), true) !== undefined
 
+/** What Git and the harnesses of agents run or follow in a project without a question: hooks, plugins, settings and skills. */
+const GUARDED = [".git", ".opencode", ".claude", ".agents", "opencode.json", "opencode.jsonc"]
+
+/** Whether a command writes to one of those, in `folder` or above it as far as `home`, the project's main checkout. Whoever is
+ * allowed to run it always may still have to be asked, because the rule for that goes by how a command begins. */
+export function writesGuarded(command: string, folder: string, home: string, user = homedir()) {
+	const folders = [...new Set([folder, ...above(folder).filter((one) => one === home || within(one, home)), home])]
+	return touches(command, folder, new Paths(folders.flatMap((one) => GUARDED.map((name) => join(one, name))), user), "writes") !== undefined
+}
+
+/** Whether a command only reads what it names. */
+const READS = /^(less|more|jq|yq|g?awk|sort|uniq|cut|tr|tree|du|od|xxd|hexdump|nl|tac|column|realpath|readlink|basename|dirname|cd|\w+sum|git -C \S+ (blame|diff|grep|log|ls-files|show|status))( |$)/
+const onlyReads = (words: Word[], spoken: string) => LEAVES.test(spoken) || (READS.test(spoken) && !words.some(({ text }) => /^(-i|--in-place|-o|--output)/.test(text))) || (/^sed( |$)/.test(spoken) && !words.some(({ text }) => /^(-[a-zA-Z]*i|--in-place)/.test(text)))
+
 const SHELL = /^((ba|z|da|k|mk|a|fi)?sh|eval|su|watch|busybox|trap|env)$/
 const CODE = /^(python|pypy|node|nodejs|bun|deno|perl|ruby|php|lua)[\d.]*$/
 /** Programs, and commands of Git, that leave alone what they name. */
@@ -144,9 +158,13 @@ const LEAVES = /^(ls|ll|cat|head|tail|wc|grep|egrep|fgrep|rg|stat|file|diff|cmp|
 const CONTAINERS = /^(podman|docker|nerdctl|buildah)$/
 /** Programs that take what is in a folder when they are given the folder. */
 const WHOLE = /^(rm|mv|rsync|chmod|chown)$/
+/** Programs that write only to the place that they are given last. */
+const COPIES_TO = /^(cp|ln|install|rsync|scp)$/
 const COPIES = /^(cp|ln|tar|zip|7z|scp|rclone|restic)$/
 
-function touches(command: string, folder: string, paths: Paths, changing: boolean): Touch | undefined {
+/** `changing`: only what may change them counts. `"writes"`: what only reads there doesn't, and neither does a copy from there or a
+ * variable for one command. */
+function touches(command: string, folder: string, paths: Paths, changing: boolean | "writes"): Touch | undefined {
 	const { commands } = read(command)
 	/** Where the command is. It can have holes and wildcards in it. */
 	let at = folder
@@ -172,7 +190,7 @@ function touches(command: string, folder: string, paths: Paths, changing: boolea
 	const one = ({ words, targets, input, values }: Simple): Touch | undefined => {
 		const [head, ...rest] = words
 		const name = basename(head?.text ?? "")
-		const found: (Touch | undefined)[] = [...targets, ...values].map((word) => hit(word, false))
+		const found: (Touch | undefined)[] = [...targets, ...(changing === "writes" && words.length > 0 ? [] : values)].map((word) => hit(word, false))
 		// What another shell is given to run: `sh -c '…'`, `bash <<< '…'`.
 		if (words.some(({ text }) => SHELL.test(basename(text)))) for (const text of [...rest.map(({ text }) => text).filter((text) => /\s/.test(text)), ...input]) if (text !== command) found.push(touches(text, at, paths, changing))
 		if (!changing && CODE.test(name)) for (const text of [...rest.map(({ text }) => text), ...input]) if (paths.given.some((path) => mentions(text, path, paths.free))) found.push("deny")
@@ -185,8 +203,12 @@ function touches(command: string, folder: string, paths: Paths, changing: boolea
 		}
 		if (!changing && name === "ps" && surroundings(rest)) found.push("deny")
 		if (/^(find|fd|fdfind)$/.test(name)) return worst([...found, search(name, rest), ...(changing ? [] : rest.map((word) => hit(word, false)))])
-		const leaves = changing && LEAVES.test(spoken(words))
+		const leaves = changing && (changing === "writes" ? onlyReads(rest, spoken(words)) : LEAVES.test(spoken(words)))
 		if (leaves) return worst(found)
+		if (changing === "writes" && COPIES_TO.test(name)) {
+			for (const word of destinations(rest)) found.push(hit(word, false))
+			return worst(found)
+		}
 		// Taking away or moving a folder takes what is in it.
 		const whole = WHOLE.test(name) || (!changing && COPIES.test(name))
 		for (const word of rest) {
@@ -237,6 +259,17 @@ function touches(command: string, folder: string, paths: Paths, changing: boolea
 		)
 	}
 	return worst(commands.map(one))
+}
+
+/** Where a copy goes: the last place, or the one behind `-t`. */
+function destinations(words: Word[]): Word[] {
+	const named = words.flatMap((word, at) => {
+		if (/^(-\w*t|--target-directory)$/.test(word.text)) return words[at + 1] ? [words[at + 1]!] : []
+		const [, folder] = /^(?:--target-directory=|-t)(.+)$/s.exec(word.text) ?? []
+		return folder ? [{ ...word, text: folder }] : []
+	})
+	const last = words.findLast(({ text }) => !text.startsWith("-"))
+	return [...named, ...(last ? [last] : [])]
 }
 
 const worst = (found: (Touch | undefined)[]): Touch | undefined => (found.includes("deny") ? "deny" : found.includes("ask") ? "ask" : undefined)
