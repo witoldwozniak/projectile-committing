@@ -54,6 +54,8 @@ export interface Shown {
   show(text: string): void | Promise<void>
   /** Takes in what is still open: a text that somebody types, and a comment that they haven't sent. */
   finish(): void
+  /** Is ready for the keyboard, with the title open when the file is a fresh one. */
+  begin(fresh: boolean): Promise<void>
 }
 
 export function text(make: (root: HTMLElement, port: Port) => Shown, name: string, kept: unknown) {
@@ -76,6 +78,7 @@ export function text(make: (root: HTMLElement, port: Port) => Shown, name: strin
   changed = connect({
     text: () => source,
     busy: () => types,
+    begin: (fresh) => shown.begin(fresh),
     async finish() {
       shown.finish()
       await told()

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use types::{Command, Ticket, Update};
 
 use crate::server::Page;
-use crate::{Answers, Asset, Editor, EditorsHost, State, Told};
+use crate::{Answers, Asset, Editor, EditorsHost, Focus, State, Told};
 
 /// Under which name the window keeps something for the pages, and for how many files.
 const KEPT: &str = "editors";
@@ -47,6 +47,14 @@ impl Part {
     /// Whether something of the user's isn't saved yet.
     pub fn is_saving(&self) -> bool {
         self.page.as_ref().is_some_and(|page| page.is_busy().0 || page.is_asking())
+    }
+
+    pub fn focus(&self) -> Focus {
+        match &self.page {
+            _ if self.problem.is_some() => Focus::None,
+            Some(page) if page.begin(false) => Focus::Has,
+            _ => Focus::Later,
+        }
     }
 
     /// Whether the user began to change something since this was last asked.

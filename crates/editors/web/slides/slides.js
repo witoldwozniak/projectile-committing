@@ -268,5 +268,6 @@ export function slides(root, port) {
     show: arrive,
     /** What is typed and not saved yet is saved now. */
     finish: () => sheet.close(),
+    begin: (fresh) => sheet.begin(fresh),
   };
 }

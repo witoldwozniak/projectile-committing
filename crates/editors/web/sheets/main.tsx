@@ -113,6 +113,13 @@ const changed = connect({
     }
   },
   busy: () => !!api.getActiveWorkbook()?.isCellEditing(),
+  async begin() {
+    // Nothing hears a key before the cells are drawn.
+    while (!document.documentElement.dataset.ready) await new Promise((done) => setTimeout(done, 10))
+    const sheet = book().getActiveSheet()
+    if (!sheet.getActiveRange()) sheet.getRange("A1").activate()
+    document.querySelector<HTMLElement>("[contenteditable=true]")?.focus()
+  },
   async finish() {
     await api.getActiveWorkbook()?.endEditingAsync(true)
   },

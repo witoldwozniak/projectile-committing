@@ -25,7 +25,9 @@
 //! - `POST busy?viewer=2&now=1` says that the user is in the middle of something that isn't in any change yet, such as an
 //!   open cell, and `now=0` that they aren't any more.
 //! - `GET finish?viewer=2` is answered with 200 once the file is about to be closed, and with 204 when it wasn't for a
-//!   while. The page then ends what the user is in the middle of, sends it, and says `POST finished?viewer=2`.
+//!   while. The page then ends what the user is in the middle of, sends it, and says `POST finished?viewer=2`. The same
+//!   question is answered with `{"begin": {"fresh": true}}` once the page gets the keyboard: it opens what the user would
+//!   write in first, and says `POST begun?viewer=2`. `fresh`: the file is as a new one is.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -99,6 +101,23 @@ struct Desk {
     /// The page is asked to finish, and has done so.
     finish: bool,
     finished: bool,
+    begins: Begins,
+}
+
+/// How far a page is that gets the keyboard.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Begins {
+    #[default]
+    No,
+    /// `fresh`: the file is as a new one is.
+    Asked {
+        fresh: bool,
+    },
+    /// The page knows, and makes itself ready.
+    Told {
+        fresh: bool,
+    },
+    Ready,
 }
 
 /// What goes to the clipboard and comes from it.
@@ -347,6 +366,22 @@ impl Page {
         self.open.turned.notify_all();
     }
 
+    /// Has the page make itself ready for the keyboard, and returns whether it is. Call it until then. `fresh`: the file is as
+    /// a new one is, so what the user would write in first is opened.
+    pub fn begin(&self, fresh: bool) -> bool {
+        let mut desk = self.open.desk();
+        match desk.begins {
+            Begins::No => {
+                desk.begins = Begins::Asked { fresh };
+                self.open.turned.notify_all();
+            }
+            Begins::Asked { .. } | Begins::Told { .. } => {}
+            Begins::Ready => desk.begins = Begins::No,
+        }
+        // It was ready, and the next time it is asked anew.
+        desk.begins == Begins::No
+    }
+
     /// Whether it was asked to, and that wasn't taken back.
     pub fn is_to_finish(&self) -> bool {
         self.open.desk().finish
@@ -498,6 +533,9 @@ fn reply(asked: &Asked, line: &TcpStream, pages: &Pages) -> Reply {
             desk.given.clear();
             // What another page was in the middle of is lost with it.
             desk.busy = false;
+            if let Begins::Told { fresh } = desk.begins {
+                desk.begins = Begins::Asked { fresh };
+            }
             let words = std::mem::take(&mut desk.words);
             desk.left.extend(words);
             open.turned.notify_all();
@@ -630,15 +668,16 @@ fn reply(asked: &Asked, line: &TcpStream, pages: &Pages) -> Reply {
             }
         }
         (false, "kept") => Reply::Json(open.desk().kept.clone()),
-        (true, "busy" | "finished") => {
+        (true, "busy" | "finished" | "begun") => {
             let mut desk = open.desk();
             if desk.gone || number("viewer") != Some(desk.viewer) {
                 return GONE;
             }
-            if path == "busy" {
-                desk.busy = number("now") == Some(1);
-            } else {
-                desk.finished = desk.finish;
+            match path {
+                "busy" => desk.busy = number("now") == Some(1),
+                "finished" => desk.finished = desk.finish,
+                _ if matches!(desk.begins, Begins::Told { .. }) => desk.begins = Begins::Ready,
+                _ => return ODD,
             }
             drop(desk);
             (open.waker)();
@@ -646,12 +685,18 @@ fn reply(asked: &Asked, line: &TcpStream, pages: &Pages) -> Reply {
         }
         (false, "finish") => {
             let viewer = number("viewer");
-            let waits = |desk: &Desk| !desk.gone && viewer == Some(desk.viewer) && (!desk.finish || desk.finished);
-            let (desk, too_long) = wait(&open, line, waits);
-            match () {
-                () if desk.gone || viewer != Some(desk.viewer) => GONE,
-                () if too_long => NOTHING,
-                () => Reply::Json(json!({})),
+            let finishes = |desk: &Desk| desk.finish && !desk.finished;
+            let begins = |desk: &Desk| matches!(desk.begins, Begins::Asked { .. });
+            let waits = |desk: &Desk| !desk.gone && viewer == Some(desk.viewer) && !finishes(desk) && !begins(desk);
+            let (mut desk, too_long) = wait(&open, line, waits);
+            match desk.begins {
+                _ if desk.gone || viewer != Some(desk.viewer) => GONE,
+                _ if too_long => NOTHING,
+                Begins::Asked { fresh } if !finishes(&desk) => {
+                    desk.begins = Begins::Told { fresh };
+                    Reply::Json(json!({"begin": {"fresh": fresh}}))
+                }
+                _ => Reply::Json(json!({})),
             }
         }
         (false, path) => {
@@ -814,6 +859,30 @@ mod tests {
         page.ask_to_finish(false);
         assert!(!page.is_busy().1, "it goes on when the file is opened again");
         assert_eq!(to("POST", "busy?viewer=2&now=1", ""), 410);
+    }
+
+    #[test]
+    fn a_page_makes_itself_ready_for_the_keyboard_each_time() {
+        let (server, page, _) = page("one");
+        let at = format!("/{}/", page.token);
+        let to = |method: &str, path: &str| ask(&server, method, &format!("{at}{path}"), "", "");
+        assert!(!page.begin(true), "nobody has opened it");
+        to("POST", "open");
+        assert_eq!(to("GET", "finish?viewer=1"), (200, r#"{"begin":{"fresh":true}}"#.into()));
+        assert!(!page.begin(true));
+        // The page was loaded again before it was ready.
+        to("POST", "open");
+        assert_eq!(to("GET", "finish?viewer=2").1, r#"{"begin":{"fresh":true}}"#);
+        assert_eq!(to("POST", "begun?viewer=2").0, 204);
+        assert!(page.begin(true));
+        assert_eq!(to("POST", "begun?viewer=2").0, 400, "nobody asked it to");
+        // The user comes back to it.
+        assert!(!page.begin(false));
+        // Closing comes first.
+        page.ask_to_finish(true);
+        assert_eq!(to("GET", "finish?viewer=2").1, "{}");
+        page.ask_to_finish(false);
+        assert_eq!(to("GET", "finish?viewer=2").1, r#"{"begin":{"fresh":false}}"#);
     }
 
     #[test]

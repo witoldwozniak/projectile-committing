@@ -267,6 +267,40 @@ mod tests {
     }
 
     #[test]
+    fn a_new_document_has_its_title_selected_and_misses_no_key() {
+        let blank = docs::Docs.blank();
+        let mut stage = Stage::new(State::default(), Look::dark(), &[], Place::Session("ses_a".into()));
+        open(&mut stage, FOLDER, DOC, &mut Tx::default());
+        assert_eq!(focus(&mut stage, FOLDER, DOC, &mut Tx::default()), Focus::Later, "it isn't read yet");
+        arrives(&mut stage, &blank);
+        let mut drawn = host::draw(stage, SIZE, doc);
+        drawn.update(|s, tx| {
+            assert_eq!(focus(s, FOLDER, DOC, tx), Focus::Has);
+            // They were pressed while it was still read.
+            for letter in ["H", "a"] {
+                let key = KeyEvent { key: Key::Text(letter.into()), mods: Mods::NONE };
+                assert!(pressed(s, FOLDER, DOC, &key, tx));
+            }
+        });
+        drawn.frame(1.0 / 60.0);
+        press(&mut drawn, Key::Text("r".into()), false);
+        assert_eq!(text(&drawn), "# Har\n\n");
+        // It isn't new any more, so nothing is selected when the user comes back.
+        drawn.update(|s, tx| assert_eq!(focus(s, FOLDER, DOC, tx), Focus::Has));
+        drawn.frame(1.0 / 60.0);
+        press(&mut drawn, Key::Text("b".into()), false);
+        assert_eq!(text(&drawn), "# Harb\n\n");
+    }
+
+    #[test]
+    fn what_nobody_can_write_in_takes_no_keyboard() {
+        let tx = &mut Tx::default();
+        assert_eq!(focus(&mut shut(Look::dark()), FOLDER, BOARD, tx), Focus::None);
+        assert_eq!(focus(&mut reading(Look::dark()), FOLDER, DOC, tx), Focus::None);
+        assert_eq!(focus(&mut page(Look::dark()), FOLDER, BOARD, tx), Focus::Later, "its page isn't there yet");
+    }
+
+    #[test]
     fn a_task_is_ticked_where_it_reads() {
         let mut stage = opened(Look::dark(), DOC, "ä\n\n- [ ] one\n- [ ] two\n");
         stage.part.docs.values_mut().for_each(docs::Doc::read);

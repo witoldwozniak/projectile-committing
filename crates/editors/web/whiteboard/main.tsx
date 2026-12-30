@@ -45,6 +45,7 @@ async function start(api: ExcalidrawImperativeAPI) {
       })
       if (first && scene.elements.length) api.scrollToContent(scene.elements, { fitToViewport: false })
     },
+    begin: () => document.querySelector<HTMLElement>(".excalidraw-container")?.focus(),
     finish() {
       // Leaving a text takes it in, and Escape ends a line of several parts.
       ;(document.activeElement as HTMLElement | null)?.blur()

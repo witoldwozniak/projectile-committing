@@ -201,6 +201,15 @@ export class Sheet {
     if (target) this.edit(target);
   }
 
+  /** Is ready for the keyboard. In a fresh file the first title is open, and the next key writes over it. */
+  async begin(fresh) {
+    while (this.loads || !this.paper) await new Promise((done) => setTimeout(done, 10));
+    if (this.editing || this.#comments) return;
+    this.frame.focus();
+    const title = fresh && this.paper.textAround(this.page.querySelector("h1"));
+    if (title) this.edit(title);
+  }
+
   edit(shown) {
     if (this.loads) {
       // This page is about to go, with all that would be typed there. The text is opened on the next one.

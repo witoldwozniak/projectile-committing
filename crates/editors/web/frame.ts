@@ -20,6 +20,9 @@ export interface Editor {
   /** The file is about to be closed: take in what is still open, such as a cell that somebody types in. What `text` says
    * after that is sent. */
   finish?(): void | Promise<void>
+  /** The user made this file or came to it, and it gets the keyboard now: whatever they would write in first is ready for the
+   * next key. `fresh`: the file is as a new one is, so its title can be typed over. */
+  begin?(fresh: boolean): void | Promise<void>
   /** What somebody types and `text` doesn't have yet, for an editor whose fields of the page don't have it. */
   open?(): Words[]
 }
@@ -256,7 +259,18 @@ export function connect(editor: Editor): () => void {
     }
   }
 
-  /** Waits until the file is about to be closed, and sends everything then. */
+  /** Gets the editor ready for the keyboard. The window keeps the keys that come before that. */
+  async function begins(fresh: boolean) {
+    while (turn < 0 && !over) await wait(10)
+    try {
+      if (!over && !editor.busy()) await editor.begin?.(fresh)
+    } finally {
+      await post(`begun?viewer=${viewer}`, "").catch(() => {})
+    }
+  }
+
+  /** Waits until the file is about to be closed, and sends everything then. The window says here too that the page gets the
+   * keyboard. */
   async function last() {
     while (!viewer) await wait(50)
     while (!over) {
@@ -264,6 +278,12 @@ export function connect(editor: Editor): () => void {
       if (asked?.status === 410) return
       if (asked?.status !== 200) {
         if (asked?.status !== 204) await wait(1000)
+        continue
+      }
+      const { begin } = await asked.json()
+      if (begin) {
+        // Not waited for: the file can be closed before it has come.
+        void begins(begin.fresh)
         continue
       }
       finishing = closing = true
