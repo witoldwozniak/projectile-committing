@@ -30,8 +30,8 @@ const SHOWN: usize = 12;
 const LETTERS: f32 = 22.0;
 /// Seconds between two looks at how a sign-in in the browser is going.
 const LOOK: f64 = 1.0;
-const KEPT: &str = "OpenCode keeps it unencrypted in a file that only your user can read. This app shows it nowhere, and agents \
-                    aren't given it.";
+const KEPT: &str =
+    "is then kept on this computer, unencrypted, in a file that only you can read. Agents aren't given it.";
 
 /// What the page keeps.
 #[derive(Default)]
@@ -667,7 +667,7 @@ fn account<H: ToolsHost>(s: &H, service: &Service, by: &Account, at: usize) -> E
         })
     });
     let update = (is_claude && at == 0).then(|| {
-        let update = small_button(look, "claude-update", "Newer version…");
+        let update = small_button(look, "claude-update", "Update Claude Code…");
         let update = update.help("Newer Claude models come with a newer Claude Code.");
         update.on_press(|s: &mut H, tx: &mut Tx| s.go(Place::SetUp, tx))
     });
@@ -691,6 +691,8 @@ fn account<H: ToolsHost>(s: &H, service: &Service, by: &Account, at: usize) -> E
         .children(prefer)
         .children(remove);
     let trouble = by.trouble.clone().map(|why| {
+        // There is a button for the command.
+        let why = if is_claude { why.replace(" Run `claude auth login`.", "") } else { why };
         let tried = format!("an account at {provider} ({}) that is connected", service.id);
         let to_paste = report(&tried, &why);
         let help = small_button(look, &format!("help-{}", by.id), "Ask for help…")
@@ -763,7 +765,7 @@ fn others<H: ToolsHost>(s: &H, all: &[Service]) -> El {
     let mut rows: Vec<El> = found.iter().map(|one| offer(s, one)).collect();
     let note = |says: String| words(says, text::SMALL, look.muted).w_full().wrap();
     if search.is_empty() {
-        rows.push(note(format!("OpenCode knows {} more. Type a name to find one.", offered.len() - found.len())));
+        rows.push(note(format!("{} more. Type a name to find one.", offered.len() - found.len())));
     } else if found.is_empty() {
         rows.push(note(format!("OpenCode knows no provider called \"{}\".", state.search.text.trim())));
     } else if more > 0 {
@@ -826,7 +828,7 @@ fn ways<H: ToolsHost>(s: &H, service: &Service, open: &Open) -> Option<El> {
         let (id, at) = (service.id.clone(), *at);
         let is_on = open.at == at;
         let button = small_button(look, &format!("pick-way-{at}"), &named(service, way).says).a11y_selected(is_on);
-        let button = if is_on { button.fill(look.accent) } else { button };
+        let button = if is_on { button.fill(look.selected) } else { button };
         button.on_press(move |s: &mut H, _: &mut Tx| {
             if !is_on {
                 s.tools_mut().accounts.open = Some(Open { others, ..Open::new(&id, at) });
@@ -860,11 +862,11 @@ fn way_in<H: ToolsHost>(s: &H, service: &Service, way: &Way, open: &Open) -> El 
     let Named { name, .. } = shown(service);
     let (about, does) = match way.kind {
         WayKind::Key => (
-            format!("The key is tried at {name}, where that costs nothing. Then OpenCode on this computer has it and uses it there. {KEPT}"),
+            format!("The key is tried at {name}, where that costs nothing. It {KEPT}"),
             "Save the key",
         ),
         WayKind::Browser => (
-            format!("Opens a page of {name} in your browser. After that, OpenCode has a sign-in of its own. {KEPT}"),
+            format!("Opens a page of {name} in your browser. Your sign-in {KEPT}"),
             "Open the page",
         ),
         WayKind::Elsewhere if service.id == CLAUDE => (
@@ -904,8 +906,9 @@ fn way_in<H: ToolsHost>(s: &H, service: &Service, way: &Way, open: &Open) -> El 
     let more = has_more.then(|| row().w_full().flex_wrap().gap(space::S).children(page).children(anyway));
     let wrong = open.wrong.clone().map(|wrong| words(wrong, text::SMALL, look.failed).role("alert").w_full().wrap());
     let busy = s.tools().accounts.is_busy();
-    let act =
-        look::button(look, "do-way", if busy { "One moment…" } else { does }).on_press(|s: &mut H, _: &mut Tx| go(s));
+    let act = look::button(look, "do-way", if busy { "One moment…" } else { does })
+        .fill(look.accent)
+        .on_press(|s: &mut H, _: &mut Tx| go(s));
     let last = row().w_full().items_center().gap(space::S);
     let last = match key {
         Some(key) => last.child(key).child(act),
@@ -1105,7 +1108,7 @@ fn not_a_key(look: Look) -> Window {
 
 fn many_ways(look: Look) -> Window {
     let mut stage = stage(look, services());
-    stage.tools_mut().accounts.open = Some(Open { others: true, ..Open::new("openai", 0) });
+    stage.tools_mut().accounts.open = Some(Open::new("openai", 0));
     stage
 }
 
@@ -1174,7 +1177,7 @@ pub(crate) fn scenes() -> Vec<Scene> {
         scene("accounts/none", "Nobody is signed in anywhere yet", (900.0, 560.0), |look| stage(look, services())),
         scene("accounts/key", "A key is typed for a service", (900.0, 760.0), typing),
         scene("accounts/key-wrong", "The provider doesn't know the key", (900.0, 760.0), not_a_key),
-        scene("accounts/ways", "A provider with several ways, and the old ones", (900.0, 820.0), many_ways),
+        scene("accounts/ways", "A provider with several ways", (900.0, 820.0), many_ways),
         scene("accounts/connected", "A key works, and the way back", (900.0, 620.0), connected),
         scene("accounts/outdated", "The same while a new look didn't work", (900.0, 720.0), outdated),
         scene("accounts/asks", "A service that wants to know more first", (900.0, 760.0), asking),
@@ -1426,6 +1429,7 @@ mod tests {
         click(&mut drawn, "help-cred_claude");
         let report = pasted(&drawn).expect("something to paste");
         assert!(report.contains("Claude (claude-agent)") && report.contains("isn't signed in"), "{report}");
+        assert!(!said_on(&mut drawn).contains("claude auth login"));
         click(&mut drawn, "close-report");
         assert_eq!(pasted(&drawn), None);
     }
@@ -1525,7 +1529,7 @@ mod tests {
     fn one_of_the_many_is_found_by_its_name() {
         let mut drawn = page(stage(Look::dark(), services()));
         assert!(drawn.presented("way-mistral-0").is_none());
-        assert!(said_on(&mut drawn).contains("OpenCode knows 7 more."));
+        assert!(said_on(&mut drawn).contains("7 more. Type a name"));
         type_key(&mut drawn, "find-service", "mist");
         assert!(drawn.presented("way-mistral-0").is_some() && drawn.presented("way-openai-0").is_none());
         type_key(&mut drawn, "find-service", "x");

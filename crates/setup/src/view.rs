@@ -92,7 +92,18 @@ fn note<H: SetupHost>(s: &H, what: &str) -> El {
     rune::text(what.replace('`', "")).font(text::SMALL).color(s.look().muted)
 }
 
+/// The row whose button is the next thing to press: the first that is missing and needed.
+pub(crate) fn next<H: SetupHost>(s: &H) -> Option<&str> {
+    let lacks = |of: Group| {
+        let mut rows = s.setup().rows.iter().flatten();
+        rows.find(|row| row.group == of && row.state == Is::Missing && (row.button.is_some() || row.goes.is_some()))
+    };
+    let provider = lacks(Group::Needed).filter(|_| s.has_team());
+    provider.or_else(|| lacks(Group::Start)).map(|row| row.id.as_str())
+}
+
 fn one<H: SetupHost>(s: &H, one: &Row) -> El {
+    let main = if next(s) == Some(one.id.as_str()) { s.look().accent } else { s.look().selected };
     let (look, state) = (s.look(), s.setup());
     let id = &one.id;
     let does = state.does.as_ref() == Some(id);
@@ -133,12 +144,11 @@ fn one<H: SetupHost>(s: &H, one: &Row) -> El {
     }
     if let Some(goes) = one.goes.as_ref().filter(|_| s.has_team()) {
         let (page, button) = (goes.page, look::button(look, &format!("setup-opens-{id}"), &goes.label));
-        buttons.push(button.fill(look.selected).on_press(move |s: &mut H, tx: &mut Tx| s.open_page(page, tx)));
+        buttons.push(button.fill(main).on_press(move |s: &mut H, tx: &mut Tx| s.open_page(page, tx)));
     }
     if let Some(says) = one.button.as_ref().filter(|_| changes) {
         let failed = state.problems.contains_key(id) && one.fields.is_empty();
-        let button =
-            look::button(look, &format!("setup-do-{id}"), if failed { "Try again" } else { says }).fill(look.selected);
+        let button = look::button(look, &format!("setup-do-{id}"), if failed { "Try again" } else { says }).fill(main);
         let button = button.disabled(state.is_busy()).opacity(if state.is_busy() { 0.5 } else { 1.0 });
         let id = id.clone();
         buttons.push(button.on_press(move |s: &mut H, _: &mut Tx| act(s, &id)));

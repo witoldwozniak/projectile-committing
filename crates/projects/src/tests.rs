@@ -417,7 +417,7 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     let mut drawn = drawn(begin());
     let said = words(&mut drawn);
     assert!(said.contains("First steps") && said.contains("Write to an agent"), "{said}");
-    assert!(!said.contains("Loading") && !said.contains("Nothing."), "{said}");
+    assert!(!said.contains("Loading") && !said.contains("Nothing.") && !said.contains("Looking for tasks"), "{said}");
     assert!(drawn.find("first-conversation").is_none(), "there is no project yet");
     let (x, y) = drawn.find("first-folder").unwrap();
     drawn.pointer_down(x, y);

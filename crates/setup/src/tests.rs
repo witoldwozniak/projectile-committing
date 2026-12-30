@@ -370,3 +370,19 @@ fn what_is_open_closes_one_after_the_other_and_takes_a_secret_with_it() {
         assert!(closes(s) && s.state.unfolded.is_empty() && !closes(s));
     });
 }
+
+#[test]
+fn one_button_is_the_next_to_press() {
+    let next = |stage: &Window| crate::view::next(stage).map(str::to_owned);
+    let mut stage = first(Look::dark());
+    assert_eq!(next(&stage).as_deref(), Some("programs"));
+    let Tell::Rows { mut rows } = tell("rows") else { unreachable!("the example holds rows") };
+    rows[0].state = crate::Is::There;
+    hear(&mut stage, Tell::Rows { rows });
+    assert_eq!(next(&stage).as_deref(), Some("git"));
+    // Then it is the one that starts the team, and in the team it is the provider.
+    hear(&mut stage, there());
+    assert_eq!(next(&stage), None);
+    stage.starts = false;
+    assert_eq!(next(&stage).as_deref(), Some("models"));
+}
