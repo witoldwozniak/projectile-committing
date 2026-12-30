@@ -48,7 +48,7 @@ mod written;
 
 pub use choice::{leads, now as choice};
 pub use draft::{Draft, Known, Picked, Unsent};
-pub use keep::{Broken, restore, save};
+pub use keep::{Broken, UNKEPT, restore, save, unkept};
 pub use menu::{Kind, is_open, open};
 pub use provider::is_there as has_provider;
 pub use queue::left;

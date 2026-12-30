@@ -33,7 +33,7 @@ impl<'a> Card<'a> {
     pub fn view<H: ApprovalsHost>(self, buttons: Vec<El>) -> El {
         let look = self.look;
         let place = self.place.to_owned();
-        let (card, session) = (key(self.id), place.clone());
+        let (card, session) = (key(self.id), crate::session_of(&place).0.to_owned());
         // What waits is where the pointer goes, so it appears in its place: it fades in, and nothing slides.
         let appears = Transition::opacity();
         let buttons =
