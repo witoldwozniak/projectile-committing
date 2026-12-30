@@ -190,7 +190,7 @@ pub(crate) fn project(look: Look) -> Window {
 /// So low that a project and a channel that wait are below the edge.
 pub(crate) fn edges(look: Look) -> Window {
     let mut stage = project(look);
-    for session in ["ses_museum", "ses_stairs"] {
+    for session in ["ses_museum", "ses_land", "ses_night_sky", "ses_player_guide", "ses_stairs"] {
         let request =
             types::Request { id: format!("per_{session}"), session: Some(session.into()), ..recordings::approval() };
         stage.hear(Update::Asked(request));

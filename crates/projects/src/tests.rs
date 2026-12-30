@@ -287,6 +287,61 @@ fn whatever_is_archived_goes_at_once_and_the_main_channel_can_only_begin_afresh(
     assert!(channels::channels(&drawn.state, &home).away.contains(&"ses_late".to_owned()));
 }
 
+/// Within each kind the newest stays first.
+#[test]
+fn threads_stand_in_the_order_of_what_needs_the_user_most() {
+    let mut stage = project(Look::dark());
+    let names = |s: &Window| channels::channels(s, &folder("Lighthouse")).workers;
+    let order = ["ses_first_room", "ses_stairs", "ses_land", "ses_night_sky", "ses_player_guide"];
+    assert_eq!(names(&stage), order);
+    stage.hear(Update::Works { session: "ses_stairs".into(), works: true });
+    let working = names(&stage)[1..4].to_vec();
+    assert!(working.contains(&"ses_stairs".to_owned()) && names(&stage)[4] == GUIDE, "{working:?}");
+}
+
+#[test]
+fn all_finished_threads_go_to_the_archive_with_one_click_and_come_back_with_another() {
+    let home = folder("Lighthouse");
+    let mut stage = project(Look::dark());
+    let guide = stage.store.session(GUIDE).unwrap().clone();
+    let more = |id: &str, outcome| types::Session { id: id.into(), title: id.into(), outcome, ..guide.clone() };
+    let [done, stopped] = [("ses_done", types::Outcome::Succeeded), ("ses_stopped", types::Outcome::Stopped)];
+    let mut only_one = drawn(project(Look::dark()));
+    settle(&mut only_one);
+    assert!(only_one.find("archive-finished").is_none(), "its row has a button");
+    for (id, outcome) in [done, stopped] {
+        stage.hear(Update::Session(Box::new(more(id, Some(outcome)))));
+    }
+    // The open one goes too, and then the channel that it belongs to is there.
+    stage.place = Place::Session(GUIDE.into());
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let workers = |drawn: &Runtime<Window>| channels::channels(&drawn.state, &home).workers;
+    let (all, before) = (workers(&drawn), drawn.state.part.kept.settled.clone());
+    click(&mut drawn, "archive-finished");
+    settle(&mut drawn);
+    let left: Vec<String> = all.iter().filter(|id| ![GUIDE, "ses_done"].contains(&&***id)).cloned().collect();
+    assert_eq!((workers(&drawn), left.len()), (left, 5));
+    assert_eq!(drawn.state.place, Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+    assert!(words(&mut drawn).contains("2 finished threads are in the archive"));
+    click(&mut drawn, "offer-0-archived");
+    settle(&mut drawn);
+    assert_eq!((workers(&drawn), &drawn.state.part.kept.settled), (all, &before));
+}
+
+#[test]
+fn a_name_that_is_cut_is_whole_under_the_pointer() {
+    let long = "Draw the stairs of the lighthouse again, with a rail on both sides";
+    let mut stage = project(Look::dark());
+    let renamed = titled(&stage, "ses_land", long);
+    stage.hear(renamed);
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let help: Vec<String> = drawn.elements().into_iter().filter_map(|element| element.help).collect();
+    assert!(help.iter().any(|words| words == long), "{help:?}");
+    assert!(!help.iter().any(|words| words == "night-sky"), "it is whole already");
+}
+
 #[test]
 fn a_finished_thread_is_archived_restored_and_returns_when_something_happens() {
     let home = folder("Lighthouse");
@@ -309,7 +364,7 @@ fn a_finished_thread_is_archived_restored_and_returns_when_something_happens() {
     click(&mut drawn, "put-ses_player_guide");
     settle(&mut drawn);
     assert!(away(&drawn.state) && words(&mut drawn).contains("#player-guide is in the archive"));
-    click(&mut drawn, "offer-0-archived-ses_player_guide");
+    click(&mut drawn, "offer-0-archived");
     settle(&mut drawn);
     assert!(!away(&drawn.state) && !words(&mut drawn).contains("is in the archive"));
     assert_eq!(drawn.state.part.kept.settled, before);
@@ -1346,8 +1401,13 @@ fn a_mark_at_the_edge_leads_to_what_waits_out_of_sight() {
         ("channels-below", "channels-above", "channel-ses_stairs"),
     ] {
         assert!(drawn.find(back).is_none());
-        click(&mut drawn, mark);
-        settle(&mut drawn);
+        // Each click goes to the next one.
+        for _ in 0..4 {
+            if drawn.find(mark).is_some() {
+                click(&mut drawn, mark);
+                settle(&mut drawn);
+            }
+        }
         assert!(drawn.find(mark).is_none(), "{row} is in sight");
         let (_, y) = drawn.find(row).unwrap();
         assert!((0.0..290.0).contains(&y), "{row} at {y}");
@@ -5126,14 +5186,14 @@ fn a_double_click_in_the_folded_channels_renames_above_the_chat() {
 fn a_second_click_on_another_channel_only_opens_it() {
     let mut drawn = drawn(project(Look::dark()));
     settle(&mut drawn);
-    let (x, y) = drawn.find(&format!("channel-{GUIDE}")).unwrap();
+    let (x, y) = drawn.find("channel-ses_land").unwrap();
     let click_there = |drawn: &mut Runtime<Window>| {
         drawn.pointer_down(x, y);
         drawn.pointer_up(x, y);
         drawn.frame(1.0 / 60.0);
     };
     click_there(&mut drawn);
-    assert_eq!(drawn.state.place, Place::Session(GUIDE.into()));
+    assert_eq!(drawn.state.place, Place::Session("ses_land".into()));
     let gone = Update::Gone("ses_first_room".into());
     drawn.update(|s, tx| {
         s.hear(gone.clone());
@@ -5142,6 +5202,6 @@ fn a_second_click_on_another_channel_only_opens_it() {
     (0..18).for_each(|_| _ = drawn.frame(1.0 / 60.0));
     click_there(&mut drawn);
     settle(&mut drawn);
-    assert_eq!(drawn.state.place, Place::Session("ses_stairs".into()));
+    assert_eq!(drawn.state.place, Place::Session("ses_night_sky".into()));
     assert!(drawn.elements().iter().all(|element| !element.path.contains("/rename-")));
 }

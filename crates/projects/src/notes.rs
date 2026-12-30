@@ -79,8 +79,8 @@ enum Offer {
 /// What a note can take back.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Undo {
-    /// The archiving of this session. `before`: what the user had done with it.
-    Archive { session: String, before: Option<Settled> },
+    /// The archiving of these sessions, each with what the user had done with it before.
+    Archive { before: Vec<(String, Option<Settled>)> },
 }
 
 pub fn show<H: ProjectsHost>(s: &mut H, note: Note) {
@@ -181,11 +181,13 @@ pub fn take_back<H: ProjectsHost>(s: &mut H, key: &str) {
 fn take_up<H: ProjectsHost>(s: &mut H, offer: Offer, tx: &mut Tx) {
     match offer {
         Offer::Way(_, place) => s.go(place, tx),
-        Offer::Undo(Undo::Archive { session, before }) => keep(s, |kept| {
-            match before {
-                Some(before) => kept.settled.insert(session, before),
-                None => kept.settled.remove(&session),
-            };
+        Offer::Undo(Undo::Archive { before }) => keep(s, |kept| {
+            for (session, before) in before {
+                match before {
+                    Some(before) => kept.settled.insert(session, before),
+                    None => kept.settled.remove(&session),
+                };
+            }
         }),
     }
 }
