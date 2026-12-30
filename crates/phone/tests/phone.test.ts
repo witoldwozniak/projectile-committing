@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Locator, Page } from "playwright"
-import { World, placeOf, touch, until, words } from "./world.ts"
+import { World, placeOf, touch, touchWords, until, words } from "./world.ts"
 
 setDefaultTimeout(90_000)
 
@@ -137,7 +137,7 @@ test("a message gets a reaction, and a task is started and stopped", async () =>
 	const { page, context } = await world.paired()
 	await open(page, session)
 	await says(page, "it works")
-	await touch(page, "button", /Hello from the stand-in/)
+	await touchWords(page, /Hello from the stand-in/)
 	await touch(page, "button", "Give a thumbs up")
 	const kept = async (kind: string) => (await world.records(kind))[0]
 	const reaction = await until("the reaction", () => kept("reaction"))
@@ -613,7 +613,7 @@ test("code is drawn in colors", async () => {
 	await open(page, session)
 	expect((await program).status()).toBe(200)
 	// The words of the language are purple, and nothing else in the message is.
-	const code = page.locator("[data-rune-a11y]").getByRole("button", { name: /fn main/ }).first()
+	const code = page.locator("[data-rune-a11y]").getByText(/fn main/).first()
 	await code.waitFor({ state: "attached" })
 	const purple = ([red, green, blue]: Color) => blue > 180 && red > 150 && green < 170
 	await until("colors", async () => (await pixels(code, purple)) > 10)
