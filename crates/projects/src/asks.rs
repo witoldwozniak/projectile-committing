@@ -400,15 +400,9 @@ pub fn ask_for_a_report<H: ProjectsHost>(s: &H, home: &str) -> El {
         None => None,
     };
     let home = home.to_owned();
-    let key = format!("update-{home}");
-    let pressed = key.clone();
-    let button = small(look, &key, "Ask for a report").help("Asks the project's coordinator for a report").on_press(
-        move |s: &mut H, _: &mut Tx| {
-            if settled::settled(s, &pressed) { ask(s, &home) } else { settled::miss(s, &pressed) }
-        },
-    );
-    let button = settled::follow::<H>(button, key.clone());
-    let words = words.or_else(|| settled::missed(s, &key).map(str::to_owned));
+    let button = small(look, &format!("update-{home}"), "Ask for a report")
+        .help("Asks the project's coordinator for a report")
+        .on_press(move |s: &mut H, _: &mut Tx| ask(s, &home));
     row()
         .items_center()
         .gap(space::S)
