@@ -23,11 +23,33 @@ beforeAll(async () => {
 	await world.track()
 })
 afterAll(() => world?.stop())
-afterEach(() => world?.unpair())
+afterEach(async () => {
+	if (!world) return
+	world.unpair()
+	// What a test that failed left there would count in all the others.
+	const { data } = (await (await world.opencode("GET", "/api/permission/request")).json()) as { data: { id: string; sessionID: string }[] }
+	for (const { id, sessionID } of data) await world.opencode("POST", `/api/session/${sessionID}/permission/${id}/reply`, { decision: "reject" })
+})
 
 const says = (page: Parameters<typeof words>[0], text: string, patience?: number) => until(`“${text}”`, async () => (await words(page)).includes(text), patience)
 const works = async () => Object.keys(((await (await world.opencode("GET", "/api/session/active")).json()) as { data: object }).data)
 const requests = async (session: string) => ((await (await world.opencode("GET", `/api/session/${session}/permission`)).json()) as { data: { id: string }[] }).data
+
+/** Does it again until it has an effect, as a person does: the app ignores a touch on what has only just come. No fixed pause
+ * is long enough for that on a busy computer. */
+const insists = (what: string, act: () => Promise<unknown>, effect: () => boolean | Promise<boolean>) =>
+	until(what, async () => {
+		if (await effect()) return true
+		await act()
+		for (const end = Date.now() + 2000; Date.now() < end; await Bun.sleep(50)) if (await effect()) return true
+		return false
+	})
+/** A touch on a button, which may be gone by the time it is touched again. */
+const presses = (page: Page, name: string | RegExp) => async () => {
+	const button = page.locator("[data-rune-a11y]").getByRole("button", { name })
+	if ((await button.count()) > 0) await touch(page, "button", name)
+}
+const reads = (page: Page, text: string) => async () => (await words(page)).includes(text)
 
 test("a phone is paired, sees what waits and answers it", async () => {
 	const session = await world.say("run")
@@ -46,10 +68,7 @@ test("a phone is paired, sees what waits and answers it", async () => {
 	await says(page, "Home, 1 needs you")
 	await touch(page, "button", /made-by-agent/)
 	await says(page, "wants to run")
-	// What was touched before the card stood still isn't meant for it.
-	await Bun.sleep(600)
-	await touch(page, "button", "Allow once")
-	await until("the answer at OpenCode", async () => (await requests(session)).length === 0)
+	await insists("the answer at OpenCode", presses(page, "Allow once"), async () => (await requests(session)).length === 0)
 	await says(page, "The tool answered")
 	await context.close()
 })
@@ -58,20 +77,16 @@ test("changes of files are allowed, once and always", async () => {
 	const session = await world.say("Note it")
 	const { page, context } = await world.paired()
 	await open(page, session)
-	const allow = async (text: string, ...steps: string[]) => {
-		await says(page, "guarded/log.md")
-		for (const step of steps) {
-			await Bun.sleep(600)
-			await touch(page, "button", step)
-		}
-		await until("the change", () => existsSync(join(world.project, "guarded/log.md")) && readFileSync(join(world.project, "guarded/log.md"), "utf8") === text)
-	}
+	const has = (text: string) => () => existsSync(join(world.project, "guarded/log.md")) && readFileSync(join(world.project, "guarded/log.md"), "utf8") === text
 	await says(page, "It isn't known whether guarded/log.md is there already.")
-	await allow("It burns.\n", "Allow once")
+	await insists("the change", presses(page, "Allow once"), has("It burns.\n"))
 	await says(page, "Noted.")
 	await world.tell(session, "Note more")
 	// The first one shows what it covers.
-	await allow("It burns all night.\n", "Always allow…", "Always allow")
+	const covers = page.locator("[data-rune-a11y]").getByRole("button", { name: "Always allow", exact: true })
+	await until("the second request", async () => (await requests(session)).length > 0)
+	await insists("what it covers", presses(page, "Always allow…"), async () => (await covers.count()) > 0)
+	await insists("the second change", presses(page, /^Always allow$/), has("It burns all night.\n"))
 	await says(page, "Noted too.")
 	await context.close()
 })
@@ -79,7 +94,9 @@ test("changes of files are allowed, once and always", async () => {
 /** Opens the conversation `session`, as a notification does. */
 async function open(page: Page, session: string) {
 	await page.evaluate((id) => (location.hash = `#session/${id}`), session)
-	await page.locator("[data-rune-a11y]").getByRole("textbox", { name: /Message #/ }).first().waitFor({ state: "attached" })
+	// What waits for an answer stands in the place of the text box.
+	const mirror = page.locator("[data-rune-a11y]")
+	await mirror.getByRole("textbox", { name: /Message #/ }).or(mirror.getByRole("button", { name: "Reject" })).first().waitFor({ state: "attached" })
 }
 
 /** Moves the page until the button `name` is in sight, as a finger does. */
@@ -127,10 +144,8 @@ test("a message is written with letters outside English, and a question is answe
 
 	await world.tell(session, "Ask me")
 	await says(page, "asks a question")
-	await Bun.sleep(600)
-	await touch(page, "radio", /Blue/)
-	await touch(page, "button", "Send answer")
-	await says(page, "Then it is painted.")
+	const answers = async () => (await touch(page, "radio", /Blue/), await touch(page, "button", "Send answer"))
+	await insists("the answer", answers, reads(page, "Then it is painted."))
 	expect(world.model.calls.at(-1)!.messages.at(-1)!.text).toContain("Blue")
 	await context.close()
 })
@@ -167,9 +182,7 @@ test("a message gets a reaction, and a task is started and stopped", async () =>
 	await says(page, "Stop this task: Light the lamp")
 	// The worker's row comes on its own, and moves the task down.
 	await says(page, "Lamps, working")
-	await Bun.sleep(600)
-	await touch(page, "button", "Stop this task: Light the lamp")
-	await until("the end of the work", async () => !(await works()).includes(worker))
+	await insists("the end of the work", presses(page, "Stop this task: Light the lamp"), async () => !(await works()).includes(worker))
 	await context.close()
 })
 
@@ -179,16 +192,14 @@ test("a task is started on a phone that opened no conversation yet", async () =>
 	const id = "task_cleanthelens000001"
 	await world.record(id, "task", task)
 	// The user hasn't seen this task yet, so what it gives the agent is shown first, and then it can be started.
-	for (const button of ["Start…: Clean the lens", "Start: Clean the lens"]) {
-		await says(page, button)
-		// A touch right after the list changed doesn't count.
-		await Bun.sleep(600)
-		await scroll(page, button)
-		await Bun.sleep(600)
-		await touch(page, "button", button)
-	}
 	const started = async () => (await world.records("task")).find((record) => record.id === id)!
-	await until("the start", async () => (await started()).fields.state === "working")
+	for (const [button, effect] of [
+		["Start…: Clean the lens", reads(page, "Start: Clean the lens")],
+		["Start: Clean the lens", async () => (await started()).fields.state === "working"],
+	] as const) {
+		await says(page, button)
+		await insists(`what "${button}" does`, async () => (await scroll(page, button), await touch(page, "button", button)), effect)
+	}
 	const { fields, revision, changed } = await started()
 	expect([fields.goal, changed.by]).toEqual(["Clean the lens", "user"])
 	await world.record(id, "task", { ...fields, state: "done" }, revision)
@@ -200,10 +211,8 @@ test("a report is asked for on a phone that opened no conversation yet", async (
 	const { page, context } = await world.paired()
 	const before = world.model.calls.length
 	await says(page, "Ask for a report")
-	await Bun.sleep(600)
-	await scroll(page, "Ask for a report")
-	await touch(page, "button", "Ask for a report")
-	await until("the request for a report", () => world.model.calls.slice(before).some(({ messages }) => messages.some(({ text }) => text.includes("Write a report."))))
+	const asks = async () => (await scroll(page, "Ask for a report"), await touch(page, "button", "Ask for a report"))
+	await insists("the request for a report", asks, () => world.model.calls.slice(before).some(({ messages }) => messages.some(({ text }) => text.includes("Write a report."))))
 	await context.close()
 })
 
@@ -372,8 +381,11 @@ for (const first of ["reason", "deletion"])
 		let deleted = 0
 		const gone = async (url: string) => (deleted = (await world.opencode("DELETE", /\/api\/session\/[^/?]+/.exec(url)![0])).status)
 		await page.route("**/prompt", async (route) => {
-			// Somebody deletes it on the computer while the message is on its way.
-			if (first === "deletion") await gone(route.request().url()), await Bun.sleep(1000)
+			// Somebody deletes it on the computer while the message is on its way, and the phone hears of that first.
+			if (first === "deletion") {
+				await gone(route.request().url())
+				await until("the news of it", async () => (await drawn(page)).includes("The conversation was deleted before the agent read it."))
+			}
 			await route.fulfill({ status: 400, json: { _tag: "InvalidRequestError", message: "No room for a window." } })
 		})
 		// The phone's server refuses to delete it, so a window on the computer does.
@@ -389,9 +401,11 @@ for (const first of ["reason", "deletion"])
 		await page.keyboard.insertText(`Paint the window, ${first}`)
 		await touch(page, "button", /^Send$/)
 		await until("the deletion", () => deleted === 204)
+		const why = first === "reason" ? "No room for a window." : "The conversation was deleted before the agent read it."
+		await until("why it wasn't sent", async () => (await drawn(page)).includes(why))
+		// Whatever comes after that changes nothing.
 		await Bun.sleep(2500)
 		if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-${first}.png` })
-		const why = first === "reason" ? "No room for a window." : "The conversation was deleted before the agent read it."
 		expect(await drawn(page)).toContain(why)
 		// For the user it never began, so nothing says where the words were.
 		if (first === "reason") expect(await drawn(page)).not.toContain("which was deleted")
@@ -439,9 +453,7 @@ test("agents that write to each other a lot go on once the user says so on the p
 	expect(await words(page)).not.toContain("Is this device yours?")
 	expect(await page.locator("[data-rune-a11y]").getByRole("button", { name: "Let them continue" }).count()).toBe(1)
 	if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-asks.png` })
-	await Bun.sleep(600)
-	await touch(page, "button", "Let them continue")
-	await until("the answer", () => world.delivery.chose.length > 0)
+	await insists("the answer", presses(page, "Let them continue"), () => world.delivery.chose.length > 0)
 	expect(world.delivery.chose).toEqual([{ key: one.key, choice: "go_on" }])
 	await until("nothing to wait", async () => !(await words(page)).includes(one.text))
 
@@ -478,10 +490,8 @@ test("the number on Home is how much stands there, and the app's icon has the sa
 	await world.opencode("POST", `/api/session/${asks}/permission/${request!.id}/reply`, { decision: "once" })
 	await counted(2)
 	// A held back worker goes on with a touch, and the event says that the user agreed.
-	await Bun.sleep(600)
-	await scroll(page, "Continue: Turn the lens")
-	await Bun.sleep(600)
-	await touch(page, "button", "Continue: Turn the lens")
+	const goesOn = async () => (await scroll(page, "Continue: Turn the lens"), await touch(page, "button", "Continue: Turn the lens"))
+	await insists("the worker to go on", goesOn, reads(page, "Home, 1 needs you"))
 	await counted(1)
 	const agreed = (await world.records("event")).filter(({ made, fields }) => made.by === "user" && fields.task === "task_held")
 	expect(agreed.map(({ fields }) => fields.what)).toEqual(["started"])
