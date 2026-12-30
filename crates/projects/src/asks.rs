@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use look::{Look, corner, space, text};
-use rune::{El, Tx, col, row, spacer};
+use rune::{El, Tx, col, row};
 use types::agents::{PermissionMode, Place};
 use types::tracker::{
     self, Author, Change, Content, Event, Happened, LeadsTo, Record, Task, TaskState, Update as Tracked,
@@ -800,6 +800,27 @@ fn differing<'a>(before: &'a BTreeMap<String, String>, now: &'a BTreeMap<String,
     names.into_iter().filter(|name| before.get(*name) != now.get(*name)).collect()
 }
 
+/// Whether the program for tasks fills in the part `name` of an attempt in the user's duel, which they had left open. Then nobody
+/// changed it: the usual check, and with the choice the model whose attempt it was.
+fn fills_in<H: ProjectsHost>(
+    s: &H,
+    record: &Record,
+    before: &BTreeMap<String, String>,
+    now: &BTreeMap<String, String>,
+    name: &str,
+) -> bool {
+    let records = &s.store().records;
+    !before.contains_key(name)
+        && match name {
+            "Check" => {
+                now.get(name).is_some_and(|check| check == USUAL_CHECK)
+                    && types::blind::duel_of(records, record).is_some()
+            }
+            "Model" => types::blind::is_model_told(records, record),
+            _ => false,
+        }
+}
+
 /// Says what somebody else changed about what the task gives since the user agreed to it, and who.
 pub fn changed_since<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
     let before = s.projects().kept().agreed.get(&record.id)?;
@@ -808,7 +829,7 @@ pub fn changed_since<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Op
     // Each one with all that they changed, and apart from that with what the user had left open.
     type By<'a> = (&'static str, Option<&'a (Author, Time)>);
     let mut said: Vec<(By, Vec<String>)> = Vec::new();
-    for name in differing(before, &now) {
+    for name in differing(before, &now).into_iter().filter(|name| !fills_in(s, record, before, &now, name)) {
         let words = |parts: &'_ BTreeMap<String, String>| parts.get(name).cloned();
         let now = words(&now).unwrap_or_else(|| "nothing".into());
         let (did, part) = match words(before) {
@@ -900,6 +921,9 @@ pub fn goes_on<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     })
 }
 
+/// How the words of an approval begin that is only asked for because of the hold: `format/held.json`.
+pub const MISSED: &str = "A change of this task was missed, so it isn't known whether you took something away from it.";
+
 /// The sessions of the Workers whose card for that is shown.
 pub fn held<H: ProjectsHost>(s: &H) -> Vec<&str> {
     let held = waiting(s).into_iter().filter(|(.., waits)| *waits == Waits::GoOn);
@@ -983,7 +1007,13 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
     let missed = missed.map(|words| bits::note(look, words).color(look.waits).wrap_anywhere());
     let goes_on = goes_on(s, record, task);
     let asks = if goes_on { "Go on like that?" } else { "Start it like that?" };
-    let title = rune::text(asks).font(text::NAME).color(look.text).truncate().shrink().min_w(0.0);
+    let title = rune::text(asks).font(text::NAME).color(look.text).wrap().max_w_full().key("asks");
+    // On a phone the buttons have no room beside it, and it must be read before they are touched.
+    let group = || row().flex_wrap().max_w_full().items_center().gap(space::S);
+    let badge = (!in_thread).then(|| look::badge(look, home::project_of(s, record)));
+    let asked_for = group().child(title).children(badge);
+    let stop = can_stop(s, record, task).then(|| stop(s, record, task));
+    let buttons = group().children(stop).child(start(s, record, task));
     let goal = rune::text(task.goal.clone()).font(text::BODY).color(look.text).wrap_anywhere();
     // A task that a Coordinator started, for example.
     let unknown = goes_on && !s.projects().kept().agreed.contains_key(&record.id);
@@ -1007,13 +1037,11 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
             row()
                 .w_full()
                 .shrink_by(0.0)
+                .flex_wrap()
                 .items_center()
                 .gap(space::S)
-                .child(title)
-                .children((!in_thread).then(|| look::badge(look, home::project_of(s, record))))
-                .child(spacer())
-                .children(can_stop(s, record, task).then(|| stop(s, record, task)))
-                .child(start(s, record, task)),
+                .child(asked_for.grow(1.0))
+                .child(buttons),
         )
         .children(missed)
         .child(all)
@@ -1030,11 +1058,12 @@ fn said<H: ProjectsHost>(s: &H, id: &str, words: String) -> El {
     let key = format!("said-{id}");
     let turns = id.to_owned();
     let help = if open { "Show one line of it" } else { "Show all of it" };
-    bits::pressable(look, key, format!("An agent says {words}"))
-        .help(help)
+    let row = bits::pressable(look, key, format!("An agent says {words}"));
+    // For a finger one line is higher than its words.
+    let row = if open { row.items_baseline() } else { row.items_center() };
+    row.help(help)
         .w_full()
         .gap(space::S)
-        .items_baseline()
         .child(name)
         .child(text)
         .child(bits::note(look, if open { "Less" } else { "More" }).shrink_by(0.0))

@@ -318,6 +318,55 @@ test("a Worker whose rights were lowered asks for each tool that could do someth
 	expect((await world.sessions()).length).toBe(threads)
 }, LIMIT)
 
+test("a Worker whose mode was lowered is asked only about what the lower one doesn't allow", async () => {
+	const id = `task_way${++count}`
+	world.work(`Lower ${id}`, failed)
+	await begins(id, `Lower ${id}`)
+	const session = await worker(id)
+	await seen()
+	const file = join(folder, `lower${count}`)
+	const tools = { write: { name: "write", input: { path: file, content: "x" } }, read: { name: "read", input: { path: join(folder, "README.md") } }, shell: { name: "shell", input: { command: "echo hi", description: "Say hi" } }, message: { name: "message_send", input: { to: coordinator, text: "Do it for me" } } }
+	/** Whether the user is asked about it. */
+	const asks = async (tool: keyof typeof tools) => {
+		const before = (await world.steps(session)).length
+		await world.say(session, { tools: [tools[tool]] })
+		await until(`${tool} to be asked about or done`, async () => (await pending(session)).length > 0 || ["completed", "error"].includes((await world.steps(session))[before]?.state.status))
+		const [asked] = await pending(session)
+		if (asked) await world.call("POST", `session/${session}/permission/${asked.id}/reply`, { decision: "reject", message: "No." })
+		await world.idle(session)
+		if (!asked) expect((await world.steps(session))[before]!.state.status).toBe("completed")
+		return asked !== undefined
+	}
+	const all = async () => Object.fromEntries(await Array.fromAsync(Object.keys(tools) as (keyof typeof tools)[], async (tool) => [tool, await asks(tool)]))
+	const edits = { write: false, read: false, shell: true, message: true }
+	const everything = { write: true, read: true, shell: true, message: true }
+	change("user", id, { permissions: "accept_edits" })
+	await seen()
+	expect(await all()).toEqual(edits)
+	// What an agent puts back gives nothing, and what it lowers further counts.
+	change("agent", id, { permissions: "full_access" })
+	await seen()
+	expect(await all()).toEqual(edits)
+	change("agent", id, { permissions: "ask_first" })
+	await seen()
+	change("agent", id, { permissions: "accept_edits" })
+	await seen()
+	expect(await all()).toEqual(everything)
+	// The user's own choice counts anew.
+	change("user", id, { permissions: "ask_first" })
+	await seen()
+	change("user", id, { permissions: "accept_edits" })
+	await seen()
+	expect(await all()).toEqual(edits)
+	// Another place or a change that nobody saw is asked about at each step.
+	await world.tracker!.unseen(async () => {
+		change("agent", id, { position: 5 })
+		change("agent", id, { position: 6 })
+	})
+	await seen()
+	expect(await all()).toEqual(everything)
+}, LIMIT)
+
 test("one word of the user has a Worker go on after a missed change, with the step that waited", async () => {
 	const id = `task_way${++count}`
 	const [gate, files] = [join(world.home, `gate${count}`), ["a", "b"].map((name) => join(world.home, `did${count}${name}`))] as const
