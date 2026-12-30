@@ -62,6 +62,17 @@ pub struct StoreError {
     pub unsure: bool = false
 }
 
+/// Set when the records can't be used until the tracker is started again: the SQLite connection is wedged after the disk
+/// was full and the package won't bring it back in this program. The tracker then stops with [`main::WEDGED_EXIT`], so that
+/// whatever started it (the delivery program) starts it anew. The file is whole, so the new one reads every record.
+pub shareable service Wedged { fn note(); fn yes() -> bool }
+
+pub layer Wedged.Switch: Wedged {
+    let flag: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    fn note() { std.sync.Atomic.store(flag, true, .Release) }
+    fn yes() -> bool { std.sync.Atomic.load(flag, .Acquire) }
+}
+
 pub service Store {
     /// Names the row of changes that the numbers count. It is another one when an older file took the place of this one.
     fn history() -> str fails { StoreError }

@@ -759,7 +759,7 @@ fn markdown<H: DisplayHost>(s: &H, look: &Look, key: &str, session: &str, id: &I
             crate::follow(s, &session, link, Some(&file), other, tx);
         })
         .on_link_key((id, "display"))
-        .build(&look.kit());
+        .render(&look::markdown(&look.kit()));
     let page = col().w_full().max_w(760.0).padding(space::XL).child(words);
     scrolled(key, page)
 }

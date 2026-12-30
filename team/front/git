@@ -48,8 +48,9 @@ instead() {
 		core.sshcommand) REPLY=ssh ;;
 		core.gitproxy) REPLY=none ;;
 		core.pager | lfs.extension.* | diff.*.textconv) REPLY=cat ;;
-		core.editor | sequence.editor | hook.*) REPLY=: ;;
-		core.alternaterefscommand) REPLY=true ;;
+		core.editor | sequence.editor) REPLY=: ;;
+		# Git starts a hook without a shell, so it has to be a program.
+		core.alternaterefscommand | hook.*) REPLY=true ;;
 		core.hookspath) REPLY=/dev/null ;;
 		protocol.ext.allow) REPLY=never ;;
 		merge.* | gpg.* | lfs.customtransfer.*) REPLY=false ;;
