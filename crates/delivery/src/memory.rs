@@ -41,6 +41,8 @@ pub struct Known {
     pub shown: BTreeMap<String, Shown>,
     /// The requests that the user was told of, while they wait.
     pub requests: BTreeSet<String>,
+    /// The same for the events that ask something about a task.
+    pub questions: BTreeSet<String>,
     /// Up to when the user was told of runs that ended.
     pub runs: Time,
     /// Sessions that stand still and that the user was told of.

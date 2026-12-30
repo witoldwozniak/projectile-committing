@@ -207,16 +207,6 @@ pub struct Event {
     pub at: Time,
 }
 
-impl Event {
-    /// Whether the user answers this with a word about its `task`, and nothing else tells them so: its Worker asked and ended
-    /// its turn, or the task starts once they agree. An approval is a request of the harness, and a session that was cut
-    /// off or has used up its limit says that itself.
-    pub fn asks_user(&self, task: &Task) -> bool {
-        let is_own = self.asks == Some(Asks::Answer) || task.session.is_none();
-        self.what == Happened::Asked && task.state == TaskState::NeedsUser && is_own
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Asks {
@@ -515,10 +505,160 @@ pub struct Records {
     all: BTreeMap<String, Record>,
     /// The number of each removal it heard of.
     removed: BTreeMap<String, u64>,
+    /// The task that each session works on and when that was made, by the session's id. Every thread in a list asks for its own.
+    workers: BTreeMap<String, (Time, String)>,
+    /// The newest word of the user that started or ended a task, by its id: when they said it, its record, and whether it
+    /// stopped the task.
+    words: BTreeMap<String, (Time, String, bool)>,
+    /// The newest event of each author that says that a task ended, by the task's id: when it was made, and its record.
+    ends: BTreeMap<String, Vec<(Author, Time, String)>>,
 }
 
 impl Records {
     pub fn apply(&mut self, update: Update) {
+        let touched = match &update {
+            Update::Record(record) => Some(record.id.clone()),
+            Update::Removed { id, .. } => Some(id.clone()),
+            Update::All(_) | Update::Offline(_) | Update::Done(_) | Update::Refused { .. } => None,
+        };
+        let is_all = matches!(update, Update::All(_));
+        self.take(update);
+        let Some(id) = touched else {
+            if is_all {
+                self.index_all();
+            }
+            return;
+        };
+        let session = match self.all.get(&id).map(|record| &record.content) {
+            Some(Content::Task(task)) => task.session.as_ref(),
+            _ => None,
+        };
+        let is_old = |(known, (_, task)): (&String, &(Time, String))| *task == id && Some(known) != session;
+        let ends = self.ends.values().flatten().any(|(.., end)| *end == id);
+        if ends || self.workers.iter().any(is_old) || self.words.values().any(|(_, word, _)| *word == id) {
+            // What it says no longer holds, and another record may count in its place.
+            self.index_all();
+        } else if let Some(record) = self.all.get(&id).cloned() {
+            self.index(&record);
+        }
+    }
+
+    fn index_all(&mut self) {
+        self.workers.clear();
+        self.words.clear();
+        self.ends.clear();
+        let all = std::mem::take(&mut self.all);
+        all.values().for_each(|record| self.index(record));
+        self.all = all;
+    }
+
+    fn index(&mut self, record: &Record) {
+        if let Content::Event(Event { task: Some(task), what: Happened::Failed | Happened::Finished, .. }) =
+            &record.content
+        {
+            let (by, at) = (&record.made.by, record.made.at);
+            let ends = self.ends.entry(task.clone()).or_default();
+            match ends.iter_mut().find(|(author, ..)| author == by) {
+                Some((_, last, id)) if *last <= at => (*last, *id) = (at, record.id.clone()),
+                Some(_) => {}
+                None => ends.push((by.clone(), at, record.id.clone())),
+            }
+        }
+        match &record.content {
+            Content::Task(task) => {
+                if let Some(session) = &task.session {
+                    // Of two tasks the one that was made later counts.
+                    let made = (record.made.at, &record.id);
+                    if self.workers.get(session).is_none_or(|(at, task)| (*at, task) <= made) {
+                        self.workers.insert(session.clone(), (record.made.at, record.id.clone()));
+                    }
+                }
+            }
+            // Only the user can make an event in their name.
+            Content::Event(Event { task: Some(task), what, .. })
+                if record.made.by == Author::User
+                    && matches!(what, Happened::Started | Happened::Failed | Happened::Finished) =>
+            {
+                let word = (record.made.at, record.id.clone(), *what == Happened::Failed);
+                if self.words.get(task).is_none_or(|known| *known < word) {
+                    self.words.insert(task.clone(), word);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The task that the conversation `session` works on or worked on.
+    pub fn task_of(&self, session: &str) -> Option<(&Record, &Task)> {
+        let record = self.get(&self.workers.get(session)?.1)?;
+        match &record.content {
+            Content::Task(task) => Some((record, task)),
+            _ => None,
+        }
+    }
+
+    /// Whether the event `id` waits for a word of the user about its task, and nothing else tells them so: its Worker asked and
+    /// ended its turn, or the task starts once they agree. An approval is a request of the harness, and a session that was cut
+    /// off or has used up its limit says that itself.
+    fn asks_user(&self, id: &str) -> bool {
+        let Some(Record { content: Content::Event(event), made, .. }) = self.get(id) else { return false };
+        let task = event.task.as_ref().and_then(|task| Some((task, &self.get(task)?.content)));
+        let (Happened::Asked, Some((id, Content::Task(task)))) = (event.what, task) else { return false };
+        match task.state {
+            TaskState::NeedsUser => event.asks == Some(Asks::Answer) || task.session.is_none(),
+            // The user started it again, and it gives something else by now. One that has a Worker counts as failed until they agree.
+            TaskState::Failed => {
+                let started = self.words.get(id).filter(|(_, _, stopped)| !stopped);
+                let over = self.ends.get(id).is_some_and(|ends| ends.iter().any(|(_, at, _)| *at > made.at));
+                let is_newer = started.is_some_and(|(at, ..)| made.at >= *at);
+                is_newer && !over
+            }
+            _ => false,
+        }
+    }
+
+    /// The newest question about each task that waits for a word of the user, as the event that asks, with the task. Those about duels
+    /// aren't among them.
+    pub fn questions(&self) -> Vec<(&Record, &Event, &Task)> {
+        let duels = crate::blind::parts(self);
+        let mut asked: BTreeMap<&str, (&Record, &Event, &Task)> = BTreeMap::new();
+        // They come in the order they were made. The user knows what they wrote down themselves.
+        for record in self.iter().filter(|record| record.made.by != Author::User) {
+            if let Content::Event(event) = &record.content
+                && let Some(id) = event.task.as_deref().filter(|id| !duels.contains_key(id))
+                && let Some(Content::Task(task)) = self.get(id).map(|record| &record.content)
+                && self.asks_user(&record.id)
+            {
+                asked.insert(id, (record, event, task));
+            }
+        }
+        let mut asked: Vec<_> = asked.into_values().collect();
+        asked.sort_by_key(|(record, ..)| record.revision);
+        asked
+    }
+
+    /// When the task `record` ended, for one that did: as its Worker or the user wrote it down. Its last change can be much later,
+    /// such as when its work is merged. Any other agent can write such an event too, so theirs doesn't count.
+    pub fn ended(&self, record: &Record) -> Option<Time> {
+        let Content::Task(task) = &record.content else { return None };
+        if !matches!(task.state, TaskState::Done | TaskState::Failed) {
+            return None;
+        }
+        let counts = |by: &Author| match by {
+            Author::User => true,
+            Author::Agent(session) => task.session.as_ref() == Some(session),
+            Author::Program(_) => false,
+        };
+        let ends = self.ends.get(&record.id).into_iter().flatten().filter(|(by, ..)| counts(by));
+        Some(ends.map(|(_, at, _)| *at).max().unwrap_or(record.changed.at))
+    }
+
+    /// Whether the last thing that the user did with `task` was to stop it.
+    pub fn was_stopped(&self, task: &str) -> bool {
+        self.words.get(task).is_some_and(|(_, _, stopped)| *stopped)
+    }
+
+    fn take(&mut self, update: Update) {
         match update {
             Update::All(records) => {
                 self.offline = None;
@@ -739,6 +879,79 @@ mod tests {
         assert_eq!(records.edited("ses_1", "msg_1"), Some(None), "it was deleted");
         records.apply(Update::Removed { id: "edit_c".into(), revision: 4 });
         assert_eq!(records.edited("ses_1", "msg_1"), Some(Some("two")));
+    }
+
+    /// What is kept beside the records says the same as looking through all of them, whatever changes, comes late or goes.
+    #[test]
+    fn whose_task_it_is_and_who_stopped_it_follow_every_change() {
+        let mut seed = 7_u64;
+        let mut dice = |sides: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % sides
+        };
+        let mut records = Records::default();
+        for revision in 1..4000_u64 {
+            let is_task = dice(2) == 0;
+            let nth = dice(if is_task { 4 } else { 6 });
+            let id = format!("{}_{nth}", if is_task { "task" } else { "event" });
+            let content = if is_task {
+                Content::Task(Box::new(Task {
+                    project: "project_1".into(),
+                    issue: None,
+                    goal: "Light it".into(),
+                    agent: None,
+                    model: None,
+                    permissions: None,
+                    place: Place::Folder("/work".into()),
+                    check: String::new(),
+                    state: TaskState::Failed,
+                    session: (dice(4) > 0).then(|| format!("ses_{}", dice(3))),
+                    commits: Vec::new(),
+                    pull_requests: Vec::new(),
+                    position: 1.0,
+                }))
+            } else {
+                Content::Event(Event {
+                    project: "project_1".into(),
+                    task: Some(format!("task_{}", dice(4))),
+                    who: Author::User,
+                    what: [Happened::Started, Happened::Failed, Happened::Wrote][dice(3) as usize],
+                    text: String::new(),
+                    why: None,
+                    asks: None,
+                    leads_to: None,
+                    at: 1,
+                })
+            };
+            // Who made a record, and when, never changes.
+            let by = if nth % 3 > 0 { Author::User } else { Author::Agent("ses_a".into()) };
+            let made = (nth * 7 % 4) as Time;
+            // Some are older than what is known.
+            let revision = revision.saturating_sub(dice(9));
+            let record = Record { revision, ..sample(&id, by, made, content) };
+            records.apply(match dice(12) {
+                0..=8 => Update::Record(Box::new(record)),
+                9 | 10 => Update::Removed { id, revision },
+                _ => Update::All(records.iter().filter(|_| dice(5) > 0).cloned().collect()),
+            });
+            for at in 0..4 {
+                let session = format!("ses_{at}");
+                let slow = records.iter().filter(|record| match &record.content {
+                    Content::Task(task) => task.session.as_ref() == Some(&session),
+                    _ => false,
+                });
+                let slow = slow.last().map(|record| record.id.clone());
+                assert_eq!(records.task_of(&session).map(|(record, _)| record.id.clone()), slow, "{revision}");
+                let task = format!("task_{at}");
+                let words = records.iter().filter(|record| record.made.by == Author::User);
+                let words = words.filter_map(|record| match &record.content {
+                    Content::Event(event) if event.task.as_ref() == Some(&task) => Some(event.what),
+                    _ => None,
+                });
+                let last = words.filter(|what| *what != Happened::Wrote).last();
+                assert_eq!(records.was_stopped(&task), last == Some(Happened::Failed), "{revision}");
+            }
+        }
     }
 
     #[test]
