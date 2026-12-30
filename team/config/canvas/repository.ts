@@ -32,7 +32,7 @@ export class Repository {
 		// Before the first commit there is none.
 		if (known.exit === 1) return false
 		const entry = await this.#git(["ls-tree", "-z", "HEAD", "--", path], root)
-		if (entry.startsWith("160000 ")) throw new Refusal(`${JSON.stringify(path)} is a repository of its own, and only files are taken back.`)
+		if (entry.startsWith("160000 ")) throw new Refusal(`${JSON.stringify(path)} is a repository of its own. Only what changed in a file can be discarded.`)
 		return entry !== ""
 	}
 
@@ -41,7 +41,7 @@ export class Repository {
 	async checked(path: string) {
 		const [, , filter] = (await this.#git(["check-attr", "-z", "filter", "--", path], await this.root())).split("\0")
 		if (filter && !["unspecified", "unset", "lfs"].includes(filter))
-			throw new Refusal(`Git brings ${JSON.stringify(path)} back only through the program "${filter}", which the app doesn't start. \`git restore\` in a terminal does it.`)
+			throw new Refusal(`What changed in ${JSON.stringify(path)} can't be discarded here: Git needs the program "${filter}" for this file, and the app doesn't start it. \`git restore\` in a terminal does it.`)
 	}
 
 	/** What Git has noted for the next commit. */
