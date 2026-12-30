@@ -312,6 +312,8 @@ pub fn name_of(item: &Item) -> String {
     match item {
         // At whatever lines.
         Item::File { path, .. } => format!("item-file-{path}"),
+        // The window may learn its id while the tab is there.
+        Item::Terminal { name, .. } => format!("item-terminal-{name}"),
         item => format!("item-{}", serde_json::to_string(item).expect("an item has text keys only")),
     }
 }
@@ -324,12 +326,16 @@ fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item)
         Item::Folder { path } => folder::view(s, session, &(directory, path.clone())),
         Item::Changes { since } => changes::view(s, session, &changes::Id::Since(directory, *since)),
         Item::Web { address, profile } => web::view(s, session, tab.unwrap_or("over"), address, *profile),
-        Item::Terminal { name } => term::view(s, session, name),
+        Item::Terminal { name, id } => term::view(s, session, name, id.as_deref()),
         Item::Chat { session } => s.chat(session),
         Item::Duel { duel } => s.duel(duel),
         Item::Attached { .. } => attached::view(s, item),
         Item::Asked { request, path } => changes::view(s, session, &changes::Id::Asked(request.clone(), path.clone())),
     };
+    let closed = tab.is_some_and(|tab| s.display().canvases.is_closed(session, tab)).then(|| {
+        told(s.look(), "The agent closed this. It stays because you were in it, until you close it.").key("closed")
+    });
+    let content = col().w_full().h_full().children(closed).child(content.grow(1.0).min_h(0.0));
     shown::placed::<H>(content, shown::key(session, tab))
 }
 
@@ -350,8 +356,10 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
             let host = address.split("://").last().unwrap_or(address);
             host.trim_end_matches('/').to_owned()
         }
-        Item::Terminal { name } => {
-            let called = terminals::called(s, session).into_iter().find(|(one, _)| one.name == *name);
+        Item::Terminal { name, id } => {
+            let found = terminals::find(s, session, name, id.as_deref()).ok();
+            let mut called = terminals::called(s, session).into_iter();
+            let called = called.find(|(one, _)| found.is_some_and(|found| found.id == one.id));
             called.map_or_else(|| name.clone(), |(_, called)| called)
         }
         Item::Chat { session } => format!("# {}", s.name(session)),

@@ -57,6 +57,11 @@ pub fn is_opening<H: DisplayHost>(s: &H) -> bool {
     s.display().opened.is_some()
 }
 
+/// What that is, and in which session.
+pub(crate) fn opening<H: DisplayHost>(s: &H) -> Option<(&String, &Item)> {
+    s.display().opened.as_ref().map(|opened| (&opened.session, &opened.item))
+}
+
 /// Gives the keyboard to what the user opened, once it is there. Runs before each frame.
 pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     let Some(mut opened) = s.display_mut().opened.take() else { return };
@@ -104,7 +109,7 @@ pub fn press<H: DisplayHost>(s: &mut H, pressed: &KeyEvent, tx: &mut Tx) -> bool
 
 fn focus<H: DisplayHost>(s: &mut H, session: &str, item: &Item, tx: &mut Tx) -> Focus {
     match item {
-        Item::Terminal { name } => term::focus(s, session, name, tx),
+        Item::Terminal { name, id } => term::focus(s, session, name, id.as_deref(), tx),
         Item::File { path, .. } => {
             let file = (s.directory(session).unwrap_or_default(), path.clone());
             s.focus(&file, tx)
@@ -115,7 +120,7 @@ fn focus<H: DisplayHost>(s: &mut H, session: &str, item: &Item, tx: &mut Tx) -> 
 
 fn hand_on<H: DisplayHost>(s: &mut H, session: &str, item: &Item, key: &KeyEvent, tx: &mut Tx) {
     match item {
-        Item::Terminal { name } => term::press(s, session, name, key, tx),
+        Item::Terminal { name, id } => term::press(s, session, name, id.as_deref(), key, tx),
         Item::File { path, .. } => {
             let file = (s.directory(session).unwrap_or_default(), path.clone());
             s.pressed(&file, key, tx);
@@ -126,6 +131,6 @@ fn hand_on<H: DisplayHost>(s: &mut H, session: &str, item: &Item, key: &KeyEvent
 
 /// Whether the terminal has the keyboard. An editor in the browser can't be asked: a frame after it was given to it, it has it.
 fn has<H: DisplayHost>(item: &Item, s: &H, session: &str, tx: &Tx) -> Option<bool> {
-    let Item::Terminal { name } = item else { return None };
-    Some(term::has_keyboard(s, session, name, tx))
+    let Item::Terminal { name, id } = item else { return None };
+    Some(term::has_keyboard(s, session, name, id.as_deref(), tx))
 }

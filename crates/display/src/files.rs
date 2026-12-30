@@ -202,11 +202,12 @@ impl Files {
     pub fn unread(&mut self, id: &Id, why: &Refusal) {
         let known = self.known.entry(id.clone()).or_default();
         known.asked = false;
-        match known.words_mut().filter(|words| words.shared.unsaved()) {
+        match known.words_mut() {
+            // Also when nothing is unsaved: whoever has the keyboard there keeps it.
+            Some(words) if matches!(why, Refusal::NoFile { .. }) => words.shared.gone(),
             // Any other failure says nothing about what is in the file.
-            Some(words) if matches!(why, Refusal::NoFile { .. }) => _ = words.shared.gone(),
-            Some(words) => words.shared.unread(why.words().to_owned()),
-            None => (known.problem, known.content) = (Some(why.words().to_owned()), None),
+            Some(words) if words.shared.unsaved() => words.shared.unread(why.words().to_owned()),
+            _ => (known.problem, known.content) = (Some(why.words().to_owned()), None),
         }
     }
 
@@ -248,8 +249,8 @@ impl Files {
     }
 
     /// The files that wait for the user.
-    pub fn stuck_names(&self) -> Vec<String> {
-        self.unsaved().filter(|(_, shared)| shared.stuck().is_some()).map(|((_, path), _)| path.clone()).collect()
+    pub fn undecided(&self) -> Vec<Id> {
+        self.unsaved().filter(|(_, shared)| shared.stuck().is_some()).map(|(id, _)| id.clone()).collect()
     }
 
     /// Those of them in the folder `directory`, by their names.
@@ -278,7 +279,9 @@ impl Files {
     /// The user doesn't want what they typed in the deleted file `id`. What other windows left of it is asked about next.
     fn discard(&mut self, id: &Id, now: Time) {
         let Some(words) = self.words_mut(id) else { return };
-        let left = words.shared.to_keep().into_iter().skip(1);
+        // The first is what they typed here, if they did.
+        let own = usize::from(words.shared.unsaved());
+        let left = words.shared.to_keep().into_iter().skip(own);
         let left = left.map(|unsaved| Left { directory: id.0.clone(), path: id.1.clone(), unsaved }).collect();
         let known = self.known.get_mut(id).expect("it was here");
         (known.content, known.problem) = (None, Some(format!("There is no file {}.", id.1)));
@@ -311,7 +314,7 @@ impl Files {
         let Some(words) = self.words_mut(id) else { return };
         match why {
             Refusal::Changed(_) => words.shared.refused(),
-            Refusal::NoFile { .. } => _ = words.shared.gone(),
+            Refusal::NoFile { .. } => words.shared.gone(),
             why => words.shared.not_written(why.words().to_owned()),
         }
     }
@@ -636,14 +639,14 @@ fn state<H: DisplayHost>(s: &H, words: &Words) -> Option<El> {
 /// Asks what becomes of lines that both changed.
 fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
     if words.shared.deleted() {
-        return Some(deleted::<H>(look, id));
+        return Some(deleted::<H>(look, id, words.shared.unsaved()));
     }
     let clash = words.shared.clash()?;
     let places = clash.places();
     let (who, theirs_is) = if words.shared.from_another() {
         ("You left this in another window. The file has the same lines changed", "Take the file's")
     } else {
-        ("An agent changed the same lines as you", "Take the agent's")
+        ("An agent changed the same lines as you", "Use the agent's")
     };
     let words = if places == 1 { format!("{who}, to this:") } else { format!("{who} in {places} places, to this:") };
     let choice = |key: &str, words: &str, keep: Keep| {
@@ -679,8 +682,8 @@ fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
     Some(col().w_full().shrink_by(0.0).fill(look.raised).child(bar).child(theirs))
 }
 
-/// Asks what becomes of what the user typed in a file that somebody deleted.
-fn deleted<H: DisplayHost>(look: &Look, id: &Id) -> El {
+/// Asks what becomes of a file that somebody deleted, and of what the user typed in it.
+fn deleted<H: DisplayHost>(look: &Look, id: &Id, unsaved: bool) -> El {
     let choice = |key: &str, words: &str, act: fn(&mut Files, &Id, Time)| {
         let id = id.clone();
         look::button(look, key, words).h(look.icon).fill(look.selected).on_press(move |s: &mut H, _: &mut Tx| {
@@ -691,14 +694,18 @@ fn deleted<H: DisplayHost>(look: &Look, id: &Id) -> El {
     let again = |files: &mut Files, id: &Id, now| {
         files.words_mut(id).into_iter().for_each(|words| words.shared.again(now));
     };
-    let words = "This file was deleted. What you typed is still here, but isn't saved.";
+    let words = if unsaved {
+        "This file was deleted. What you typed is still here, but isn't saved."
+    } else {
+        "This file was deleted. This is what was in it."
+    };
     let words = rune::text(words).font(text::BODY).color(look.text).wrap().grow(1.0).min_w(0.0);
     let bar = row().w_full().shrink_by(0.0).items_center().gap(space::S).px(space::M).py(space::S).fill(look.raised);
     bar.key("file-deleted")
         .role("alert")
         .child(words)
         .child(choice("file-again", "Make it again", again))
-        .child(choice("file-discard", "Discard", Files::discard))
+        .child(choice("file-discard", if unsaved { "Discard" } else { "Don't show it" }, Files::discard))
 }
 
 fn picture<H: DisplayHost>(look: &Look, key: &str, content: &Content) -> El {

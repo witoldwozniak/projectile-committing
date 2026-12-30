@@ -73,6 +73,8 @@ pub struct State {
     changes: changes::All,
     attached: attached::Attached,
     looks: terminals::Looks,
+    /// Which terminal each name on a tab means.
+    names: terminals::Names,
     opened: Option<opened::Opened>,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
@@ -396,6 +398,7 @@ pub fn show_from<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Besi
 /// Shows `item` for the user, on the display of `session` or in the dialog.
 pub fn show<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, _: &mut Tx) {
     if how != Beside::Over {
+        terminals::shows(s, session, &item);
         opened::by_user(s, session, &item);
     }
     put_there(s, session, item, how, false);
@@ -811,6 +814,7 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     offers::need(s, tx);
     terminals::look(s, tx);
     let seen = seen(s);
+    terminals::keep(s, &seen);
     let mut unmarked = false;
     for seen in &seen {
         unmarked |= seen.tab.as_ref().is_some_and(|tab| s.display_mut().canvases.sees(&seen.session, tab));
@@ -1060,12 +1064,30 @@ fn left<H: DisplayHost>(s: &mut H) {
         return;
     }
     s.display_mut().files.left = false;
-    match s.display().files.stuck_names() {
+    match s.display().files.undecided() {
         names if names.is_empty() => {
             to_keep(s).into_iter().for_each(|(part, kept)| s.keep(part, kept));
         }
-        names => s.say(format!("What you typed last time isn't saved yet. Decide under \"+\": {}", names.join(", "))),
+        files => {
+            let words = undecided(s, &files);
+            s.say(words);
+        }
     }
+}
+
+/// Names the `files` that wait for the user, each with its project when that is another one: "+" lists only those of the project
+/// that is open.
+fn undecided<H: DisplayHost>(s: &H, files: &[files::Id]) -> String {
+    let projects = &s.store().projects;
+    let home = |directory: &str| projects.around(directory).to_owned();
+    let here = s.here().and_then(|session| s.directory(&session)).map(|directory| home(&directory));
+    let named = files.iter().map(|(directory, path)| {
+        let of = home(directory);
+        if here.as_ref() == Some(&of) { path.clone() } else { format!("{path} in the project {}", projects.name(&of)) }
+    });
+    let named: Vec<String> = named.collect();
+    let there = if named.iter().zip(files).any(|(name, (_, path))| name != path) { " of their project" } else { "" };
+    format!("What you typed last time isn't saved yet. Decide under \"+\"{there}: {}", named.join(", "))
 }
 
 /// Asks to be drawn again at `at`, for something that changes with time alone.
