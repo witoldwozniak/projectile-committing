@@ -306,6 +306,24 @@ fn a_tracker_from_before_the_proof_is_said_to_be_one() {
 }
 
 #[test]
+fn a_tracker_whose_health_fails_is_said_to_be_not_working_not_a_stranger() {
+    // The tracker can't read its records (the disk is full), so health answers with its own server error.
+    let why = "The records couldn't be read. The disk may be full or broken.";
+    for status in [500, 503] {
+        let health = whole(status, &json!({"error": "failed", "message": why}));
+        let (broken, _) = asked_of(move |caller| caller.write_all(health.as_bytes()).unwrap());
+        assert!(matches!(&broken, Broken::NotWorking(words) if words == why), "{status}: {broken:?}");
+        let said = broken.to_string();
+        assert!(said.contains("isn't working right now") && said.contains("disk may be full"), "{said}");
+        assert!(!said.contains("Another program"), "{said}");
+    }
+    // A stranger that answers 500 in another shape is still a stranger.
+    let stranger = whole(500, &json!({"oops": 1}));
+    let (broken, _) = asked_of(move |caller| caller.write_all(stranger.as_bytes()).unwrap());
+    assert!(matches!(broken, Broken::Stranger { .. }), "{broken:?}");
+}
+
+#[test]
 fn a_change_whose_answer_got_lost_is_sent_again() {
     let unsure = whole(500, &json!({"error": "unsure", "message": "the disk"}));
     let (made, asked) = made(vec![String::new(), unsure, whole(200, &record("reaction_1", 7, "reaction"))]);

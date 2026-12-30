@@ -40,6 +40,9 @@ become in the [plan](plan.md).
   the dividers (a double-click centers one), switch to a file's source, and follow a link to another file of the project.
   Chat and display swap places with a button or a key. In a narrow window the list of conversations folds
   behind a button, and a narrower one shows the chat or the display, with a button to switch.
+- **Comments on lines.** In a file and in the changes, a plus beside the line under the pointer begins a comment, and so do a click on
+  the number of a line and a drag over several. You write it below these lines, and "Add to message" puts it into the text box. What
+  you wrote stays there when you press Escape or go elsewhere, until you add it or click "Discard".
 - **Two chats at once.** A thread's card, and "+" on the display, open its chat there, beside the conversation that you are in.
   Both work at the same time: keys go where you clicked, and a request of the thread stands in its own chat, so you can go on
   writing in the other. A file from a thread that works in a folder of its own opens over the window, from that folder.
