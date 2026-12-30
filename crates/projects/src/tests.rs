@@ -253,6 +253,38 @@ fn the_old_main_channel_gets_a_name_that_is_free_and_an_archived_one_keeps_its_t
     assert!(found.main.as_deref() == Some(LIGHTHOUSE_COORDINATOR) && found.workers.contains(&GUIDE.to_owned()));
 }
 
+/// The user is mostly at one of the places already that its buttons lead to.
+#[test]
+fn the_note_about_what_still_needs_the_main_channel_stays_wherever_the_user_is() {
+    let mut stage = project(Look::dark());
+    stage.place = Place::Session("ses_first_room".into());
+    assert!(!general::may_begin_afresh(&mut stage, &folder("Lighthouse"), &mut Tx::default()));
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let key = format!("way-1-afresh-{LIGHTHOUSE_COORDINATOR}");
+    assert!(drawn.find(&key).is_some());
+    click(&mut drawn, &key);
+    settle(&mut drawn);
+    assert_eq!(drawn.state.place, Place::Session("ses_land".into()));
+    assert!(drawn.find(&key).is_none(), "it goes with the click");
+}
+
+#[test]
+fn a_click_on_start_or_stop_leaves_the_keyboard_where_it_was() {
+    let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1300.0, 3000.0));
+    settle(&mut drawn);
+    let keys = drawn.elements().into_iter().filter_map(|element| element.key);
+    let keys: Vec<String> = keys.filter(|key| key.starts_with("start-task") || key.starts_with("stop-task")).collect();
+    assert!(keys.iter().any(|key| key.starts_with("start")) && keys.iter().any(|key| key.starts_with("stop")));
+    for key in keys {
+        let before = has_keyboard(&drawn);
+        if drawn.find(&key).is_some() {
+            click(&mut drawn, &key);
+        }
+        assert_eq!(has_keyboard(&drawn), before, "{key}");
+    }
+}
+
 /// It goes on by itself once the limit renews, and tells the old channel what it found.
 #[test]
 fn a_thread_that_waits_for_a_limit_still_needs_the_main_channel() {
@@ -313,6 +345,161 @@ fn whatever_is_archived_goes_at_once_and_the_main_channel_can_only_begin_afresh(
     assert!(channels::channels(&drawn.state, &home).away.contains(&"ses_late".to_owned()));
 }
 
+/// An agent can make as many as it likes, and a question of another one must stay in sight.
+#[test]
+fn many_tasks_that_one_agent_proposes_stand_in_one_row_below_what_somebody_waits_for() {
+    let number = |drawn: &Runtime<Window>| {
+        let digits = says(drawn, "Home:").concat().chars().filter(char::is_ascii_digit).collect::<String>();
+        digits.parse::<usize>().unwrap()
+    };
+    let mut few = drawn_in(start(Look::dark()), (1300.0, 3000.0));
+    settle(&mut few);
+    let before = number(&few);
+    for (count, rows) in [(3, 3), (4, 1), (100, 1)] {
+        let mut stage = start(Look::dark());
+        crate::scenes::proposes(&mut stage, count);
+        let all = waits::all(&stage);
+        assert_eq!(all.len(), before + rows, "{count}");
+        assert!(matches!(all.last(), Some(waits::Waiting::Proposals(..))) == (rows == 1), "{count}");
+        assert!(matches!(all.first(), Some(waits::Waiting::Request(_))), "{count}");
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        assert_eq!(number(&drawn), before + rows, "{count}");
+        // They aren't in the list of tasks a second time.
+        assert_eq!(drawn.find("task-task_proposed_000").is_none(), rows == 1, "{count}");
+    }
+}
+
+#[test]
+fn what_an_agent_proposes_comes_last_and_counts_for_its_project() {
+    // What the user wrote in a conversation that was deleted is listed behind the tasks.
+    let mut stage = start(Look::dark());
+    stage.drafts.push(types::Draft {
+        session: "ses_instead".into(),
+        directory: folder("Garden"),
+        words: Some("Plant the roses".into()),
+        unsent: false,
+        was_in: Some(types::Deleted { name: Some("rose-bed".into()) }),
+        replaces: true,
+        afresh: false,
+    });
+    crate::scenes::proposes(&mut stage, 2);
+    let all = waits::all(&stage);
+    assert!(matches!(all[all.len() - 2..], [waits::Waiting::Word(..), waits::Waiting::Word(..)]));
+
+    // The same agent proposes for two projects.
+    let mut stage = start(Look::dark());
+    let needs = |s: &Window, home: &str| doing::sums(s, &doing::goings(s))[&folder(home)].waits;
+    let before = ["Lighthouse", "Garden"].map(|home| needs(&stage, home));
+    crate::scenes::proposes(&mut stage, 8);
+    let garden = stage.store.records.iter().find_map(|record| match &record.content {
+        tracker::Content::Project(project) if project.directory == folder("Garden") => Some(record.id.clone()),
+        _ => None,
+    });
+    for at in 4..8 {
+        let mut record = stage.store.records.get(&format!("task_proposed_{at:03}")).unwrap().clone();
+        let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is one") };
+        task.project = garden.clone().unwrap();
+        (record.revision, record.changed_from) = (2, Some(1));
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+    let all = waits::all(&stage).into_iter();
+    let groups: Vec<usize> = all
+        .filter_map(|one| match one {
+            waits::Waiting::Proposals(_, tasks) => Some(tasks.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(groups, [4, 4]);
+    assert_eq!(["Lighthouse", "Garden"].map(|home| needs(&stage, home)), before.map(|count| count + 1));
+}
+
+#[test]
+fn all_that_one_agent_proposes_is_rejected_at_once_and_nothing_that_came_since() {
+    let mut stage = start(Look::dark());
+    crate::scenes::proposes(&mut stage, 5);
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let words = words(&mut drawn);
+    assert!(words.contains("#land proposes 5 tasks") && words.contains("Paint the door, part 1"), "{words}");
+    let row = drawn.elements().into_iter().find_map(|one| one.key.filter(|key| key.starts_with("proposals-"))).unwrap();
+    assert!(drawn.find("start-task_proposed_000").is_none());
+    click(&mut drawn, &row);
+    settle(&mut drawn);
+    assert!((0..5).all(|at| drawn.find(&format!("start-task_proposed_00{at}")).is_some()));
+    drawn.state.done.clear();
+    // Another one changes between the last picture and the click.
+    let changed = drawn.state.store.records.get("task_proposed_002").unwrap().clone();
+    let changed = tracker::Record { revision: 7, changed_from: Some(1), ..changed };
+    drawn.state.store.records.apply(tracker::Update::Record(Box::new(changed)));
+    click(&mut drawn, &format!("reject-{row}"));
+    let stopped = drawn.state.done.iter().filter_map(|done| match done {
+        Done::Saved(tracker::Change::Save { id, content: tracker::Content::Task(task), .. }) => {
+            Some((id.clone(), task.state))
+        }
+        _ => None,
+    });
+    let wanted = [0, 1, 3, 4].map(|at| (format!("task_proposed_00{at}"), tracker::TaskState::Failed));
+    assert_eq!(stopped.collect::<Vec<_>>(), wanted);
+    let by_user = |done: &&Done| matches!(done, Done::Saved(tracker::Change::Save { content: tracker::Content::Event(event), .. }) if event.what == tracker::Happened::Failed && event.who == tracker::Author::User);
+    assert_eq!(drawn.state.done.iter().filter(by_user).count(), 4, "the plugin for tasks goes by these");
+}
+
+/// Within each kind the newest stays first.
+#[test]
+fn threads_stand_in_the_order_of_what_needs_the_user_most() {
+    let mut stage = project(Look::dark());
+    let names = |s: &Window| channels::channels(s, &folder("Lighthouse")).workers;
+    let order = ["ses_first_room", "ses_stairs", "ses_land", "ses_night_sky", "ses_player_guide"];
+    assert_eq!(names(&stage), order);
+    stage.hear(Update::Works { session: "ses_stairs".into(), works: true });
+    let working = names(&stage)[1..4].to_vec();
+    assert!(working.contains(&"ses_stairs".to_owned()) && names(&stage)[4] == GUIDE, "{working:?}");
+}
+
+#[test]
+fn all_finished_threads_go_to_the_archive_with_one_click_and_come_back_with_another() {
+    let home = folder("Lighthouse");
+    let mut stage = project(Look::dark());
+    let guide = stage.store.session(GUIDE).unwrap().clone();
+    let more = |id: &str, outcome| types::Session { id: id.into(), title: id.into(), outcome, ..guide.clone() };
+    let [done, stopped] = [("ses_done", types::Outcome::Succeeded), ("ses_stopped", types::Outcome::Stopped)];
+    let mut only_one = drawn(project(Look::dark()));
+    settle(&mut only_one);
+    assert!(only_one.find("archive-finished").is_none(), "its row has a button");
+    for (id, outcome) in [done, stopped] {
+        stage.hear(Update::Session(Box::new(more(id, Some(outcome)))));
+    }
+    // The open one goes too, and then the channel that it belongs to is there.
+    stage.place = Place::Session(GUIDE.into());
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let workers = |drawn: &Runtime<Window>| channels::channels(&drawn.state, &home).workers;
+    let (all, before) = (workers(&drawn), drawn.state.part.kept.settled.clone());
+    click(&mut drawn, "archive-finished");
+    settle(&mut drawn);
+    let left: Vec<String> = all.iter().filter(|id| ![GUIDE, "ses_done"].contains(&&***id)).cloned().collect();
+    assert_eq!((workers(&drawn), left.len()), (left, 5));
+    assert_eq!(drawn.state.place, Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+    assert!(words(&mut drawn).contains("2 finished threads are in the archive"));
+    click(&mut drawn, "undo-archived");
+    settle(&mut drawn);
+    assert_eq!((workers(&drawn), &drawn.state.part.kept.settled), (all, &before));
+}
+
+#[test]
+fn a_name_that_is_cut_is_whole_under_the_pointer() {
+    let long = "Draw the stairs of the lighthouse again, with a rail on both sides";
+    let mut stage = project(Look::dark());
+    let renamed = titled(&stage, "ses_land", long);
+    stage.hear(renamed);
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let help: Vec<String> = drawn.elements().into_iter().filter_map(|element| element.help).collect();
+    assert!(help.iter().any(|words| words == long), "{help:?}");
+    assert!(!help.iter().any(|words| words == "night-sky"), "it is whole already");
+}
+
 #[test]
 fn a_finished_thread_is_archived_restored_and_returns_when_something_happens() {
     let home = folder("Lighthouse");
@@ -324,7 +511,7 @@ fn a_finished_thread_is_archived_restored_and_returns_when_something_happens() {
     click(&mut drawn, "put-ses_player_guide");
     settle(&mut drawn);
     assert!(away(&drawn.state));
-    click(&mut drawn, "undo-archived-ses_player_guide");
+    click(&mut drawn, "undo-archived");
     settle(&mut drawn);
     assert!(!away(&drawn.state) && drawn.state.part.kept.settled.is_empty());
     click(&mut drawn, "put-ses_player_guide");
@@ -342,7 +529,7 @@ fn a_finished_thread_is_archived_restored_and_returns_when_something_happens() {
     click(&mut drawn, "put-ses_player_guide");
     settle(&mut drawn);
     assert!(away(&drawn.state) && words(&mut drawn).contains("#player-guide is in the archive"));
-    click(&mut drawn, "undo-archived-ses_player_guide");
+    click(&mut drawn, "undo-archived");
     settle(&mut drawn);
     assert!(!away(&drawn.state) && !words(&mut drawn).contains("is in the archive"));
     assert_eq!(drawn.state.part.kept.settled, before);
@@ -1548,8 +1735,13 @@ fn a_mark_at_the_edge_leads_to_what_waits_out_of_sight() {
         ("channels-below", "channels-above", "channel-ses_stairs"),
     ] {
         assert!(drawn.find(back).is_none());
-        click(&mut drawn, mark);
-        settle(&mut drawn);
+        // Each click goes to the next one.
+        for _ in 0..4 {
+            if drawn.find(mark).is_some() {
+                click(&mut drawn, mark);
+                settle(&mut drawn);
+            }
+        }
         assert!(drawn.find(mark).is_none(), "{row} is in sight");
         let (_, y) = drawn.find(row).unwrap();
         assert!((0.0..290.0).contains(&y), "{row} at {y}");
@@ -5370,14 +5562,14 @@ fn a_double_click_in_the_folded_channels_renames_above_the_chat() {
 fn a_second_click_on_another_channel_only_opens_it() {
     let mut drawn = drawn(project(Look::dark()));
     settle(&mut drawn);
-    let (x, y) = drawn.find(&format!("channel-{GUIDE}")).unwrap();
+    let (x, y) = drawn.find("channel-ses_land").unwrap();
     let click_there = |drawn: &mut Runtime<Window>| {
         drawn.pointer_down(x, y);
         drawn.pointer_up(x, y);
         drawn.frame(1.0 / 60.0);
     };
     click_there(&mut drawn);
-    assert_eq!(drawn.state.place, Place::Session(GUIDE.into()));
+    assert_eq!(drawn.state.place, Place::Session("ses_land".into()));
     let gone = Update::Gone("ses_first_room".into());
     drawn.update(|s, tx| {
         s.hear(gone.clone());
@@ -5386,7 +5578,7 @@ fn a_second_click_on_another_channel_only_opens_it() {
     (0..18).for_each(|_| _ = drawn.frame(1.0 / 60.0));
     click_there(&mut drawn);
     settle(&mut drawn);
-    assert_eq!(drawn.state.place, Place::Session("ses_stairs".into()));
+    assert_eq!(drawn.state.place, Place::Session("ses_night_sky".into()));
     assert!(drawn.elements().iter().all(|element| !element.path.contains("/rename-")));
 }
 

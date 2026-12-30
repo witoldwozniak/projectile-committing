@@ -11,7 +11,7 @@ become in the [plan](plan.md).
   While the [work tracker](../format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
   "Ask for a report" has a project's coordinator write one. Both need the team's plugin for tasks, and the window says so
   when the server doesn't have it. A task that gives an agent more than the coordinator may give has to be started twice:
-  the second time stands under "Waits for you" beside what it gives. "Stop" ends the work on a task at once and removes
+  the second time stands under "Needs you" beside what it gives. "Stop" ends the work on a task at once and removes
   nothing. For a day after a task was stopped or failed, "Start again" gives it back to the same agent.
 - **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
   put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
@@ -28,8 +28,9 @@ become in the [plan](plan.md).
   Coordinator does, a note says so instead and leads there. A project without a conversation with the Coordinator gets its
   main channel with the next new one. When the server has no agent with the role "coordinator", the first conversation is
   called "general" and nothing else differs.
-  Below the channels are the threads that the main one started (OpenCode's subagents), each with what it is up to. Those of
-  another channel stand below that. What is finished goes to the archive after a day or by a click, which can be undone, and
+  Below the channels are the threads that the main one started (OpenCode's subagents), each with what it is up to: first what needs you, then
+  what failed, what is working, and what is done. "Archive all finished" stands beside their heading once there are two of
+  those. The threads of another channel stand below that. What is finished goes to the archive after a day or by a click, which can be undone, and
   comes back when something happens in it. A thread takes its work from the channel that started it. You can answer its
   requests there, and it has a text box only while its task waits for an answer from you.
 - **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does

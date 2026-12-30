@@ -227,13 +227,19 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
     };
     let waiting = waiting.filter(|(_, task, waits)| *waits != asks::Waits::Talk || !works(task));
     let waiting: HashSet<&str> = waiting.map(|(record, ..)| &*record.id).collect();
+    // Many that one agent proposes stand above, in one row.
+    let proposed = waits::tasks(s).into_iter().filter_map(|one| match one {
+        waits::Waiting::Proposals(_, tasks) => Some(tasks),
+        _ => None,
+    });
+    let proposed: HashSet<&str> = proposed.flatten().map(|(record, _)| &*record.id).collect();
     let mut all: Vec<Listed> = Vec::new();
     work::did("records");
     let duels = types::blind::parts(&s.store().records);
     for record in s.store().records.iter() {
         let Content::Task(task) = &record.content else { continue };
         // All of a duel stands under "Duels": the attempts, also those that lost, and what was given, which nobody starts.
-        if duels.contains_key(&*record.id) {
+        if duels.contains_key(&*record.id) || proposed.contains(&*record.id) {
             continue;
         }
         let task: &Task = task;
