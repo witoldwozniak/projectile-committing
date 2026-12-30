@@ -248,7 +248,7 @@ the large area on the left. If it says "Nothing can show here", the server runs 
 3. **Another size.** Drag the edge of the window, then press the button at the right end of the tabs ("Show beside the
    others") with two tabs open, and drag the line between the sides. The page follows, its text is never stretched for
    longer than a moment, and it is sharp when you stop.
-4. **The terminal.** Press "+", "Terminal", and run `ls --color`, then `top`. There are colors, and `top` fills the
+4. **The terminal.** Press "+", "New terminal", and run `ls --color`, then `top`. There are colors, and `top` fills the
    space also after you change the size of the window. Ctrl+C ends it. Copy two lines from somewhere, and paste them with
    Ctrl+Shift+V: the lines arrive, and a program that can't tell a paste from typing makes the window ask first. Select a
    word with a double click, copy it with Ctrl+Shift+C, and paste it into the chat.

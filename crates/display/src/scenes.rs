@@ -98,13 +98,12 @@ impl DisplayHost for Window {
     /// As the editors and the duel add them.
     fn more(&self, _: &str, roomy: bool) -> More {
         let look = self.look();
-        let names = ["Document", "Presentation", "Design", "Sheet", "Table of data", "Whiteboard", "3D build"];
-        let tile = |(kind, name): (look::Kind, &str)| look::tile(look, &format!("new-{name}"), name, kind, name, roomy);
+        let tile = |kind: look::Kind| look::tile(look, &format!("new-{}", kind.name()), kind.name(), kind, roomy);
         let duel = look::entry(look, "open-duel", "Duel", &look::DUEL, "Duel", roomy);
         let kept = look::seldom_entry(look, "trash", "Temporary files", &look::TEMPORARY, "Temporary files");
         More {
             opens: vec![duel.child(look::detail("one task for several models", look.muted))],
-            makes: look::Kind::ALL.into_iter().zip(names).map(tile).collect(),
+            makes: look::Kind::ALL.into_iter().map(tile).collect(),
             ends: vec![kept.child(look::detail("3", look.muted))],
         }
     }

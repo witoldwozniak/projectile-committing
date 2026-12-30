@@ -62,9 +62,7 @@ pub fn tiles<H: EditorsHost>(s: &H, session: &str, directory: &str, roomy: bool)
     let tile = |editor: &'static dyn Editor| {
         let (session, directory, name) = (session.to_owned(), directory.to_owned(), editor.name());
         let key = format!("new-{}", name.replace(' ', "-"));
-        let mut letters = name.chars();
-        let shown: String = letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect();
-        look::tile(s.look(), &key, &format!("New {name}"), editor.kind(), &shown, roomy)
+        look::tile(s.look(), &key, &format!("New {name}"), editor.kind(), roomy)
             .on_press(move |s: &mut H, _: &mut Tx| make(s, &session, &directory, editor))
     };
     editors.into_iter().map(tile).collect()

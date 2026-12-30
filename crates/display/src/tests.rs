@@ -245,8 +245,7 @@ fn what_can_be_opened_has_one_column_in_a_narrow_display() {
         let mut drawn = drawn(shows(Look::dark(), &[]), (width, 1000.0));
         let elements = drawn.elements();
         let rect = |key: &str| elements.iter().find(|one| one.path.ends_with(key)).expect("it is drawn").rect;
-        let names = ["Document", "Presentation", "Design", "Sheet", "Table of data", "Whiteboard", "3D build"];
-        let tiles = names.map(|name| rect(&format!("new-{name}")));
+        let tiles = look::Kind::ALL.map(|kind| rect(&format!("new-{}", kind.name())));
         let mut lefts: Vec<i32> = tiles.iter().map(|[x, ..]| *x as i32).collect();
         // All rows begin at one edge.
         let rows = ["open-changes", "open-files", "open-browser", "open-terminal", "open-duel", "trash", &thread];

@@ -30,6 +30,19 @@ impl Kind {
     pub const ALL: [Kind; 7] =
         [Kind::Document, Kind::Slides, Kind::Design, Kind::Sheet, Kind::Data, Kind::Whiteboard, Kind::Build];
 
+    /// What stands beside its icon.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Document => "Document",
+            Kind::Slides => "Presentation",
+            Kind::Design => "Design",
+            Kind::Sheet => "Sheet",
+            Kind::Data => "Data",
+            Kind::Whiteboard => "Whiteboard",
+            Kind::Build => "3D build",
+        }
+    }
+
     pub fn glyph(self) -> &'static Icon {
         match self {
             Kind::Document => &DOCUMENT,
@@ -132,14 +145,14 @@ pub fn entries_heading(look: &Look, words: &str) -> El {
 }
 
 /// Something that can be made: a square in the color of its kind, and its name. Add `on_press`.
-pub fn tile(look: &Look, key: &str, says: &str, kind: Kind, name: &str, roomy: bool) -> El {
+pub fn tile(look: &Look, key: &str, says: &str, kind: Kind, roomy: bool) -> El {
     let color = look.kind(kind);
     let (side, glyph) = if roomy { (TILES[0], 18.0) } else { (TILES[1], 16.0) };
     let square = el().size(side, side).shrink_by(0.0).center().radius(corner::ROW).fill(color.alpha(SHADE));
     pressed(look, key, says)
         .h(entry_height(look, roomy))
         .child(square.child(icon(kind.glyph(), glyph).color(color)))
-        .child(rune::text(name.to_owned()).font(text::BODY).color(look.text).truncate().min_w(0.0))
+        .child(rune::text(kind.name()).font(text::BODY).color(look.text).truncate().min_w(0.0))
 }
 
 #[cfg(test)]

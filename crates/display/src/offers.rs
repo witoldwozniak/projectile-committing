@@ -170,7 +170,7 @@ fn terminals<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Vec<El> {
     let all = s.store().talk(session).map(|talk| talk.terminals.as_slice()).unwrap_or_default();
     let next = (1..).map(|at| format!("Terminal {at}")).find(|name| all.iter().all(|one| one.name != *name));
     let (of, name) = (session.to_owned(), next.expect("there is always a next number"));
-    let new = look::entry(look, "open-terminal", "New terminal", &icons::TERMINAL, "Terminal", roomy);
+    let new = look::entry(look, "open-terminal", "New terminal", &icons::TERMINAL, "New terminal", roomy);
     let new = new.on_press(move |s: &mut H, tx: &mut Tx| {
         s.send(Command::StartTerminal { session: of.clone(), name: name.clone(), command: None });
         crate::show(s, &of, Item::Terminal { name: name.clone() }, host::Beside::Tab, tx);
