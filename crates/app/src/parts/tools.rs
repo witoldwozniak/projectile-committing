@@ -77,7 +77,7 @@ impl Part {
     /// What to say when the window opens, wherever the user is: they decide whether it is taken over.
     pub fn trouble(&self) -> Option<String> {
         let says = &self.file.differs()?.says;
-        Some(format!("{says} The page \"What agents have to work with\" asks what to do with it."))
+        Some(format!("{says} The page \"Environment\" asks what to do with it."))
     }
 }
 
@@ -95,7 +95,7 @@ impl ToolsHost for App {
     fn change_setups(&mut self, setups: Setups) {
         self.tools.file.look();
         if let Some(differs) = self.tools.file.differs() {
-            let first = "Decide about that first, on the page \"What agents have to work with\".";
+            let first = "Decide about that first, on the page \"Environment\".";
             let why = format!("{} {first}", differs.says);
             return self.say(why);
         }
@@ -175,8 +175,8 @@ pub fn view(s: &App) -> El {
 /// Opens the terminal once its display answered.
 fn open(s: &mut App, session: String, run: Run, answer: &Result<serde_json::Value, DisplayRefusal>, tx: &mut Tx) {
     if *answer == Err(DisplayRefusal::NoPlugin) {
-        let why = "This server has no display, so a terminal can't be shown";
-        return s.say(format!("{why}. Add the display's plugin to it, or {}.", run.by_hand));
+        let why = "The display is missing here, so a terminal can't be shown";
+        return s.say(format!("{why}. Instead, {}.", run.by_hand));
     }
     let taken =
         |name: &str| s.store.talk(&session).is_some_and(|talk| talk.terminals.iter().any(|one| one.name == name));

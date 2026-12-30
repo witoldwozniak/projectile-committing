@@ -27,7 +27,7 @@ pub fn access_file() -> Result<PathBuf, String> {
     let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
     let data = set("XDG_DATA_HOME").filter(|folder| folder.is_absolute());
     let data = data.or_else(|| set("HOME").map(|home| home.join(".local/share")));
-    Ok(data.ok_or("HOME isn't set, so the work tracker can't be found.")?.join("projectile-committing/tracker.json"))
+    Ok(data.ok_or("HOME isn't set, so the app can't find its tasks.")?.join("projectile-committing/tracker.json"))
 }
 
 /// The tracker, as the window uses it. It connects again by itself, also to one that was started anew.
@@ -65,7 +65,7 @@ enum Reach {
 
 impl Default for Reach {
     fn default() -> Reach {
-        Reach::Not(Offline { why: "The work tracker hasn't answered yet.".into(), for_now: true })
+        Reach::Not(Offline { why: "Tasks aren't loaded yet.".into(), for_now: true })
     }
 }
 
@@ -239,7 +239,7 @@ fn hear(shared: &Shared, waker: &Waker, said: &mut Option<Offline>) -> Result<()
     let health: Health = serde_json::from_str(&health).map_err(|e| lasting(unreadable(&e)))?;
     if health.format != FORMAT {
         return Err(lasting(format!(
-            "The work tracker speaks version {} of the format and this window version {FORMAT}. Update the older one.",
+            "The part of the app that keeps tasks is of another version than this window (format {}, and here {FORMAT}). Close the app and open it again.",
             health.format
         )));
     }
@@ -279,7 +279,7 @@ fn hear(shared: &Shared, waker: &Waker, said: &mut Option<Offline>) -> Result<()
         }
         waker();
     }
-    Err(for_now("The work tracker stopped.".into()))
+    Err(for_now("The part of the app that keeps tasks stopped.".into()))
 }
 
 #[derive(Deserialize)]
@@ -311,14 +311,14 @@ fn known(record: Value) -> Result<Option<Record>, Offline> {
     let id = record["id"].as_str().unwrap_or_default().to_owned();
     let read = serde_json::from_value(record);
     read.map(Some)
-        .map_err(|e| lasting(format!("The work tracker has a record that this window can't read, {id}: {e}.")))
+        .map_err(|e| lasting(format!("One of the saved tasks or notes can't be read by this window, {id}: {e}.")))
 }
 
 fn read(access: &Path) -> Result<Access, Offline> {
     let text = match std::fs::read_to_string(access) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(lasting("The work tracker isn't running.".into()));
+            return Err(lasting("The part of the app that keeps tasks isn't running.".into()));
         }
         Err(e) => return Err(lasting(format!("{} can't be read: {e}.", access.display()))),
     };
@@ -334,7 +334,7 @@ fn answer<T: for<'a> Deserialize<'a>>(answer: Answer) -> Result<T, Offline> {
 }
 
 fn unreadable(e: &serde_json::Error) -> String {
-    format!("The work tracker answered something that this window can't read: {e}.")
+    format!("The saved tasks can't be read by this window: {e}.")
 }
 
 /// What the tracker says about a call that it didn't carry out.
@@ -352,7 +352,7 @@ fn refused(answer: Answer) -> Refused {
     let problem = answer.text().ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).unwrap_or_default();
     let message = match problem["message"].as_str() {
         Some(message) => message.to_owned(),
-        None => format!("The work tracker refused it with status {status}."),
+        None => format!("The part of the app that keeps tasks refused it (status {status})."),
     };
     let error = problem["error"].as_str().unwrap_or_default().to_owned();
     Refused { status, error, message, removed: problem["removed"].as_u64() }

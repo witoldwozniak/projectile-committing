@@ -379,7 +379,7 @@ fn notice(notice: &theirs::Notice) -> Notice {
         NoticeKind::Model { model: now, .. } => format!("The model is {} from here on.", model(now)),
         NoticeKind::Moved { directory, .. } => format!("It works in {directory} from here on."),
         NoticeKind::Instructions { sources } => format!("The instructions changed: {}", sources.join(", ")),
-        NoticeKind::Restart => "The server restarted.".to_owned(),
+        NoticeKind::Restart => "The app restarted.".to_owned(),
         NoticeKind::Finished(finished) => {
             let who = if finished.subagent { finished.agent.as_deref().unwrap_or("A thread") } else { "A command" };
             let what = finished.data.as_deref().map(|data| format!(": {data}")).unwrap_or_default();

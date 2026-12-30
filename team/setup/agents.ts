@@ -86,7 +86,7 @@ export const agents: Row = {
 		const setups = at.setups()
 		const [wanted, own] = [references(setups), setups.agents_token]
 		const never = wanted.find((reference) => [...NEVER, itemOf(own)].includes(itemOf(reference)))
-		if (never) throw new Problem(`A project names ${never} as a secret. That is a sign-in of the team, which agents may not open. Take it out on the page "What agents have to work with".`)
+		if (never) throw new Problem(`A project names ${never} as a secret. That is a sign-in of the team, which agents may not open. Take it out on the page "Environment".`)
 		if (wanted.length === 0) {
 			await clear(at)
 			return note(at, { mark: "none", items: [] })
@@ -139,7 +139,7 @@ async function opened(at: At, name: string, items: string[]) {
 	for (const reference of items) {
 		const { vault, item } = placeOf(reference)
 		// With IDs in their place nobody could tell which item it is, and that could be a sign-in of the team.
-		if (!vaults.includes(vault)) throw new Problem(`You have no vault called ${vault} at Proton Pass. A secret has to stand on "What agents have to work with" with the names of its vault and item, not with their IDs.`)
+		if (!vaults.includes(vault)) throw new Problem(`You have no vault called ${vault} at Proton Pass. A secret has to stand on the page "Environment" with the names of its vault and item, not with their IDs.`)
 		await passed(at, `${reference} can't be opened for agents. Look whether it is there.`, ["agent", "access", "grant", name, `--vault-name=${vault}`, `--item-title=${item}`, "--role", "viewer"])
 	}
 }

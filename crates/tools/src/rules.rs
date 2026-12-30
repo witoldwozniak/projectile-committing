@@ -174,7 +174,7 @@ pub(crate) fn section_of<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
         }
         top = top.child(match rule.state {
             RuleState::Suggested => look::mark(look, Mark::Waits, "suggested"),
-            RuleState::On => look::mark(look, Mark::Done, "holds"),
+            RuleState::On => look::mark(look, Mark::Done, "on"),
             RuleState::Off => look::mark(look, Mark::Quiet, "off"),
         });
         let source = icon(look, &format!("source-{id}"), "To the message it came from", "↗")
@@ -228,7 +228,7 @@ pub(crate) fn section_of<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
     section(
         look,
         "Rules",
-        "Out of your corrections. Every agent they are for is told of them with its next message. An agent only suggests one, and nothing holds until you accept it.",
+        "They come from your corrections. Every agent that one is for learns it with your next message. Agents can only suggest a rule, and it works once you accept it.",
         rows,
         share.or_else(|| Some(el())),
     )

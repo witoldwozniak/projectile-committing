@@ -646,7 +646,7 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     let mut stage = begin();
     stage.store.waits = types::Waits::Unsure;
     let mut drawn = self::drawn(stage);
-    assert!(words(&mut drawn).contains("Something else may wait"));
+    assert!(words(&mut drawn).contains("Something else may need you"));
     assert!(drawn.find("home/projects").is_none(), "no heading over nothing");
     assert!(self::drawn(start(Look::dark())).find("home/projects").is_some());
     assert!(!words(&mut self::drawn(start(Look::dark()))).contains("First steps"));
@@ -1500,7 +1500,7 @@ fn home_says_what_the_server_did_not() {
     stage.hear(Update::Answered(id));
     stage.hear(Update::Waits(types::Waits::Unsure));
     let said = words(&mut drawn(stage));
-    assert!(said.contains("Something else may wait") && !said.lines().any(|line| line == "Nothing."), "{said}");
+    assert!(said.contains("Something else may need you") && !said.lines().any(|line| line == "Nothing."), "{said}");
 }
 
 #[test]
@@ -3622,7 +3622,7 @@ fn a_task_that_nobody_would_start_stays_as_it_is() {
         let [Done::Said(why)] = &drawn.state.done[..] else { panic!("{:?}", drawn.state.done) };
         why.clone()
     };
-    assert!(refused(None).contains("doesn't know yet"));
+    assert!(refused(None).contains("still finding out"));
     assert!(refused(Some(Err("It is busy.".into()))).contains("It is busy."));
     // A skill with this name isn't the plugin.
     let skill = types::Shortcut {
@@ -4503,7 +4503,7 @@ fn nothing_is_started_while_the_server_is_away_or_before_it_says_what_it_can() {
         assert!(wanted_reports(&mut drawn.state).is_empty());
     };
     refused(Update::Offline("gone".into()), "can't be reached");
-    refused(Update::Connected, "doesn't know yet");
+    refused(Update::Connected, "still finding out");
     let catalog = Ok(types::Catalog::default());
     refused(Update::Catalog { directory: folder("Lighthouse"), catalog }, "a part of it is missing");
 }

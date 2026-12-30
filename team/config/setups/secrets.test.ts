@@ -44,8 +44,8 @@ afterEach(() => rmSync(home, { recursive: true, force: true }))
 
 test("without a token the message names the secret, what it stops, and the one place that helps", async () => {
 	const said = await problem(secrets().read(LAMP))
-	expect(said).toBe(`No command of an agent runs in this project now, because the secret for LAMP_TOKEN can't be read. Agents aren't signed in to Proton Pass. The app found no token for them at ${AGENTS_TOKEN} when it started, or when you last pressed "Check". The page "What agents have to work with" of this project says under "Secrets" what to do.`)
-	expect(await secrets().signIn()).toEqual({ state: "missing", why: expect.stringContaining("found no token") })
+	expect(said).toBe(`No command of an agent runs in this project now, because the secret for LAMP_TOKEN can't be read. Agents aren't signed in to Proton Pass. The app found no sign-in for them at ${AGENTS_TOKEN} when it started, or when you last pressed "Check". The page "Environment" of this project says under "Secrets" what to do.`)
+	expect(await secrets().signIn()).toEqual({ state: "missing", why: expect.stringContaining("found no sign-in") })
 })
 
 test("an empty token isn't taken, and the one before goes on", async () => {
@@ -95,7 +95,7 @@ test("a check says that it works and until when, or what is wrong, and never sho
 	expect(wrong).not.toContain("hunter2")
 	saves("pst_wrong::KEY")
 	const refused = await problem(one.check())
-	expect(refused).toBe(`Proton Pass doesn't take the token at ${AGENTS_TOKEN}. It says: invalid token`)
+	expect(refused).toBe(`Proton Pass doesn't take the sign-in at ${AGENTS_TOKEN}. It says: invalid token`)
 	saves(PASS_TOKEN)
 	agents(["other", day(3)], ["lamps", day(90)])
 	expect(await one.check()).toEqual({ state: "works", ends: day(90) })
@@ -128,8 +128,8 @@ test("the user hears a week before that the token ends, and afterwards that it h
 	writeFileSync(file("pass-good"), `${RENEWED}\n`)
 	shared = { all: new Set() }
 	const ended = secrets(PASS_TOKEN)
-	expect(await ended.signIn()).toEqual({ state: "ended", ends: day(-1), why: `The agents' token for Proton Pass ended on ${day(-1)}.` })
-	expect(await problem(ended.read(LAMP))).toContain(`the secret for LAMP_TOKEN can't be read. The agents' token for Proton Pass ended on ${day(-1)}. The page`)
+	expect(await ended.signIn()).toEqual({ state: "ended", ends: day(-1), why: `The agents' sign-in at Proton Pass ended on ${day(-1)}.` })
+	expect(await problem(ended.read(LAMP))).toContain(`the secret for LAMP_TOKEN can't be read. The agents' sign-in at Proton Pass ended on ${day(-1)}. The page`)
 	expect(ended.endsSoon()).toBeUndefined()
 	// The day was that of another token.
 	shared = { all: new Set() }
@@ -194,7 +194,7 @@ test("on its last day, a token that isn't taken isn't said to have ended", async
 	await secrets(PASS_TOKEN, agents(["lamps", day(0)])).signIn()
 	writeFileSync(file("pass-good"), `${RENEWED}\n`)
 	const { state, why } = await secrets(PASS_TOKEN).signIn()
-	expect([state, why]).toEqual(["refused", "Proton Pass doesn't take the agents' token. Today is its last day, so it may have ended. It says: invalid token"])
+	expect([state, why]).toEqual(["refused", "Proton Pass doesn't take the agents' sign-in. Today is its last day, so it may have ended. It says: invalid token"])
 })
 
 test("a server that somebody starts by themselves can have the token in its variables", async () => {

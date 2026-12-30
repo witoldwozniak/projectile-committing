@@ -461,9 +461,13 @@ impl Service {
         let lost = known.lost.iter().map(|lost| &lost.what);
         let unclear = self.unclear().filter(|at| self.wall - at >= policy::UNCLEAR).count();
         let unclear = (unclear > 0).then(|| {
-            let letters = if unclear == 1 { "One message to an agent has".into() } else { format!("{unclear} messages to agents have") };
+            let letters = if unclear == 1 {
+                "One message to an agent has".into()
+            } else {
+                format!("{unclear} messages to agents have")
+            };
             format!(
-                "{letters} had no clear answer from OpenCode for more than ten minutes, and may not have arrived. The app \
+                "{letters} had no clear answer for more than ten minutes, and may not have arrived. The app \
                  keeps trying."
             )
         });
@@ -474,7 +478,7 @@ impl Service {
             } else {
                 format!("{unsent} messages to agents wait")
             };
-            format!("{letters}, because OpenCode hasn't told yet which conversations there are.")
+            format!("{letters}, because the app doesn't know yet which conversations there are.")
         });
         // What isn't there can't be reached either.
         let there = |part: &str| match part {

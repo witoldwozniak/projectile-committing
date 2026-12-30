@@ -95,7 +95,7 @@ fn waits<H: ProjectsHost>(s: &H) -> Vec<El> {
     let mut rows: Vec<El> = waits::all(s).iter().map(|waiting| waits::row(s, waiting)).collect();
     let unsure = asks::unsure(s);
     let note = match s.store().waits {
-        Waits::Unsure => Some("Something else may wait, but the server didn't say."),
+        Waits::Unsure => Some("Something else may need you. The app couldn't find out."),
         Waits::Unknown => Some("Looking for what needs you."),
         Waits::Known => (rows.is_empty() && unsure.is_none()).then_some("Nothing."),
     };

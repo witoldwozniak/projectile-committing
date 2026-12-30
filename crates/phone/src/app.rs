@@ -1115,7 +1115,7 @@ impl Host for App {
                 conversation::seek(self, &message);
             }
             Place::Request(request) => self.open_request(&request, tx),
-            Place::Setup(_) => self.say("What agents have to work with is set up on the computer.".into()),
+            Place::Setup(_) => self.say("The environment of agents is set up on the computer.".into()),
             Place::SetUp => self.say("What the app needs is set up on the computer.".into()),
             Place::Accounts(_) => self.say("Providers are connected on the computer, on its page \"Accounts\".".into()),
         }

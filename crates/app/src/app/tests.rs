@@ -1438,7 +1438,7 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     assert_eq!(all, [gone]);
     let missing = crate::missing::missing(&app).unwrap();
     assert!(
-        missing.says.starts_with("Reactions, replies, tasks") && missing.why.starts_with("The work tracker stopped.")
+        missing.says.starts_with("Tasks, reactions, replies") && missing.why.starts_with("The work tracker stopped.")
     );
 }
 
@@ -1540,7 +1540,7 @@ fn until_a_clone_is_known_nobody_is_led_into_it_and_no_words_go_astray() {
             let why = WireError::new("GET", "/api/worktree", WireKind::Shape("No.".into()));
             app.agents.hear_no_checkouts("p", why);
             listen(&mut app);
-            let says = |app: &App| app.trouble().iter().any(|says| says.contains("didn't say which project"));
+            let says = |app: &App| app.trouble().iter().any(|says| says.contains("Which project that is"));
             assert!(says(&app), "{:?}", app.trouble());
             hear(&mut app, Incoming::Reconnected);
             assert!(!says(&app), "it is asked again");
@@ -2712,7 +2712,7 @@ fn without_the_program_that_delivers_the_window_says_that_nothing_reaches_the_ag
     }
     let said = missing(&app).unwrap();
     assert!(said.says.contains("don't reach the agents") && said.says.contains("from its icon"), "{said:?}");
-    assert!(said.why.contains("delivers to agents isn't running"), "{said:?}");
+    assert!(said.why.contains("to the agents isn't running"), "{said:?}");
     assert!(app.trouble().is_empty() && app.chat_trouble().is_empty(), "it is said once");
 }
 
@@ -3375,7 +3375,7 @@ fn a_tracker_that_is_not_there_is_said_until_it_is() {
 
     assert!(polls(&mut app, 23.0, None), "it is drawn");
     let said = missing(&app).expect("it is said");
-    assert!(said.says.contains("Reactions") && said.says.contains("tasks"), "{said:?}");
+    assert!(said.says.contains("Tasks, reactions"), "{said:?}");
     assert!(said.why.contains("tracker.log") && said.why.contains("Nobody answers."), "{said:?}");
     assert!(!polls(&mut app, 24.0, None), "and not again and again");
     polls(&mut app, 25.0, Some(Update::All(Vec::new())));
@@ -3433,7 +3433,10 @@ fn a_sign_in_opens_a_terminal_beside_a_conversation() {
     assert!(sent.contains(&READ.to_owned()) && !sent.iter().any(|one| one.starts_with("terminal")), "{sent:?}");
     answers(&mut app, Err(types::agents::DisplayRefusal::NoPlugin));
     let said = app.problem.take().unwrap();
-    assert!(said.contains("no display") && said.contains("run `gh auth login` in a terminal of your own"), "{said}");
+    assert!(
+        said.contains("display is missing") && said.contains("run `gh auth login` in a terminal of your own"),
+        "{said}"
+    );
     assert_eq!(app.page, Page::Setup);
     assert!(!asked.take(&app.agents).iter().any(|one| one.starts_with("terminal")));
     app.terminal(signs_in.clone(), &mut Tx::default());

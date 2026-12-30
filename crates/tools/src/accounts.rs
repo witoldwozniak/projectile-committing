@@ -511,13 +511,13 @@ pub fn view<H: ToolsHost>(s: &H) -> El {
     let failed = |why: String| words(why, text::BODY, look.failed).role("alert").w_full().wrap();
     // It has a key, so what stands below keeps its place when this comes or goes.
     let outdated = state.outdated.as_ref().map(|why| {
-        failed(format!("What stands here may be outdated. OpenCode was asked again, and it didn't work: {why}"))
+        failed(format!("This page may be out of date, because it couldn't be read again: {why}"))
             .key("accounts-outdated")
     });
     let body = match &state.services {
-        None => vec![words("Asking OpenCode which providers there are…".into(), text::BODY, look.muted)],
+        None => vec![words("Looking for AI providers…".into(), text::BODY, look.muted)],
         Some(Err(why)) => {
-            vec![failed(format!("Which providers there are can't be told now: {why}"))]
+            vec![failed(format!("The AI providers can't be shown right now: {why}"))]
         }
         Some(Ok(all)) => vec![signed_in(s, all), others(s, all)],
     };
@@ -630,7 +630,7 @@ fn account<H: ToolsHost>(s: &H, service: &Service, by: &Account, at: usize) -> E
     let look = s.look();
     let state = &s.tools().accounts;
     let how = match by.from {
-        From::Key => "with a key".to_owned(),
+        From::Key => "with an API key".to_owned(),
         From::Browser => "signed in".to_owned(),
         From::Elsewhere if service.id == CLAUDE => "with Claude Code on this computer".to_owned(),
         From::Elsewhere => "with another program on this computer".to_owned(),
@@ -661,7 +661,7 @@ fn account<H: ToolsHost>(s: &H, service: &Service, by: &Account, at: usize) -> E
         let id = id.clone();
         small_button(look, "claude-again", "Check again").on_press(move |s: &mut H, _: &mut Tx| {
             if !s.tools().accounts.is_busy() {
-                let done = "OpenCode asks Claude Code again who is signed in and which models there are.";
+                let done = "Claude Code is asked again who is signed in and which models there are.";
                 send(s, Ask::Again { service: CLAUDE.into(), account: id.clone() }, Doing::Change(done.into()));
             }
         })
@@ -703,10 +703,12 @@ fn account<H: ToolsHost>(s: &H, service: &Service, by: &Account, at: usize) -> E
     let sure = leaving.then(|| {
         let still = match by.from {
             From::Key => format!(
-                "OpenCode forgets the key. It still counts at {provider}: delete it there too if nobody needs it."
+                "The app deletes the key. It still works at {provider}: delete it there too if nobody needs it."
             ),
-            From::Elsewhere => "OpenCode doesn't use that program any more. It stays signed in itself.".to_owned(),
-            _ => format!("OpenCode forgets the sign-in at {provider}."),
+            From::Elsewhere => {
+                "The app doesn't use that program any more. The program itself stays signed in.".to_owned()
+            }
+            _ => format!("The app deletes its sign-in at {provider}."),
         };
         let done = format!("{} is removed.", by.label);
         let yes =
@@ -767,7 +769,7 @@ fn others<H: ToolsHost>(s: &H, all: &[Service]) -> El {
     if search.is_empty() {
         rows.push(note(format!("{} more. Type a name to find one.", offered.len() - found.len())));
     } else if found.is_empty() {
-        rows.push(note(format!("OpenCode knows no provider called \"{}\".", state.search.text.trim())));
+        rows.push(note(format!("There is no provider called \"{}\".", state.search.text.trim())));
     } else if more > 0 {
         rows.push(note(format!("{more} more have this in their name.")));
     }
@@ -779,7 +781,7 @@ fn others<H: ToolsHost>(s: &H, all: &[Service]) -> El {
         .build(&look.kit())
         .key("find-service");
     rows.insert(0, el().w_full().child(field));
-    let about = "With a subscription that you have, or with a key that is paid by use.";
+    let about = "With a subscription that you have, or with an API key that is paid by use.";
     section(look, "Connect a provider", about, rows, None)
 }
 
@@ -870,12 +872,12 @@ fn way_in<H: ToolsHost>(s: &H, service: &Service, way: &Way, open: &Open) -> El 
             "Open the page",
         ),
         WayKind::Elsewhere if service.id == CLAUDE => (
-            "Uses your Claude subscription through the Claude Code on this computer (2.1.248 or newer), with whoever is signed in there. This app and OpenCode never read \
+            "Uses your Claude subscription through the Claude Code on this computer (2.1.248 or newer), with whoever is signed in there. This app never reads \
              that sign-in. If nobody is signed in yet, a button for it shows after this."
                 .to_owned(),
             "Use Claude Code",
         ),
-        WayKind::Elsewhere => ("Uses the sign-in of another program on this computer. OpenCode doesn't copy it.".to_owned(), "Use it"),
+        WayKind::Elsewhere => ("Uses the sign-in of another program on this computer. The app doesn't copy it.".to_owned(), "Use it"),
     };
     let key = (way.kind == WayKind::Key).then(|| {
         secret(
@@ -899,7 +901,7 @@ fn way_in<H: ToolsHost>(s: &H, service: &Service, way: &Way, open: &Open) -> El 
         })
     });
     let anyway = open.refused.is_some().then(|| {
-        let help = "For a server of your own that stands in for this provider.";
+        let help = "For an address of your own that stands in for this provider.";
         small_button(look, "save-anyway", "Save it anyway").help(help).on_press(|s: &mut H, _: &mut Tx| save_anyway(s))
     });
     let has_more = page.is_some() || anyway.is_some();
@@ -1128,7 +1130,8 @@ fn connected(look: Look) -> Window {
 /// The services were asked for again meanwhile.
 fn outdated(look: Look) -> Window {
     let mut stage = typing(look);
-    stage.tools_mut().accounts.outdated = Some("The server doesn't answer.".into());
+    stage.tools_mut().accounts.outdated =
+        Some("The part of the app that runs the agents didn't answer in time.".into());
     stage
 }
 
@@ -1496,7 +1499,7 @@ mod tests {
             assert!(said.contains(wanted), "{wanted} is missing from:\n{said}");
         }
         click(&mut drawn, "remove-cred_home");
-        assert!(said_on(&mut drawn).contains("It still counts at OpenAI"));
+        assert!(said_on(&mut drawn).contains("It still works at OpenAI"));
         assert_eq!(asked(&drawn), []);
         click(&mut drawn, "keep-account");
         click(&mut drawn, "prefer-cred_home");
@@ -1520,7 +1523,7 @@ mod tests {
         let again = Ask::Again { service: "claude-agent".into(), account: "cred_claude".into() };
         assert_eq!(asked(&drawn), [again]);
         answer(&mut drawn, Update::Done);
-        assert!(said_on(&mut drawn).contains("asks Claude Code again"));
+        assert!(said_on(&mut drawn).contains("Claude Code is asked again"));
         click(&mut drawn, "claude-update");
         assert!(drawn.state.done.contains(&Done::Went(Place::SetUp)));
     }

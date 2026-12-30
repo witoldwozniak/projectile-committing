@@ -53,6 +53,8 @@ pub struct State {
     rewriting: Option<(String, TextEdit)>,
     /// Rules that begin to hold once the tracker says so, by the change that does it.
     beginning: Vec<(Ticket, String, tracker::Rule)>,
+    /// Whether the page says all that the limits can't prevent.
+    limits: bool,
     /// The last block that was written, and into which project. It is said beside its button.
     wrote: Option<(String, Block)>,
 }
@@ -205,9 +207,11 @@ pub fn wrote<H: ToolsHost>(s: &mut H, home: &str, block: Block) {
 /// Why the plugin didn't do something, in words for the user.
 pub fn why(refusal: &DisplayRefusal) -> String {
     match refusal {
-        DisplayRefusal::NoPlugin => "OpenCode runs without the plugin for project setups, so nothing on this page holds. team/config/setups/README.md says how to add it.".into(),
+        DisplayRefusal::NoPlugin => {
+            "Nothing on this page works right now, because a part of the app is missing. Install the app again.".into()
+        }
         DisplayRefusal::Refused(why) => why.clone(),
-        DisplayRefusal::Failed(why) => format!("What agents find on this computer can't be told now: {why}"),
+        DisplayRefusal::Failed(why) => format!("What is on this computer can't be shown right now: {why}"),
     }
 }
 
@@ -437,7 +441,7 @@ mod tests {
             &mut Tx::default(),
         );
         let said = words(&mut draw(state, SIZE, project));
-        assert!(said.contains("nothing on this page holds"), "{said}");
+        assert!(said.contains("Nothing on this page works"), "{said}");
     }
 
     fn write(drawn: &mut Runtime<Window>, field: &'static str, text: &str) {
@@ -527,7 +531,7 @@ mod tests {
     #[test]
     fn a_tool_with_a_token_has_no_sign_in_but_says_what_helps() {
         for (tool, helps, then) in [
-            ("gh", "GitHub refuses that", "start the team again"),
+            ("gh", "GitHub refuses it", "on the page \"Set up\""),
             ("pass-cli", "signing in yourself changes nothing", "The steps are below, under \"Secrets\"."),
         ] {
             let mut drawn = draw(scenes::refused(Look::dark(), tool), SIZE, project);
@@ -620,11 +624,11 @@ mod tests {
 
     #[test]
     fn a_token_that_ended_is_said_and_one_that_works_says_until_when() {
-        let why = "The agents' token for Proton Pass ended on 2026-12-28.";
+        let why = "The agents' sign-in at Proton Pass ended on 2026-12-28.";
         let said = words(&mut draw(without_pass(Look::dark(), PassState::Ended, why), SIZE, project));
         assert!(said.contains(why) && said.contains("Until this is done, no command"), "{said}");
         let mut drawn = page(project);
-        assert!(words(&mut drawn).contains("works. Its token ends on 2027-03-29."));
+        assert!(words(&mut drawn).contains("works. It ends on 2027-03-29."));
         // A week before, the way to a new one is there while the old one still works.
         let mut soon = crate::scenes::found();
         soon.pass.soon = true;
@@ -637,7 +641,7 @@ mod tests {
         drawn.update(|s, _| s.tools_mut().found(HOME.into(), Ok(unknown)));
         drawn.frame(0.1);
         let said = words(&mut drawn);
-        assert!(said.contains("Its end isn't known: a token counts for as long as it was made for"), "{said}");
+        assert!(said.contains("When it ends isn't known. It lasts as long as you chose"), "{said}");
     }
 
     #[test]

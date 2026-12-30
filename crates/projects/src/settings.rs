@@ -342,14 +342,14 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
             line(
                 s,
                 "AI providers",
-                "The services whose models answer: signed in with a key, a subscription or Claude Code.",
+                "The services whose models answer: connected with a subscription, an API key or Claude Code.",
                 look::button(look, "open-accounts", "Open")
                     .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Accounts(None), tx)),
             ),
             line(
                 s,
-                "What agents have to work with",
-                "Tools, secrets, commands and rules, for all projects. Each project's own is in its menu.",
+                "Environment",
+                "Tools, secrets, variables, commands and rules for agents, in all projects. Each project can have its own, in its menu.",
                 look::button(look, "open-setup", "Open")
                     .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Setup(None), tx)),
             ),
@@ -364,7 +364,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
                 s,
                 "go-on",
                 "Go on after a restart",
-                "Of the app, the server or the computer. A command that was running can run twice. When off, a result that \
+                "Of the app or the computer. A command that was running can run twice. When off, a result that \
                  arrived just then waits until you or another message starts the Coordinator.",
                 |s| &mut s.go_on,
             ),
@@ -496,8 +496,8 @@ fn model<H: ProjectsHost>(s: &H, models: &Models, home: Option<&String>) -> El {
     let look = s.look();
     let settings = s.settings();
     let (key, choice, none) = match home {
-        Some(home) => (format!("model-{home}"), settings.project_models.get(home), "As for all"),
-        None => ("model".to_owned(), settings.model.as_ref(), "As the harness says"),
+        Some(home) => (format!("model-{home}"), settings.project_models.get(home), "As in all projects"),
+        None => ("model".to_owned(), settings.model.as_ref(), "OpenCode's default"),
     };
     let words = choice.map_or_else(|| none.to_owned(), |choice| models.name(choice));
     let button = bits::pressable(look, key.clone(), format!("Model: {words}"))
@@ -517,7 +517,7 @@ fn model<H: ProjectsHost>(s: &H, models: &Models, home: Option<&String>) -> El {
 
 /// What the menu of [`Of::Model`] offers: every model with each of its efforts.
 pub fn offers<H: ProjectsHost>(s: &H, home: Option<&String>) -> Vec<(String, Option<ModelChoice>)> {
-    let none = if home.is_some() { "As for all" } else { "As the harness says" };
+    let none = if home.is_some() { "As in all projects" } else { "OpenCode's default" };
     let mut all = vec![(none.to_owned(), None)];
     for model in Models::of(s).all {
         let efforts = std::iter::once(None).chain(model.efforts.iter().cloned().map(Some));
