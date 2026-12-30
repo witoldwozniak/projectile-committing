@@ -176,7 +176,7 @@ fn a_known_kind_that_cannot_be_read_is_said() {
 fn a_tracker_with_another_format_is_not_listened_to() {
     let (folder, _asked) = proving(Proves::Well(FORMAT + 1), vec![None]);
     let heard = refused_at_once(&folder);
-    assert!(matches!(&heard[0], Update::Offline(why) if why.contains("Update the older one")), "{heard:?}");
+    assert!(matches!(&heard[0], Update::Offline(why) if why.contains("of another version")), "{heard:?}");
 }
 
 #[test]
@@ -314,7 +314,7 @@ fn a_tracker_whose_health_fails_is_said_to_be_not_working_not_a_stranger() {
         let (broken, _) = asked_of(move |caller| caller.write_all(health.as_bytes()).unwrap());
         assert!(matches!(&broken, Broken::NotWorking(words) if words == why), "{status}: {broken:?}");
         let said = broken.to_string();
-        assert!(said.contains("isn't working right now") && said.contains("disk may be full"), "{said}");
+        assert!(said.contains("doesn't work right now") && said.contains("disk may be full"), "{said}");
         assert!(!said.contains("Another program"), "{said}");
     }
     // A stranger that answers 500 in another shape is still a stranger.

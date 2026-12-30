@@ -11,8 +11,7 @@ use rune_kit::{Kit, Markdown, MarkdownStyle, TextArea};
 use rune_theme_opencode::icons as shared;
 use types::tracker::{Author, Content, MessageRef};
 use types::{
-    Command, Compaction, Failure, Item, Message, Part, Reply, State as Doing, StepState, Store, Talk, UserMessage,
-    naming,
+    Command, Compaction, Failure, Item, Message, Part, Reply, State as Doing, StepState, Talk, UserMessage, naming,
 };
 
 use crate::actions::{self, On};
@@ -287,7 +286,7 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
     };
     let keeps = if let Way::Back { to, words, attached, .. } = &asks.step.way {
         let (to, words, attached) = (to.clone(), words.clone(), attached.clone());
-        let way = Way::Back { to, files: false, words, attached };
+        let way = Way::Back { to, files: false, words, attached, typed: false };
         let row = choice("keep-files", "Keep the files as they are", "Only the messages are removed", look.muted);
         Some(row.on_press(step(Step { way, ..asks.step.clone() })))
     } else {
@@ -629,18 +628,6 @@ struct Who {
 
 /// Stands for a name when it can't be told who wrote a message. It must never pass for the user's.
 const NOBODY_KNOWS: &str = "Sent from another program";
-
-/// The name of an agent, as the harness shows it, or its id with a capital letter.
-fn agent_name(store: &Store, session: &str, id: &str) -> String {
-    let catalog = store.session(session).and_then(|session| store.catalog(&session.directory));
-    let known = catalog.and_then(|catalog| catalog.as_ref().ok());
-    let known = known.and_then(|catalog| catalog.agents.iter().find(|agent| agent.id == id));
-    if let Some(agent) = known.filter(|agent| !agent.name.is_empty()) {
-        return agent.name.clone();
-    }
-    let mut letters = id.chars();
-    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
-}
 
 /// What the message says, with its correction, or that it was deleted.
 fn words<H: ConversationHost>(s: &H, d: &Drawing, id: &str, original: &str, live: bool) -> Vec<El> {
@@ -1002,7 +989,7 @@ fn author<H: ConversationHost>(s: &H, by: &Author) -> String {
         Author::User => "you".into(),
         Author::Agent(session) => {
             let Some(known) = s.store().session(session) else { return "An agent".into() };
-            known.agent.as_ref().map_or_else(|| s.name(session), |id| agent_name(s.store(), session, id))
+            known.agent.as_ref().map_or_else(|| s.name(session), |id| s.store().agent_name(session, id))
         }
         Author::Program(name) if name.trim().is_empty() => "a program".into(),
         // It can call itself anything, also "you".
@@ -1049,7 +1036,7 @@ fn speaker<H: ConversationHost>(s: &H, d: &Drawing, message: &Message) -> String
             Some(by) => author(s, &by),
             None => NOBODY_KNOWS.into(),
         },
-        Message::Reply(reply) => agent_name(s.store(), &d.session, reply.agent.as_deref().unwrap_or(&d.agent)),
+        Message::Reply(reply) => s.store().agent_name(&d.session, reply.agent.as_deref().unwrap_or(&d.agent)),
         Message::Notice(_) | Message::Compaction(_) => String::new(),
     }
 }
@@ -1201,7 +1188,7 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
     let silent = |reply: &&Reply| Some(reply.id.as_str()) != id && (reply.text().trim().is_empty() || is_quiet(reply));
     let silent: Vec<&str> = turn.replies(talk).filter(silent).map(|reply| reply.id.as_str()).collect();
     let menu = silent.iter().copied().find(|id| s.conversation().menu_on(&d.session, id).is_some());
-    let agent = agent_name(s.store(), &d.session, last.and_then(|last| last.agent.as_deref()).unwrap_or(&d.agent));
+    let agent = s.store().agent_name(&d.session, last.and_then(|last| last.agent.as_deref()).unwrap_or(&d.agent));
     let model = last.and_then(|last| last.model.as_ref()).map(|choice| {
         let catalog = s.store().session(&d.session).and_then(|session| s.store().catalog(&session.directory));
         let known = catalog.and_then(|catalog| catalog.as_ref().ok()).and_then(|catalog| catalog.model(choice));
@@ -1474,7 +1461,7 @@ fn workers<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, turn: &Turn) ->
             _ => (Mark::Quiet, ""),
         };
         let agent = store.session(thread).and_then(|known| known.agent.as_deref());
-        let agent = agent.map(|agent| agent_name(store, thread, agent));
+        let agent = agent.map(|agent| store.agent_name(thread, agent));
         let name = s.name(thread);
         let works = mark == Mark::Works;
         let picture = look::picture(look, &name, size::LOW);

@@ -517,7 +517,7 @@ test("a new worktree runs its commands before an agent can start in it, and says
 	await line(["echo installing; echo no network >&2; exit 4", "touch never"])
 	const failed = await make("tree-b")
 	expect(failed.status).toBe(400)
-	expect(failed.data.message).toContain("The new worktree isn't ready: `echo installing; echo no network >&2; exit 4` failed with 4.\n\ninstalling\nno network")
+	expect(failed.data.message).toContain("The new separate copy (Git worktree) isn't ready: `echo installing; echo no network >&2; exit 4` failed with 4.\n\ninstalling\nno network")
 	expect(existsSync(join(server.home, "tree-b"))).toBe(false)
 }, LIMIT)
 

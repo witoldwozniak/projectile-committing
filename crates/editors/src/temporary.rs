@@ -326,10 +326,14 @@ pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     // No answer in time isn't a no: the server may still do it.
     let is_clear = !matches!(answer, Err(DisplayRefusal::Failed(_)));
     let answer = answer.as_ref().map_err(|refusal| match refusal {
-        DisplayRefusal::NoPlugin => "this OpenCode server doesn't have the plugin of the display.",
+        DisplayRefusal::NoPlugin => "a part of the app is missing.",
         DisplayRefusal::Refused(why) | DisplayRefusal::Failed(why) => why,
     });
-    let odd = |answer: &Value| format!("The display's plugin gave an answer that this window doesn't know: {answer}");
+    // It can be as long as a whole display, and the line for errors lies over the page.
+    let odd = |answer: &Value| {
+        let short: String = answer.to_string().chars().take(80).collect();
+        format!("What was thrown away can't be read, because the app got an answer that it doesn't know: {short}…")
+    };
     match (asked, answer) {
         // Its tab gets the new name by itself.
         (Asked::Keep(of), Ok(_)) => arrived(s, of.place),

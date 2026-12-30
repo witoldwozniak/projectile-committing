@@ -45,6 +45,8 @@ use crate::work;
 
 /// How long to wait before asking the server again for something it didn't answer.
 const ASK_AGAIN: Duration = Duration::from_secs(3);
+/// How often to ask what runs while something does. The server doesn't say that a run ended when its disk is full.
+const STILL_RUNS: Duration = Duration::from_secs(20);
 /// How often the server is asked whether it is known by now who answers in a folder. Longer than one such question takes.
 const NAMELESS_AGAIN: Duration = Duration::from_secs(5);
 /// How long a question about a session can be on its way. The client gives up on one sooner, but doesn't say so.
@@ -81,7 +83,7 @@ fn unanswered(directory: &str, why: &Answers) -> Vec<String> {
             )]
         }
         Answers::Unknown => vec![
-            "It isn't known who answers in this conversation: OpenCode didn't say in time. Pick an agent, or begin a new \
+            "It isn't known who answers in this conversation, because that couldn't be read in time. Pick an agent, or begin a new \
              one."
             .into(),
         ],
@@ -171,8 +173,8 @@ struct Decided {
 }
 
 /// Said while a session has full access on a server without the plugin that holds what is forbidden.
-const OPEN: &str = "With full access, a thread's agent that may only read can also write, because this OpenCode server \
-                    doesn't have the plugin for tools and project setups.";
+const OPEN: &str = "With full access, a thread's agent that may only read can also write, because the part of \
+                    the app that limits it is missing.";
 
 /// A session that nobody used for so long (a week) gets its new rules when it's used again.
 const USED: Time = 7 * 24 * 60 * 60 * 1000;
@@ -283,6 +285,8 @@ pub struct Opencode {
     /// Rings when it's time to ask again. One is set at a time.
     alarm: (Sender<()>, Receiver<()>),
     alarm_set: bool,
+    /// When the server was asked last what runs.
+    pub(crate) runs_asked: Instant,
     /// By directory.
     readers: HashMap<String, Reader>,
     tickets: u64,
@@ -339,7 +343,7 @@ impl Agents for Opencode {
                 self.alarm_set = false;
                 self.ask_again();
             }
-            if self.outstanding() {
+            if self.outstanding() || self.runs.iter().next().is_some() {
                 self.set_alarm();
             }
             self.look_at_clock();
@@ -418,6 +422,7 @@ impl Opencode {
             viewed: HashMap::new(),
             alarm: channel(),
             alarm_set: false,
+            runs_asked: Instant::now(),
             readers: HashMap::new(),
             tickets: 0,
             news: Vec::new(),
@@ -734,8 +739,8 @@ impl Opencode {
             let same = same && (prompt.agent.is_none() || prompt.agent.as_deref() == agent);
             if !same || (permissions.is_some() && permissions != mode) {
                 // The server changes them at once, in the middle of the work before this message.
-                let why = "OpenCode can't keep another model, agent or permission for a message that waits. Send it now, \
-                           or when the agent is done.";
+                let why = "A queued message can't have another model, agent or permissions here. Send it now, or \
+                           when the agent is done.";
                 let (message, text, files) = (prompt.id, prompt.text, prompt.files);
                 let why = Refusal::NotSupported(why.into());
                 return self.news.push(Update::NotSent { session, message, text, files, why });
@@ -864,6 +869,9 @@ impl Opencode {
 
     fn read_list(&mut self, list: List) {
         if self.lists.leave(list) {
+            if list == List::Running {
+                self.runs_asked = Instant::now();
+            }
             self.read(match list {
                 List::Projects => Read::Projects,
                 List::Conversations => Read::Sessions { epoch: self.sessions.now() },
@@ -892,6 +900,9 @@ impl Opencode {
         }
         let mut lists: HashSet<List> = self.unlisted.keys().copied().collect();
         if self.halts.suspected.is_some() || self.talks.values().any(|talk| talk.wonders(&self.runs)) {
+            lists.insert(List::Running);
+        }
+        if self.runs.iter().next().is_some() && self.runs_asked.elapsed() >= STILL_RUNS {
             lists.insert(List::Running);
         }
         lists.retain(|list| !self.lists.flying(list));
@@ -1050,9 +1061,14 @@ impl Opencode {
                 self.runs.listed(&ids, epoch);
                 for session in before.iter().filter(|session| !self.runs.on(session)).collect::<Vec<_>>() {
                     self.ends(session);
+                    self.talks.get_mut(session).into_iter().for_each(Talk::rests);
                 }
                 self.listed(List::Running);
-                self.talks.values_mut().for_each(|talk| talk.runs_listed(epoch));
+                let quiet = self.talks.values_mut().filter_map(|talk| talk.runs_listed(epoch).then(|| talk.id.clone()));
+                // No event told of what these did, so there may be more that none told of.
+                let quiet: HashSet<String> =
+                    before.into_iter().chain(quiet).filter(|session| !self.runs.on(session)).collect();
+                quiet.iter().for_each(|session| self.reload(session, false));
                 // What waits for the person is still running.
                 ids.into_iter().for_each(|session| self.read_requests(session, String::new()));
                 self.sort_out(None);
@@ -1414,10 +1430,18 @@ impl Opencode {
                 }
             }
             Heard::Queue { session, asked, waiting } => match (self.talks.get_mut(&session), waiting) {
-                (Some(talk), Ok(waiting)) => talk.waits(waiting, asked),
+                (Some(talk), Ok(waiting)) => {
+                    for message in talk.waits(waiting, asked) {
+                        self.call(None, What::Lost { session: session.clone(), message });
+                    }
+                }
                 // One that is gone or closed has none, and a lost connection asks again.
                 (None, _) | (_, Err(_)) => {}
             },
+            Heard::Lost { session, message: UserMessage { id, text, files, .. }, why } => {
+                self.returned.insert(id.clone());
+                self.news.push(Update::NotSent { session, message: id, text, files, why });
+            }
             Heard::Context { session, context } => {
                 if let Ok(context) = context
                     && self.talks.contains_key(&session)
@@ -1797,7 +1821,7 @@ impl Opencode {
 
     fn asked(&mut self, request: Option<Pending>) {
         let Some(request) = request else {
-            let words = "An agent asked for something this app doesn't understand. Answer it in OpenCode.";
+            let words = "An agent asked for something that this app can't show, and waits. Stop the agent and tell it what to do instead.";
             return self.news.push(Update::Problem(words.into()));
         };
         let session = request.session().to_owned();
@@ -2070,7 +2094,7 @@ impl Opencode {
             self.read_problem.iter().chain(unlisted.into_iter().map(|(_, why)| why)).cloned().collect();
         let unknown = self.checkouts_unknown.as_ref().map(|why| {
             format!(
-                "Some conversations stand under the folder that they work in and not under their project. The server didn't say which project that is: {why}"
+                "Some conversations stand under the folder that they work in and not under their project. Which project that is couldn't be read: {why}"
             )
         });
         let unreadable: BTreeSet<&String> = self.unreadable.values().flatten().collect();
@@ -2083,7 +2107,7 @@ impl Opencode {
         let mut loading: Vec<&String> = self.loading.keys().collect();
         loading.sort_unstable();
         let loading = loading.into_iter().map(|directory| {
-            format!("OpenCode is still starting in {directory}. What you send there waits until it's ready.")
+            format!("The agents are still starting in {directory}. What you send there waits until they are ready.")
         });
         let open = self
             .sessions

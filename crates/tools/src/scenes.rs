@@ -65,7 +65,7 @@ impl ToolsHost for Window {
 
 pub(crate) fn scenes() -> Vec<Scene> {
     vec![
-        Scene::new("tools/general", "What agents have to work with in all projects", SIZE, stage, general),
+        Scene::new("tools/general", "The environment of agents in all projects", SIZE, stage, general),
         Scene::new("tools/project", "A project's page, with lines of its own", (1100.0, 3000.0), stage, project),
         Scene::new(
             "tools/signed-out",
@@ -90,9 +90,9 @@ pub(crate) fn scenes() -> Vec<Scene> {
         ),
         Scene::new(
             "tools/pass-ended",
-            "The agents' token has ended",
+            "The agents' sign-in has ended",
             (900.0, 340.0),
-            |look| without_pass(look, PassState::Ended, "The agents' token for Proton Pass ended on 2026-12-28."),
+            |look| without_pass(look, PassState::Ended, "The agents' sign-in at Proton Pass ended on 2026-12-28."),
             secrets_alone,
         ),
         Scene::new("tools/pass-closed", "A secret that agents can't open yet", (900.0, 340.0), closed, secrets_alone),
@@ -206,8 +206,8 @@ pub(crate) fn contradicting(look: Look) -> Window {
 pub(crate) fn changed(look: Look) -> Window {
     let mut stage = stage(look);
     stage.part.differs = Some(Differs {
-        says: "Something outside the app changed what agents have to work with, and nothing was taken over: general > tools > gh (was \"Not at all\", now \"Freely\").".into(),
-        lines: vec!["general > tools > gh (was \"Not at all\", now \"Freely\")".into()],
+        says: "Something outside the app changed the file of the page \"Environment\", and nothing was taken over: general > tools > gh (was \"Block\", now \"Allow\").".into(),
+        lines: vec!["general > tools > gh (was \"Block\", now \"Allow\")".into()],
         can_stay: true,
     });
     stage
@@ -230,7 +230,7 @@ fn troubled(look: Look) -> Window {
     let mut found = found();
     let page = "The page \"Environment\" of this project says under \"Secrets\" what to do.";
     found.problems = vec![format!(
-        "No command of an agent runs in this project now, because the secret for MAP_TOKEN can't be read. Look whether pass://agents/maps/token is there, and whether the agents' token opens that vault. {page} It says: no such item"
+        "No command of an agent runs in this project now, because the secret for MAP_TOKEN can't be read. Look whether pass://agents/maps/token is there, and whether the agents' sign-in opens that vault. {page} It says: no such item"
     )];
     stage.part.state.found(LIGHTHOUSE.into(), Ok(found));
     stage
@@ -254,7 +254,7 @@ fn closed(look: Look) -> Window {
     stage
 }
 
-pub(crate) const MISSING: &str = "Agents aren't signed in to Proton Pass. The app found no token for them at pass://agents/lighthouse/token when it started, or when you last pressed \"Check\".";
+pub(crate) const MISSING: &str = "Agents aren't signed in to Proton Pass. The app found no sign-in for them at pass://agents/lighthouse/token when it started, or when you last pressed \"Check\".";
 
 fn secrets_alone(s: &Window, _: &mut Cx<Window>) -> El {
     let list = crate::page::secrets_of(s, Some(LIGHTHOUSE));

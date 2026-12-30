@@ -127,7 +127,7 @@ export const models: Row = {
 	id: "models",
 	group: "needed",
 	title: "An AI provider",
-	why: "Agents answer with the models of a provider, such as Claude or ChatGPT: with a subscription that you have, or with a key.",
+	why: "Agents answer with the models of a provider, such as Claude or ChatGPT: with a subscription that you have, or with an API key.",
 	async check(at) {
 		if (!at.server) return { state: "unknown", says: "You connect them once the team runs." }
 		const { data } = await server<{ data: { name: string; source?: string; connections: unknown[] }[] }>(at, "integration")
@@ -146,7 +146,7 @@ export const tools: Row = {
 	why: "Agents can use tools such as `gh`, `cf` and `just`. None of them is needed.",
 	async check(at) {
 		if (!at.server) return { state: "unknown", says: "You pick them once the team runs." }
-		return { state: "unknown", says: "Which are installed and signed in, and how far agents may go with each, is on a page of its own.", goes: { label: "Open it", page: "tools" } }
+		return { state: "unknown", says: "Which are installed and signed in, and what agents may do with each, is on the page Environment.", goes: { label: "Open Environment", page: "tools" } }
 	},
 }
 
@@ -213,7 +213,7 @@ export const token: Row = {
 	id: "github_token",
 	group: "extra",
 	title: "GitHub for the team",
-	why: "With a token of its own the team pushes branches, opens pull requests and merges them. Without one nothing leaves this computer. It is kept in Proton Pass, where agents' secrets are too, so that this app keeps none itself.",
+	why: "With a GitHub token of its own the team pushes branches, opens pull requests and merges them. Without one nothing leaves this computer. It is kept in Proton Pass, where agents' secrets are too, so that this app keeps none itself.",
 	async check(at) {
 		if (!at.server) return { state: "unknown", says: "The team looks for its token when it starts. After that this page says whether there is one." }
 		const { output } = await server<{ output: { github: boolean } }>(at, `${RPC}/version`, {})
@@ -256,7 +256,7 @@ export const token: Row = {
 		know.replaced ||= replaced
 		say("It is saved in Proton Pass.")
 		await server(at, `${RPC}/take_github_token`, { token }).catch(() => {
-			throw new Problem("The token is saved, but the team that runs didn't take it. It counts from the next start of the app.")
+			throw new Problem("The token is saved, but the team that runs didn't take it. It works from the next start of the app.")
 		})
 	},
 }
@@ -266,11 +266,11 @@ export const closed: Row = {
 	id: "closed",
 	group: "extra",
 	title: "The team's sign-ins",
-	why: "The server keeps its password and the team's sign-ins to itself.",
+	why: "The app keeps its password and the team's sign-ins to itself.",
 	async check(at) {
 		if (!at.server) return undefined
 		const { output } = await server<{ output: { closed: boolean } }>(at, `${RPC}/version`, {})
 		if (output.closed) return undefined
-		return { state: "missing", says: "This computer doesn't let the server close itself to other programs. Each program that runs as you, also a script that an agent started, can read the server's password and the team's token for GitHub." }
+		return { state: "missing", says: "This computer doesn't let the app close itself to other programs. Each program that runs as you, also a script that an agent started, can read the app's password and the team's token for GitHub." }
 	},
 }
