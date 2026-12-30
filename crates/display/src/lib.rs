@@ -86,6 +86,8 @@ pub struct State {
     went: HashMap<(String, Option<String>), Went>,
     /// The address that the user writes for a new page.
     address: rune::TextEdit,
+    /// It was entered, and no page of the web has it.
+    is_wrong: bool,
     web: web::Web,
     #[cfg(not(target_arch = "wasm32"))]
     terminals: term::Terminals,
@@ -727,6 +729,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             if let Some(Asked::Changes(id)) = s.display_mut().asked.remove(ticket) {
                 s.display_mut().changes.answered(&id, now);
                 s.display_mut().changes.arrived(&id, changes);
+                changes::place_comments(s);
             }
         }
         Update::AskedChange { request, path, patch } => {
@@ -922,7 +925,7 @@ pub fn key<H: DisplayHost>(s: &mut H, ev: &KeyEvent, _: &mut Tx) -> bool {
 /// Closes the comment or the dialog, whichever is on top. Returns whether there was one.
 fn close_over<H: DisplayHost>(s: &mut H) -> bool {
     let here = s.here();
-    if here.is_some_and(|here| s.display_mut().comments.take(&here).is_some()) {
+    if here.is_some_and(|here| comment::escape(s, &here)) {
         return true;
     }
     let there = s.display().over.is_some();

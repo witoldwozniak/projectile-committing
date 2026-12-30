@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::ModelChoice;
 use crate::agents::When;
-use crate::{BankedReset, ModelChoice};
 
 /// A field that isn't in the file has the value it starts with.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,9 +48,6 @@ pub struct Settings {
     pub look_for_updates: bool,
     /// Looks for nothing that can wait while the screen is locked or the computer saves power.
     pub rest_when_locked: bool,
-
-    /// Banked resets that the user entered, by [`crate::Plan::provider`].
-    pub resets: BTreeMap<String, Vec<BankedReset>>,
 }
 
 impl Default for Settings {
@@ -75,7 +72,6 @@ impl Default for Settings {
             go_on: true,
             look_for_updates: true,
             rest_when_locked: true,
-            resets: BTreeMap::new(),
         }
     }
 }

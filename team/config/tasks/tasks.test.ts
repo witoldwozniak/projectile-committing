@@ -2,8 +2,9 @@
 // and Delivery.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import type { Rule } from "../setups/denied.ts"
 import { type Mode, rules } from "./modes.ts"
 import { TALK_BETWEEN_TWO, until, World } from "./stand-ins.ts"
 
@@ -155,6 +156,28 @@ test("a Worker whose model fails has failed, and one that waits for an approval 
 	await world.call("POST", `session/${worker}/permission/${request.id}/reply`, { decision: "once" })
 	await until("the task to be done", async () => (await state(asks)) === "done")
 	expect((await events(asks, 3)).map(({ what }) => what)).toEqual(["started", "asked", "finished"])
+}, LIMIT)
+
+test("ask first is refused where the user's settings ask about more than it does", async () => {
+	// The server reads them when a folder is first used.
+	const file = join(world.home, "config/opencode.json")
+	const before = readFileSync(file, "utf8")
+	const settings = JSON.parse(before)
+	settings.permissions.push({ action: "read", resource: "diary/*", effect: "ask" })
+	writeFileSync(file, JSON.stringify(settings))
+	const { folder } = await world.project("diary")
+	const plain = await world.session(folder)
+	try {
+		await until("the settings", async () => (await world.rulesOf(folder, "builder")).some(({ resource }: Rule) => resource === "diary/*"))
+		expect(await world.use(plain, "task_start", { goal: "Read it", permissions: "ask_first", why: "x" })).toContain("ask about more than")
+		// Once the user picked a mode for the conversation, that is their word.
+		const free = await world.session(folder, "coordinator", { metadata: { "projectile-committing-mode": "full_access" }, permissions: [{ action: "*", resource: "*", effect: "allow" }] })
+		world.work("Read it", done("Read."))
+		const task = await started(free, { goal: "Read it", permissions: "ask_first" })
+		expect((await world.info(await sessionOf(task))).metadata["projectile-committing-mode"]).toBe("ask_first")
+	} finally {
+		writeFileSync(file, before)
+	}
 }, LIMIT)
 
 test("a task gets no more rights than its Coordinator has", async () => {
@@ -684,7 +707,7 @@ test("a task doesn't get into a project inside its own", async () => {
 	const added = join(outer.folder, "added")
 	await Bun.write(join(added, "x"), "")
 	await world.save("project_added", { name: "added", directory: added, state: "active" })
-	await Bun.write(join(world.home, ".config/projectile-committing/setups.json"), JSON.stringify({ projects: { [inner.folder]: { variables: { INNER: "theirs" } } } }))
+	await world.setups({ projects: { [inner.folder]: { variables: { INNER: "theirs" } } } })
 	const coordinator = await world.session(outer.folder)
 	for (const folder of [inner.folder, added]) expect([folder, await world.use(coordinator, "task_start", { goal: "Look", where: "folder", folder, why: "x" })]).toEqual([folder, expect.stringContaining("isn't in this project")])
 	await Bun.write(join(outer.folder, "part/x"), "")
