@@ -10,11 +10,13 @@
 //! - `scenes()` lists its scenes for the gallery;
 //! - `crates/app/src/parts/<part>.rs` implements the trait for the real window and calls those functions.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod random;
 mod scene;
 mod stage;
 
 pub use scene::Scene;
-pub use stage::{Done, Stage, click, draw, words};
+pub use stage::{Done, Drawn, Stage, click, draw, words};
 
 use look::Look;
 use rune::Tx;
@@ -72,7 +74,8 @@ pub trait Host: Sized + 'static {
     /// Shows something on the display of the open session.
     fn show(&mut self, item: Item, how: Beside, tx: &mut Tx);
 
-    /// Puts something into the text box of `session`, behind what is there.
+    /// Puts something into the text box of `session`, behind what is there. A thread mostly has none: then it goes to the
+    /// conversation above it, with the thread's name in front.
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx);
 
     /// Follows a link in something that an agent wrote in `session`. Only the web, mail and files of the project are
@@ -82,6 +85,12 @@ pub trait Host: Sized + 'static {
 
     /// Tells the person what went wrong. It stays until they close it.
     fn say(&mut self, problem: String);
+
+    /// The link that has the keyboard: Rune's path of the text that it is in, and where it leads. `None` when the keyboard
+    /// is elsewhere, or came there by a click.
+    fn focused_link(&self) -> Option<(&str, &str)> {
+        None
+    }
 
     // Made of the above
 
@@ -98,6 +107,21 @@ pub trait Host: Sized + 'static {
         };
         title.unwrap_or_else(|| "New conversation".to_owned())
     }
+}
+
+/// Whether the home folder of the person is in `folder`, or is it.
+pub fn holds_home(folder: &std::path::Path) -> bool {
+    homes().any(|home| home.starts_with(folder))
+}
+
+pub fn is_home(folder: &std::path::Path) -> bool {
+    homes().any(|home| home == folder)
+}
+
+/// The names of the home folder. On some systems its usual one is a link.
+fn homes() -> impl Iterator<Item = std::path::PathBuf> {
+    let homes = std::env::home_dir().into_iter().flat_map(|home| [home.canonicalize().ok(), Some(home)]);
+    homes.flatten().filter(|home| !home.as_os_str().is_empty())
 }
 
 /// Somewhere in the window.
@@ -120,6 +144,10 @@ pub enum Place {
     Settings,
     /// What agents have to work with in the project in this folder, or, without one, in all projects.
     Setup(Option<String>),
+    /// What the app itself needs from this computer.
+    SetUp,
+    /// The accounts at services with models, with this service open to sign in to.
+    Accounts(Option<String>),
 }
 
 /// Where something new is shown.

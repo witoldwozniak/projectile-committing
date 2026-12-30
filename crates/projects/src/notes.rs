@@ -79,9 +79,12 @@ pub fn show<H: ProjectsHost>(s: &mut H, note: Note) {
     });
 }
 
-/// How many questions wait for an answer.
-pub fn questions<H: ProjectsHost>(s: &H) -> usize {
-    asked(s).count()
+/// Asks a question on Home only. On a phone the note would lie over the same question in that list.
+pub fn ask_on_home<H: ProjectsHost>(s: &mut H, note: Note) {
+    assert!(note.asks(), "one without answers would be gone at once");
+    let key = note.key.clone();
+    show(s, note);
+    close(s, &key);
 }
 
 /// The notes that are drawn over the window. A question that was closed is on Home only.
@@ -89,14 +92,19 @@ pub fn on_screen<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &Shown> {
     s.projects().notes.all.iter().filter(|shown| !shown.closed)
 }
 
+/// How many questions wait for an answer.
+pub fn questions<H: ProjectsHost>(s: &H) -> usize {
+    asked(s).count()
+}
+
 /// Whether a question with these words waits for an answer, in a note or on Home.
 pub fn asks<H: ProjectsHost>(s: &H, words: &str) -> bool {
-    asked(s).any(|note| note.words == words)
+    asked(s).any(|shown| shown.note.words == words)
 }
 
 /// The questions that wait for an answer, in the order they came.
-fn asked<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &Note> {
-    s.projects().notes.all.iter().map(|shown| &shown.note).filter(|note| note.asks())
+pub fn asked<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &Shown> {
+    s.projects().notes.all.iter().filter(|shown| shown.note.asks())
 }
 
 /// What the user chose since the last time. Each has to be passed on, or given back with [`not_passed_on`].
@@ -185,29 +193,25 @@ fn label<H: ProjectsHost>(s: &H, note: &Note) -> String {
     format!("{}: {}{missed}", note.title, note.words)
 }
 
-/// The questions as rows of Home, among what waits.
-pub fn rows<H: ProjectsHost>(s: &H) -> Vec<El> {
+/// A question as a row of Home, among what waits.
+pub fn home_row<H: ProjectsHost>(s: &H, shown: &Shown) -> El {
     let look = s.look();
-    let asked = s.projects().notes.all.iter().filter(|shown| shown.note.asks());
-    let rows = asked.map(|shown| {
-        let note = &shown.note;
-        let opens = note.opens.clone();
-        bits::pressable(look, format!("waits-{}", note.key), label(s, note))
-            .w_full()
-            .padding(space::M)
-            .fill(look.raised)
-            .hover(look.selected)
-            .child(
-                col()
-                    .w_full()
-                    .min_w(0.0)
-                    .child(rune::text(note.title.clone()).font(text::NAME).color(look.text).wrap())
-                    .child(bits::note(look, note.words.clone()).wrap())
-                    .children(choices(s, shown, "home")),
-            )
-            .on_press(move |s: &mut H, tx: &mut Tx| s.go(opens.clone(), tx))
-    });
-    rows.collect()
+    let note = &shown.note;
+    let opens = note.opens.clone();
+    bits::pressable(look, format!("waits-{}", note.key), label(s, note))
+        .w_full()
+        .padding(space::M)
+        .fill(look.raised)
+        .hover(look.selected)
+        .child(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .child(rune::text(note.title.clone()).font(text::NAME).color(look.text).wrap())
+                .child(bits::note(look, note.words.clone()).wrap())
+                .children(choices(s, shown, "home")),
+        )
+        .on_press(move |s: &mut H, tx: &mut Tx| s.go(opens.clone(), tx))
 }
 
 pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {

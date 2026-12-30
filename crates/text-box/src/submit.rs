@@ -10,7 +10,8 @@ use crate::draft::{CHANGES, Draft, Picked, Stands};
 use crate::menu::{self, Kind, Typed};
 use crate::written::{Chip, Written};
 use crate::{
-    Asked, PROMPT, TextBoxHost, aside, choice, dictation, files, focus, has_begun, is_there, keep, keyboard, ready,
+    Asked, PROMPT, TextBoxHost, aside, choice, dictation, files, focus, has_begun, is_there, keep, keyboard, provider,
+    ready,
 };
 
 /// What Enter does with a message in `session` now. `other` is for Ctrl and Enter.
@@ -99,6 +100,13 @@ pub fn submit<H: TextBoxHost>(s: &mut H, session: &str, other: bool, tx: &mut Tx
             if draft.box_is_empty() {
                 return;
             }
+            if provider::is_missing(s, session) {
+                // What to do stands above the message, which stays. Somebody may have done it just now.
+                provider::say(s, session);
+                let directory = commands::directory(s, session);
+                s.send(Ask::Catalog { directory });
+                return;
+            }
             let (pick, when) = (choice::to_send(s, session), when(s, session, other));
             // What the agent does now goes on with what it began with.
             if when == When::Now && waits_for_the_end(s, session, &pick) {
@@ -121,6 +129,20 @@ fn empty<H: TextBoxHost>(s: &mut H, session: &str) {
 /// Whether the agent works on `session` with something else than `pick`. It can only be changed between two turns.
 pub(crate) fn waits_for_the_end<H: TextBoxHost>(s: &H, session: &str, pick: &Picked) -> bool {
     s.store().works(session) && s.store().session(session).is_some_and(|runs| pick.changes(runs))
+}
+
+/// What a message goes out with that the window itself sends in `session` now, such as one that was spoken: what was picked
+/// beside the text box. Nothing, while the agent works on something that can't be changed before the turn is over.
+pub fn goes_with<H: TextBoxHost>(s: &mut H, session: &str) -> Picked {
+    let pick = choice::to_send(s, session);
+    if waits_for_the_end(s, session, &pick) {
+        return Picked::default();
+    }
+    let runs = s.store().session(session).cloned();
+    let Some(draft) = s.text_box_mut().draft_mut(session) else { return Picked::default() };
+    draft.stopped = false;
+    draft.expect(&pick, runs.as_ref());
+    pick
 }
 
 /// The answer to [`Kind::Steer`]: the message goes into the work that goes on, as the agent works now, or waits until that
@@ -269,6 +291,13 @@ fn post<H: TextBoxHost>(
     when: When,
     tx: &mut Tx,
 ) {
+    let (mut message, mut pick) = (message, pick);
+    if s.only_answers(session) {
+        // One that waited brings what was picked then, and one of the harness's commands its own agent and model. Then it
+        // is only words, as when it is typed.
+        pick = Picked::default();
+        message.chips.retain(|(_, _, chip)| !matches!(chip, Chip::Shortcut(_)));
+    }
     let id = s.message_id();
     let runs = s.store().session(session).cloned();
     let draft = s.text_box_mut().draft_mut(session).expect("who sends has a text box");
@@ -323,7 +352,7 @@ pub(crate) fn start_change<H: TextBoxHost>(s: &mut H, session: &str, id: &str, t
     let later = s.text_box().draft(session).map_or(&[][..], |draft| draft.later());
     let ours = later.iter().find(|later| later.id == id);
     let was = match (theirs, ours) {
-        (Some(message), _) => Written::plain(&message.text),
+        (Some(message), _) => Written::sent(&message.text),
         (None, Some(later)) => Written { files: Vec::new(), ..later.written.clone() },
         (None, None) => return,
     };
@@ -428,8 +457,8 @@ pub(crate) fn preview<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, t
     }
 }
 
-/// Escape, when nothing is open on top that it closes. There can be two text boxes: it is for the one with the keyboard,
-/// and otherwise for the conversation. The agent is only stopped when nothing smaller is left to leave.
+/// Escape, when nothing is open on top that it closes. There can be two chats: it is for the one with the keyboard, also
+/// when that is in its messages, and otherwise for the conversation that is open. The agent is only stopped when nothing smaller is left to leave.
 pub(crate) fn escape<H: TextBoxHost>(s: &mut H, tx: &mut Tx) {
     let sessions = s.text_box().drafts().map(|draft| draft.session.clone());
     let inside = sessions.into_iter().find(|session| tx.focus_within(&format!("text-box-{session}")));
@@ -438,11 +467,9 @@ pub(crate) fn escape<H: TextBoxHost>(s: &mut H, tx: &mut Tx) {
         // A field elsewhere in the window: it lets go of the keyboard, as it does without a text box.
         return tx.blur();
     }
-    let place = match s.place() {
-        host::Place::Session(session) => Some(session),
-        _ => None,
+    let Some(session) = inside.or_else(|| s.chat_with_keyboard()).filter(|session| is_there(s, session)) else {
+        return;
     };
-    let Some(session) = inside.or(place).filter(|session| is_there(s, session)) else { return };
     let draft = s.text_box().draft(&session).expect("checked above");
     let (empty, listens) = (draft.box_is_empty(), draft.listens);
     let list = menu::key(s, &session, &KeyEvent { key: Key::Escape, mods: rune::Mods::NONE }, tx);

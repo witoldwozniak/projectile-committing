@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use voice_wire::one::{self, Only, Taken, Who};
 use voice_wire::{Ask, Choices, LISTENING, Measured, State, Tell, Voice as Known};
 
 use crate::device::{Devices, Hear, Microphone, Sound, Speaker};
@@ -41,6 +42,8 @@ pub enum Event {
     Device(u64, Sound),
     /// The screen was locked.
     Locked,
+    /// Another window listens instead, for voice or to dictate.
+    Moved(Who),
     /// The window said something that can't be understood.
     Unknown(String),
     Judged {
@@ -122,6 +125,8 @@ struct Program<'a> {
     microphone: Option<(u64, Box<dyn Microphone>)>,
     /// Whether there is a conversation. The microphone can be closed in it.
     listens: bool,
+    /// While there is, no other window has one.
+    only: Option<Only>,
     watches_lock: bool,
     /// The user knows that a locked screen may not be noticed.
     warned: bool,
@@ -185,6 +190,7 @@ impl Program<'_> {
             speaker: None,
             microphone: None,
             listens: false,
+            only: None,
             watches_lock: false,
             warned: false,
             installing: None,
@@ -213,6 +219,12 @@ impl Program<'_> {
             Event::Locked => {
                 if self.listens {
                     self.tells.push(Tell::Locked);
+                    self.close();
+                }
+            }
+            Event::Moved(who) => {
+                if self.listens {
+                    self.tells.push(Tell::Moved { dictates: who == Who::Dictation });
                     self.close();
                 }
             }
@@ -250,7 +262,7 @@ impl Program<'_> {
 
     fn ask(&mut self, ask: Ask) -> Result<(), String> {
         match ask {
-            Ask::Listen { to, pressed } => self.listen(to, pressed)?,
+            Ask::Listen { to, pressed, name, take } => self.listen(to, pressed, &name, take)?,
             Ask::Stop => self.close(),
             Ask::Hold { down } => self.talk.hold(down),
             Ask::Answer { answer, part, text } => self.talk.answer(&answer, part, &text),
@@ -290,7 +302,7 @@ impl Program<'_> {
         Ok(())
     }
 
-    fn listen(&mut self, to: String, pressed: bool) -> Result<(), String> {
+    fn listen(&mut self, to: String, pressed: bool, name: &str, take: bool) -> Result<(), String> {
         // In this order, so that a lock between the two is noticed as well.
         match self.watch_lock().and_then(|()| self.devices.is_locked()) {
             Ok(false) => {}
@@ -314,6 +326,22 @@ impl Program<'_> {
             self.talk.listen(to);
             return Ok(());
         }
+        let out = self.send.clone();
+        // From here on it is let go of whenever something fails.
+        let moved = move |who| _ = out.send(Event::Moved(who));
+        let patience = if take { one::PATIENCE } else { Duration::ZERO };
+        let lock = one::beside(&self.places.choices);
+        let only = match one::take(&lock, &Who::Voice(name.into()), patience, moved)? {
+            Taken::Here(only) => only,
+            Taken::Elsewhere(who) => {
+                let (name, dictates) = match who {
+                    Who::Voice(name) => (name, false),
+                    Who::Dictation => (String::new(), true),
+                };
+                self.tells.push(Tell::Elsewhere { name, dictates });
+                return Ok(());
+            }
+        };
         let language = self.kept.choices.language.clone();
         Hex::new(self.places.hex.clone()).check(language.as_deref())?;
         self.tells.push(Tell::State { state: State::Starting });
@@ -321,7 +349,7 @@ impl Program<'_> {
             self.tells.push(Tell::State { state: State::Off });
             return Err(why);
         }
-        self.listens = true;
+        (self.listens, self.only) = (true, Some(only));
         self.hear(Job::WarmUp { language });
         self.load_voices();
         self.talk.listen(to);
@@ -406,6 +434,7 @@ impl Program<'_> {
         self.speaker = None;
         self.close_microphone();
         self.listens = false;
+        self.only = None;
         self.sampled = None;
         // A graphics card has better things to keep than a voice that nobody hears.
         let after = Duration::from_secs_f32(self.policy.unloaded_after);
@@ -816,6 +845,12 @@ mod tests {
     fn tells_with(devices: None, name: &str, asks: Vec<Ask>) -> Vec<Tell> {
         let folder = std::env::temp_dir().join(format!("voice-program-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
+        let tells = tells_in(&folder, devices, asks);
+        std::fs::remove_dir_all(folder).unwrap();
+        tells
+    }
+
+    fn tells_in(folder: &std::path::Path, devices: None, asks: Vec<Ask>) -> Vec<Tell> {
         let places =
             Places { models: folder.join("models"), choices: folder.join("voice.json"), hex: folder.join("hex.json") };
         let (send, events) = channel();
@@ -825,7 +860,6 @@ mod tests {
         send.send(Event::End).unwrap();
         let mut tells = Vec::new();
         run(places, &devices, send, events, &mut |tell| tells.push(tell)).unwrap();
-        std::fs::remove_dir_all(folder).unwrap();
         tells
     }
 
@@ -840,7 +874,7 @@ mod tests {
 
     #[test]
     fn it_does_not_listen_while_the_screen_is_locked_or_may_be() {
-        let listen = |pressed| vec![Ask::Listen { to: "1 here".into(), pressed }];
+        let listen = |pressed| vec![Ask::Listen { to: "1 here".into(), pressed, name: "Lamps".into(), take: false }];
         for (locked, pressed, expected) in [
             (Some(true), false, "Locked"),
             (Some(true), true, "Locked"),
@@ -856,6 +890,53 @@ mod tests {
                 assert!(format!("{told:?}").contains(expected), "{locked:?} {pressed}: {told:?}");
             }
         }
+    }
+
+    #[test]
+    fn it_does_not_listen_while_another_window_does() {
+        let folder = std::env::temp_dir().join(format!("voice-program-elsewhere-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for (who, expected) in [(Who::Voice("Rooms".into()), ("Rooms", false)), (Who::Dictation, ("", true))] {
+            let taken = one::take(&folder.join("voice.lock"), &who, Duration::ZERO, |_| {}).unwrap();
+            let Taken::Here(_other) = taken else { panic!("nobody listens yet") };
+            let listen = Ask::Listen { to: "1 here".into(), pressed: true, name: "Lamps".into(), take: false };
+            let told = tells_in(&folder, None(Some(false)), vec![listen]);
+            let [Tell::Elsewhere { name, dictates }] = &told[1..] else { panic!("{told:?}") };
+            assert_eq!((&**name, *dictates), expected);
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The models aren't there in this test, so it is put into the middle of a conversation.
+    #[test]
+    fn it_lets_go_of_the_microphone_when_it_stops_and_when_another_window_listens() {
+        let folder = std::env::temp_dir().join(format!("voice-program-lets-go-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for (event, told) in [
+            (Event::Ask(Ask::Stop), Option::None),
+            (Event::Moved(Who::Dictation), Some(true)),
+            (Event::Moved(Who::Voice("Rooms".into())), Some(false)),
+        ] {
+            let places = Places {
+                models: folder.join("models"),
+                choices: folder.join("voice.json"),
+                hex: folder.join("hex.json"),
+            };
+            let devices = self::None(Some(false));
+            let mut program = Program::new(places, &devices, channel().0).unwrap();
+            let take = |who: &Who| one::take(&folder.join("voice.lock"), who, Duration::ZERO, |_| {}).unwrap();
+            let Taken::Here(only) = take(&Who::Voice("Lamps".into())) else { panic!("nobody has it") };
+            (program.listens, program.only) = (true, Some(only));
+            assert!(matches!(take(&Who::Dictation), Taken::Elsewhere(_)));
+            program.take(event);
+            assert!(matches!(take(&Who::Dictation), Taken::Here(_)), "it is free");
+            let says = program.tells.iter().find_map(|tell| match tell {
+                Tell::Moved { dictates } => Some(*dictates),
+                _ => Option::None,
+            });
+            assert_eq!(says, told);
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

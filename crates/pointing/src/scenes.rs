@@ -67,6 +67,7 @@ pub(crate) mod here {
         let words = include_str!("../captures/lamp.rs.txt").into();
         let code = What::Lines { path: "src/lamp.rs".into(), version: 1, rows: (1..=26).map(row).collect(), words };
         Shown {
+            larger: 1.0,
             at,
             window: [1240.0, 760.0],
             directory: "/work/lighthouse".into(),
@@ -86,7 +87,8 @@ pub(crate) mod here {
     fn scene(look: Look, name: &str) -> Window {
         let mut stage = Stage::new(Part::default(), look, &recordings::lighthouse(), At::Session(ROOT.into()));
         let directory = "/work/lighthouse".to_owned();
-        stage.drafts = vec![Draft { session: ROOT.into(), directory, words: None, unsent: false }];
+        stage.drafts =
+            vec![Draft { session: ROOT.into(), directory, words: None, unsent: false, was_in: None, replaces: false }];
         stage.part.record.note(split(START - 5000));
         // Both captures are over.
         stage.now = START + 120_000;

@@ -34,12 +34,18 @@ test("the time and the space are said first, and too little space is found", () 
 	const first = plan(having(all), "/repository/target")
 	expect(first.said).toContain("about 15 minutes")
 	expect(first.said).toContain("up to 6 GB")
+	// What only voice needs is no reason to stop, and is said all the same.
+	for (const words of ["pw-cat", "https://anoma.ly/hex/", "everything else works without them"]) expect(first.said).toContain(words)
 	expect(first.tooLittle).toBeUndefined()
 	const again = plan(having(all, ["/repository/target/release/projectile-committing"]), "/repository/target")
 	expect(again.said).toContain("up to 2 GB")
 	// Stopped before it was through.
 	expect(plan(having(all, ["/repository/target/release"]), "/repository/target").said).toBe(first.said)
 	const full = (path: string) => ({ ...having(all), free: (at: string) => (at === path ? 1.5e9 : 100e9) })
+	const phone = plan(having(all), "/repository/target", true).said
+	expect([phone.includes("The phone's part takes about 10 minutes more."), phone.includes("up to 10 GB")]).toEqual([true, true])
+	const page = "/repository/target/phone-small/wasm32-unknown-unknown/release/phone-page.wasm"
+	expect(plan(having(all, ["/repository/target/release/projectile-committing", page]), "/repository/target", true).said).toContain("up to 3 GB")
 	for (const path of ["/repository/target", "/home/someone"]) expect(plan(full(path), "/repository/target").tooLittle).toBe("Only 1.5 GB are free.")
 })
 

@@ -5,31 +5,35 @@
 import { existsSync, realpathSync, statSync } from "node:fs"
 import { join, resolve } from "node:path"
 import type { Plugin } from "@opencode/plugin"
+import type { Automation } from "./automations.ts"
 import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
 import { denied, deniedInside, type Rule } from "./denied.ts"
 import { Direnv, type Envrc } from "./direnv.ts"
 import { changes, isKept, names, PERHAPS, WHY } from "./guard.ts"
+import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
 import { loses } from "./made.ts"
+import { forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
 import { type Env, hidden, run } from "./run.ts"
-import { own as ownPass, Secrets, TOKEN } from "./secrets.ts"
+import { own as ownPass, Secrets } from "./secrets.ts"
 import { Problem, SetupFile } from "./setup.ts"
 import { Settings } from "./settings.ts"
-import { KEY, shells as sharedShells } from "./shells.ts"
+import { first, kept, shells as sharedShells } from "./shells.ts"
 import { refusing, stopping } from "./shims.ts"
 import { look, type Tool } from "./tools.ts"
 import { refused, type Thread } from "./threads.ts"
 import { Tracker } from "./tracker.ts"
 import { worktrees } from "./worktree.ts"
 
+// Here and not in `setup`: OpenCode starts MCP servers and other programs as soon as the plugins are loaded.
+hold()
+
 const ID = "projectile-committing.setups"
 
 /** The version of what the window can ask and rely on. It grows when that changes. */
 const VERSION = 1
 
-/** What the server knows and no command of an agent gets. */
-const SERVER_ONLY = ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD", TOKEN]
 /** One that is shorter than this is no real sign-in, and hiding it would tear holes into every text. */
 const SHORTEST = 8
 /** How long a call waits for the plugin to start. */
@@ -49,9 +53,18 @@ const SHOWN = 16_000
 type Registration = Awaited<ReturnType<Plugin.Context["tool"]["transform"]>>
 
 const answer = { type: "object" } as const
+const text = { type: "string" } as const
+const maybe = { anyOf: [text, { type: "null" }] } as const
+/** Only the window can call these: they need the server's password. */
 const RPC = {
 	id: ID,
-	methods: { look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
+	methods: {
+		let_go: { input: { type: "object", properties: { id: text, runs: text, to: maybe, when: text, why: text, mark: maybe }, required: ["id", "runs", "to", "when", "why", "mark"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		delete_automation: { input: { type: "object", properties: { id: text }, required: ["id"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		take_sign_in: { input: { type: "object", properties: { token: text, agents: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		take_github_token: { input: { type: "object", properties: { token: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
+		 look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
 	events: {},
 } as const
 
@@ -97,12 +110,52 @@ const plugin: Plugin.Plugin = {
 		})
 		let prepare: Parameters<typeof ctx.shell.hook<"create.before">>[1] | undefined
 		await ctx.shell.hook("create.before", (event) => {
-			for (const name of SERVER_ONLY) delete event.env[name]
+			for (const name of serverOnly()) delete event.env[name]
 			return prepare?.(event)
 		})
+		// Also before the rest, so that no automation runs that isn't asked about.
+		const { all: automations, stop: letAll } = await holding(ctx, home, tracker)
 		let answers: { look(): Promise<object> } | undefined
 		await ctx.rpc.register(RPC, {
-			version: async () => ({ version: VERSION }) as any,
+			let_go: async (input, { error }) => {
+				const { id, runs, to, when, why: held, mark } = input as unknown as { id: string; runs: string; to: string | null; when: string; why: string; mark: string | null }
+				const why = await automations.letGo(id, { runs, to: to ?? undefined, when, why: held, mark: mark ?? undefined })
+				if (why) throw error("refused", why, {})
+				return {}
+			},
+			delete_automation: async (input, { error }) => {
+				const { id } = input as unknown as { id: string }
+				// Only one that is held back: the others aren't this page's.
+				if (!(await automations.held(home)).some((held) => held.id === id)) throw error("refused", "This automation isn't there any more, or it goes on already.", {})
+				await ctx.experimental.automation.delete({ automationID: id } as any)
+				await automations.look()
+				return {}
+			},
+			take_sign_in: async (input, { error }) => {
+				const { token, agents } = input as unknown as { token: string; agents?: string }
+				try {
+					secrets.take(token, agents)
+				} catch (problem) {
+					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
+				}
+				return {}
+			},
+			take_github_token: async (input, { error }) => {
+				try {
+					takeGitHub((input as unknown as { token: string }).token)
+				} catch (problem) {
+					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
+				}
+				return {}
+			},
+			check_sign_in: async (_, { error }) => {
+				try {
+					return (await secrets.check()) as any
+				} catch (problem) {
+					throw problem instanceof Problem ? error("refused", hidden(problem.message, hiding()), {}) : problem
+				}
+			},
+			version: async () => ({ version: VERSION, github: gitHub() !== undefined, agents: secrets.told }) as any,
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})
 				const why = answers ? undefined : await started()
@@ -115,7 +168,7 @@ const plugin: Plugin.Plugin = {
 			},
 		})
 		/** Everything that no output may show: the project's secrets, and the sign-ins of the server and the tracker. */
-		const hiding = () => [...secrets.values, ...[...SERVER_ONLY, "GH_TOKEN"].map((name) => (process.env[name] ?? "").replace(/^PROTON_PASS_PERSONAL_ACCESS_TOKEN=/, "")), ...tracker.tokens()].filter((value) => value.length >= SHORTEST || secrets.values.includes(value))
+		const hiding = () => [...secrets.values, ...values().map((value) => value.replace(/^PROTON_PASS_PERSONAL_ACCESS_TOKEN=/, "")), ...tracker.tokens()].filter((value) => value.length >= SHORTEST || secrets.values.includes(value))
 
 		const start = async (keep: (registration: Registration) => void) => {
 			await settings.remember()
@@ -137,8 +190,8 @@ const plugin: Plugin.Plugin = {
 			/** What a command in `cwd` gets, on top of `base`, and which of it are secrets. */
 			const environment = async (cwd: string, base: Env, withhold = false): Promise<{ env: Env; secret: string[]; envrc: Envrc }> => {
 				const { all, own, general } = file.of(home)
-				const env: Env = { ...base }
-				for (const name of SERVER_ONLY) delete env[name]
+				const env: Env = { ...base, ...forCommands() }
+				for (const name of serverOnly()) delete env[name]
 				const reading = withhold ? Object.fromEntries(Object.keys(all.secrets).map((name) => [name, undefined])) : secrets.read(all.secrets)
 				const [envrc, values] = await Promise.all([direnv.read(cwd, env), reading])
 				const loaded = envrc.state === "loaded" ? envrc.variables : {}
@@ -161,10 +214,22 @@ const plugin: Plugin.Plugin = {
 
 			// How far agents may go
 
-			/** The commands of agents as they were written, by their call: a permission is asked for in parts. */
+			/** The commands of agents as they were written, by their thread and call: a permission is asked for in parts. Some
+			 * providers count their calls from the beginning in each thread. */
 			const written = new Map<string, string>()
-			/** Commands that OpenCode is going to start, by their call. */
-			const calls = new Map<string, { command: string; session: string; ended?: (well: boolean) => void }>()
+			const callOf = ({ sessionID, id }: { sessionID: string; id: string }) => `${sessionID} ${id}`
+			/** Commands that OpenCode is going to start: the calls that want one, and what ends each shell that was made for it.
+			 * OpenCode doesn't say for which call it makes a shell, and two agents can want the same command at the same moment. */
+			const wanted = new Map<string, { calls: Set<string>; ends: ((well: boolean) => void)[]; well: boolean }>()
+			const over = (id: string, command: string, well: boolean) => {
+				const want = wanted.get(command)
+				if (!want?.calls.delete(id)) return
+				// One that ended well may still be starting its command in the background, whatever became of the others.
+				want.well ||= well
+				if (want.calls.size > 0) return
+				wanted.delete(command)
+				for (const end of want.ends) end(want.well)
+			}
 			keep(await ctx.tool.hook("execute.before", async (event) => {
 				if (/^(opencode_session|automation)_/.test(event.tool)) {
 					const why = await outOfReach(event).catch((problem) => `What that thread may do can't be told: ${problem instanceof Error ? problem.message : problem}`)
@@ -173,27 +238,37 @@ const plugin: Plugin.Plugin = {
 				if (event.tool !== "shell") return
 				const command = (event.input as { command?: unknown }).command
 				if (typeof command === "string") {
-					written.set(event.id, command)
-					calls.set(event.id, { command, session: event.sessionID })
+					written.set(callOf(event), command)
+					const want = wanted.get(command) ?? { calls: new Set(), ends: [], well: false }
+					wanted.set(command, want)
+					want.calls.add(callOf(event))
 				}
 				// Said here, because the call can only be refused here. A command never runs without what it should have.
 				try {
 					await environment(directory, process.env)
 				} catch (problem) {
-					written.delete(event.id)
-					calls.delete(event.id)
+					written.delete(callOf(event))
+					if (typeof command === "string") over(callOf(event), command, false)
 					throw problem instanceof Problem ? new Error(`The command didn't run. ${problem.message} Tell the user.`) : problem
 				}
 			}))
 			keep(await ctx.tool.hook("execute.after", async (event) => {
-				written.delete(event.id)
 				// Also when the user refused it, or its session is gone.
-				calls.get(event.id)?.ended?.(event.status === "completed")
-				calls.delete(event.id)
+				const command = written.get(callOf(event))
+				if (command !== undefined) over(callOf(event), command, event.status === "completed")
+				written.delete(callOf(event))
+				if (event.tool === "opencode_session_create" && event.status === "completed") {
+					const { sessionID } = ((event.result as { output?: unknown }).output ?? {}) as { sessionID?: unknown }
+					if (typeof sessionID === "string") await automations.started(sessionID, event.sessionID)
+				}
 				if (event.tool === "automation_create" && event.status === "completed") {
 					const { id } = ((event.result as { output?: unknown }).output ?? {}) as { id?: unknown }
-					if (typeof id === "string") await ctx.storage.set(`automation:${id}`, event.sessionID)
+					if (typeof id === "string") {
+						await ctx.storage.set(`automation:${id}`, event.sessionID)
+						await automations.made(id, event.sessionID)
+					}
 				}
+				shells.takeBack(event.status === "completed" ? JSON.stringify(event.result) : event.error.message)
 				// A command may have written a secret to a file, which another tool then reads.
 				if (event.status === "completed") event.result = without(event.result, hiding())
 			}))
@@ -213,7 +288,7 @@ const plugin: Plugin.Plugin = {
 				}
 				/** A command that OpenCode runs later on its own, each time that something happens. It is only asked for once. */
 				const automation = event.action === "shell" && event.metadata?.automation !== undefined && typeof event.metadata.command === "string" ? event.metadata.command : undefined
-				const whole = automation ?? (event.source && written.get(event.source.id))
+				const whole = automation ?? (event.source && written.get(callOf({ sessionID: event.sessionID, id: event.source.id })))
 				/** What the rules of the agent leave to the user. */
 				let ask: string | undefined
 				try {
@@ -280,16 +355,19 @@ const plugin: Plugin.Plugin = {
 
 			prepare = async (event) => {
 				const base = { ...event.env }
+				const want = wanted.get(event.command)
 				let shell: () => string
 				let found: Awaited<ReturnType<typeof environment>>
 				try {
 					found = await environment(event.cwd, base)
 					const given = Object.fromEntries(found.secret.map((name) => [name, found.env[name]!]))
-					const call = [...calls.values()].find((one) => one.command === event.command && !one.ended)
+					// Nobody could rename them for this one (below). It isn't an agent's as far as is known, so it gets nothing of ours.
+					const loads = want ? [] : first(found.env, base)
+					const names = found.secret.join(" and ")
 					shell = () => {
-						const { path, key, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, session: call?.session }, { secrets: given, hide: hiding() })
-						if (call) call.ended = ended
-						event.env[KEY] = key
+						if (loads.length > 0) return names ? stopping(shells, event.shell, `The command didn't run. This project sets ${loads.join(" and ")}, so a command that you type gets no secrets, and it would run without ${names}. An agent can run it, or you in a terminal.`) : event.shell
+						const { path, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, waits: want !== undefined }, { secrets: given, hide: hiding() })
+						want?.ends.push(ended)
 						return path
 					}
 				} catch (problem) {
@@ -299,10 +377,13 @@ const plugin: Plugin.Plugin = {
 					shell = () => stopping(shells, event.shell, `The command didn't run. ${problem.message}`)
 				}
 				// The secrets come with our shell. OpenCode takes that for agents and for the user's `!`, and puts an
-				// automation's own back. There the variables aren't set: a script would send whatever stood in them as its token.
+				// automation's own back, so that one can't ask for them either. There the variables aren't set: a script would send whatever stood in them as its token.
 				for (const name of found.secret) delete found.env[name]
 				// The shell tool sets it after this. Anything else has none, also when the server was started by an agent.
 				delete found.env.OPENCODE_SESSION_ID
+				// Only for an agent's: an automation runs in a shell of its own, which gives no variable its name back, and here it
+				// can't be told from a command that the user runs.
+				if (want) found.env = kept(found.env)
 				for (const name of Object.keys(event.env)) if (!(name in found.env)) delete event.env[name]
 				Object.assign(event.env, found.env)
 				event.shell = shell()
@@ -401,7 +482,7 @@ const plugin: Plugin.Plugin = {
 				try {
 					const { all } = file.of(home)
 					const [tools, { envrc }] = await Promise.all([toolsForAgents(), environment(directory, process.env)])
-					return brief({ setup: all, reaches: reaches(all.tools), tools, envrc, commands })
+					return brief({ setup: all, reaches: reaches(all.tools), tools, envrc, commands, github: gitHub() !== undefined })
 				} catch (problem) {
 					if (!(problem instanceof Problem)) throw problem
 					return `Your commands don't run now. ${problem.message} Tell the user.`
@@ -427,9 +508,20 @@ const plugin: Plugin.Plugin = {
 				}
 				told.set(sessionID, now)
 			}
+			/** Tells the user in the timeline, once for each token, that it ends soon. */
+			let toldOf: string | undefined
+			const endsSoon = async (sessionID: string) => {
+				const ends = secrets.endsSoon()
+				if (ends === undefined || ends === toldOf || Object.keys(file.of(home).all.secrets).length === 0) return
+				const project = await tracker.project(sessionID, home)
+				if (!project) return
+				await tracker.asked(sessionID, `event_pass_${ends}`, { project, text: `The agents' sign-in at Proton Pass ends on ${ends}. Renew it on the page "What agents have to work with"`, why: "After that, no command of an agent runs in a project that has secrets.", at: Date.now() })
+				toldOf = ends
+			}
 			keep(await ctx.session.hook("prompt", async ({ sessionID }) => {
 				// A thread begins, or goes on after the server was started again: its secrets are read now.
 				if (!told.has(sessionID)) secrets.forget()
+				void endsSoon(sessionID).catch((problem) => console.error("setups: the user isn't told that the agents' token ends:", problem instanceof Error ? problem.message : problem))
 				await Promise.all([switching(), tell(sessionID)]).catch((problem) => console.error("setups: a thread wasn't told of its setup:", problem))
 			}))
 
@@ -475,10 +567,14 @@ const plugin: Plugin.Plugin = {
 					if (!(problem instanceof Problem)) throw problem
 					problems.push(problem.message)
 				}
+				// The user decides by why each is held back, so that is what holds right now.
+				await automations.look().catch((problem) => problems.push(`Automations of ended tasks can't be looked for: ${problem instanceof Error ? problem.message : problem}`))
 				const { all } = file.of(home)
+				// Before the tools: `pass-cli` is one of them, and shows this sign-in.
+				const pass = await secrets.signIn()
 				// The tools are shown also when a secret can't be read: maybe that is why.
-				const env = { ...process.env, ...ownPass(), ...all.variables }
-				for (const name of SERVER_ONLY) delete (env as Env)[name]
+				const env: Env = { ...process.env, ...forCommands(), ...ownPass(), ...all.variables }
+				for (const name of serverOnly()) delete env[name]
 				const tools = envrc ? await lookAtTools() : await Promise.all([...reaches(all.tools).keys()].map((name) => look(name, directory, env, hiding())))
 				// One that is off isn't in OpenCode's list any more, so its name is its id.
 				const skills = new Map(Object.keys(all.skills).map((id) => [id, id]))
@@ -490,6 +586,8 @@ const plugin: Plugin.Plugin = {
 					commands: commands.map(({ name, about, run, from }) => ({ name, about, run: run.replace(/ "\$@"$/, ""), from })),
 					servers: [...servers].map(([name, on]) => ({ name, on: all.servers[name] ?? on })),
 					skills: [...skills].map(([id, name]) => ({ id, name, on: all.skills[id] ?? true })),
+					held: (await automations.held(home)).map(({ id, name, kind, runs, to, when, why, mark, goal }) => ({ id, name, kind, runs, to: to ?? null, when, why, mark: mark ?? null, goal: goal ?? null })),
+					pass: { state: pass.state, ends: pass.ends ?? null, soon: secrets.endsSoon() !== undefined, why: pass.why === undefined ? null : hidden(pass.why, hiding()), opens: secrets.told.opens },
 					problems,
 				}
 			}
@@ -541,7 +639,10 @@ const plugin: Plugin.Plugin = {
 			return starting
 		}
 		await attempt()
-		return () => stop?.()
+		return async () => {
+			stop?.()
+			await letAll()
+		}
 	},
 }
 

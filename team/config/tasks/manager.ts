@@ -12,14 +12,17 @@ import type { Plugin } from "@opencode/plugin"
 import { GitHub } from "../pull-requests/github.ts"
 import type { Merge } from "../pull-requests/rules.ts"
 import { match } from "../setups/denied.ts"
-import { type Choice, DEFAULT, Harness, type Session } from "./harness.ts"
+import { branchOf, brief as briefForAttempt, Duels, LIMIT, ownBranch, SESSION as DUEL } from "./duels.ts"
+import { type Choice, DEFAULT, type Failure, Harness, Pass, type Session } from "./harness.ts"
 import { granted, type Mode, MODE, modeOf, MODES, rules } from "./modes.ts"
 import type { Policy } from "./policy.ts"
+import { gitHub } from "../setups/ours.ts"
 import { configFolder } from "../setups/setup.ts"
 import { refused } from "../setups/threads.ts"
+import { agreed, type Given, given, type Raise, rank, type Rights, RIGHTS, same } from "./raised.ts"
 import { type Author, Conflict, idOf, isUser, type Kept, Later, newId, type Project, Refused, type State, type Task, Tracker, Unreachable } from "./tracker.ts"
 import { look as lookAtUndo, type Look, madeIn, undo } from "./undo.ts"
-import { abroad, added, brief, changed, goesOn, happened, held, interrupted, line, nudge, prepared, removed, report, result, settled, unanswered, undoing } from "./words.ts"
+import { abroad, added, answered, brief, changed, crossed, goesOn, happened, held, interrupted, line, noticed, nudge, prepared, question, raised, removed, report, result, settled, unanswered, undoing } from "./words.ts"
 
 /** How long GitHub may take for an answer. */
 const GITHUB_MS = 30_000
@@ -29,13 +32,22 @@ const DAY = 24 * HOUR
 /** So long the window may take between the event of a stop and the change of the task. */
 const BETWEEN_MS = 10_000
 const MINUTE = 60_000
+const BACK = "Its task was put back for later."
+/** So long the message that has a Worker go on may be on its way. */
+const ARRIVES_MS = 30_000
+/** Only this one ends with a word of the user, because the task may still give all that its Worker has. */
+/** The approvals of such a hold begin with it, and the window knows them by it: format/held.json. */
+export const MISSED = "A change of this task was missed, so it isn't known whether you took something away from it."
+const REMOVED = "Its task was removed."
+/** So long a tool call waits for a tracker that doesn't answer, such as while it is started again. */
+const TRACKER_MS = 5000
 
 /** The errors of a model that mean that a limit is used up. The window asks the user what to do then. The same list is in
  * crates/opencode/src/halts.rs. */
 const USED_UP = ["provider.quota", "provider.chatgpt-limit", "provider.chatgpt-workspace-limit", "provider.go-limit", "provider.budget-limit", "provider.model-budget-limit", "provider.free-limit", "provider.go-active"]
 const USED_UP_WORDS = /usage limit|usage_limit_reached|subscription limit reached|"ratelimittype"/i
 
-type What = "started" | "finished" | "failed" | "merged" | "undone" | "decided" | "wrote" | "asked"
+type What = "started" | "finished" | "failed" | "merged" | "undone" | "decided" | "wrote" | "asked" | "answered"
 type LeadsTo = { session: string } | { commit: string } | { pull_request: string }
 
 /** What a task said at one revision (`saying`). */
@@ -44,6 +56,59 @@ interface Seen {
 	says: string
 	/** The row of changes that the revision counts. */
 	history: string
+}
+
+/** What a Worker keeps from its beginning to its end. */
+
+/** The changes of a task since its Worker began. */
+interface Followed {
+	/** The Worker. */
+	session: string
+	/** The last one that was seen, and what it says. */
+	revision: number
+	history: string
+	last: Rights
+	/** What the Worker began with, and which of it was taken away since. Anybody can take something away, and only the user can give
+	 * it back. */
+	had: Rights
+	taken: (keyof Rights)[]
+	/** The mode that allows the least of those that the task had since the user last chose one. Nothing for a task without a mode. */
+	least?: Mode
+	/** Whether the task was put back for later since. Then this Worker is through, until the user has it go on. */
+	back: boolean
+	/** Whether the task is open, done, failed or put back, */
+	phase: string
+	/** and the change with which that, or what it gives, became as it is. */
+	turned: number | undefined
+	/** Whether one went by unseen. The tracker keeps only the last one, so nobody can say what it was. */
+	missed: boolean
+}
+
+/** A Worker that a task is about to name, in a save from the revision `from`. */
+interface Beginning {
+	task: string
+	session: string
+	from: number
+	had: Rights
+}
+
+/** Whether the Worker of a session may still work on its task, and why not. */
+export interface Standing {
+	task: string
+	/** The Worker, also when a subagent of it was asked about. */
+	session: string
+	/** "less": something that it began with was taken away, or may have been. "unknown": the tracker doesn't answer. */
+	now: "runs" | "ended" | "less" | "unknown"
+	why: string
+	/** Of a task that is still there. */
+	goal?: string
+	/** What the tracker calls it. A Worker that ended its task itself still "runs", because it may answer. */
+	state?: string
+	/** Another one each time that the task goes on, ends or gives something else, and with each stop and start of the user. Nothing
+	 * when that isn't known: then no earlier word of the user counts. */
+	mark?: string
+	/** "less" only because of a lower mode: the one that holds now. */
+	mode?: Mode
 }
 
 /** What the user last said about a task, in an event of their own. No agent can make or change one. */
@@ -115,18 +180,22 @@ interface Plan {
 	making?: boolean
 	/** All that it says is the user's word. */
 	theirs?: boolean
+	/** The Worker that had the task before. */
+	before?: string
 	/** Its check is the Coordinator's, in a task that somebody else wrote. */
 	added?: boolean
 	directory?: string
 	prepared?: string
+	/** An attempt in a duel (duels.ts). The tracker doesn't say its model. */
+	attempt?: { letter: string; model: Choice; base?: string }
 }
 
 type Step =
 	| { save: { as: string; id: string; fields: object } }
-	/** Changes a task, whatever else was changed in it. */
-	| { change: { as: string; task: string; session?: string; set?: Partial<Task>; add?: { commits: string[]; pull_requests: string[] } } }
+	/** Changes a task, whatever else was changed in it. With `yields` only the user's word ends it, and not what an agent made of it. */
+	| { change: { as: string; task: string; session?: string; yields?: true; set?: Partial<Task>; add?: { commits: string[]; pull_requests: string[] } } }
 	| { tell: { session: string; id: string; text: string; label: string; wake: boolean } }
-	| { keep: { key: string; value: string | Waiting | Undoes } }
+	| { keep: { key: string; value: string | Waiting | Undoes | Seen | { summary: string; check?: string; at: number } } }
 
 interface Job {
 	id: string
@@ -184,12 +253,23 @@ const words = (problem: unknown) => {
 }
 
 export class Manager {
-	readonly tracker = new Tracker()
-	readonly harness = new Harness(() => this.#ctx())
+	readonly harness = new Harness(() => this.#ctx(), (directory) => [...this.#contexts].find((ctx) => ctx.location.directory === directory))
+	readonly duels: Duels
+
+	constructor(readonly tracker = new Tracker()) {
+		this.duels = new Duels(this.#forDuels())
+		this.tracker.saw = (task) => {
+			this.#follow(task)
+			this.#give(task.id, given(this.#given.get(task.id), task, this.#historyOf(task), this.#begins.get(task.id)?.session))
+		}
+	}
+
 	readonly #contexts = new Set<Plugin.Context>()
 	readonly #locks = new Map<string, Promise<unknown>>()
 	/** What a session waits for the user with. */
 	readonly #waits = new Map<string, Map<string, string>>()
+	/** The steps of each Worker and its subagents that are asked about because a change was missed. */
+	readonly #paused = new Map<string, Map<string, string>>()
 	/** The ended tasks that were looked at, with their revision. */
 	readonly #seen = new Map<string, string>()
 	#made: Map<string, Made> | undefined
@@ -200,6 +280,19 @@ export class Manager {
 	readonly #landing = new Set<string>()
 	/** Tasks that the user started, while that is looked at. */
 	readonly #starting = new Set<string>()
+	/** The Workers that sessions work for, which never changes. */
+	readonly #workers = new Map<string, { session: string; task: string }>()
+	/** Sessions whose last message says that it is the user's, and when it came. */
+	readonly #spoken = new Map<string, number>()
+	/** What is known of the tasks whose Workers began here. It is written down a little later, and a kill before that only makes a
+	 * change count as missed. */
+	#followed = new Map<string, Followed>()
+	#unwritten = new Set<string>()
+	/** What the user said that each task gives, and who gave it more. */
+	readonly #given = new Map<string, Given>()
+	readonly #ungiven = new Set<string>()
+	/** The Workers that are just being named in their tasks. */
+	readonly #begins = new Map<string, Beginning>()
 	#policy!: Policy
 	#timer: ReturnType<typeof setInterval> | undefined
 	#listening: { to: Plugin.Context; end: AbortController } | undefined
@@ -246,6 +339,30 @@ export class Manager {
 		return this.#ctx().storage
 	}
 
+	#forDuels() {
+		const manager = this
+		return {
+			tracker: this.tracker,
+			harness: this.harness,
+			get policy() {
+				return manager.#policy
+			},
+			get storage() {
+				return manager.#storage
+			},
+			tasks: () => manager.#tasks(),
+			task: (id: string) => manager.#task(id),
+			stored: <T>(prefix: string) => manager.#stored<T>(prefix),
+			one: <T>(key: string, work: () => Promise<T>) => manager.#one(key, work),
+			do: (about: string, steps: Step[]) => manager.#do(about, steps),
+			withModel,
+			endedByUser: (task: Kept<Task>) => manager.#endedByUser(task),
+			works,
+			message,
+			home: async (project: string) => (await manager.tracker.all<Project>("project")).find(({ id }) => id === project)?.fields.directory,
+		}
+	}
+
 	/** One after the other for the same key. */
 	async #one<T>(key: string, work: () => Promise<T>): Promise<T> {
 		const before = this.#locks.get(key) ?? Promise.resolve()
@@ -281,6 +398,34 @@ export class Manager {
 		return Promise.allSettled(plans.map((plan) => this.#one(`task:${plan.task}`, () => this.#carryOut(plan))))
 	}
 
+	/** Suggests a duel to the user: the same task for each of several models. It uses the limits that many times, so it starts
+	 * only by their click, and what starts then is their own word. */
+	async suggest(wish: Wish & { starter: string; models: Choice[]; kind_of_work: string }): Promise<string> {
+		const { home, starter, goal, models, kind_of_work, why } = wish
+		const { most } = this.#policy.duel
+		if (models.length > most) throw new Refused(`A duel is between ${most} models at most.`)
+		const project = await this.tracker.project(home)
+		const role = wish.agent ?? "builder"
+		await this.harness.agent(home, role)
+		const mode = await this.mode(starter, wish.permissions ?? this.#policy.ready[role]?.permissions)
+		const known = await this.harness.models(home)
+		for (const model of models) mustExist(model, known)
+		const place = await this.#place({ ...wish, where: wish.where ?? "worktree" }, await this.harness.project(home), models.length)
+		if ("folder" in place) throw new Refused("In a duel each attempt has a worktree of its own. Leave `where` and `folder` out.")
+		await this.#countStarts(starter, 1)
+		const last = Math.max(0, ...(await this.tracker.tasks()).filter(({ fields }) => fields.project === project.id).map(({ fields }) => fields.position))
+		const task: Task = { project: project.id, goal, agent: role, ...(mode && { permissions: mode }), ...(wish.issue && { issue: wish.issue }), place, check: wish.check ?? this.#policy.ready[role]?.check ?? "", state: "next", position: last + 1 }
+		const [given, duel, ...attempts] = [newId("task"), newId("duel"), ...models.map(() => newId("task"))] as [string, string, ...string[]]
+		// The duel comes first, because without it these would be tasks like any other.
+		await this.#do(duel, [
+			{ save: { as: starter, id: duel, fields: { project: project.id, task: given, attempts, kind_of_work } } },
+			{ save: { as: starter, id: given, fields: task } },
+			...models.map((model, at) => ({ save: { as: starter, id: attempts[at]!, fields: { ...task, model } } })),
+			event(starter, { project: project.id, task: given, who: starter, what: "asked", text: `Suggests a duel of ${models.length} models: ${line(goal)}`, why }, duel, "suggested"),
+		])
+		return duel
+	}
+
 	/** Checks everything that can be checked before anything is written down. */
 	async #plans(wish: Wish): Promise<Plan[]> {
 		const { home, starter, record } = wish
@@ -301,19 +446,13 @@ export class Manager {
 		// The user's word is what the task said when they made it. The tracker only names who changed a record last, so what it
 		// says differently now may be by an agent, also when the user saved it since.
 		const theirs = record !== undefined && (await this.#isTheirs(record))
-		const byAgent = record !== undefined && !starter && !theirs
-		/** Held to what the Coordinator may give, because an agent may have written it. */
-		const hold = async <T>(work: Promise<T>): Promise<T> => {
-			try {
-				return await work
-			} catch (problem) {
-				throw byAgent && problem instanceof Refused ? new NotTheirs(problem.message, problem.user) : problem
-			}
+		// What an agent may have written is held to what the Coordinator may give, which `task_start` asks for whoever calls it.
+		if (record && !starter) {
+			const pass = await this.#mayRun(record, home, "new")
+			if (typeof pass === "string") throw new NotTheirs(pass)
 		}
 		if (theirs && (record.fields.permissions && !wish.permissions || !parent)) mode = asked
-		else mode = await hold(this.mode(parent?.id, asked))
-		// `task_start` asks OpenCode for whoever calls it. Here an agent wrote what the user started.
-		if (byAgent && !(await this.#mayStart(home, parent, role))) throw new NotTheirs(`An agent wrote this task or may have changed it, and the project's Coordinator may not give a task to "${role}".`)
+		else mode = await this.mode(parent?.id, asked)
 
 		const inherited = parent?.model && { provider: parent.model.providerID, id: parent.model.id, ...(parent.model.variant && parent.model.variant !== DEFAULT && { effort: parent.model.variant }) }
 		const chosen = record?.fields.model ? [record.fields.model] : wish.models?.length ? wish.models : [ready?.model ?? inherited]
@@ -323,13 +462,15 @@ export class Manager {
 		}
 
 		const place = await this.#place(wish, projectID, chosen.length)
+		const duel = record && (await this.duels.open(record.id))
+		if (duel && !duel.duel.models[record.id]) throw new Refused("An attempt in a duel names a model.")
 		if (starter) await this.#countStarts(starter, chosen.length)
 		const tasks = await this.#tasks()
 		const last = Math.max(0, ...tasks.filter(({ fields }) => fields.project === project.id).map(({ fields }) => fields.position))
 		return chosen.map((model, at): Plan => {
 			const id = record?.id ?? newId("task")
-			const worker = `ses_${randomBytes(16).toString("hex")}`
-			const { session: _, ...before } = record?.fields ?? {}
+			const worker = `${duel ? DUEL : "ses_"}${randomBytes(16).toString("hex")}`
+			const { session: former, model: __, ...before } = record?.fields ?? {}
 			return {
 				task: id,
 				revision: record?.revision ?? 0,
@@ -340,7 +481,7 @@ export class Manager {
 					...before,
 					project: project.id,
 					agent: role,
-					...(model && { model }),
+					...(model && !duel && { model }),
 					...(mode && { permissions: mode }),
 					place,
 					check: record?.fields.check || wish.check || ready?.check || "",
@@ -355,6 +496,9 @@ export class Manager {
 				...(wish.why && { why: wish.why }),
 				...(wish.undo && { undo: wish.undo }),
 				...(theirs && !starter && { theirs }),
+				...(duel && { attempt: { letter: duel.letter, model: duel.duel.models[record.id]!, ...(duel.duel.base && { base: duel.duel.base }) } }),
+				// An attempt is the first that works on its task, whatever an agent wrote into it.
+				...(former && !duel && { before: former }),
 				...(starter && record && !record.fields.check && wish.check && { added: true }),
 				at: Date.now(),
 			}
@@ -370,13 +514,59 @@ export class Manager {
 		const [known, shown] = (await Promise.all(["theirs", "shown"].map((key) => this.#storage.get(`${key}:${record.id}`)))) as unknown as (Seen | undefined)[]
 		// Every step since then has to be known. That it says the same again isn't enough: an agent may have put back what the user
 		// had just taken away.
-		const now = (seen: Seen | undefined): seen is Seen => seen !== undefined && seen.history === this.tracker.history
+		const now = (seen: Seen | undefined): seen is Seen => seen !== undefined && seen.history === this.#historyOf(record)
 		const on = (seen: Seen | undefined) => now(seen) && record.changed_from !== undefined && record.changed_from === seen.revision
-		return (now(known) && known.revision === record.revision) || on(known) || (on(shown) && shown!.says === saying(record.fields))
+		// What they were shown is theirs only when they start it then. They may also move it or put it back, which says nothing about it.
+		const word = await this.#word(record.id)
+		const started = record.fields.state === "working" && shown !== undefined && word !== undefined && !word.stopped && word.revision > shown.revision && word.revision < record.revision
+		return (now(known) && known.revision === record.revision) || on(known) || (started && on(shown) && shown.says === saying(record.fields))
 	}
 
-	#seenAs({ revision, fields }: Kept<Task>): Seen {
-		return { revision, says: saying(fields), history: this.tracker.history }
+	/** Remembers what the user's word is, also while the task is stopped. An agent's change right on top of it leaves it as it is when
+	 * the task still says the same, such as when it was only moved. Whether the task is the user's word now. */
+	async #noteTheirs(record: Kept<Task>): Promise<boolean> {
+		const key = `theirs:${record.id}`
+		const now = this.#seenAs(record)
+		const shown = (await this.#storage.get(`shown:${record.id}`)) as unknown as Seen | undefined
+		const known = (await this.#storage.get(key)) as unknown as Seen | undefined
+		if (known?.revision === now.revision && known.history === now.history) return known.says === now.says
+		const kept = known !== undefined && known.history === now.history && known.revision === record.changed_from && known.says === now.says
+		if (!kept && !(await this.#isTheirs(record))) {
+			// It still says what they were shown, so starting it counts from here too.
+			if (shown && shown.history === now.history && shown.revision === record.changed_from && shown.says === now.says) await this.#note("shown", record)
+			return false
+		}
+		await this.#note("theirs", record)
+		const gives = this.#given.get(record.id)
+		if (gives) this.#give(record.id, agreed(gives, record))
+		return true
+	}
+
+	/** What this plugin writes down itself leaves the user's word as it was, and what they were shown. */
+	async #carries(before: number, saved: Kept<Task>) {
+		for (const key of ["theirs", "shown"] as const) {
+			const known = (await this.#storage.get(`${key}:${saved.id}`)) as unknown as Seen | undefined
+			if (known?.revision === before && known.history === this.#historyOf(saved)) await this.#note(key, saved)
+		}
+	}
+
+	/** Writes down what is the user's word, or what they were shown. Whoever still has an older task doesn't write over a newer one. */
+	async #note(key: "theirs" | "shown", record: Kept<Task>) {
+		const name = `${key}:${record.id}`
+		await this.#one(name, async () => {
+			const [now, known] = [this.#seenAs(record), (await this.#storage.get(name)) as unknown as Seen | undefined]
+			if (known?.history === now.history && known.revision > now.revision) return
+			await this.#storage.set(name, now as any)
+		})
+	}
+
+	/** The row of changes that a record's number belongs to. A backup may have come back since it was read. */
+	#historyOf({ history }: Kept<Task>): string {
+		return history ?? this.tracker.history
+	}
+
+	#seenAs(record: Kept<Task>): Seen {
+		return { revision: record.revision, says: saying(record.fields), history: this.#historyOf(record) }
 	}
 
 	/** Whether the settings let the Coordinator have a task done by `role`. */
@@ -447,14 +637,17 @@ export class Manager {
 		const keep = () => this.#storage.set(key, plan as any)
 		const { session, project } = plan.fields
 		if (!plan.saved) {
+			this.#begins.set(plan.task, beginningOf(plan))
 			try {
 				const saved = await this.tracker.save(plan.as, plan.task, plan.revision, plan.fields)
 				await this.#sawOpen(saved)
-				if (plan.theirs) await this.#storage.set(`theirs:${plan.task}`, this.#seenAs(saved) as any)
+				if (plan.theirs) await this.#note("theirs", saved)
 			} catch (problem) {
 				if (problem instanceof Unreachable) throw problem
 				// It is ours when the answer of an earlier try got lost and somebody changed something else since.
-				if (!(problem instanceof Conflict && (problem.now as Kept<Task> | undefined)?.fields.session === session)) {
+				if (problem instanceof Conflict && (problem.now as Kept<Task> | undefined)?.fields.session === session) this.#follow(problem.now as Kept<Task>)
+				else {
+					this.#begins.delete(plan.task)
 					await this.#storage.remove(key)
 					throw problem instanceof Conflict ? new Changed(`The task ${plan.task} was changed or started meanwhile, so this didn't start it. Look at it again with \`task_list\`.`) : problem
 				}
@@ -462,11 +655,19 @@ export class Manager {
 			const made: Made = { task: plan.task, project, session }
 			await this.#storage.set(`made:${plan.task}`, made as any)
 			;(await this.#makes()).set(plan.task, made)
+			await this.#heardStart(plan.task)
+			// Its own save was read by now. Without that, nobody knows what came after it.
+			const followed = this.#followed.get(plan.task)
+			if (followed?.session !== session) this.#begin(beginningOf(plan), { revision: followed?.revision ?? plan.revision, history: followed?.history, fields: plan.fields }, true)
+			await this.#writeFollowed()
 			// Whatever ended or stopped it before is over.
-			for (const [name, value] of [["state", "working"], ["stop", ""], ["question", ""], ["nudged", "0"], ["revived", ""], ["begun", beginning(plan.fields)]]) await this.#storage.set(`${name}:${plan.task}`, value!)
+			for (const [name, value] of [["state", "working"], ["stop", ""], ["question", ""], ["nudged", "0"], ["revived", ""], ["held", ""], ["begun", beginning(plan.fields)]]) await this.#storage.set(`${name}:${plan.task}`, value!)
+			this.#begins.delete(plan.task)
 			plan.saved = true
 			await keep()
 		}
+		// It may still wait for an approval. Two would work on the task when the user gives that.
+		if (plan.before) await this.#stopWorker(plan.before)
 		const still = async () => {
 			const now = await this.#task(plan.task)
 			if (now?.fields.state === "working" && now.fields.session === session && !(await this.#ended(now))) return now
@@ -481,12 +682,16 @@ export class Manager {
 			// The folder may be another one by now, such as behind a link.
 			if ((await this.harness.home(plan.directory!)) !== plan.home) throw new Error(`${plan.directory} belongs to another project.`)
 			const agent = await this.harness.agent(plan.directory!, plan.fields.agent!)
+			await this.#passes(await still(), key)
+			// Before the conversation is there: when the server ends in between, nothing would hold back whoever goes on in it.
+			const worker: Worker = { task: plan.task, project, directory: plan.directory!, alone: "new_worktree" in plan.fields.place }
+			await this.#storage.set(`worker:${session}`, worker as any)
 			await this.harness.create({
 				id: session,
 				directory: plan.directory!,
 				agent: agent.id,
-				title: line(plan.fields.goal, 80),
-				...(plan.fields.model && { model: plan.fields.model }),
+				title: plan.attempt ? `Attempt ${plan.attempt.letter}: ${line(plan.fields.goal, 70)}` : line(plan.fields.goal, 80),
+				...((plan.attempt?.model ?? plan.fields.model) && { model: plan.attempt?.model ?? plan.fields.model }),
 				...(plan.mode && { mode: plan.mode, permissions: rules(plan.mode, agent.permissions) }),
 				...(plan.parent && { parent: plan.parent }),
 			})
@@ -497,21 +702,259 @@ export class Manager {
 			await this.#do(plan.task, [
 				{ change: { as: plan.as, task: plan.task, session, set: { state: "failed" } } },
 				event(plan.as, { project, task: plan.task, who: plan.as, what: "failed", text: `Couldn't start: ${line(plan.fields.goal)}`, why }, plan.task, session, "not started"),
-				...(plan.parent && !plan.starter ? [{ tell: { session: plan.parent, id: message(plan.at, plan.task, session, "not started"), text: happened(record, "couldn't be started", why), label: "A task couldn't be started", wake: true } }] : []),
+				...(plan.parent && !plan.starter && !plan.attempt ? [{ tell: { session: plan.parent, id: message(plan.at, plan.task, session, "not started"), text: happened(record, "couldn't be started", why), label: "A task couldn't be started", wake: true } }] : []),
 			])
 			await this.#storage.remove(key)
 			throw new NotStarted(`The task ${plan.task} couldn't be started, and counts as failed. ${why}`)
 		}
-		const worker: Worker = { task: plan.task, project, directory: plan.directory!, alone: "new_worktree" in plan.fields.place }
-		await this.#storage.set(`worker:${session}`, worker as any)
-		const text = brief({ id: plan.task, task: plan.fields, from: plan.starter, parent: plan.parent, prepared: plan.prepared, added: plan.added })
+		const text = plan.attempt ? briefForAttempt(plan.task, plan.fields, branchOf(session)) : brief({ id: plan.task, task: plan.fields, from: plan.starter, parent: plan.parent, prepared: plan.prepared, added: plan.added })
 		await this.#do(plan.task, [
 			...(plan.undo ? [{ keep: { key: `undoes:${plan.task}`, value: { of: plan.undo.of, commits: plan.undo.look.commits } } }] : []),
 			event(plan.as, { project, task: plan.task, who: plan.starter ?? session, what: "started", text: `Started: ${line(plan.fields.goal)}`, why: plan.added ? `${plan.why ? `${plan.why} ` : ""}The Coordinator added when it is done: ${line(plan.fields.check, 500)}` : (plan.why ?? (plan.starter ? undefined : "The user started it")), leads_to: { session } }, plan.task, session, "started"),
 		])
-		await this.harness.begin(session, message(plan.at, plan.task, session, "brief"), text)
+		await this.harness.begin(await this.#passes(await still(), key), session, message(plan.at, plan.task, session, "brief"), text)
 		await this.#storage.remove(key)
 		return { task: plan.task, session, directory: plan.directory! }
+	}
+
+	/** The pass for a Worker that is about to begin. Its rights may have been taken away while its folder was prepared. */
+	async #passes(record: Kept<Task>, plan: string): Promise<Pass> {
+		const pass = await this.#mayRun(record, undefined, "same")
+		if (pass instanceof Pass) return pass
+		await this.#storage.remove(plan)
+		this.#asksInstead(record, pass)
+		throw new NotStarted(`The task ${record.id} was changed before its Worker began, so the user is asked first. ${pass}`)
+	}
+
+	/** The one place that decides whether a Worker may run. Every way there needs its pass:
+	 * - "new", for one that the user started: what the task gives is their word, or no more than the Coordinator may give.
+	 * - "again", when the user has the same Worker go on: that, and what follows.
+	 * - "same", for one that goes on by itself or because of an agent. It keeps what it began with, so nobody may have taken any of
+	 *   that away since.
+	 * Otherwise the answer is why not, for the user. */
+	async #mayRun(record: Kept<Task>, home: string | undefined, way: "new" | "again" | "same"): Promise<Pass | string> {
+		const theirs = await this.#noteTheirs(record)
+		if (way !== "new") {
+			const begun = await this.#storage.get(`begun:${record.id}`)
+			const had = typeof begun === "string" ? begunWith(begun) : undefined
+			if (!had) return "It isn't known what its Worker began with."
+			// One that came just as its Worker began wasn't followed yet.
+			this.#follow(record)
+			if (theirs) await this.#followFrom(record, had, this.#followed.get(record.id)?.back)
+			const followed = this.#followed.get(record.id)
+			if (way === "same" && followed?.back) return BACK
+			// Also when an agent put it back.
+			if (followed && followed.session === record.fields.session && followed.taken.length > 0) return "Its permission mode, its role or its place was changed after its Worker began, and a Worker keeps those."
+			if (!followed || followed.missed || followed.session !== record.fields.session) return MISSED
+		}
+		if (way !== "same" && !theirs) {
+			const more = await this.#exceedsCoordinator(record, home!)
+			if (more) return more
+		}
+		return new Pass("a Worker")
+	}
+
+	/** Every change names the one that it was made from, so a missing one shows. An agent may put back in a moment what the user took
+	 * away, and the last change alone wouldn't tell. */
+	#follow(record: Kept<Task>) {
+		const { id, revision, changed_from, changed, fields } = record
+		const known = this.#followed.get(id)
+		const history = this.#historyOf(record)
+		const begins = this.#begins.get(id)
+		// The save that names a new Worker, whoever reads it first. Whatever comes after it is measured by what that one begins with.
+		if (begins && begins.session === fields.session && known?.session !== begins.session) return this.#begin(begins, { revision, history, fields }, changed_from !== begins.from)
+		if (!known || (known.history === history && known.revision >= revision)) return
+		const last = rightsOf(fields)
+		const taken = new Set(known.taken)
+		for (const what of RIGHTS) {
+			// Only what was changed right here: the rest of what the user saved may be an agent's.
+			if (same(last[what], known.last[what])) continue
+			if (isUser(changed.by)) taken.delete(what)
+			if (takesAway(what, known.had, last)) taken.add(what)
+		}
+		const missed = known.history !== history || known.revision !== changed_from
+		const phase = phaseOf(fields)
+		const turned = missed || phase !== known.phase || RIGHTS.some((what) => !same(last[what], known.last[what])) ? revision : known.turned
+		const mode = fields.permissions
+		const chosen = isUser(changed.by) && !same(last.permissions, known.last.permissions)
+		// An agent may lower it, and what it puts back afterwards doesn't count.
+		const least = chosen || !mode ? mode : known.least && MODES[Math.min(MODES.indexOf(known.least), MODES.indexOf(mode))]
+		this.#followed.set(id, { ...known, phase, turned, revision, history, last, least, taken: [...taken], back: known.back || fields.state === "next", missed: known.missed || missed })
+		this.#unwritten.add(id)
+	}
+
+	/** A new Worker's changes count from the save that names it. When only a later one was seen, some may have gone by. */
+	#begin({ task, session, had }: Beginning, { revision, history = this.tracker.history, fields }: Pick<Kept<Task>, "revision" | "history" | "fields">, missed: boolean) {
+		this.#followed.set(task, { session, revision, history, last: rightsOf(fields), had, least: fields.permissions, taken: RIGHTS.filter((what) => takesAway(what, had, fields)), back: fields.state === "next", phase: phaseOf(fields), turned: revision, missed })
+		this.#unwritten.add(task)
+	}
+
+	/** From here on nothing was missed: what the task says is the user's word. */
+	async #followFrom(record: Kept<Task>, had: Rights, back = false) {
+		const { id, revision, fields } = record
+		const history = this.#historyOf(record)
+		const known = this.#followed.get(id)
+		// Something newer came meanwhile, and that counts.
+		if (known?.history === history && known.revision > revision) return
+		const now: Followed = { session: fields.session!, revision, history, last: rightsOf(fields), had: rightsOf(had), least: fields.permissions, taken: RIGHTS.filter((what) => takesAway(what, had, fields)), back, phase: phaseOf(fields), turned: known?.turned ?? revision, missed: false }
+		if (known && same(known, now)) return
+		this.#followed.set(id, now)
+		this.#unwritten.add(id)
+		await this.#writeFollowed()
+	}
+
+	#give(id: string, now: Given) {
+		if (this.#given.get(id) === now) return
+		this.#given.set(id, now)
+		this.#ungiven.add(id)
+	}
+
+	/** Puts into the timeline who gave a task more than the user had said. */
+	async #tellRaises(tasks: Kept<Task>[]) {
+		for (const { id, fields } of tasks) {
+			const { raises = [] } = this.#given.get(id) ?? {}
+			if (raises.length === 0) continue
+			const home = (await this.tracker.all<Project>("project")).find((one) => one.id === fields.project)?.fields.directory
+			// Never in the name of what the record says, because an agent can write anything there.
+			const as = (await this.#makes()).get(id)?.session ?? (home && (await this.harness.coordinator(home))?.id) ?? "tasks"
+			await this.#do(id, raises.map((raise) => {
+				const { by, missed, revision } = raise
+				const text = `${missed ? "Gives something else, and it isn't known who changed it" : "Gives more than you said"}: ${line(fields.goal)}`
+				return event(as, { project: fields.project, task: id, who: !missed && typeof by === "object" && "agent" in by ? by.agent : as, what: "decided", text, why: raised(raise, who(by)) }, id, revision, "raised")
+			}))
+			// Others may have come meanwhile.
+			const now = this.#given.get(id)
+			if (now) this.#give(id, { ...now, raises: now.raises.filter((raise) => !raises.includes(raise)) })
+		}
+		const there = new Set(tasks.map(({ id }) => id))
+		for (const id of [...this.#given.keys()].filter((id) => !there.has(id))) {
+			// Added after these were read.
+			if (await this.#task(id)) continue
+			this.#given.delete(id)
+			this.#ungiven.delete(id)
+			await this.#storage.remove(`given:${id}`)
+		}
+		await this.#writeFollowed()
+	}
+
+	async #writeFollowed() {
+		for (const id of [...this.#ungiven]) {
+			this.#ungiven.delete(id)
+			await this.#storage.set(`given:${id}`, this.#given.get(id) as any)
+		}
+		for (const id of [...this.#unwritten]) {
+			this.#unwritten.delete(id)
+			await this.#storage.set(`followed:${id}`, this.#followed.get(id) as any)
+		}
+	}
+
+	/** What holds a session back that works on a task, asked at every tool call: whoever woke a Worker, such as the window after a
+	 * restart, a post or the user, it does nothing with what was taken away, and nothing by itself for a task that was ended.
+	 * The user can still allow each thing. Subagents of a Worker count as the Worker. */
+	async holds(session: string): Promise<{ effect: "ask" | "deny"; why: string; mode?: Mode } | undefined> {
+		for (const end = Date.now() + TRACKER_MS; ; await Bun.sleep(200)) {
+			try {
+				// An attempt at a duel gets nothing from its own task once the user has ended or taken back the whole.
+				const over = await this.duels.isOver(session)
+				if (over) return { effect: this.#spoken.has(session) ? "ask" : "deny", why: `${over} It does nothing more by itself. End your turn.` }
+			} catch (problem) {
+				if (!(problem instanceof Unreachable)) throw problem
+				// Below it is waited for, and then the user is asked.
+			}
+			const found = await this.standing(session)
+			if (!found || found.now === "runs") return undefined
+			const { now, why } = found
+			// Whoever wrote last is only a claim, which any agent with a shell can make. It gets no more than a question.
+			if (now === "ended") return { effect: this.#spoken.has(session) || this.#spoken.has(found.session) ? "ask" : "deny", why: `${why} Its Worker does nothing more by itself. End your turn.` }
+			// Its session keeps the rules that it began with, so the lower mode is only looked at here.
+			if (now === "less" && found.mode) return { effect: "ask", mode: found.mode, why: `${why} The mode “${found.mode}” holds now, and doesn't allow this step by itself. To end that, stop the task and start it again.` }
+			if (now === "less") return { effect: "ask", why: `${why} So you are asked before each step. To end that, ${why === MISSED ? "use “Go on like that” where it is offered, or " : ""}stop the task and start it again.` }
+			if (Date.now() > end) return { effect: "ask", why: `So you are asked before each step, until it is known whether you took something away from this task: ${why}` }
+		}
+	}
+
+	/** How the task of a session stands right now. Nothing when it is no Worker and no subagent of one. */
+	async standing(session: string): Promise<Standing | undefined> {
+		const worker = await this.#workerOf(session)
+		if (!worker) return undefined
+		try {
+			// Both are asked about the same reading. Otherwise another Worker may get the task in between, and this one would be measured
+			// by what that one may do.
+			const record = await this.#task(worker.task)
+			const over = await this.#isOver(worker.session, record)
+			if (!record) return { ...worker, now: "ended", why: REMOVED }
+			const followed = this.#followed.get(worker.task)
+			const mark = followed?.turned !== undefined && `${followed.history} ${followed.turned} ${(await this.#word(worker.task))?.revision ?? 0}`
+			const about = { ...worker, goal: record.fields.goal, state: record.fields.state, ...(mark && { mark }) }
+			if (over) return { ...about, now: "ended", why: over }
+			const pass = await this.#mayRun(record, undefined, "same")
+			if (pass instanceof Pass) return { ...about, now: "runs", why: "" }
+			// The user may have stopped it since the first look, and an agent's change on top of that looks like a missed one.
+			const since = await this.#isOver(worker.session, await this.#task(worker.task))
+			return since ? { ...about, now: "ended", why: since } : { ...about, now: "less", why: pass, ...this.#lowered(worker) }
+		} catch (problem) {
+			if (!(problem instanceof Unreachable)) throw problem
+			return { ...worker, now: "unknown", why: problem.message }
+		}
+	}
+
+	/** The mode that holds for a Worker when nothing but its mode was taken away, and every change since is known. */
+	#lowered({ session, task }: { session: string; task: string }): { mode?: Mode } {
+		const { taken, missed, back, least, session: of } = this.#followed.get(task) ?? {}
+		return of === session && !missed && !back && least && taken?.length === 1 && taken[0] === "permissions" ? { mode: least } : {}
+	}
+
+	/** Why the Worker `session` has nothing to do for a task any more, by what that says in `record`. */
+	async #isOver(session: string, record: Kept<Task> | undefined): Promise<string | undefined> {
+		if (!record) return REMOVED
+		if (record.fields.session !== session) return "Another Worker has its task now."
+		if (await this.#ended(record)) return "Its task was ended, and only the user starts it again."
+		return record.fields.state === "next" || this.#followed.get(record.id)?.back ? BACK : undefined
+	}
+
+	/** The Worker that a session is, or that it works for as a subagent. */
+	async #workerOf(session: string): Promise<{ session: string; task: string } | undefined> {
+		const known = this.#workers.get(session)
+		if (known) return known
+		for (let id: string | undefined = session; id !== undefined; id = (await this.harness.session(id))?.parentID) {
+			const worker = (await this.#storage.get(`worker:${id}`)) as unknown as Worker | undefined
+			if (!worker) continue
+			const found = { session: id, task: worker.task }
+			this.#workers.set(session, found)
+			return found
+		}
+		return undefined
+	}
+
+	/** Who wrote to a session last, as far as the message says. */
+	heardFrom(session: string, user: boolean) {
+		if (user) this.#spoken.set(session, Date.now())
+		else this.#spoken.delete(session)
+	}
+
+	/** Starts a session with something that this program says, when it may run. Otherwise the user is asked. */
+	async #wake(session: string, id: string, text: string, label: string): Promise<boolean> {
+		const record = await this.taskOf(session)
+		// The user has just stopped it, and an agent may have changed it since. There is nothing to ask them either.
+		if (record && (await this.#ended(record))) return false
+		const pass = record ? await this.#mayRun(record, undefined, "same") : new Pass("a Coordinator")
+		if (typeof pass === "string") {
+			this.#asksInstead(record!, pass)
+			return false
+		}
+		// The regular check looks after a Worker, and knows whether it may still work.
+		await this.harness.tell(session, id, text, label, pass, !record)
+		return true
+	}
+
+	/** Not waited for, because the task may be locked by whoever wanted it to run. */
+	#asksInstead(record: Kept<Task>, why: string) {
+		// Nothing to ask: the next look sets the record right, and says so.
+		if (why === BACK) return
+		void (async () => {
+			const home = (await this.tracker.all<Project>("project")).find(({ id }) => id === record.fields.project)?.fields.directory
+			if (home) await this.#shows(record, home, await this.#differs(record, why))
+		})().catch((problem) => this.#say(problem))
 	}
 
 	/** Makes the folder that the Worker works in. */
@@ -532,7 +975,8 @@ export class Manager {
 		}
 		plan.making = true
 		await keep()
-		const directory = await this.harness.tree(project, of, name, branch)
+		const directory = await this.harness.tree(project, of, name, plan.attempt?.base ?? branch)
+		if (plan.attempt) await ownBranch(directory, branchOf(session!))
 		if (plan.undo) {
 			const own = `undo-${name.slice("task-".length)}`
 			const made = await undo(directory, plan.undo.look, own, line(plan.fields.goal, 60).split(":")[0]!, `Role: ${plan.fields.agent}\nSession: ${session}`)
@@ -635,12 +1079,18 @@ export class Manager {
 	}
 
 	async #step(step: Step): Promise<boolean> {
-		if ("keep" in step) await this.#storage.set(step.keep.key, step.keep.value as any)
-		else if ("tell" in step) {
+		if ("keep" in step) {
+			const { key, value } = step.keep
+			// Not between the reading and the writing of `#note`.
+			await this.#one(key, () => this.#storage.set(key, value as any))
+		} else if ("tell" in step) {
 			const { session, id, text, label, wake } = step.tell
-			if (await this.harness.session(session)) await this.harness.tell(session, id, text, label, wake)
+			if (!(await this.harness.session(session))) return true
+			if (wake) await this.#wake(session, id, text, label)
+			else await this.harness.tell(session, id, text, label)
 		} else if ("save" in step) {
 			const { as, id, fields } = step.save
+			if (await this.duels.takes(id, fields)) return true
 			try {
 				await this.tracker.save(as, id, 0, fields)
 			} catch (problem) {
@@ -648,11 +1098,11 @@ export class Manager {
 				if (!(problem instanceof Conflict)) throw problem
 			}
 		} else {
-			const { as, task, session, set, add } = step.change
+			const { as, task, session, yields, set, add } = step.change
 			for (;;) {
 				const now = await this.#task(task)
 				if (!now) return false
-				const ended = await this.#ended(now)
+				const ended = yields ? await this.#endedByUser(now) : await this.#ended(now)
 				await this.#sawOpen(now)
 				if (session && now.fields.session !== session) return false
 				const fields: Task = { ...now.fields, ...set }
@@ -664,14 +1114,15 @@ export class Manager {
 				}
 				// The user's word is newer.
 				if (set?.state && ended) return false
-				if (set?.state) await this.#storage.set(`saving:${task}`, { as, from: now.revision, state: set.state, history: this.tracker.history } satisfies Saving as any)
+				// Otherwise the change before this one would count as missed, when the server ends just after this save.
+				this.#follow(now)
+				await this.#writeFollowed()
+				if (set?.state) await this.#storage.set(`saving:${task}`, { as, from: now.revision, state: set.state, history: this.#historyOf(now) } satisfies Saving as any)
 				try {
 					const saved = await this.tracker.save(as, task, now.revision, fields)
 					await this.#sawOpen(saved)
 					if (set?.state) await this.#storage.set(`state:${task}`, set.state)
-					// What this plugin writes down itself leaves the user's word as it was.
-					const known = (await this.#storage.get(`theirs:${task}`)) as unknown as Seen | undefined
-					if (known?.revision === now.revision && known.history === this.tracker.history) await this.#storage.set(`theirs:${task}`, this.#seenAs(saved) as any)
+					await this.#carries(now.revision, saved)
 					return true
 				} catch (problem) {
 					if (!(problem instanceof Conflict)) throw problem
@@ -701,8 +1152,9 @@ export class Manager {
 		const word = await this.#word(id)
 		if (word?.stopped) {
 			// It holds as long as the event is there. The window takes it back when it hears that there was nothing to stop.
-			if (await this.#cameLate(record, word)) return true
-			await this.#storage.set(`stop:${id}`, "new")
+			// The task may have ended between the reading of the record and that of the user's word, so it is read once more.
+			if (await this.#cameLate((await this.#task(id)) ?? record, word)) return true
+			await this.#stopped(id, "user")
 			return true
 		}
 		const ours = await this.#storage.get(`state:${id}`)
@@ -713,13 +1165,31 @@ export class Manager {
 			if (fields.state !== "done" && fields.state !== "failed") return false
 			if (ours === undefined ? !isUser(changed.by) : ours === fields.state) return false
 			const saving = (await this.#storage.get(`saving:${id}`)) as unknown as Saving | undefined
-			if (saving && saving.history === this.tracker.history && saving.from === record.changed_from && saving.state === fields.state && !isUser(changed.by) && "agent" in changed.by && changed.by.agent === saving.as) {
+			if (saving && saving.history === this.#historyOf(record) && saving.from === record.changed_from && saving.state === fields.state && !isUser(changed.by) && "agent" in changed.by && changed.by.agent === saving.as) {
 				await this.#storage.set(`state:${id}`, fields.state)
 				return false
 			}
 		}
-		await this.#storage.set(`stop:${id}`, "new")
+		await this.#stopped(id, (await this.#endedRightHere(record)) ? changed.by : undefined)
 		return true
+	}
+
+	/** Whether the user ended the task or put it back, whatever an agent wrote into it since. */
+	async #endedByUser({ id, fields, changed }: Kept<Task>): Promise<boolean> {
+		return (isUser(changed.by) && ["next", "done", "failed"].includes(fields.state)) || (await this.#word(id))?.stopped !== undefined
+	}
+
+	/** Remembers a stop that nobody carried out yet, and by whom it was, when that is known. Later the record may say something else. */
+	async #stopped(id: string, by: Author | undefined) {
+		await this.#storage.set(`stopper:${id}`, by ?? "")
+		await this.#storage.set(`stop:${id}`, "new")
+	}
+
+	/** Whether the last change of a task is the one that ended it. When more was changed between two looks, that isn't known, and only
+	 * the last change says who made it. */
+	async #endedRightHere(record: Kept<Task>): Promise<boolean> {
+		const open = (await this.#storage.get(`open:${record.id}`)) as unknown as { revision: number; history: string } | undefined
+		return open !== undefined && open.history === this.#historyOf(record) && open.revision === record.changed_from
 	}
 
 	async #word(task: string): Promise<Word | undefined> {
@@ -741,9 +1211,10 @@ export class Manager {
 
 	/** Remembers the last revision at which a task was still open. Only a change made right on top of it is known to be the one
 	 * that ended the task. */
-	async #sawOpen({ id, revision, fields }: Kept<Task>) {
+	async #sawOpen(record: Kept<Task>) {
+		const { id, revision, fields } = record
 		if (fields.state !== "working" && fields.state !== "needs_user") return
-		const { history } = this.tracker
+		const history = this.#historyOf(record)
 		const known = this.#open.get(id)
 		if (known?.history === history && known.revision >= revision) return
 		this.#open.set(id, { revision, history })
@@ -764,6 +1235,13 @@ export class Manager {
 	async #makes(): Promise<Map<string, Made>> {
 		if (!this.#made) {
 			const all = await this.#stored<Made>("made:")
+			const followed = await this.#entries("followed:")
+			const gave = await this.#entries("given:")
+			const plans = await this.#stored<Plan>("start:")
+			// Before anything is read: its save may have arrived without an answer.
+			if (!this.#made) for (const plan of plans) if (!plan.saved) this.#begins.set(plan.task, beginningOf(plan))
+			if (!this.#made) for (const { key, value } of followed) this.#followed.set(key.slice("followed:".length), value as Followed)
+			if (!this.#made) for (const { key, value } of gave) this.#given.set(key.slice("given:".length), value as Given)
 			this.#made ??= new Map(all.map((made) => [made.task, made]))
 		}
 		return this.#made
@@ -771,7 +1249,9 @@ export class Manager {
 
 	/** The tasks, each with the Worker that this plugin made for it, whatever the record says. */
 	async #tasks(): Promise<Kept<Task>[]> {
-		const [tasks, made] = await Promise.all([this.tracker.tasks(), this.#makes()])
+		// First what is known of them, so that nothing is missed in what comes.
+		const made = await this.#makes()
+		const tasks = await this.tracker.tasks()
 		return tasks.map((task) => withWorker(task, made.get(task.id)))
 	}
 
@@ -780,6 +1260,7 @@ export class Manager {
 	}
 
 	async #parentOf(record: Kept<Task>): Promise<string | undefined> {
+		if (await this.duels.isSilent(record.id)) return undefined
 		const parent = (await this.harness.session(record.fields.session!))?.metadata?.["projectile-committing-parent"]
 		return typeof parent === "string" ? parent : undefined
 	}
@@ -790,6 +1271,7 @@ export class Manager {
 	async end(session: string, state: "done" | "failed" | "needs_user", summary: string, check: string | undefined, pulls: string[]): Promise<string> {
 		const record = await this.taskOf(session)
 		if (!record) throw new Refused("This conversation has no task, so there is none to end.")
+		if (question(summary) === "") throw new Refused(state === "needs_user" ? "The question is empty, so the user couldn't answer it. Say in `summary` what you want to know, with everything that is needed to answer it." : "Nothing was written down, because `summary` is empty. Say what came out.")
 		const parent = await this.#parentOf(record)
 		for (const pull of pulls) await this.#storage.set(`opened:${session}:${pull}`, true)
 		const ended = "This task was ended in the tracker already, and that stays. Stop working on it."
@@ -803,9 +1285,11 @@ export class Manager {
 			return {
 				steps: [
 					...(await this.#waitsNoMore(session)),
+					// The whole of it, for the comparison.
+					...((await this.duels.isSilent(now.id)) ? [{ keep: { key: `words:${now.id}`, value: { summary: summary.trim(), ...(check && { check: check.trim() }), at: Date.now() } } }] : []),
 					{ change: { as: session, task: now.id, session, set } },
 					{ keep: { key: `question:${now.id}`, value: state === "needs_user" ? "open" : "" } },
-					event(session, { project: now.fields.project, task: now.id, who: session, what, text: `${goal}: ${line(summary, 300)}`, why: check && line(check, 500), leads_to: pulls[0] ? { pull_request: pulls[0] } : { session } }, id),
+					event(session, { project: now.fields.project, task: now.id, who: session, what, text: `${goal}: ${state === "needs_user" ? question(summary) : line(summary, 300)}`, why: state === "needs_user" ? undefined : check && line(check, 500), ...(state === "needs_user" && { asks: "answer" as const }), leads_to: pulls[0] ? { pull_request: pulls[0] } : { session } }, id),
 					...(parent ? [{ save: { as: session, id, fields: { to: { session: parent }, text: result({ ...now, fields: { ...now.fields, ...set } }, state, summary, check) } } }] : []),
 				],
 				answer: `Written down: ${state}.${parent ? " The Coordinator gets what you said." : ""} End your turn now, with one short sentence.`,
@@ -816,6 +1300,7 @@ export class Manager {
 
 	/** Refuses when a Worker may not go on with this task. */
 	async mayGoOn(id: string) {
+		if (await this.duels.holds(id)) throw new Refused("This task belongs to a duel: several models do the same one, and the user compares them. Only the user starts it, and nobody else has an attempt go on. You are told when they have chosen.")
 		const record = await this.#task(id)
 		if (record && (await this.#ended(record))) throw new Refused("This task was ended in the tracker, so it doesn't go on. Only the user can take it up again.")
 	}
@@ -823,24 +1308,33 @@ export class Manager {
 	/** The Coordinator has a Worker go on with its task. */
 	async goOn(home: string, session: string, id: string, text: string, allowed?: string): Promise<string> {
 		const project = await this.tracker.project(home)
+		await this.mayGoOn(id)
 		const known = await this.#task(id)
 		if (!known || known.fields.project !== project.id) throw new Refused(`This project has no task ${id}.`)
 		const worker = known.fields.session
 		if (!worker || !(await this.harness.session(worker))) throw new Refused(`The task ${id} has no Worker that could go on. Start it with \`task_start\`.`)
 		if ((await this.outranks(session, worker)) && allowed !== worker) throw new Refused("That Worker may do more than you, and the user hasn't approved this message.")
+		await this.mayGoOn(id)
+		const pass = await this.#mayRun(known, home, "same")
+		if (pass === BACK) throw new Refused(`${BACK} Start it with \`task_start\`, and another Worker begins.`)
+		if (typeof pass === "string") {
+			this.#asksInstead(known, pass)
+			throw new Refused(`That Worker can't go on. ${pass} The user is asked now whether another one should begin. Don't try again.`)
+		}
 		await this.#countStarts(session, 1, worker)
 		const answer = await this.#change(id, async (now) => {
 			if (await this.#ended(now)) return { steps: [], answer: "This task was ended in the tracker, so it doesn't go on. Only the user can take it up again." }
 			const post = newId("post")
 			return {
 				steps: [
+					{ keep: { key: `sent:${id}`, value: String(Date.now()) } },
 					{ keep: { key: `nudged:${id}`, value: "0" } },
 					{ keep: { key: `question:${id}`, value: "" } },
 					...(await this.#waitsNoMore(worker)),
 					// As long as it waits for an approval, the task waits for the user. Their answer has it go on.
 					...(this.#waits.get(worker)?.size ? [] : [{ change: { as: session, task: id, session: worker, set: { state: "working" as State } } }]),
 					event(session, { project: project.id, task: id, who: session, what: "wrote", text: `${(await this.#storage.get(`question:${id}`)) ? "Answered in the user's place" : `To the Worker of “${line(now.fields.goal, 60)}”, to go on`}: ${line(text, 300)}`, leads_to: { session: worker } }, post),
-					{ save: { as: session, id: post, fields: { to: { session: worker }, text } } },
+					letter(pass, session, post, { session: worker }, text),
 				],
 				answer: this.#waits.get(worker)?.size
 					? `The Worker ${worker} gets it, but it goes on only when the user has answered what it asks them: ${[...this.#waits.get(worker)!.values()].join("; ")}. End your turn: you are woken when it is through.`
@@ -856,21 +1350,25 @@ export class Manager {
 		const record = await this.taskOf(session)
 		if (!record || record.fields.state !== "working" || busy || this.#waits.get(session)?.size) return
 		if (await this.#storage.get(`start:${record.id}`)) return
+		// The turn before may end just then. When the message came into that turn, `#check` looks after the Worker later.
+		const sent = Number((await this.#storage.get(`sent:${record.id}`)) ?? 0)
+		// The clock may have been set back.
+		if (Math.abs(Date.now() - sent) < ARRIVES_MS && ((await this.harness.session(session))?.time.busy ?? 0) <= sent) return
 		const awaits = await this.#awaits(session)
 		if (awaits.length > 0) {
 			const over: Waiting[] = []
 			for (const one of awaits) if (await this.#over(one)) over.push(one)
 			if (over.length === 0) return
 			const whom = over.map(({ to }) => to)
-			await this.harness.tell(session, message(over[0]!.at, record.id, ...whom, "no answer"), unanswered(record.id, whom.join(" and ")), "No answer came", true)
+			if (!(await this.#wake(session, message(over[0]!.at, record.id, ...whom, "no answer"), unanswered(record.id, whom.join(" and ")), "No answer came"))) return
 			for (const to of whom) await this.#storage.set(`awaits:${session}:${to}`, "")
 			return
 		}
 		const key = `nudged:${record.id}`
 		const count = Number((await this.#storage.get(key)) ?? 0)
 		if (count < this.#policy.nudges) {
-			await this.harness.tell(session, message(record.changed.at, record.id, record.revision, count), nudge(record.id), "Asked how the task ended", true)
-			await this.#storage.set(key, String(count + 1))
+			// With `sent`, because the user's words begin a new count without changing the task, and OpenCode takes each id only once.
+			if (await this.#wake(session, message(record.changed.at, record.id, record.revision, sent, count), nudge(record.id), "Asked how the task ended")) await this.#storage.set(key, String(count + 1))
 		} else await this.#fell(record, "failed", "ended without a result", "It stopped several times without saying whether the task is done.")
 	}
 
@@ -905,8 +1403,7 @@ export class Manager {
 		const times = (Array.isArray(known) ? (known as number[]) : []).filter((at) => Date.now() - at < DAY)
 		if (times.length >= this.#policy.restarts_a_day) return this.#fell(record, "failed", "ended without a result", `OpenCode ended ${times.length} times within a day while the Worker worked, so it wasn't started once more.`)
 		// The same id would start nothing a second time, so each server has its own.
-		await this.harness.tell(session, message(Number(cut), id, Math.round(BORN), "died"), interrupted(id), "Goes on after OpenCode was started again", true)
-		await this.#storage.set(`revived:${id}`, [...times, Date.now()])
+		if (await this.#wake(session, message(Number(cut), id, Math.round(BORN), "died"), interrupted(id), "Goes on after OpenCode was started again")) await this.#storage.set(`revived:${id}`, [...times, Date.now()])
 	}
 
 	/** Everybody whose answer a Worker waits for. */
@@ -931,13 +1428,26 @@ export class Manager {
 		return idle !== undefined && idle > at && Date.now() - idle > this.#policy.check_every_seconds * SECOND
 	}
 
-	/** The user wrote to a Worker, which answers its question. */
-	async spoke(session: string) {
+	/** The user wrote to a Worker, which answers its question if it has one. */
+	async spoke(session: string, id: string) {
 		if (!this.tracker.runs) return
 		const record = await this.taskOf(session)
-		if (!record || !(await this.#storage.get(`question:${record.id}`))) return
+		if (!record) return
+		// The turn before may only end now, and doesn't tell how this one goes (`settle`). What came before isn't counted any more.
+		await this.#storage.set(`sent:${record.id}`, String(Date.now()))
+		await this.#storage.set(`nudged:${record.id}`, "0")
+		if (!(await this.#storage.get(`question:${record.id}`))) return
+		const parent = await this.#parentOf(record)
 		await this.#change(record.id, async (now) => ({
-			steps: now.fields.state === "needs_user" && !(await this.#ended(now)) ? [{ keep: { key: `question:${now.id}`, value: "" } }, { change: { as: session, task: now.id, session, set: { state: "working" } } }] : [],
+			steps: now.fields.state !== "needs_user" || (await this.#ended(now)) ? [] : [
+				{ keep: { key: `question:${now.id}`, value: "" } },
+				// The question is no result, however this ends.
+				...((await this.duels.isSilent(now.id)) ? [{ keep: { key: `words:${now.id}`, value: "" } }] : []),
+				{ change: { as: session, task: now.id, session, set: { state: "working" } } },
+				// Without the answer, which may be a password. And not by whom: an agent with a shell can write there too.
+				event(session, { project: now.fields.project, task: now.id, who: session, what: "answered", text: `${line(now.fields.goal)}: answered in the Worker's conversation`, leads_to: { session } }, id, "answered"),
+				...(parent ? [{ tell: { session: parent, id: message(Date.now(), id, "answered"), text: answered(now), label: "A question was answered", wake: false } }] : []),
+			],
 			answer: undefined,
 		}))
 	}
@@ -947,7 +1457,8 @@ export class Manager {
 		const session = record.fields.session!
 		const parent = await this.#parentOf(record)
 		await this.#change(record.id, (now) => {
-			if (now.fields.session !== session || !["working", "needs_user"].includes(now.fields.state) || now.fields.state === state) return { steps: [], answer: undefined }
+			// One that was put back isn't about this Worker any more.
+			if (now.fields.session !== session || !["working", "needs_user"].includes(now.fields.state) || now.fields.state === state || this.#followed.get(now.id)?.back) return { steps: [], answer: undefined }
 			const id = newId("post")
 			return {
 				steps: [
@@ -983,6 +1494,7 @@ export class Manager {
 		if (type === "permission.asked" || type === "form.created") return this.#asks(session, data)
 		if (type === "permission.replied" || type === "form.replied" || type === "form.cancelled") {
 			const id = data.requestID ?? data.id
+			for (const steps of this.#paused.values()) steps.delete(id)
 			for (const [worker, waits] of this.#waits) if (waits.delete(id)) await this.#answered(worker)
 			return
 		}
@@ -993,11 +1505,15 @@ export class Manager {
 			this.#waits.delete(session)
 			await this.#answered(session)
 		} else if (type === "session.execution.failed") {
-			const { type: kind, message = "", response } = data.error ?? {}
-			const usedUp = USED_UP.includes(kind) || (kind === "provider.rate-limit" && USED_UP_WORDS.test(`${message} ${response?.body ?? ""}`))
-			if (usedUp) await this.#fell(record, "needs_user", "waits, because a limit is used up", `${message} The user is asked whether to wait or to go on with another model.`, false)
-			else await this.#fell(record, "failed", "stopped with an error", message || String(kind))
+			await this.#failed(record, data.error)
 		} else if (data.reason === "user") await this.#fell(record, "needs_user", "was stopped by the user", "The user stopped the Worker. It goes on when the user says so.", false)
+	}
+
+	/** The run of a Worker ended with an error. When a limit is used up, the user decides how it goes on. */
+	async #failed(record: Kept<Task>, { type = "", message = "", response }: Failure = {}) {
+		const usedUp = USED_UP.includes(type) || (type === "provider.rate-limit" && USED_UP_WORDS.test(`${message} ${response?.body ?? ""}`))
+		if (usedUp) await this.#fell(record, "needs_user", LIMIT, `${message} The user is asked whether to wait or to go on with another model.`, false)
+		else await this.#fell(record, "failed", "stopped with an error", message || type || "Its last run failed. The conversation of the Worker says why.")
 	}
 
 	/** A session waits for an approval or an answer. */
@@ -1015,14 +1531,35 @@ export class Manager {
 		const id = data.form?.id ?? data.id
 		const waits = this.#waits.get(worker.id) ?? new Map<string, string>()
 		this.#waits.set(worker.id, waits.set(id, line(what, 200)))
+		if (!data.form && String(data.message ?? "").startsWith(MISSED)) this.#paused.set(worker.id, (this.#paused.get(worker.id) ?? new Map<string, string>()).set(id, session))
 		await this.#waiting(record)
 	}
 
 	async #waiting(record: Kept<Task>) {
 		const session = record.fields.session!
-		await this.#change(record.id, (now) => {
+		await this.#change(record.id, async (now) => {
 			const [what] = this.#waits.get(session)?.values() ?? []
 			if (!what || now.fields.session !== session || now.fields.state !== "working") return { steps: [], answer: undefined }
+			// There is nothing to ask about a task that the user has just stopped, and its Worker is stopped in a moment.
+			if (await this.#ended(now)) return { steps: [], answer: undefined }
+			// The user has just had it go on, which the next look carries out. Asked again now, their word would be lost.
+			if ((await this.#storage.get(`state:${now.id}`)) !== "working" && (await this.#started(now.id, await this.#word(now.id)))) return { steps: [], answer: undefined }
+			const begun = await this.#storage.get(`begun:${now.id}`)
+			// With another model, for example, another Worker has to begin. An attempt in a duel is only asked about step by step: its question
+			// would name the model, so it isn't told, and the user can't agree to what they weren't shown.
+			if (!(await this.duels.isSilent(now.id)) && this.#paused.get(session)?.size && typeof begun === "string" && onlyWords(begun, now.fields) && (await this.#mayRun(now, undefined, "same")) === MISSED) {
+				// The window shows beside it what the task gives.
+				const why = `${this.#asking(now, MISSED)} If you want it like this, the Worker can go on.`
+				return {
+					steps: [
+						event(session, { project: now.fields.project, task: now.id, who: session, what: "asked", asks: "go_on", text: `Go on like that? ${line(now.fields.goal)}`, why, leads_to: { session } }, now.id, now.revision, "go on"),
+						{ keep: { key: `shown:${now.id}`, value: this.#seenAs(now) } },
+						{ keep: { key: `held:${now.id}`, value: session } },
+						{ change: { as: session, task: now.id, session, set: { state: "needs_user" } } },
+					],
+					answer: undefined,
+				}
+			}
 			return {
 				steps: [
 					{ change: { as: session, task: now.id, session, set: { state: "needs_user" } } },
@@ -1039,7 +1576,7 @@ export class Manager {
 		if (record?.fields.state !== "needs_user") return
 		await this.#change(record.id, async (now) => ({
 			// A question is answered by the user, and not by a run that another agent's message started.
-			steps: now.fields.state === "needs_user" && !(await this.#storage.get(`question:${now.id}`)) && !(await this.#ended(now)) && !this.#waits.get(session)?.size ? [{ change: { as: session, task: now.id, session, set: { state: "working" } } }] : [],
+			steps: now.fields.state === "needs_user" && !(await this.#storage.get(`question:${now.id}`)) && !(await this.#ended(now)) && !this.#waits.get(session)?.size ? [{ keep: { key: `held:${now.id}`, value: "" } }, { change: { as: session, task: now.id, session, set: { state: "working" } } }] : [],
 			answer: undefined,
 		}))
 	}
@@ -1088,11 +1625,13 @@ export class Manager {
 		const [projects, tasks, coordinator, sender] = await Promise.all([this.tracker.all<Project>("project"), this.#tasks(), this.harness.coordinator(home), this.taskOf(session)])
 		const mine = sender && (await this.#parentOf(sender))
 		const target = to === "coordinator" ? (mine ?? coordinator?.id) : to
+		if (sender && (await this.duels.isSilent(sender.id))) throw new Refused("You work on this alone: others got the same task, and the user compares the results. So you write to nobody until they have chosen. When only the user can answer something, end your task with `needs_user`.")
 		if (!target) throw new Refused("This project has no Coordinator yet. The user starts one.")
 		if (target === session) throw new Refused("That is you.")
 		let other: Kept<Project> | undefined
 		const worker = tasks.findLast(({ fields }) => fields.session === target)
 		const isCoordinator = target === coordinator?.id || target === mine
+		if (worker && (await this.duels.isSilent(worker.id))) throw new Refused(`${target} works on an attempt in a duel, and nobody writes to it until the user has chosen.`)
 		if (!target.startsWith("ses")) {
 			const named = projects.filter(({ id, fields }) => id === target || fields.name === target || fields.directory === target)
 			if (named.length !== 1) throw new Refused(`${named.length === 0 ? "There is no" : "There is more than one"} project "${target}". Name it by its id: ${projects.map(({ id, fields }) => `${id} (${line(fields.name, 40)})`).join(", ")}.`)
@@ -1111,6 +1650,8 @@ export class Manager {
 			if ((await receiver()) !== reached) throw new Refused("Whoever gets this is another one by now than the one that the user let it reach. Send it again.")
 		}
 
+		const pass = worker && !isCoordinator ? await this.#mayRun(worker, home, "same") : new Pass("a Coordinator")
+		if (typeof pass === "string") throw new Refused(`That Worker gets no messages any more. ${pass} Start a new task, or ask the Coordinator to.`)
 		const own = await this.taskOf(session)
 		const id = newId("post")
 		// It may end its turn until the answer comes. What it says to somebody who waits for it is that answer, which may ask
@@ -1124,7 +1665,7 @@ export class Manager {
 		const whom = other ? `the project ${line(other.fields.name, 60)}` : isCoordinator ? "the Coordinator" : `the Worker of “${line(worker!.fields.goal, 60)}”`
 		await this.#do(id, [
 			...waits,
-			{ save: { as: session, id, fields: { to: other ? { project: other.id } : { session: target }, text: other ? abroad(project, text) : text } } },
+			letter(pass, session, id, other ? { project: other.id } : { session: target }, other ? abroad(project, text) : text),
 			event(session, { project: project.id, ...(own && { task: own.id }), who: session, what: "wrote", text: `To ${whom}: ${line(text, 300)}`, why: why && line(why, 500), leads_to: { session: other ? session : target } }, id),
 			// The user can follow it in both projects.
 			...(other ? [event(session, { project: other.id, who: session, what: "wrote", text: `From the project ${line(project.fields.name, 60)}: ${line(text, 300)}`, why: why && line(why, 500), leads_to: { session } }, id, "there")] : []),
@@ -1136,10 +1677,33 @@ export class Manager {
 
 	async decided(home: string, session: string, text: string, why: string, task: string | undefined, pull?: string) {
 		const project = await this.tracker.project(home)
-		const own = task ?? (await this.taskOf(session))?.id
+		const mine = (await this.taskOf(session))?.id
+		if (mine && (await this.duels.isSilent(mine))) throw new Refused("Your task is an attempt in a duel, so this doesn't go into the timeline now. Say it when you end your task: the user reads it there.")
+		const own = task ?? mine
 		if (task && (await this.#task(task))?.fields.project !== project.id) throw new Refused(`This project has no task ${task}.`)
 		const id = newId("post")
 		await this.#do(id, [event(session, { project: project.id, ...(own && { task: own }), who: session, what: "decided", text: line(text, 500), why: line(why, 1000), leads_to: pull ? { pull_request: pull } : { session } }, id)])
+	}
+
+	/** Another part of the program did something about a task by itself, such as pausing what its Worker had set up. It stands in the
+	 * timeline, and the Coordinator reads it in its next run. The same `id` counts once. */
+	async notice(home: string, id: string, { task, session, text, label }: { task?: string; session: string; text: string; label: string }) {
+		const about = `notice:${id}`
+		await this.#one(about, async () => {
+			// One that a kill interrupted.
+			for (const job of await this.#jobs()) if (job.about === about) await this.#goOn(job)
+			if (await this.#storage.get(`noticed:${id}`)) return
+			const project = await this.tracker.project(home)
+			const parent = (await this.harness.session(session))?.metadata?.["projectile-committing-parent"]
+			const coordinator = typeof parent === "string" ? parent : (await this.harness.coordinator(home))?.id
+			// The tracker refuses an event of a task that isn't there any more.
+			const there = task !== undefined && (await this.#task(task)) !== undefined
+			await this.#do(about, [
+				event(session, { project: project.id, ...(there && { task }), who: session, what: "decided", text: line(text, 500), leads_to: { session } }, about),
+				...(coordinator ? [{ tell: { session: coordinator, id: message(Date.now(), about), text: noticed(text), label, wake: false } }] : []),
+				{ keep: { key: `noticed:${id}`, value: "told" } },
+			])
+		})
 	}
 
 	async reported(home: string, session: string, now: string, waits: string, next: string) {
@@ -1152,13 +1716,17 @@ export class Manager {
 		await this.tracker.project(home)
 		const coordinator = await this.harness.coordinator(home)
 		if (!coordinator) throw new Refused("This project has no Coordinator yet, so nobody can say how it stands. Start a conversation with the agent `coordinator`.")
-		await this.harness.tell(coordinator.id, message(at, home, String(asked)), report(asked), asked ? "Update now" : "Time for a report", true)
+		await this.harness.tell(coordinator.id, message(at, home, String(asked)), report(asked), asked ? "Update now" : "Time for a report", new Pass("a Coordinator"))
 	}
 
-	async list(home: string): Promise<{ tasks: Kept<Task>[]; settled: { at: number; from: string; text: string }[] }> {
+	async list(home: string, session?: string): Promise<{ tasks: Kept<Task>[]; settled: { at: number; from: string; text: string }[] }> {
 		const project = await this.tracker.project(home)
 		const [tasks, events] = await Promise.all([this.#tasks(), this.tracker.all<{ project: string; what: What; who: { agent?: string }; text: string; at: number; leads_to?: { session?: string } }>("event")])
-		const ours = tasks.filter(({ fields }) => fields.project === project.id)
+		const own = session === undefined ? undefined : await this.duels.attemptOf(session)
+		const alone = own && tasks.findLast(({ fields }) => fields.session === own)
+		if (alone && (await this.duels.isSilent(alone.id))) return { tasks: [alone], settled: [] }
+		const hidden = await this.duels.hidden(tasks)
+		const ours = tasks.filter(({ id, fields }) => fields.project === project.id && !hidden.has(id))
 		const workers = new Set(ours.map(({ fields }) => fields.session).filter(Boolean))
 		const between = events.filter(({ fields }) => fields.project === project.id && fields.what === "wrote" && workers.has(fields.who.agent) && workers.has(fields.leads_to?.session))
 		return { tasks: ours, settled: between.slice(-20).map(({ fields }) => ({ at: fields.at, from: fields.who.agent!, text: fields.text })) }
@@ -1176,6 +1744,7 @@ export class Manager {
 			for (const session of new Set(sessions)) {
 				const worker = (await this.#storage.get(`worker:${session}`)) as unknown as Worker | undefined
 				if (!worker) continue
+				if (await this.duels.isSilent(worker.task)) throw new Refused(`The commit ${sha.slice(0, 7)} is from an attempt in a duel that the user didn't choose or hasn't chosen yet, so it isn't merged.`)
 				if (!logs.has(session)) logs.set(session, await madeIn(worker.directory))
 				if (!logs.get(session)!.has(sha) || !(worker.alone || (await this.#storage.get(`opened:${session}:${pull}`)))) continue
 				makers.add(session)
@@ -1238,10 +1807,12 @@ export class Manager {
 	}
 
 	async #askWhatMerged() {
+		const token = gitHub()
+		if (!token) return
 		for (const landing of await this.#stored<Landing>("merge:")) {
 			if (this.#landing.has(`merge:${landing.repository}#${landing.pull}`)) continue
 			try {
-				const github = new GitHub(landing.repository, process.env.GH_TOKEN ?? "", process.env.PROJECTILE_COMMITTING_GITHUB_API)
+				const github = new GitHub(landing.repository, token, process.env.PROJECTILE_COMMITTING_GITHUB_API)
 				const pull = await github.pull(landing.pull, AbortSignal.timeout(GITHUB_MS))
 				// It may only say so a moment later. As long as it is open, it can still be merged.
 				if (pull.merged ? !pull.merge_commit_sha : pull.state === "open") continue
@@ -1269,15 +1840,20 @@ export class Manager {
 						const plan = (await this.#storage.get(`start:${task}`)) as unknown as Plan | undefined
 						if (plan) await this.#carryOut(plan)
 					}).catch((problem) => this.#say(problem))
+			await this.#makes()
+			await this.duels.look()
 			const tasks = await this.tracker.tasks()
+			await this.#writeFollowed()
 			const said = await this.#words()
 			for (const record of tasks) await this.#look(record, said.get(record.id))
 			await this.#lookForRemoved(tasks)
+			await this.#tellRaises(tasks)
 			await this.#lookAtHeld()
 			if (Date.now() - this.#checked >= this.#policy.check_every_seconds * SECOND) {
 				await this.#askWhatMerged()
 				await this.#check()
 				await this.#lookAtReports()
+				await this.duels.clear()
 				this.#checked = Date.now()
 			}
 			this.#complained = ""
@@ -1303,29 +1879,50 @@ export class Manager {
 		const record = withWorker(raw, made)
 		const { state, session, project } = record.fields
 		await this.#sawOpen(record)
-		if (session && (word?.stopped || state === "failed" || state === "done" || state === "next")) await this.#lookAtEnd(record, word)
+		const theirs = await this.#noteTheirs(record)
+		const started = await this.#started(record.id, word)
+		const pressed = started && (await this.#pressed(record, word!))
+		if (state !== "working" && (await this.#storage.get(`wanted:${record.id}`))) await this.#storage.set(`wanted:${record.id}`, false)
+		// A step of the Worker may have met the user's stop first, and by now it is taken back.
+		const met = !started && (await this.#storage.get(`stop:${record.id}`)) === "new"
+		if (session && (word?.stopped || met || state === "failed" || state === "done" || state === "next")) await this.#lookAtEnd(record, word)
 		const meddled = made !== undefined && raw.fields.session !== made.session && !this.#locks.has(`task:${raw.id}`) && !(await this.#storage.get(`start:${raw.id}`))
 		// When the user changed it since, what they want comes first.
 		if (meddled && (!isUser(raw.changed.by) || (await this.#storage.get(`state:${raw.id}`)) === state || (await this.#storage.get(`stop:${raw.id}`)) === "told")) return this.#nameWorker(raw, made)
 		// Nothing starts until they say so themselves, whoever changed it since.
 		if (word?.stopped) return this.#putRight(record, word)
+		// What was given to a duel, and an attempt that isn't its turn, are looked after there.
+		if (await this.duels.waits(record.id)) return
+		// Something is just done about it, so the next look decides.
+		if (pressed && this.#locks.has(`task:${record.id}`)) return
 		// A stop that only the record said, or whose event was taken back, was seen all the same.
-		if ((state === "working" || state === "needs_user") && !isUser(record.changed.by) && (await this.#storage.get(`stop:${record.id}`)) === "told" && !(await this.#storage.get(`start:${record.id}`))) return this.#putRight(record, { revision: 0, at: 0, stopped: "failed" })
-		if (!isUser(record.changed.by)) return
-		if (await this.#isTheirs(record)) {
-			const seen = this.#seenAs(record)
-			if (JSON.stringify(sorted(((await this.#storage.get(`theirs:${record.id}`)) ?? {}) as object)) !== JSON.stringify(sorted(seen))) await this.#storage.set(`theirs:${record.id}`, seen as any)
-		}
+		if (!pressed && (state === "working" || state === "needs_user") && !(isUser(record.changed.by) && started) && (await this.#storage.get(`stop:${record.id}`)) === "told" && !(await this.#storage.get(`start:${record.id}`))) return this.#putRight(record, { revision: 0, at: 0, stopped: "failed" })
+		// The same for one that the user put back for later.
+		if (!started && (state === "working" || state === "needs_user") && this.#followed.get(record.id)?.back && !(await this.#storage.get(`start:${record.id}`))) return this.#putRight(record, { revision: 0, at: 0, stopped: "next" })
+		if (!isUser(record.changed.by) && !pressed) return
+		// Whatever they save holds the whole task, such as when they only move it. So an agent's "working" would count as their start.
+		if (state === "working" && !started && !(await this.#madeToStart(record))) return
 		if (this.#locks.has(`task:${record.id}`)) return
 		const home = async () => (await this.tracker.all<Project>("project")).find(({ id }) => id === project)?.fields.directory
 		const again = session !== undefined && (state === "working" || state === "next") && ((await this.#storage.get(`stop:${record.id}`)) || (await this.#storage.get(`state:${record.id}`)) !== state)
 		if (again && state === "next") {
 			for (const [name, value] of [["state", "next"], ["stop", ""], ["question", ""]]) await this.#storage.set(`${name}:${record.id}`, value!)
 			// Otherwise two would work on it when it is started later.
-			const worker = await this.harness.session(session)
-			if (worker && works(worker)) await this.harness.stop(session)
+			await this.#stopWorker(session)
 		}
-		if (again && state === "working" && (await this.#storage.get(`begun:${record.id}`)) === beginning(record.fields) && (await this.harness.session(session))) return this.#again(record)
+		// What they saw can't be read any more. An agent may have put back what they had just taken away, so nothing that was known
+		// before can tell it either.
+		if (pressed) {
+			const folder = await home()
+			return folder === undefined ? undefined : this.#shows(record, folder, crossed(record.fields, isUser(record.changed.by) ? undefined : who(record.changed.by)))
+		}
+		if (again && state === "working" && (await this.#keepsWorker(record)) && (await this.harness.session(session))) {
+			const folder = await home()
+			if (!folder) return
+			const pass = await this.#mayRun(record, folder, "again")
+			if (typeof pass === "string") return record.changed_from === undefined ? this.#cant(record, folder, pass) : this.#shows(record, folder, await this.#differs(record, pass))
+			return this.#again(record)
+		}
 		if (state === "working" && (!session || again)) {
 			const folder = await home()
 			if (!folder || this.#starting.has(record.id)) return
@@ -1335,7 +1932,7 @@ export class Manager {
 				.then(([started]) => {
 					if (started?.status === "rejected") throw started.reason
 				})
-				.catch((problem) => (problem instanceof Unreachable || problem instanceof NotStarted || problem instanceof Changed ? this.#say(problem) : problem instanceof NotTheirs && record.changed_from !== undefined ? this.#shows(record, folder, forUser(problem)) : this.#cant(record, folder, forUser(problem))))
+				.catch((problem) => (problem instanceof Unreachable || problem instanceof NotStarted || problem instanceof Changed ? this.#say(problem) : problem instanceof NotTheirs && record.changed_from !== undefined ? this.#differs(record, forUser(problem)).then((ask) => this.#shows(record, folder, ask)) : this.#cant(record, folder, forUser(problem))))
 				.catch((problem) => this.#say(problem))
 				.finally(() => this.#starting.delete(record.id))
 		} else if (state === "next" && (!session || again) && isUser(record.made.by)) {
@@ -1344,9 +1941,58 @@ export class Manager {
 			const folder = await home()
 			const coordinator = folder && (await this.harness.coordinator(folder))
 			if (!coordinator) return
-			await this.harness.tell(coordinator.id, message(record.changed.at, record.id, "added"), added(record), "The user added a task", true)
+			await this.harness.tell(coordinator.id, message(record.changed.at, record.id, "added"), added(record), "The user added a task", new Pass("a Coordinator"))
 			await this.#storage.set(key, true)
 		}
+	}
+
+	/** Whether the user's newest word on a task is a start that nothing was done about yet. */
+	async #started(id: string, word: Word | undefined): Promise<boolean> {
+		return word !== undefined && !word.stopped && (await this.#storage.get(`heard:${id}`)) !== this.#mark(word)
+	}
+
+	/** Whether the user made a task as one to work on right away, and may have changed it since. */
+	async #madeToStart(record: Kept<Task>): Promise<boolean> {
+		const key = `wanted:${record.id}`
+		if (!unchanged(record)) return Boolean(await this.#storage.get(key))
+		if (!(await this.#storage.get(key))) await this.#storage.set(key, true)
+		return true
+	}
+
+	/** Whether the user has just started a task, and it was changed again before that was seen. Then only their event tells it. */
+	async #pressed({ id, revision, changed_from, fields, changed }: Kept<Task>, word: Word): Promise<boolean> {
+		// The window saves the task from what the user saw when they pressed, which is older than the event. Made from something newer, it
+		// is another change of theirs, and an agent's may lie in between.
+		const itself = isUser(changed.by) && !((changed_from ?? 0) > word.revision)
+		if (fields.state !== "working" || itself || revision < word.revision || (await this.#storage.get(`start:${id}`))) return false
+		return Boolean(await this.#storage.get(`stop:${id}`)) || (await this.#storage.get(`state:${id}`)) !== "working"
+	}
+
+	/** Names an event of the user. After a backup the same number is another one. */
+	#mark({ revision }: Word) {
+		return `${this.tracker.history} ${revision}`
+	}
+
+	/** The user's start is carried out or answered, so it counts no second time. */
+	async #heardStart(id: string) {
+		if (await this.#storage.get(`wanted:${id}`)) await this.#storage.set(`wanted:${id}`, false)
+		const word = await this.#word(id)
+		if (word && !word.stopped) await this.#storage.set(`heard:${id}`, this.#mark(word))
+	}
+
+	async #stopWorker(session: string) {
+		const worker = await this.harness.session(session)
+		if (worker && works(worker)) await this.harness.stop(session)
+	}
+
+	/** Ends what a Worker did for its task, which was ended `at` that time. What the user wrote to it since is about something else and
+	 * gets its answer. It asks the user about each step then (`holds`). */
+	async #endWork(session: string, at: number): Promise<Session | undefined> {
+		const spoke = () => (this.#spoken.get(session) ?? 0) > at
+		if (!spoke()) this.#spoken.delete(session)
+		const worker = await this.harness.session(session)
+		if (worker && works(worker) && !(spoke() && worker.time.busy! > at)) await this.harness.stop(session, spoke())
+		return worker
 	}
 
 	/** Stops a Worker whose task somebody ended in the tracker, and says so. */
@@ -1356,21 +2002,20 @@ export class Manager {
 		if (this.#seen.get(id) === look || this.#locks.has(`task:${id}`)) return
 		if (word?.stopped && (await this.#cameLate(record, word))) {
 			// Its last words may still run.
-			const worker = await this.harness.session(fields.session!)
-			if (worker && works(worker)) await this.harness.stop(worker.id)
+			await this.#endWork(fields.session!, word.at)
 		} else if ((await this.#ended(record)) && (await this.#storage.get(`stop:${id}`)) === "new") {
 			const session = fields.session!
-			const worker = await this.harness.session(session)
-			if (worker && works(worker)) await this.harness.stop(session)
+			const worker = await this.#endWork(session, word?.stopped ? word.at : record.changed.at)
 			const home = (await this.tracker.all<Project>("project")).find((one) => one.id === fields.project)?.fields.directory
 			// One that was stopped before its Worker was made has no other Coordinator.
 			const parent = worker ? await this.#parentOf(record) : home && (await this.harness.coordinator(home))?.id
 			// An agent can do it too, with the tracker's own tools, and that must not read as the user's.
-			const by = word?.stopped ? "user" : record.changed.by
 			const state = word?.stopped ?? fields.state
-			// Whatever was changed between two looks isn't known, and only the last change says who made it.
-			const open = (await this.#storage.get(`open:${id}`)) as unknown as { revision: number; history: string } | undefined
-			const known = word?.stopped !== undefined || (open !== undefined && open.history === this.tracker.history && open.revision === record.changed_from)
+			// It was opened again since, so its last change isn't the one that ended it.
+			const opened = !word?.stopped && (state === "working" || state === "needs_user")
+			const stopper = opened ? ((await this.#storage.get(`stopper:${id}`)) as Author | "" | undefined) || undefined : undefined
+			const by = word?.stopped ? "user" : (stopper ?? record.changed.by)
+			const known = word?.stopped !== undefined || stopper !== undefined || (!opened && (await this.#endedRightHere(record)))
 			const what = `${{ done: "was marked as done", next: "was put back" }[state as string] ?? "was stopped"}${!known ? "" : isUser(by) ? " by the user" : ", and not by the user"}`
 			const why = `${!known ? `It isn't known who did it, because the task was changed several times in a short while. The last change is from ${who(by)}.` : isUser(by) ? "The user did it in the tracker." : `It was ${who(by)}, in the tracker.`} It stays like that until the user starts it again.`
 			await this.#one(`task:${id}`, () =>
@@ -1379,6 +2024,8 @@ export class Manager {
 					...(word?.stopped ? [] : [event(session, { project: fields.project, task: id, who: session, what: state === "done" ? "finished" : state === "next" ? "decided" : "failed", text: `${line(fields.goal)}: ${what}`, why, leads_to: { session } }, id, revision, "stopped")]),
 					...(parent ? [{ tell: { session: parent, id: message(word?.at ?? record.changed.at, id, word?.revision ?? revision, "stopped"), text: happened(record, what, why), label: `A task ${what}`, wake: true } }] : []),
 					{ keep: { key: `stop:${id}`, value: "told" } },
+					// What it was held back with is over too.
+					{ keep: { key: `held:${id}`, value: "" } },
 				]),
 			)
 		}
@@ -1395,8 +2042,7 @@ export class Manager {
 			try {
 				const saved = await this.tracker.save(session, id, revision, { ...fields, session })
 				await this.#sawOpen(saved)
-				const known = (await this.#storage.get(`theirs:${id}`)) as unknown as Seen | undefined
-				if (known?.revision === revision && known.history === this.tracker.history) await this.#storage.set(`theirs:${id}`, this.#seenAs(saved) as any)
+				await this.#carries(revision, saved)
 			} catch (problem) {
 				// The next look sees what it is then.
 				if (!(problem instanceof Conflict)) throw problem
@@ -1422,6 +2068,9 @@ export class Manager {
 					])
 				}
 				await this.#storage.remove(`made:${task}`)
+				await this.#storage.remove(`followed:${task}`)
+				this.#followed.delete(task)
+				this.#unwritten.delete(task)
 				;(await this.#makes()).delete(task)
 			})
 		}
@@ -1430,19 +2079,20 @@ export class Manager {
 	/** Whether the user stopped a task that was done already. It stays done, whatever is changed in it later, but nobody goes on with
 	 * it as long as their word is there. */
 	async #cameLate({ id, revision, fields }: Kept<Task>, word: Word): Promise<boolean> {
-		if (word.stopped !== "failed" || fields.state !== "done") return false
 		const key = `late:${id}`
-		const mark = `${this.tracker.history} ${word.revision}`
-		if (revision < word.revision && (await this.#storage.get(key)) !== mark) await this.#storage.set(key, mark)
-		return (await this.#storage.get(key)) === mark
+		if ((await this.#storage.get(key)) === this.#mark(word)) return true
+		if (word.stopped !== "failed" || fields.state !== "done" || revision > word.revision) return false
+		await this.#storage.set(key, this.#mark(word))
+		return true
 	}
 
 	/** The user stopped a task, and its record doesn't say so: it was changed since, or their window didn't get to it. */
-	async #putRight(record: Kept<Task>, word: Word) {
+	async #putRight(record: Kept<Task>, word: Omit<Word, "stopped"> & { stopped?: Word["stopped"] | "next" }) {
 		const { id, revision, fields, changed } = record
-		const wanted = word.stopped!
+		const later = word.stopped === "next"
+		const late = !later && (await this.#cameLate(record, word as Word))
+		const wanted = late ? "done" : word.stopped!
 		const open = fields.state === "working" || fields.state === "needs_user"
-		if (await this.#cameLate(record, word)) return
 		// The user may put it back for later. It still waits for them.
 		if (fields.state === wanted || (isUser(changed.by) && !open) || this.#locks.has(`task:${id}`)) return
 		if (revision < word.revision && Date.now() - word.at < BETWEEN_MS) return
@@ -1450,15 +2100,15 @@ export class Manager {
 		const as = (home && (await this.harness.coordinator(home))?.id) ?? fields.session ?? "tasks"
 		await this.#one(`task:${id}`, async () => {
 			const now = await this.#task(id)
-			if (now?.revision !== revision || (word.revision > 0 && (await this.#word(id))?.revision !== word.revision) || (await this.#storage.get(`stop:${id}`)) === "") return
+			if (now?.revision !== revision || (word.revision > 0 ? (await this.#word(id))?.revision !== word.revision : !later && (await this.#storage.get(`stop:${id}`)) !== "told")) return
 			if (revision > word.revision) {
-				const how = word.revision > 0 ? `The user ended it, and afterwards ${who(changed.by)} set it to "${fields.state}".` : `Its Worker was stopped, but its record says "${fields.state}". The last change of it was by ${who(changed.by)}.`
+				const how = word.revision > 0 ? `The user ended it, and afterwards ${who(changed.by)} set it to "${fields.state}".` : `${later ? "It was put back for later" : "Its Worker was stopped"}, but its record says "${fields.state}". The last change of it was by ${who(changed.by)}.`
 				const why = `${how} Nobody works on it until the user starts it again.`
-				await this.#do(id, [event(as, { project: fields.project, task: id, who: as, what: "decided", text: `Stays ended: ${line(fields.goal)}`, why }, id, revision, "put right")])
+				await this.#do(id, [event(as, { project: fields.project, task: id, who: as, what: "decided", text: `${later ? "Stays put back" : "Stays ended"}: ${line(fields.goal)}`, why }, id, revision, "put right")])
 			}
 			try {
 				await this.#storage.set(`state:${id}`, wanted)
-				await this.tracker.save(as, id, revision, { ...fields, state: wanted })
+				await this.#carries(revision, await this.tracker.save(as, id, revision, { ...fields, state: wanted }))
 			} catch (problem) {
 				// The next look sees what it is then.
 				if (!(problem instanceof Conflict)) throw problem
@@ -1466,38 +2116,87 @@ export class Manager {
 		})
 	}
 
-	/** The user started a task again that says the same as before, so its Worker goes on. */
+	/** Whether the Worker of a task goes on when the user starts it again: when it says the same as before. One that was held back,
+	 * and that the user was asked about, also goes on with other words. */
+	async #keepsWorker({ id, fields }: Kept<Task>): Promise<boolean> {
+		const begun = await this.#storage.get(`begun:${id}`)
+		if (begun === beginning(fields)) return true
+		return typeof begun === "string" && (await this.#storage.get(`held:${id}`)) === fields.session && onlyWords(begun, fields)
+	}
+
+	/** The user has the Worker of a task go on. */
 	async #again(record: Kept<Task>) {
 		const { id, revision, fields } = record
 		const session = fields.session!
 		await this.#one(`task:${id}`, async () => {
 			if ((await this.#task(id))?.revision !== revision) return
+			await this.#heardStart(id)
+			const now = beginning(fields)
+			const other = (await this.#storage.get(`begun:${id}`)) !== now
+			const had = this.#followed.get(id)?.had
+			if (had) await this.#followFrom(record, had)
+			// Not simply allowed: a step may have to be asked about for other reasons too. When the Worker does it again, all rules hold.
+			for (const [request, of] of [...(this.#paused.get(session) ?? [])])
+				try {
+					await this.harness.again(of, request, "The user has you go on, and nobody did this step yet. Do it again now.")
+					// Not only when OpenCode says so: until then it would be asked about once more.
+					this.#waits.get(session)?.delete(request)
+				} catch (problem) {
+					this.#say(problem)
+				}
+			this.#paused.delete(session)
 			await this.#do(id, [
-				...[["stop", ""], ["question", ""], ["nudged", "0"], ["revived", ""], ["state", "working"]].map(([name, value]) => ({ keep: { key: `${name}:${id}`, value: value! } })),
+				...[["stop", ""], ["question", ""], ["nudged", "0"], ["revived", ""], ["held", ""], ["begun", now], ["state", "working"]].map(([name, value]) => ({ keep: { key: `${name}:${id}`, value: value! } })),
 				event(session, { project: fields.project, task: id, who: session, what: "started", text: `Goes on: ${line(fields.goal)}`, why: "The user started it again", leads_to: { session } }, id, revision, "again"),
-				{ tell: { session, id: message(record.changed.at, id, revision, "again"), text: goesOn(record), label: "The user has you go on", wake: true } },
+				{ tell: { session, id: message(record.changed.at, id, revision, "again"), text: goesOn(record, other), label: "The user has you go on", wake: true } },
 			])
 		})
 	}
 
+	/** Why a task gives more than its project's Coordinator may give, for the user. Nothing when it doesn't. */
+	async #exceedsCoordinator({ fields }: Kept<Task>, home: string): Promise<string | undefined> {
+		const parent = await this.harness.coordinator(home)
+		const role = fields.agent ?? "builder"
+		if (!(await this.#mayStart(home, parent, role))) return `The project's Coordinator may not give a task to "${role}".`
+		try {
+			await this.mode(parent?.id, fields.permissions)
+			return undefined
+		} catch (problem) {
+			if (!(problem instanceof Refused)) throw problem
+			return forUser(problem)
+		}
+	}
+
+	async #differs({ id, fields }: Kept<Task>, why: string): Promise<string> {
+		const known = (await this.#storage.get(`theirs:${id}`)) as unknown as Seen | undefined
+		return `${changed(fields, known && (JSON.parse(known.says) as Task))} ${why}`
+	}
+
+	#asking({ changed: { by, at } }: Kept<Task>, what: string) {
+		return `${what} The last change of it was by ${who(by)}, on ${new Date(at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "medium" })}.`
+	}
+
 	/** The user started a task that gives more than an agent may give, and an agent may have written that. They read what it
 	 * gives, and starting it once more is their word. */
-	async #shows(record: Kept<Task>, home: string, why: string) {
+	async #shows(record: Kept<Task>, home: string, what: string) {
 		const as = (await this.harness.coordinator(home))?.id ?? "tasks"
 		const { id, fields } = record
-		const known = (await this.#storage.get(`theirs:${id}`)) as unknown as Seen | undefined
 		await this.#one(`task:${id}`, async () => {
 			if ((await this.#task(id))?.revision !== record.revision) return
+			await this.#heardStart(id)
 			await this.#storage.set(`stop:${id}`, "")
-			const ask = `${changed(fields, known && (JSON.parse(known.says) as Task))} ${why} Start it again if you want it like this.`
+			const ask = `${this.#asking(record, what)} Start it again if you want it like this.`
 			// The event first: the window offers to start the task beside the newest question, which must not be an older one.
 			await this.#do(id, [
 				event(as, { project: fields.project, task: id, who: as, what: "asked", text: `Start it like that? ${line(fields.goal)}`, why: ask }, id, record.revision),
-				{ change: { as, task: id, set: { state: "needs_user" } } },
+				// Only what they were shown counts, so what an agent changes from here on is shown again. The next step takes it along.
+				{ keep: { key: `shown:${id}`, value: this.#seenAs(record) } },
+				// One with a Worker has its "Start again" in the window as one that failed. Nobody else takes it up meanwhile.
+				{ change: { as, task: id, set: { state: fields.session ? "failed" : "needs_user" } } },
+				...(fields.session ? [{ keep: { key: `stop:${id}`, value: "told" } }] : []),
 			])
-			const now = await this.#task(id)
-			// Only what they were shown counts, so what an agent changes from here on is shown again.
-			if (now && saying(now.fields) === saying(fields)) await this.#storage.set(`shown:${id}`, this.#seenAs(now) as any)
+			// It may still wait for an approval, and until the user starts the task again nobody works on it.
+			if (fields.session) await this.#stopWorker(fields.session)
 		})
 	}
 
@@ -1507,9 +2206,11 @@ export class Manager {
 		await this.#one(`task:${record.id}`, async () => {
 			// Changed since: that is looked at instead.
 			if ((await this.#task(record.id))?.revision !== record.revision) return
+			await this.#heardStart(record.id)
 			await this.#storage.set(`stop:${record.id}`, "")
 			await this.#do(record.id, [
-				{ change: { as, task: record.id, set: { state: "failed" } } },
+				// In a duel, nobody may read whose this attempt was to be.
+				{ change: { as, task: record.id, set: { state: "failed", ...((await this.duels.isSilent(record.id)) && { model: undefined }) } } },
 				event(as, { project: record.fields.project, task: record.id, who: as, what: "failed", text: `Couldn't start: ${line(record.fields.goal)}`, why: line(why, 1000) }, record.id, record.revision),
 			])
 		})
@@ -1519,7 +2220,8 @@ export class Manager {
 	async #check() {
 		for (const record of await this.#tasks()) {
 			const { state, session } = record.fields
-			if (!session || (state !== "working" && state !== "needs_user") || (await this.#storage.get(`start:${record.id}`))) continue
+			// One that the user has just started again gets another Worker in a moment, so nobody looks after the one before.
+			if (!session || (state !== "working" && state !== "needs_user") || this.#starting.has(record.id) || (await this.#storage.get(`start:${record.id}`))) continue
 			const worker = await this.harness.session(session)
 			if (!worker) await this.#fell(record, "failed", "lost its Worker", "The conversation of the Worker was deleted.")
 			else if (state === "working" && this.#waits.get(session)?.size) await this.#waiting(record)
@@ -1530,7 +2232,12 @@ export class Manager {
 			// Right after a change, a message that has it go on may still be on its way.
 			else if (Date.now() - record.changed.at < this.#policy.check_every_seconds * SECOND) continue
 			else if (state === "working" && !works(worker) && worker.outcome === "succeeded") await this.#one(`session:${session}`, () => this.settle(session, false))
-			else if (state === "working" && !works(worker) && worker.outcome === "failed") await this.#fell(record, "failed", "stopped with an error", "Its last run failed. The conversation of the Worker says why.")
+			else if (state === "working" && !works(worker) && worker.outcome === "failed")
+				await this.#one(`session:${session}`, async () => {
+					// It may be heard by now, or go on already.
+					const [now, failed] = [await this.#task(record.id), await this.harness.session(session)]
+					if (now?.fields.state === "working" && now.fields.session === session && failed && !works(failed) && failed.outcome === "failed") await this.#failed(now, await this.harness.failure(session))
+				})
 		}
 	}
 
@@ -1556,7 +2263,7 @@ export class Manager {
 			const parents = await Promise.all(records.map((record) => record && this.#parentOf(record)))
 			for (const parent of new Set(parents.filter((parent) => parent !== undefined)))
 				// One that is part of it isn't started once more.
-				await this.harness.tell(parent, message(since, name, String(stopped)), held(sessions, stopped), "Two agents wrote to each other again and again", !sessions.includes(parent))
+				await this.harness.tell(parent, message(since, name, String(stopped)), held(sessions, stopped), "Two agents wrote to each other again and again", sessions.includes(parent) ? undefined : new Pass("a Coordinator"))
 			await this.#storage.set(key, true)
 		}
 		this.#heldAt = stat.mtimeMs
@@ -1600,6 +2307,22 @@ function staysCut(): string | undefined {
 
 const withWorker = (task: Kept<Task>, made: Made | undefined): Kept<Task> => (task.fields.session === made?.session ? task : { ...task, fields: { ...task.fields, session: made?.session } })
 
+/** A message of an agent, which starts whoever gets it. */
+const letter = (_: Pass, as: string, id: string, to: object, text: string): Step => ({ save: { as, id, fields: { to, text } } })
+
+const beginningOf = ({ task, revision, fields }: Plan): Beginning => ({ task, session: fields.session, from: revision, had: rightsOf(fields) })
+/** One that waits for the user is open like one that is worked on. */
+const phaseOf = ({ state }: Pick<Task, "state">) => (state === "needs_user" ? "working" : state)
+const rightsOf = ({ agent, permissions, place }: Rights): Rights => ({ agent, ...(permissions && { permissions }), place })
+/** What a Worker began with, out of `beginning`. */
+function begunWith(begun: string): Rights {
+	const [, agent, , permissions, place] = JSON.parse(begun)
+	return { agent: agent ?? undefined, permissions: permissions ?? undefined, place }
+}
+
+/** Whether a Worker that began with `had` would keep something that `now` doesn't give any more. */
+const takesAway = (what: keyof Rights, had: Rights, now: Rights) => (what === "permissions" ? rank(had.permissions) > rank(now.permissions) : !same(had[what], now[what]))
+
 /** Who made a change, for the timeline. */
 const who = (by: Author) => (isUser(by) ? "the user" : "agent" in by ? `the agent ${line(by.agent)}` : `the program ${line(by.program)}`)
 
@@ -1620,6 +2343,15 @@ const saying = ({ state: _, position: __, ...fields }: Task) => JSON.stringify(O
 /** What a Worker began with. When the user changes any of it, another Worker has to begin. */
 const beginning = ({ goal, agent, model, permissions, place, check }: Task) => JSON.stringify([goal, agent, sorted(model ?? {}), permissions, place, check])
 
+/** The same with another model. */
+const withModel = (begun: string, model: Choice) => JSON.stringify((JSON.parse(begun) as unknown[]).map((part, at) => (at === 2 ? sorted(model) : part)))
+
+/** Whether a task gives all that its Worker began with, and at most its goal or its check says something else. */
+const onlyWords = (begun: string, { goal, check, ...fields }: Task) => {
+	const [, agent, model, permissions, place] = JSON.parse(begun)
+	return beginning({ ...fields, goal, check }) === JSON.stringify([goal, agent ?? undefined, model, permissions ?? undefined, place, check])
+}
+
 /** Why something went wrong, in words for the user. */
 const forUser = (problem: unknown) => (problem instanceof Refused ? problem.user : words(problem))
 
@@ -1639,6 +2371,8 @@ interface Told {
 	what: What
 	text: string
 	why?: string
+	/** Whether the user can have it go on with one click, or answers in words. */
+	asks?: "go_on" | "answer"
 	leads_to?: LeadsTo
 }
 

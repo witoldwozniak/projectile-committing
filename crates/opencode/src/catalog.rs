@@ -7,9 +7,10 @@ use std::time::Duration;
 use opencode_kit::async_task::spawn_async_after;
 use opencode_kit::client::Server;
 use opencode_kit::integration::location_query;
-use opencode_kit::plain_error::plain_error;
 use rune::Waker;
 use serde_json::Value;
+
+use crate::reasons::{note, plain_text};
 
 /// The server announces each list that changed on its own. Waiting this long turns a burst into one read.
 const SETTLE: Duration = Duration::from_millis(150);
@@ -91,7 +92,7 @@ async fn fetch(server: &Server, directory: &str) -> Result<Answers, String> {
     let get = async |what: &str| {
         let text = server.get_text_ready(&format!("/api/{what}{query}")).await.map_err(|e| e.to_string());
         let rows = text.and_then(|text| rows(&text));
-        rows.map_err(|e| format!("The {what} list didn't load: {}", plain_error(&e)))
+        rows.map_err(|e| format!("The {what} list didn't load: {}", plain_text(&e)))
     };
     let mut own_commands = Vec::new();
     for folder in COMMANDS {
@@ -117,7 +118,10 @@ async fn fetch(server: &Server, directory: &str) -> Result<Answers, String> {
 /// The rows of a list. The server sends most lists as `{ "location": …, "data": […] }` and the config as a bare `[…]`.
 /// Anything else is an error: the pickers would take it for an empty list.
 fn rows(text: &str) -> Result<Value, String> {
-    let mut answer: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut answer: Value = serde_json::from_str(text).map_err(|e| {
+        note(&format!("a list can't be read: {e}"));
+        "OpenCode's answer isn't what this app expects. Another version of OpenCode may be needed"
+    })?;
     let rows = if answer.is_object() { answer["data"].take() } else { answer };
     if rows.is_array() { Ok(rows) } else { Err("the server's answer isn't a list".into()) }
 }

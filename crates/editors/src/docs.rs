@@ -356,7 +356,7 @@ fn above<H: EditorsHost>(s: &H, doc: &Doc, file: &File) -> El {
     let switch = look::button(look, &key("switch"), if doc.reads { "Write" } else { "Read" }).on_press(switch);
     let saved = rune::text(saved).font(text::SMALL).color(look.muted).nowrap();
     // Its own row where the others leave no room.
-    let right = row().shrink_by(0.0).items_center().gap(space::S).child(saved).child(switch);
+    let right = row().key(key("right")).shrink_by(0.0).items_center().gap(space::S).child(saved).child(switch);
     row()
         .flex_wrap()
         .w_full()
@@ -434,7 +434,8 @@ fn shortcut<H: EditorsHost>(s: &mut H, place: &(String, String), pressed: &KeyEv
 
 fn reading<H: EditorsHost>(s: &H, session: &str, doc: &Doc, place: &(String, String)) -> El {
     let (session, path, ticked) = (session.to_owned(), place.1.clone(), place.clone());
-    Markdown::new(doc.edit.text.clone())
+    let link = s.focused_link().filter(|(path, _)| path.contains("read")).map(|(_, to)| to);
+    look::ringed_link(Markdown::new(doc.edit.text.clone()), s.look(), link)
         .key(key("read", &place.0, &place.1))
         .windowed(true)
         .on_link_tx(move |s: &mut H, link, tx| s.follow(&session, link, Some(&path), false, tx))

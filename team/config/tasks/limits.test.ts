@@ -56,3 +56,27 @@ test("a Worker whose question nobody answers is told so, and not asked whether i
 	await until("it to go on without", async () => (await world.task(id)).fields.state === "done")
 	expect((await heard((await world.task(id)).fields.session!)).some((text) => text.includes("is still open"))).toBe(false)
 }, LIMIT)
+
+test("a used-up limit asks the user, whoever notices first that the run has failed", async () => {
+	// It looks so often that it is as quick as the event of the run.
+	const world = await World.start({ check_every_seconds: 0.02, look_every_seconds: 0.02, starts_an_hour: 1000 })
+	try {
+		world.quiet()
+		const { id: project, folder } = await world.project("used-up")
+		await world.session(folder)
+		const tasks = Array.from({ length: 12 }, (_, at) => ({ id: `task_used${at}`, limit: at % 4 !== 3 }))
+		for (const { id, limit } of tasks) {
+			world.work(`Use up ${id}`, { tools: [{ name: "read", input: { path: "README.md" } }] }, { fail: limit ? { status: 429, message: "Usage limit reached" } : { status: 400, message: "No such thing" } } as any)
+			await world.save(id, { project, goal: `Use up ${id}`, place: { folder }, agent: "builder", check: "", state: "working", position: 1, permissions: "full_access" })
+		}
+		for (const { id, limit } of tasks) {
+			await until(`${id} to end`, async () => ["asked", "failed"].includes((await world.events(id)).at(-1)?.what ?? ""), 40_000)
+			const { what, text, why } = (await world.events(id)).at(-1) as any
+			expect([id, (await world.task(id)).fields.state, what]).toEqual([id, limit ? "needs_user" : "failed", limit ? "asked" : "failed"])
+			expect(text).toContain(limit ? "a limit is used up" : "stopped with an error")
+			expect(why).toContain(limit ? "Usage limit reached" : "No such thing")
+		}
+	} finally {
+		await world.stop()
+	}
+}, 90_000)

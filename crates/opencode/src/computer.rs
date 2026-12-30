@@ -1,6 +1,8 @@
 //! What only the computer that the window runs on can tell: what its programs say, and what was kept there. A browser has
 //! none, so a phone leaves out what needs it.
 
+use types::Time;
+
 /// The programs of this computer, and a small memory.
 pub trait Computer: Send + Sync {
     /// Runs `program` with `args`, writes `input` to it, and returns the first line of its output that `wanted` takes.
@@ -17,6 +19,10 @@ pub trait Computer: Send + Sync {
     fn recall(&self, name: &str) -> Result<Option<String>, String>;
 
     fn keep(&self, name: &str, text: &str) -> Result<(), String>;
+
+    /// When the program with the number `pid` started. `host` is the computer that it says it runs on. `None`: this computer
+    /// can't tell, or it is another one.
+    fn started(&self, pid: u32, host: &str) -> Option<Time>;
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -30,7 +36,10 @@ mod here {
     use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::time::{Duration, Instant};
 
+    use types::Time;
+
     use super::Computer;
+    use crate::reasons::of_system;
 
     /// How long a program may take. They look something up on the internet.
     const PATIENCE: Duration = Duration::from_secs(30);
@@ -55,6 +64,17 @@ mod here {
         Ok(folder.join("projectile-committing").join(name))
     }
 
+    /// How many ticks a second has in what Linux says about programs, on every kind of computer that OpenCode runs on
+    /// (`USER_HZ`).
+    const TICKS: f64 = 100.0;
+
+    /// How long this computer had run when a program started, out of its `/proc/<pid>/stat`. The name of the program comes
+    /// before that, and can have spaces and brackets in it.
+    fn started_after(stat: &str) -> Option<f64> {
+        let (_, fields) = stat.rsplit_once(')')?;
+        Some(fields.split_whitespace().nth(19)?.parse::<f64>().ok()? / TICKS)
+    }
+
     /// `program`, without what only the window has to know.
     fn asked(program: &str) -> Command {
         let mut command = Command::new(program);
@@ -72,7 +92,8 @@ mod here {
         ) -> Result<Option<String>, String> {
             // Away from any project, whose settings could make it do more than answer. Nobody else puts files there.
             let alone = file("alone")?;
-            std::fs::create_dir_all(&alone).map_err(|e| format!("{}: {e}", alone.display()))?;
+            std::fs::create_dir_all(&alone)
+                .map_err(|e| format!("{} can't be made: {}.", alone.display(), of_system(&e)))?;
             let started = asked(program)
                 .args(args)
                 .current_dir(alone)
@@ -83,13 +104,15 @@ mod here {
             let mut running = match started {
                 Ok(child) => Running(child),
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(format!("{program} didn't start: {e}")),
+                Err(e) => return Err(format!("{program} didn't start: {}.", of_system(&e))),
             };
             // Held open until the answer is here: some take its end for a goodbye.
             let mut stdin = running.0.stdin.take().expect("piped");
             match stdin.write_all(input.as_bytes()).and_then(|()| stdin.flush()) {
                 // It answered and left without reading.
-                Err(e) if e.kind() != ErrorKind::BrokenPipe => return Err(format!("{program} didn't listen: {e}")),
+                Err(e) if e.kind() != ErrorKind::BrokenPipe => {
+                    return Err(format!("{program} didn't listen: {}.", of_system(&e)));
+                }
                 _ => {}
             }
             let output = BufReader::new(running.0.stdout.take().expect("piped"));
@@ -114,7 +137,7 @@ mod here {
             match std::fs::read_to_string(&file) {
                 Ok(text) => Ok(Some(text)),
                 Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(format!("{}: {e}", file.display())),
+                Err(e) => Err(format!("{} can't be read: {}.", file.display(), of_system(&e))),
             }
         }
 
@@ -122,7 +145,18 @@ mod here {
             let file = file(name)?;
             let folder = file.parent().expect("a file in a folder");
             let written = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&file, text));
-            written.map_err(|e| format!("{}: {e}", file.display()))
+            written.map_err(|e| format!("{} can't be written: {}.", file.display(), of_system(&e)))
+        }
+
+        fn started(&self, pid: u32, host: &str) -> Option<Time> {
+            let read = |path: &str| std::fs::read_to_string(path).ok();
+            // In a container, its numbers are those of other programs here.
+            if read("/proc/sys/kernel/hostname")?.trim() != host {
+                return None;
+            }
+            let after = started_after(&read(&format!("/proc/{pid}/stat"))?)?;
+            let runs: f64 = read("/proc/uptime")?.split_whitespace().next()?.parse().ok()?;
+            Some(crate::engine::now() - ((runs - after) * 1000.0) as Time)
         }
     }
 
@@ -135,6 +169,21 @@ mod here {
             let command = asked("cat");
             let removed: Vec<_> = command.get_envs().filter(|(_, value)| value.is_none()).collect();
             assert_eq!(removed, [("OPENCODE_SERVER_PASSWORD".as_ref(), None)]);
+        }
+
+        #[test]
+        fn a_computer_knows_when_a_program_started() {
+            let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+            let before = crate::engine::now();
+            let child = Running(Command::new("sleep").arg("20").spawn().unwrap());
+            let after = crate::engine::now();
+            std::thread::sleep(Duration::from_millis(300));
+            let started = ThisComputer.started(child.0.id(), host.trim()).unwrap();
+            assert!((before - 50..=after + 50).contains(&started), "{before} {started} {after}");
+            assert_eq!(ThisComputer.started(child.0.id(), "another"), None);
+            assert_eq!(ThisComputer.started(u32::MAX, host.trim()), None);
+            let stat = "7 (a) S 1 (b) S 1 1 1 0 -1 4 1 0 0 0 0 0 0 0 20 0 1 0 1250 0 0";
+            assert_eq!(started_after(stat), Some(12.5));
         }
 
         #[test]

@@ -1,0 +1,14 @@
+# Says which changes may go into the running window: the check of Rune's own `rune dev`, for `bun dev/hot.ts`. It is a
+# workspace of its own, so that neither the app nor a check of the repository builds it.
+[workspace]
+
+[package]
+name = "hot-check"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+# The Rune that the app is pinned to. A test in dev/hot.test.ts looks after it.
+rune-cli = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }

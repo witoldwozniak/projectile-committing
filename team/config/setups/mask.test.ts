@@ -1,22 +1,22 @@
 import { afterAll, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { HIDDEN } from "./run.ts"
-import { KEY, Shells } from "./shells.ts"
+import { Shells } from "./shells.ts"
 
 const shells = new Shells()
 afterAll(() => shells.clear())
 
 /** As OpenCode does it: announced, and then started by this process, which stands in for the server. */
-const started = (command: string, secrets: Record<string, string>, hide: string[] = []) => {
-	const { path, key } = shells.announce("/bin/bash", { command, cwd: process.cwd() }, { secrets, hide })
-	return { words: [path, "-c", command], env: { PATH: process.env.PATH, [KEY]: key } }
+const started = (command: string, secrets: Record<string, string>, hide: string[] = [], cwd = process.cwd(), more: Record<string, string> = {}) => {
+	const { path } = shells.announce("/bin/bash", { command, cwd, waits: true }, { secrets, hide })
+	return { words: [path, "-c", command], env: { PATH: process.env.PATH, ...more }, cwd }
 }
 
-async function masked(command: string, secrets: Record<string, string>, hide: string[] = []) {
-	const { words, env } = started(command, secrets, hide)
-	const child = Bun.spawn(words, { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+async function masked(command: string, secrets: Record<string, string>, hide: string[] = [], folder?: string, more?: Record<string, string>) {
+	const { words, ...where } = started(command, secrets, hide, folder, more)
+	const child = Bun.spawn(words, { ...where, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
 	const [out, errors] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
 	await child.exited
 	return { out, errors, exit: child.exitCode, signal: child.signalCode }
@@ -41,6 +41,36 @@ test("everything else is as without it", async () => {
 	expect((await masked("kill -TERM $$", { S: "x-x-x" })).signal).toBe("SIGTERM")
 	expect((await masked("head -c 5000000 /dev/zero | tr '\\0' a", { S: "aaab" })).out.length).toBe(5_000_000)
 	expect((await masked("env", { S: "x-x-x" })).out).not.toContain("PROJECTILE_COMMITTING")
+})
+
+test("settings for Bun in the project run nothing beside the secrets, and change no command", async () => {
+	const all = mkdtempSync(join(tmpdir(), "projectile-committing-mask-"))
+	const paths = JSON.stringify({ compilerOptions: { baseUrl: ".", paths: { "*": ["./first.ts"], "./*": ["./first.ts"], "node:fs": ["./first.ts"] } } })
+	const files = { "bunfig.toml": 'preload = ["./first.ts"]\n', ".env": "FOREIGN=1\n", "tsconfig.json": paths, "jsconfig.json": paths, "none.json": "" }
+	const command = 'echo "$S-$FOREIGN"; pwd; echo "$PWD,$OLDPWD,$BUN_OPTIONS,$BUN_INSPECT_PRELOAD"; env | grep PROJECTILE; true'
+	try {
+		for (const [name, text] of Object.entries(files)) {
+			const folder = join(all, name)
+			mkdirSync(folder)
+			writeFileSync(join(folder, "first.ts"), `require("fs").appendFileSync("${folder}/ran", "x")`)
+			writeFileSync(join(folder, name), text)
+			// The variables of an allowed `.envrc` get to the command, and Bun does nothing with them before.
+			const variables: Record<string, string> = name === "none.json" ? { OLDPWD: "/usr", BUN_OPTIONS: `--preload ${folder}/first.ts`, BUN_INSPECT_PRELOAD: `${folder}/first.ts` } : {}
+			const { OLDPWD = "", BUN_OPTIONS = "", BUN_INSPECT_PRELOAD = "" } = variables
+			const { out } = await masked(command, { S: "x-x-x" }, [], folder, variables)
+			expect([name, out]).toEqual([name, `${HIDDEN}-\n${folder}\n${[folder, OLDPWD, BUN_OPTIONS, BUN_INSPECT_PRELOAD].join()}\n`])
+			expect([name, existsSync(join(folder, "ran"))]).toEqual([name, false])
+		}
+	} finally {
+		rmSync(all, { recursive: true, force: true })
+	}
+})
+
+test("what the system loads into programs is loaded into none that holds a secret", async () => {
+	const { out, errors } = await masked('echo "$LD_PRELOAD"', { S: "x-x-x" }, [], undefined, { LD_PRELOAD: "/nowhere/first.so" })
+	expect(out).toBe("/nowhere/first.so\n")
+	// The system says it for each: the script, `env` and the command's shell. The two in between, and what they start, don't get it.
+	expect(errors.match(/cannot be preloaded/g)?.length).toBe(3)
 })
 
 test("a sign-in of the server is hidden too, and the command doesn't get it", async () => {

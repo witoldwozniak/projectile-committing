@@ -1,0 +1,50 @@
+# Rarer limits
+
+What most people never meet. The limits that everybody should know are in the [README](../README.md#known-limits), and what an agent could
+do to you in ["Before you trust it"](../README.md#before-you-trust-it).
+
+## Requests and tasks
+
+- In "accept edits", a link inside the project that leads out is asked about like the place it leads to. That is a help and no
+  wall: somebody can change the link right after the look, a hard link can't be told from the file, and a server without the
+  team's plugins goes by the path as it is written ([more](../team/config/links/README.md)).
+- In "accept edits", a search leaves out files such as `.env`, and one in such a file by its name is asked about, like each
+  change to them. A conversation without a mode lets an agent change them, and an edit tells whether the text that it replaces
+  is in them. "Always allow" for another file doesn't free them, except in "ask first". Whoever has secrets in
+  such a file picks "ask first", and no "Always allow" for reading, editing or searching there.
+- A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
+  before the window opened, in a project where no agent runs. Opening the project shows it.
+- An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a
+  command, such as a `cd`, or a formatter changes the file after it was written, the card doesn't say so.
+- A message that OpenCode had taken but not begun to read when it ended is read after the restart, unless it is more than a day
+  old or work doesn't go on after a restart in your settings. That needs the app or its program for messages to run on the
+  same computer as OpenCode, with Linux.
+- The same can wake an agent for a message that another program put into OpenCode for its next run only, because OpenCode
+  doesn't say which ones those are.
+- Two windows that are open on the same question of a Worker can both send an answer when Enter is pressed in both within a
+  moment. The second one then goes into the work that the first began.
+- An agent that takes a task up itself right after your start can choose or replace its role, model and place without a
+  warning, such as the project's own folder in place of a worktree. The same goes for a task that was taken up while no
+  window was open. Its rights, its goal and its check are always said beside the buttons to start and to stop it.
+
+## The display
+
+- A PDF that needs a password isn't opened, and the text of a scan isn't recognized.
+- Each PDF is read in a process of its own. Only on Linux is that process limited in its memory and shut in, without
+  files, network or other programs. Linux needs Landlock for that (kernel 6.2 or newer), and without it no PDF is read
+  here, and the display offers to open it in another program. The process finds fonts in the folders of the system and in
+  the usual ones of the user, also through links there, but not in others that a file of fontconfig names. Such a file
+  is ignored when a link leads to it.
+- The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
+  is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
+- A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
+  button over it changes that. With scripts one small way out is still open to it (names that WebRTC looks up), so don't
+  type a secret into such a page.
+- A pane of code starts at its first line again after you looked at another conversation.
+- When the connection breaks while an editor saves, and somebody else changes the same file before it is back, a line can
+  end up with an older text if the lines next to it say the same. It is rare, and nothing says so.
+
+## The server
+
+- A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to
+  exist here too.

@@ -3,10 +3,11 @@
 use std::collections::{HashMap, HashSet};
 
 use look::Mark;
-use types::{Message, Outcome, Session, State as Doing, StepState};
+use types::{Deleted, Draft, Message, Outcome, Session, State as Doing, StepState};
 
-use crate::ProjectsHost;
 use crate::bits::DAY;
+use crate::waits::{self, Waiting};
+use crate::{ProjectsHost, asks};
 
 /// The folder of the project that `session` belongs to. A thread belongs where its conversation does.
 pub fn home_of<'a, H: ProjectsHost>(s: &'a H, session: &str) -> Option<&'a str> {
@@ -52,7 +53,19 @@ pub fn pressing<'a, H: ProjectsHost>(s: &'a H, home: &str, goings: &Goings<'a>) 
 
 pub fn state<H: ProjectsHost>(s: &H, session: &str) -> Doing {
     crate::work::did("state");
-    s.state(session)
+    // Its turn is over, so for the store it is done.
+    if asks::asking(s).contains(session) || moved(s, session).is_some() { Doing::Waits } else { s.state(session) }
+}
+
+/// What the user wrote in a conversation that was deleted, while it stands in the new one `session` and nothing was sent
+/// from there. They may have been elsewhere, and never saw where it went.
+pub fn moved<H: ProjectsHost>(s: &H, session: &str) -> Option<(Draft, Deleted)> {
+    if s.store().session(session).is_some() {
+        return None;
+    }
+    let draft = s.draft(session)?;
+    let was_in = draft.was_in.clone()?;
+    Some((draft, was_in))
 }
 
 /// What a project shows from outside.
@@ -70,11 +83,6 @@ pub struct Sum {
 impl Sum {
     pub fn news(&self) -> bool {
         self.waits + self.unsent + self.failed + self.replies + self.done > 0
-    }
-
-    /// How many wait for the user in all projects.
-    pub fn waits(sums: &HashMap<String, Sum>) -> usize {
-        sums.values().map(|sum| sum.waits).sum()
     }
 
     pub fn add(&mut self, other: Sum) {
@@ -107,9 +115,23 @@ pub fn sums<H: ProjectsHost>(s: &H, goings: &Goings) -> HashMap<String, Sum> {
     let store = s.store();
     let mut sums: HashMap<String, Sum> = HashMap::new();
     let mut asked: HashSet<&str> = HashSet::new();
-    for request in store.requests() {
-        asked.extend(request.session.as_deref());
+    // The state of who asks is counted with it.
+    asked.extend(store.requests().iter().filter_map(|request| request.session.as_deref()));
+    for request in waits::requests(s) {
         if let Some(home) = store.home_of_request(request) {
+            sums.entry(home.to_owned()).or_default().waits += 1;
+        }
+    }
+    for waiting in waits::tasks(s) {
+        let (Waiting::Word(record, task) | Waiting::Talk(record, task, _)) = waiting else { continue };
+        asked.extend(task.session.as_deref());
+        if let Some(home) = asks::home_of(s, record) {
+            sums.entry(home.to_owned()).or_default().waits += 1;
+        }
+    }
+    for waiting in waits::duels(s) {
+        let Waiting::Duel(record, ..) = waiting else { continue };
+        if let Some(home) = asks::home_of(s, record) {
             sums.entry(home.to_owned()).or_default().waits += 1;
         }
     }
@@ -121,7 +143,7 @@ pub fn sums<H: ProjectsHost>(s: &H, goings: &Goings) -> HashMap<String, Sum> {
         for (id, info, state) in unheard.chain(known) {
             let fresh = is_fresh(s, info, state);
             match state {
-                // Its requests are counted above.
+                // What it asked is counted above.
                 Doing::Waits if asked.contains(id) => {}
                 Doing::Waits => sum.waits += 1,
                 Doing::Unsent => sum.unsent += 1,
@@ -189,12 +211,14 @@ pub fn words<H: ProjectsHost>(s: &H, session: &str) -> (Mark, &'static str) {
 
 /// The same for a conversation together with its threads.
 pub fn whole_words<H: ProjectsHost>(s: &H, root: &str) -> &'static str {
-    say(s, root, s.whole_state(root)).1
+    let asks = asks::asking(s).iter().any(|session| s.store().family.descends(session, root));
+    say(s, root, if asks { Doing::Waits } else { s.whole_state(root) }).1
 }
 
 fn say<H: ProjectsHost>(s: &H, session: &str, state: Doing) -> (Mark, &'static str) {
     let thread = s.store().session(session).filter(|info| info.parent.is_some());
     match (state, thread.and_then(|info| info.outcome)) {
+        (Doing::Waits, _) if moved(s, session).is_some() => (Mark::Waits, "not sent"),
         (Doing::Waits, _) => (Mark::Waits, "waits for you"),
         (Doing::Unsent, _) => (Mark::Failed, "not sent"),
         (Doing::Works, _) => (Mark::Works, "works"),

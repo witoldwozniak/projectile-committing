@@ -26,6 +26,9 @@ use crate::usage;
 const COMMAND: &str = "command";
 const SKILL: &str = "skill";
 
+/// How the words of an approval end that an "always" doesn't answer for good: `format/each-time.json`.
+const EACH_TIME: &str = "This is asked about each time, so “Always allow” isn't offered.";
+
 fn some(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
@@ -144,7 +147,7 @@ pub fn request(pending: &Pending, rest: &Rest) -> Request {
                 resources: resources.clone(),
                 message: message.clone(),
                 input: input.as_deref().map_or_else(Vec::new, inputs),
-                can_always: *can_save,
+                can_always: *can_save && !message.ends_with(EACH_TIME),
                 always: rest.always.clone(),
                 automation: rest.automation.clone(),
                 step: rest.step.clone(),
@@ -232,7 +235,12 @@ pub fn message(message: &theirs::Message) -> Message {
                 CompactionStatus::Failed => StepState::Failed,
             },
             summary: compaction.summary.clone(),
-            failure: compaction.error.clone().map(|(kind, message)| Failure { kind, message, used_up: None }),
+            failure: compaction.error.clone().map(|(kind, message)| Failure {
+                kind,
+                message,
+                used_up: None,
+                stopped: false,
+            }),
         }),
         theirs::Message::Notice(notice) => Message::Notice(self::notice(notice)),
     }
@@ -241,8 +249,12 @@ pub fn message(message: &theirs::Message) -> Message {
 fn reply(assistant: &theirs::Assistant) -> Reply {
     let provider = assistant.model.as_deref().map(|model| model.provider.as_str()).unwrap_or_default();
     let ended = assistant.completed.get().unwrap_or(assistant.created);
-    let said =
-        assistant.error().map(|message| Failure { kind: String::new(), message: message.to_owned(), used_up: None });
+    let said = assistant.error().map(|message| Failure {
+        kind: String::new(),
+        message: message.to_owned(),
+        used_up: None,
+        stopped: false,
+    });
     Reply {
         id: assistant.id.clone(),
         agent: assistant.agent.as_ref().map(|agent| agent.to_string()),
@@ -268,9 +280,41 @@ fn reply(assistant: &theirs::Assistant) -> Reply {
     }
 }
 
+/// What OpenCode says about work that was stopped.
+const INTERRUPTED: [&str; 2] = ["Step interrupted", "Tool execution interrupted"];
+
+/// Whether an error only says that a person, an agent or the end of the server stopped the work. For a step, OpenCode's
+/// client passes on the words and not the kind.
+fn is_stop(message: &str) -> bool {
+    INTERRUPTED.iter().any(|stop| {
+        message
+            .strip_prefix(stop)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(": ") || rest.starts_with(" (sessionID: "))
+    })
+}
+
+/// Whether the error of a tool says that the tool was stopped. A command that ran keeps what it printed, and OpenCode's
+/// notice stands below that.
+fn was_stopped(error: &str) -> bool {
+    let command = |line: &str| line.starts_with("Command interrupted by the user") && line.ends_with('.');
+    is_stop(error) || error.lines().next_back().is_some_and(command)
+}
+
+/// The reason of a failure. OpenCode's own words for a missing provider only name the session.
+fn in_our_words(message: &str) -> String {
+    if is_stop(message) {
+        return "It was stopped here.".into();
+    }
+    if message.starts_with("No model is available for session") {
+        return "No model could answer, because no model provider is connected.".into();
+    }
+    message.to_owned()
+}
+
 fn failure(error: &theirs::StepError, provider: &str, at: Time) -> Failure {
     let used_up = halts::used_up(error, provider, at);
-    Failure { kind: error.kind.clone(), message: error.message.clone(), used_up }
+    let stopped = error.kind == "aborted";
+    Failure { kind: error.kind.clone(), message: in_our_words(&error.message), used_up, stopped }
 }
 
 fn part(part: &theirs::Part) -> Part {
@@ -305,10 +349,11 @@ fn step(tool: &theirs::ToolPart) -> Step {
             ToolStatus::Pending => StepState::Waiting,
             ToolStatus::Running => StepState::Running,
             ToolStatus::Completed => StepState::Done,
+            ToolStatus::Error if payload.summary().error().is_some_and(was_stopped) => StepState::Stopped,
             ToolStatus::Error => StepState::Failed,
         },
         output: payload.output(&tool.status).unwrap_or_default().into_owned(),
-        error: payload.summary().error().map(str::to_owned),
+        error: payload.summary().error().map(in_our_words),
         thread: theirs::subagent_session(&input, &metadata).map(str::to_owned),
         input,
         changes: changes.collect(),
@@ -460,11 +505,40 @@ mod tests {
     use opencode_kit::model::{parse_form, parse_permission, parse_project, parse_session};
 
     #[test]
+    fn a_missing_provider_is_said_without_the_name_of_the_session() {
+        assert!(in_our_words("No model is available for session ses_abc").contains("no model provider is connected"));
+        assert_eq!(in_our_words("Overloaded"), "Overloaded");
+        assert_eq!(in_our_words("Step interrupted"), "It was stopped here.");
+        for stopped in ["Tool execution interrupted", "Tool execution interrupted: subagent (sessionID: ses_1)"] {
+            assert!(is_stop(stopped), "{stopped}");
+        }
+        assert!(!is_stop("Step interrupted the build"));
+        assert!(was_stopped("Tool execution interrupted"));
+        assert!(was_stopped("two lamps\n\nCommand interrupted by the user (shell ID: sh_1)."));
+        assert!(was_stopped("Command interrupted by the user before it started."));
+        assert!(!was_stopped("Command interrupted by the user (shell ID: sh_1).\n\nCommand exited with code 1."));
+    }
+
+    #[test]
     fn an_approval_says_what_is_there_only_in_part() {
         let approval = json!({"id": "p", "sessionID": "s", "action": "edit", "resources": ["a"]});
         let rest = Rest { cut: vec!["a".into()], ..Rest::default() };
         let Ask::Approval(approval) = request(&parse_permission(&approval).unwrap(), &rest).ask else { panic!() };
         assert_eq!(approval.cut, ["a"]);
+    }
+
+    #[test]
+    fn what_is_asked_about_each_time_can_not_be_allowed_for_good() {
+        let example = include_str!("../../../format/each-time.json");
+        let example: Value = serde_json::from_str(example).unwrap();
+        assert_eq!(example, json!({"ends": EACH_TIME}));
+        for (message, can) in [(format!("“.env”.\n{EACH_TIME}"), false), (format!("{EACH_TIME} No."), true)] {
+            let approval = json!({"id": "p", "sessionID": "s", "action": "edit", "resources": [".env"], "save": ["*"], "message": message});
+            let Ask::Approval(approval) = request(&parse_permission(&approval).unwrap(), &Rest::default()).ask else {
+                panic!()
+            };
+            assert_eq!((approval.can_always, approval.message), (can, message));
+        }
     }
 
     #[test]

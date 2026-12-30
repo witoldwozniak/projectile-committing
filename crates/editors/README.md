@@ -75,6 +75,19 @@ when an agent asks for a kind. A test fails when the file is out of date, and wr
 `window.json` under `editors-unsaved`, a long text in a file of its own beside it, and the next window brings it together with the file, or asks. That is only so for
 files that are read whole.
 
+**When it crashes or is killed**, the next window has the same from copies, which are at most about a second old
+(`copies` in `src/lib.rs`, `crates/app/src/crash.rs`). When two windows left something in one file, the second one waits for
+the window after the next. Data and 3D Builds write each finished change into the file at once.
+
+What is still open in a page, such as a cell, a text or a comment that somebody types, is in no change yet. The page sends it
+to the window half a second after it changed (`web/words.ts`), which has a copy of it too. When the page or the window is
+gone before it was taken in, it stands above the file with "Copy", and "+" lists the file (`src/words.rs`). The
+window first counts how often the words are in the file, and says nothing when that is once more than while they were typed:
+the crash came right after they were taken in then. Nobody puts it back by itself. When
+a new file is kept, what is left of it goes along to its new name, because its tab stays the same one. The
+window keeps which new file is on which tab, so that holds for a file that was kept while no window was open too. A
+whiteboard has a text in the file while it is typed, and a document every letter.
+
 ## Two ways to a file
 
 Docs, Whiteboard, Slides and Design read the whole text of a file and write it with `types::Command::Write`. `File` brings
@@ -91,6 +104,8 @@ files on this computer. `src/replace.rs` is the only place that writes, and it
   goes back into its own row, and when that isn't clear any more, into none.
 
 Two changes at once are therefore not brought together there: the later one is refused, and the user sends it again.
+A program that saves slowly leaves half a file for a moment. So when a file can't be read right after somebody wrote to it,
+it is read again once it rests for a second, and only then is it called broken (`read_whole` in `src/replace.rs`).
 CSV and JSON can be changed up to 8 MB. Data can't undo a change yet.
 
 A database is opened for reading only, without trusting what it defines, and no file is made beside it. One that a crash

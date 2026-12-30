@@ -4,6 +4,7 @@
 import type { ProjectCommand } from "./commands.ts"
 import type { Envrc } from "./direnv.ts"
 import { KNOWN, type Reach } from "./judge.ts"
+import { WITHOUT_GITHUB } from "./ours.ts"
 import type { Setup } from "./setup.ts"
 import type { Tool } from "./tools.ts"
 import type { Holding } from "./tracker.ts"
@@ -14,14 +15,16 @@ export interface About {
 	tools: Tool[]
 	envrc: Envrc
 	commands: ProjectCommand[]
+	/** Whether the team has a sign-in at GitHub. */
+	github: boolean
 }
 
 /** As many of the project's commands are listed. The rest would only fill the conversation. */
 const LISTED = 60
 
-export function brief({ setup, reaches, tools, envrc, commands }: About): string {
+export function brief({ setup, reaches, tools, envrc, commands, github }: About): string {
 	const parts: string[] = []
-	const itself = "- `opencode`: you may not use this program, except for `--version` and `--help`. It would act as the user."
+	const itself = "- `opencode`: you may not use this program, except for `--version` and `--help`. It would act as the user. The same goes for `projectile-committing-phone`, but for its `--help`."
 	const lines = tools.flatMap(({ name, installed }) => {
 		const reach = reaches.get(name)!
 		const about = KNOWN.find((tool) => tool.name === name)
@@ -32,6 +35,7 @@ export function brief({ setup, reaches, tools, envrc, commands }: About): string
 		return [`- \`${name}\`: ${HOW[reach]}${reach === "look_only" ? `: ${looksOf(name)}` : ""}.${reach === "freely" && about?.always_says ? ` ${about.always_says} still needs the user's approval.` : ""}${state.length > 0 ? ` It is ${state.join(", and ")}.` : ""}`]
 	})
 	parts.push(`Command-line tools, and how far you may go with each. A command that needs the user's approval waits for it.\n${[...lines, itself].join("\n")}`)
+	if (!github) parts.push(`${WITHOUT_GITHUB} Work and commit as usual. Say once what waits for it, and don't try \`git push\`, \`gh\`, \`review_pull\` or \`merge_pull\` before the user says that it is there. This text changes then.`)
 	const secrets = Object.keys(setup.secrets)
 	const variables = [...new Set([...Object.keys(setup.variables), ...(envrc.state === "loaded" ? Object.keys(envrc.variables).filter((name) => !name.startsWith("DIRENV_") && name !== "PATH") : [])])].filter((name) => !secrets.includes(name))
 	if (variables.length > 0) parts.push(`Your commands have these variables: ${variables.map((name) => `\`${name}\``).join(", ")}.`)

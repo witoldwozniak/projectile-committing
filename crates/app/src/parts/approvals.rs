@@ -1,12 +1,12 @@
 //! The "Approvals and questions" part, connected to the window.
 
 use approvals::{ApprovalsHost, OnScreen, Polled, State};
-use opencode_ui::palette::Pal;
-use opencode_ui::popup;
-use rune::{El, KeyEvent, Tx};
+use host::Host as _;
+use rune::{El, Key, KeyEvent, Mods, Tx};
 use types::{Ask, Questions, Request, Update, tracker};
 
-use crate::app::{App, Page};
+use crate::app::App;
+use crate::keyboard::covered;
 
 #[derive(Default)]
 pub struct Part {
@@ -20,36 +20,100 @@ impl ApprovalsHost for App {
     fn approvals_mut(&mut self) -> &mut State {
         &mut self.approvals.state
     }
+    /// The request of a thread whose chat is on screen too stands only there. So the person can write to its Coordinator
+    /// meanwhile, and one thing isn't asked twice side by side.
+    fn stands_elsewhere(&self, session: &str, request: &Request) -> bool {
+        beside(self, session, request).is_some()
+    }
+    fn has_text_box(&self, session: &str) -> bool {
+        self.writes_in(session)
+    }
+    fn typed(&mut self, session: &str, ev: &KeyEvent) -> bool {
+        // A thread can go on, and lose its text box, while somebody writes over its card. What they wrote stays there, and so
+        // does the rest.
+        if self.writes_in(session) || self.keyboard.wrote_on_card_of(session) {
+            let writes = writes_on(self, session, ev);
+            if writes {
+                self.keyboard.writes_in_chat();
+            }
+            return writes;
+        }
+        // A thread that has no text box has no message either. What was written for a question that is gone went into the one
+        // above it, and so does the rest of the word.
+        let above = self.takes_words_for(session).to_owned();
+        self.keyboard.is_unaware() && writes_on(self, &above, ev)
+    }
 }
 
-/// Swaps the text box for what waits, and back.
-pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let here = (s.page == Page::Talk).then(|| (s.here().to_owned(), s.writing().directory.clone()));
-    // Under the display's dialog nobody can read it, as in a window that is behind another.
-    let focused = s.focused && !s.display.state.has_dialog();
-    let on_screen = OnScreen { sessions: here.into_iter().collect(), focused };
-    let Polled { changed, swapped } = ::approvals::poll(s, on_screen, tx);
-    if swapped.is_empty() {
-        return changed;
-    }
-    popup::dismiss(s, tx);
-    if !focus(s, tx) {
-        // The text box takes the keyboard back, and a thread has none.
-        let writes = s.writes();
-        s.writing_mut().edit.focused = writes;
+/// Lets the key go on in the message of `session`, if it writes something.
+pub fn writes_on(s: &mut App, session: &str, ev: &KeyEvent) -> bool {
+    let new_line = ev.key == Key::Enter && ev.mods == Mods { shift: true, ..Mods::NONE };
+    let Some(draft) = s.text_box.state.draft_mut(session).filter(|_| new_line || types_words(ev)) else { return false };
+    if new_line {
+        draft.edit.insert_user("\n")
+    } else {
+        drop(draft.edit.key(ev, None))
     }
     true
 }
 
-/// Gives the keyboard to what waits here, if something does. It goes to the card and not to a button, so that a key that
-/// was meant for the text box presses nothing.
-pub fn focus(s: &mut App, tx: &mut Tx) -> bool {
-    let card = approvals::card(s, s.here(), &s.writing().directory);
-    if let Some(card) = &card {
-        s.writing_mut().edit.focused = false;
-        tx.focus(card.clone(), false);
+/// Something was pasted while no text field had the keyboard.
+pub fn paste(s: &mut App, words: &str, tx: &Tx) {
+    let session = s.talks_in().to_owned();
+    let card = card(s, &session);
+    let on_card = card.is_some() && tx.focused() == card.as_deref();
+    if !on_card || !s.writes_in(&session) {
+        return;
     }
-    card.is_some()
+    if let Some(draft) = s.text_box.state.draft_mut(&session) {
+        draft.edit.insert_user(&words.replace("\r\n", "\n"));
+        s.keyboard.writes_in_chat();
+    }
+}
+
+/// Whether the key writes or takes back words, and does nothing else, such as sending them.
+pub fn types_words(ev: &KeyEvent) -> bool {
+    matches!(ev.key, Key::Text(_) | Key::Backspace | Key::Delete)
+}
+
+/// The other chat on screen where `request` stands, and not in that of `session`. The card has to be seen there.
+fn beside(s: &App, session: &str, request: &Request) -> Option<String> {
+    let (asker, family) = (request.session.as_ref()?, &s.store.family);
+    let nearer = |chat: &String| chat != session && family.descends(chat, session) && family.descends(asker, chat);
+    s.chats().into_iter().find(|chat| nearer(chat) && super::display::has_room(s, chat))
+}
+
+/// Says in the chat of `session` that threads wait beside it, because nothing else there does.
+pub fn waits_beside(s: &App, session: &str) -> Option<String> {
+    let directory = s.directory_of(session).unwrap_or_default();
+    let ours = s.store.requests().iter().filter(|request| s.store.shows(session, directory, request));
+    let mut chats: Vec<String> = ours.filter_map(|request| beside(s, session, request)).collect();
+    chats.sort_unstable();
+    chats.dedup();
+    match &chats[..] {
+        [] => None,
+        [one] => Some(format!("“{}” waits for you, in its own chat.", s.name(one))),
+        all => Some(format!("{} threads wait for you, in their own chats.", all.len())),
+    }
+}
+
+/// Swaps the text box for what waits, and back. Returns whether something changed that is drawn, and in which chats it was
+/// swapped.
+pub fn poll(s: &mut App, tx: &mut Tx) -> (bool, Vec<String>) {
+    let folder = |session: String| {
+        let directory = s.directory_of(&session)?.to_owned();
+        Some((session, directory))
+    };
+    let sessions = s.chats().into_iter().filter_map(folder).collect();
+    // What lies over it hides it, as when the window is behind another.
+    let focused = s.focused && !covered(s);
+    let Polled { changed, swapped } = ::approvals::poll(s, OnScreen { sessions, focused }, tx);
+    (changed || !swapped.is_empty(), swapped)
+}
+
+/// The key of the card that stands in the chat of `session`.
+pub fn card(s: &App, session: &str) -> Option<String> {
+    approvals::card(s, session, s.directory_of(session).unwrap_or_default())
 }
 
 pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
@@ -68,35 +132,33 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     ::approvals::key(s, ev, tx)
 }
 
-/// Whether something stands in the text box's place in the open session.
-pub fn waits(s: &App) -> bool {
-    approvals::card(s, s.here(), &s.writing().directory).is_some()
+/// Whether something stands in the text box's place in `session`.
+pub fn waits(s: &App, session: &str) -> bool {
+    card(s, session).is_some()
 }
 
-/// The request to answer first in `session`.
-pub fn first<'a>(s: &'a App, session: &str) -> Option<&'a Request> {
-    approvals::waiting(s, session, s.directory_of(session).unwrap_or_default()).first().copied()
-}
-
-/// What waits in the open session, in the place of its text box.
-pub fn request(s: &App, _: &Pal) -> Option<El> {
-    approvals::view(s, s.here(), &s.writing().directory)
+/// What waits in `session`, in the place of its text box.
+pub fn request(s: &App, session: &str) -> Option<El> {
+    approvals::view(s, session, s.directory_of(session).unwrap_or_default())
 }
 
 /// What to say when a question waits whose every field is of a kind OpenCode's client leaves out, such as a link to open.
-pub fn trouble(s: &App) -> Option<String> {
+pub fn trouble(s: &App, session: &str) -> Option<String> {
     let empty = |request: &&Request| matches!(&request.ask, Ask::Questions(Questions { questions, .. }) if questions.is_empty());
-    let waits = approvals::waiting(s, s.here(), &s.writing().directory);
+    let waits = approvals::waiting(s, session, s.directory_of(session).unwrap_or_default());
     let words = "An agent asks for something this app can't show, and waits. Answer it in OpenCode's own app.";
-    waits.iter().any(empty).then(|| words.to_owned())
+    // One that a duel holds back comes by itself, and that app would name the model.
+    let held = |request: &&Request| types::blind::held(request).is_some();
+    waits.iter().any(|request| empty(request) && !held(request)).then(|| words.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use opencode::testing::{approval, session};
-    use rune::{AppSpec, Env, Key, Runtime};
+    use rune::{AppSpec, Env, Runtime};
 
     use super::*;
+    use crate::app::Page;
     use crate::kept::Kept;
     use crate::launch::{Conversation, Launch};
 
@@ -114,6 +176,7 @@ mod tests {
             directory: "/work".into(),
             conversation,
             start: false,
+            by_chance: false,
             kept,
         });
         app.attach(std::sync::Arc::new(|| {}));
@@ -132,7 +195,7 @@ mod tests {
 
     fn frame(drawn: &mut Runtime<App>) {
         for _ in 0..3 {
-            let now = drawn.state.clock + 0.1;
+            let now = drawn.state.frame.0 + 0.1;
             drawn.update(|s, tx| {
                 s.poll(now, tx);
             });
@@ -161,14 +224,14 @@ mod tests {
         event(&mut drawn, "permission.asked", approval(ROOT));
         assert!(drawn.find("prompt").is_none() && drawn.find(CARD).is_some());
         drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
-        // What was meant for the text box goes nowhere, and presses no button.
-        [Key::Text("l".into()), Key::Text(" ".into()), Key::Enter].into_iter().for_each(|key| press(&mut drawn, key));
-        assert_eq!(drawn.state.writing().edit.text, "Hel");
+        // What was meant for the text box goes there, and presses no button.
+        [Key::Text("lo".into()), Key::Text(" ".into()), Key::Enter].into_iter().for_each(|key| press(&mut drawn, key));
+        assert_eq!(drawn.state.writing().edit.text, "Hello ");
         assert!(!drawn.state.store.answering("per_ses_root"));
         event(&mut drawn, "permission.replied", serde_json::json!({"requestID": "per_ses_root"}));
         assert!(drawn.find("prompt").is_some() && drawn.find(CARD).is_none());
-        press(&mut drawn, Key::Text("lo".into()));
-        assert_eq!(drawn.state.writing().edit.text, "Hello");
+        press(&mut drawn, Key::Text("you".into()));
+        assert_eq!(drawn.state.writing().edit.text, "Hello you");
         // From the card, Tab goes to its first button.
         event(
             &mut drawn,

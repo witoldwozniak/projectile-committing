@@ -80,6 +80,40 @@ pub(crate) struct Left {
     torn: Option<(String, String)>,
 }
 
+/// The same, where it is.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct LeftRef<'a> {
+    text: &'a str,
+    base: &'a str,
+    version: Option<&'a str>,
+    unsure: Option<&'a str>,
+    torn: Option<(&'a str, &'a str)>,
+}
+
+impl Left {
+    fn as_ref(&self) -> LeftRef<'_> {
+        LeftRef {
+            text: &self.text,
+            base: &self.base,
+            version: self.version.as_deref(),
+            unsure: self.unsure.as_deref(),
+            torn: self.torn.as_ref().map(|(why, theirs)| (&**why, &**theirs)),
+        }
+    }
+}
+
+impl LeftRef<'_> {
+    fn to_owned(self) -> Left {
+        Left {
+            text: self.text.to_owned(),
+            base: self.base.to_owned(),
+            version: self.version.map(str::to_owned),
+            unsure: self.unsure.map(str::to_owned),
+            torn: self.torn.map(|(why, theirs)| (why.to_owned(), theirs.to_owned())),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stands {
     /// It isn't here yet.
@@ -171,18 +205,27 @@ impl File {
 
     /// What the user did and isn't on disk.
     pub(crate) fn to_keep(&self) -> Option<Left> {
+        self.unsaved().map(LeftRef::to_owned)
+    }
+
+    /// Whether `known` is what [`Self::to_keep`] gives. Copies nothing, because a text can be large.
+    pub(crate) fn is_kept(&self, known: &Left) -> bool {
+        self.unsaved().is_some_and(|left| left == known.as_ref())
+    }
+
+    pub(crate) fn unsaved(&self) -> Option<LeftRef<'_>> {
         let nothing = self.is_unchanged() || matches!(self.stands, Stands::Reads | Stands::Shut(_));
         // Two changes of the same can stand against each other with the user's text in both places.
         let (torn, version) = match &self.stands {
-            Stands::Torn { why, theirs, version } => (Some((why.clone(), theirs.clone())), version),
+            Stands::Torn { why, theirs, version } => (Some((&**why, &**theirs)), version),
             _ => (None, &self.base.1),
         };
         let unsure = match &self.asked {
-            Some(Asked::Write(_, text)) => Some(text.clone()),
-            _ => self.unsure.clone(),
+            Some(Asked::Write(_, text)) => Some(&**text),
+            _ => self.unsure.as_deref(),
         };
-        let (text, base) = (self.mine.clone(), self.base.0.clone());
-        (!nothing).then(|| Left { text, base, version: version.clone(), unsure, torn })
+        let (text, base) = (&*self.mine, &*self.base.0);
+        (!nothing).then_some(LeftRef { text, base, version: version.as_deref(), unsure, torn })
     }
 
     /// Whether something of the user's is on its way to the disk, and nobody has to do anything for that.
@@ -213,6 +256,12 @@ impl File {
     /// Whether the answer with this ticket is for this file. It says itself what went wrong.
     pub(crate) fn asked_for(&self, ticket: Ticket) -> bool {
         self.answers(ticket) || self.watch == Some(ticket)
+    }
+
+    /// The tickets that no answer came to yet.
+    pub(crate) fn waits(&self) -> impl Iterator<Item = Ticket> + use<> {
+        let asked = self.asked.as_ref().and_then(|(Asked::Read(ticket) | Asked::Write(ticket, _))| *ticket);
+        asked.into_iter().chain(self.watch)
     }
 
     /// No view will send anything any more that it made of a turn before `turn`.

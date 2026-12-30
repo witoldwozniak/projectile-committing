@@ -3,11 +3,16 @@
 //! That keeps nobody out who looks for it: an agent's command runs as the same user, and can read the password in
 //! `/proc/<number>/environ`. So the window stays for what was written in it, and says so.
 
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// How many seconds pass between two looks at whether there is another team.
 pub const LOOK: f64 = 2.0;
+
+/// How long the team may take for an answer. The window waits for it.
+const ANSWERS: Duration = Duration::from_millis(300);
 
 const ENDED: &str = "The team ended. Open the app again. What you wrote here can still be copied.";
 const AGAIN: &str =
@@ -57,6 +62,12 @@ impl Team {
         std::mem::replace(&mut self.state, state) != state
     }
 
+    /// Whether the team ends once this window is closed, and all that runs in terminals with it. Not when another window is
+    /// open, or when somebody started it in a terminal of their own.
+    pub fn ends_with_the_window(&self) -> bool {
+        self.state == State::Runs && !says_no(&self.control)
+    }
+
     /// What the person has to know, once it isn't there any more.
     pub fn trouble(&self) -> Option<&'static str> {
         match self.state {
@@ -69,5 +80,51 @@ impl Team {
     #[cfg(test)]
     pub fn gone(control: PathBuf) -> Team {
         Team { process: 7, control, state: State::Runs, parent: || 1 }
+    }
+}
+
+/// Without an answer the team may end.
+fn says_no(control: &Path) -> bool {
+    let ask = || {
+        let mut team = UnixStream::connect(control)?;
+        team.set_read_timeout(Some(ANSWERS))?;
+        team.set_write_timeout(Some(ANSWERS))?;
+        // Its number, because two windows can close at the same time.
+        writeln!(team, "{{\"kind\":\"ends\",\"window\":{}}}", std::process::id())?;
+        let mut answer = String::new();
+        // All of it, or the team's end of the socket breaks.
+        team.read_to_string(&mut answer)?;
+        Ok::<_, std::io::Error>(answer)
+    };
+    ask().is_ok_and(|answer| answer == "no\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The words are those of `team/control.ts`.
+    #[test]
+    fn the_team_says_whether_it_ends_with_the_window() {
+        let folder = crate::kept::tests::nowhere();
+        std::fs::create_dir_all(&folder).unwrap();
+        for (answer, ends) in [(Some("yes\n"), true), (Some("no\n"), false), (Some(""), true), (None, true)] {
+            let control = folder.join(format!("{ends}-{}.sock", answer.map_or(9, str::len)));
+            let team = std::os::unix::net::UnixListener::bind(&control).unwrap();
+            let answers = std::thread::spawn(move || {
+                let (mut window, _) = team.accept().unwrap();
+                let mut asks = String::new();
+                std::io::BufRead::read_line(&mut std::io::BufReader::new(&window), &mut asks).unwrap();
+                match answer {
+                    Some(answer) => window.write_all(answer.as_bytes()).unwrap(),
+                    None => std::thread::sleep(2 * ANSWERS),
+                }
+                asks
+            });
+            assert_eq!(Team::gone(control).ends_with_the_window(), ends, "{answer:?}");
+            let asks = format!("{{\"kind\":\"ends\",\"window\":{}}}\n", std::process::id());
+            assert_eq!(answers.join().unwrap(), asks);
+        }
+        assert!(Team::gone(folder.join("nobody.sock")).ends_with_the_window());
     }
 }

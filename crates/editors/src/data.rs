@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use sqlite::Database;
 use text::Text;
 
-use crate::replace::{self, real, replace};
+use crate::replace::{self, read_whole, real, replace};
 use crate::{Answers, Asset, Editor};
 
 const PAGE: &[Asset] = include!("../web/data/dist/assets.rs");
@@ -83,11 +83,16 @@ impl Answers for Table {
 
     fn answer(&mut self, ask: Value) -> Result<Value, String> {
         let ask = serde_json::from_value(ask).map_err(|odd| odd.to_string())?;
-        let reader = match &mut self.reader {
-            Some(reader) => reader,
-            none => none.insert(Reader::open(&self.path)?),
+        let Table { path, reader } = self;
+        let mut answer = || match &mut *reader {
+            Some(reader) => reader.answer(&ask),
+            none => none.insert(Reader::open(path)?).answer(&ask),
         };
-        reader.answer(&ask)
+        match ask {
+            // What is changed is what the user saw, or nothing.
+            Ask::Change { .. } => answer(),
+            _ => read_whole(path, answer),
+        }
     }
 }
 /// A larger CSV or JSON file can be looked at and not changed, because a change replaces all of its text.

@@ -7,8 +7,10 @@ import { basename, dirname } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { rescue } from "../canvas/trash.ts"
 import { made, names } from "./made.ts"
+import { forCommands } from "./ours.ts"
 import { type Env, type Ran, run } from "./run.ts"
 import { Problem } from "./setup.ts"
+import { alone, patient } from "./turns.ts"
 
 type Editor = Parameters<Parameters<Plugin.Context["worktree"]["transform"]>[0]>[0]
 type Definition = Parameters<Editor["add"]>[0]
@@ -70,10 +72,13 @@ export function worktrees(around: Around): Definition {
 	}
 }
 
-const environment = (): Env => ({ ...process.env, GIT_TERMINAL_PROMPT: "0" })
+const environment = (): Env => ({ ...process.env, ...forCommands(), GIT_TERMINAL_PROMPT: "0" })
 
 async function git(cwd: string, signal: AbortSignal, ...words: string[]) {
-	const ran = await run(["git", ...words], { cwd, env: environment(), signal })
+	const options = { cwd, env: environment(), signal }
+	// Nobody waits for a long checkout just to see a list.
+	const changes = words[0] === "worktree" && words[1] !== "list"
+	const ran = await (changes ? alone(words, options) : patient(["git", ...words], options))
 	if (ran.exit !== 0) throw new Problem(`\`git ${words.slice(0, 2).join(" ")}\` failed: ${ran.errors.trim().slice(-1000)}`)
 	return ran.out.trim()
 }

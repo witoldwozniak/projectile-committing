@@ -10,10 +10,11 @@
 //! | `actions.rs` | The bar over a message, its menus, and what they store and send |
 //! | `state.rs` | What the view keeps for itself, and how it changes with what the harness says |
 
-use host::Host;
+use host::{Host, Place};
 use look::Look;
 use rune::{KeyEvent, LocalTime, Tx};
 use types::Item;
+use types::tracker::MessageRef;
 
 mod actions;
 mod icons;
@@ -29,7 +30,7 @@ mod when;
 
 pub use scenes::scenes;
 pub use state::{State, hear, hear_tracker, poll, seek, sent, shows_itself};
-pub use view::view;
+pub use view::{view, view_key};
 
 /// The window, as this part sees it.
 pub trait ConversationHost: Host {
@@ -37,8 +38,12 @@ pub trait ConversationHost: Host {
     fn conversation_mut(&mut self) -> &mut State;
     /// What the tab of `item` on the display is called ([`rune::El::matched`]), so that a card can turn into it.
     fn tab_name(&self, item: &Item) -> String;
-    /// Whether `item` has a tab on the display of `session`.
+    /// Whether `item`, in the chat of `session`, has a tab on the display that is on screen, or won't get one there.
     fn has_tab(&self, session: &str, item: &Item) -> bool;
+    /// Whether the chat of `session` is on screen. A thread's can be on the display, beside the main one.
+    fn on_screen(&self, session: &str) -> bool {
+        matches!(self.place(), Place::Session(here) | Place::Message(MessageRef { session: here, .. }) if here == session)
+    }
 }
 
 /// How far the user's clock is ahead of UTC, in seconds.
@@ -54,6 +59,11 @@ fn dense(look: &Look, height: f32) -> f32 {
 
 fn for_fingers(look: &Look) -> bool {
     look.row >= look::size::TOUCH
+}
+
+/// Whether a menu of a message is open, which can lie over anything beside it.
+pub fn covers<H: ConversationHost>(s: &H) -> bool {
+    s.conversation().menu.is_some()
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

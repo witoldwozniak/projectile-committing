@@ -6,7 +6,8 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, r
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
-import { TOKEN } from "./secrets.ts"
+import { mustRun, onFreePort } from "../../test-port.ts"
+import { marked, TOKEN } from "./ours.ts"
 import type { Rule } from "./tracker.ts"
 
 export const SECRET = "lamp-oil-4711-and-more"
@@ -21,7 +22,7 @@ const examples = join(import.meta.dir, "../../../format/tracker")
 const TOOLS = new Set(readdirSync(examples).filter((file) => file.startsWith("tool-")).map((file) => JSON.parse(readFileSync(join(examples, file), "utf8")).request.body.params.name))
 
 /** Each writes down what it was called with. How it behaves is in the files of `$STANDINS`. */
-const PROGRAMS: Record<string, string> = {
+export const PROGRAMS: Record<string, string> = {
 	gh: `case "$1 $2" in "--version "*) echo "gh version 2.80.0 (2026-01-01)";; "auth status") [ -e "$STANDINS/gh-in" ] || { echo "You are not logged into any GitHub hosts." >&2; exit 1; };; *) echo "gh did: $*";; esac`,
 	cf: `case "$*" in --version) echo 0.9.0;; "auth whoami") echo '{ "authenticated": true }';; *) echo "cf did: $*";; esac`,
 	"proton-drive": `case "$*" in version) echo "proton-drive 1.0.2";; *) echo "drive did: $*";; esac`,
@@ -31,12 +32,29 @@ const PROGRAMS: Record<string, string> = {
 [ "$1 $2" = "export json" ] || { echo "direnv did: $*"; exit; }
 grep -qxF "$PWD" "$STANDINS/allowed" 2>/dev/null || { echo "direnv: error $PWD/.envrc is blocked. Run \\\`direnv allow\\\` to approve its content" >&2; exit 1; }
 sed -n 's/^export \\([A-Z_]*\\)=\\(.*\\)$/"\\1": "\\2",/p' .envrc | tr -d '\\n' | sed 's/^/{/; s/,$/}/'`,
+	// With the user's own sign-in it only shows what is in these files, and nothing else may be asked of it.
 	"pass-cli": `[ "$1" = --version ] && { echo "pass-cli 2.1.0"; exit; }
-[ -n "$PROTON_PASS_SESSION_DIR" ] || { echo "this is the user's own sign-in" >&2; exit 9; }
+# The sign-in of agents is in their folder, or in the one beside it where a new token is tried. Every other one is the user's own.
+case "$PROTON_PASS_SESSION_DIR" in
+"$HOME/.local/share/projectile-committing/proton-pass" | "$HOME/.local/share/projectile-committing/proton-pass"-try-*) ;;
+*)
+	echo "$*" >> "$STANDINS/users-own"
+	[ -z "$PROTON_PASS_PERSONAL_ACCESS_TOKEN$PROJECTILE_COMMITTING_PASS_TOKEN" ] || { echo "the agents' token came along" >&2; exit 9; }
+	case "$*" in
+	"item view pass://Agents/projectile-committing-agents/token") cat "$STANDINS/pass-saved" 2>/dev/null || { echo "no such item" >&2; exit 1; };;
+	"agent list --output human") cat "$STANDINS/pass-agents" 2>/dev/null;;
+	*) echo "this is the user's own sign-in" >&2; exit 9;;
+	esac
+	exit;;
+esac
+good=$(cat "$STANDINS/pass-good" 2>/dev/null || echo "${PASS_TOKEN}")
+# So that no test finds the token here.
+mark=$(echo "$good" | sha256sum)
 case "$1 $2" in
-"info ") [ -e "$PROTON_PASS_SESSION_DIR/in" ];;
-"login ") [ "$PROTON_PASS_PERSONAL_ACCESS_TOKEN" = "${PASS_TOKEN}" ] && touch "$PROTON_PASS_SESSION_DIR/in";;
-"item view") [ -n "$PROTON_PASS_AGENT_REASON" ] || exit 2; [ "$3" = "pass://work/lamp/token" ] || { echo "no such item" >&2; exit 1; }; echo "${SECRET}";;
+"info ") [ "$(cat "$PROTON_PASS_SESSION_DIR/in" 2>/dev/null)" = "$mark" ] && echo "- Personal Access Token: lamps";;
+"login ") [ "$PROTON_PASS_PERSONAL_ACCESS_TOKEN" = "$good" ] || { echo "invalid token" >&2; exit 1; }; echo "$mark" > "$PROTON_PASS_SESSION_DIR/in";;
+"logout ") rm -f "$PROTON_PASS_SESSION_DIR/in";;
+"item view") [ "$(cat "$PROTON_PASS_SESSION_DIR/in" 2>/dev/null)" = "$mark" ] || { echo "not signed in" >&2; exit 1; }; [ -n "$PROTON_PASS_AGENT_REASON" ] || exit 2; [ "$3" = "pass://work/lamp/token" ] || { echo "no such item" >&2; exit 1; }; echo "${SECRET}";;
 *) echo "pass did: $*";;
 esac`,
 }
@@ -49,7 +67,11 @@ export class Server {
 	#url = ""
 	#said = 0
 	#service = false
+	#given: Record<string, string> = {}
+	#pass = true
 	readonly rules: { id: string; revision: number; kind: "rule"; fields: Rule }[] = []
+	/** What the plugin told the user in the timeline. */
+	readonly events: { id: string; revision: number; kind: "event"; fields: object }[] = []
 	/** The sessions that the tracker was called for. */
 	readonly callers = new Set<string>()
 
@@ -72,8 +94,9 @@ export class Server {
 		})
 	}
 
-	/** As a `service`, it writes down where it is and how to sign in, and `opencode api` finds it. `agents` is a folder with roles. `settings` are added to those of the server. Without the plugin it is OpenCode as it comes. */
-	static async start({ settings = {}, plugin = true, agents, service = false }: { settings?: object; plugin?: boolean; agents?: string; service?: boolean } = {}) {
+	/** As a `service`, it writes down where it is and how to sign in, and `opencode api` finds it. `agents` is a folder with roles. `settings` are added to those of the server, and `given` to its variables, as team/start.ts does it. Without `pass`
+	 * the agents' token for Proton Pass isn't in its variables, as at the start of the app. Without the plugin it is OpenCode as it comes. */
+	static async start({ settings = {}, plugin = true, agents, service = false, given = {}, pass = true }: { pass?: boolean; given?: Record<string, string>; settings?: object; plugin?: boolean; agents?: string; service?: boolean } = {}) {
 		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-test-")))
 		const server = new Server(home, [])
 		for (const folder of ["bin", "standins", "config", ".config/projectile-committing", ".local/share/projectile-committing"]) mkdirSync(join(home, folder), { recursive: true })
@@ -90,6 +113,8 @@ export class Server {
 		server.settings({ mcp: { servers: { lamps: { type: "local", command: ["false"], disabled: true } } }, ...settings })
 		writeFileSync(join(home, ".local/share/projectile-committing/tracker.json"), JSON.stringify({ url: `http://127.0.0.1:${server.#tracker.port}`, tokens: { window: "window-token", agents: "agents-token", delivery: "delivery-token" }, proof: PROOF }))
 		server.#service = service
+		server.#given = given
+		server.#pass = pass
 		// A service reads its password here, and the command that finds it does too.
 		if (service) for (const folder of ["config", ".config/opencode"]) {
 			mkdirSync(join(home, folder), { recursive: true })
@@ -125,8 +150,11 @@ export class Server {
 		await this.#serve(true)
 	}
 
-	async #serve(ours: boolean) {
-		const port = 20_000 + Math.floor(Math.random() * 20_000)
+	#serve(ours: boolean) {
+		return onFreePort((port) => this.#serveOn(port, ours))
+	}
+
+	async #serveOn(port: number, ours: boolean) {
 		this.#url = `http://127.0.0.1:${port}`
 		this.#process = Bun.spawn([join(import.meta.dir, "../../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", ...(this.#service ? ["--service"] : []), "--print-logs", "--port", String(port)], {
 			cwd: this.home,
@@ -138,8 +166,8 @@ export class Server {
 				OPENCODE_CONFIG_PROJECT_DISABLE: "1",
 				OPENCODE_DISABLE_MODELS_FETCH: "1",
 				OPENCODE_DISABLE_FREE_MODELS: "1",
-				OPENCODE_SERVER_PASSWORD: PASSWORD,
-				[TOKEN]: PASS_TOKEN,
+				...marked({ OPENCODE_SERVER_PASSWORD: PASSWORD, ...this.#given }),
+				...(this.#pass && { [TOKEN]: PASS_TOKEN }),
 				// Not in opencode.json, so that the model is there when a test breaks that file.
 				OPENCODE_CONFIG_CONTENT: JSON.stringify({
 					update: "disable",
@@ -158,15 +186,17 @@ export class Server {
 			stdout: Bun.file(join(this.home, "server.log")),
 			stderr: Bun.file(join(this.home, "server-errors.log")),
 		})
+		const said = (file: string) => readFileSync(join(this.home, file), "utf8")
 		await until("the server", async () => {
+			mustRun(this.#process!, port, () => said("server-errors.log"))
 			const plugins = await this.call("GET", "plugin").catch(() => undefined)
 			if (!ours) return plugins?.status === 200
 			const plugin = plugins?.data?.find((one: { id: string }) => one.id === "projectile-committing.setups")
 			if (plugin?.state.status === "failed") throw new Error(`The plugin doesn't load: ${plugin.state.error}`)
 			return plugin?.state.status === "active"
 		}, 30_000).catch((problem) => {
-			const end = (file: string) => readFileSync(join(this.home, file), "utf8").slice(-3000)
-			throw new Error(`${problem.message}. It says:\n${end("server-errors.log")}\n${end("server.log")}`)
+			if (this.#process!.exitCode !== null) throw problem
+			throw new Error(`${problem.message}. It says:\n${said("server-errors.log").slice(-3000)}\n${said("server.log").slice(-3000)}`)
 		})
 	}
 
@@ -222,10 +252,17 @@ export class Server {
 		return (await this.call("POST", "session", { location: { directory }, permissions, ...(agent && { agent }) })).data.id
 	}
 
+	/** The number of the last thing that was said to each session. */
+	readonly #last = new Map<string, number>()
+	#next(session: string) {
+		this.#last.set(session, ++this.#said)
+		return this.#said
+	}
+
 	/** Says something, to which the model answers with `turns`. Returns right away. */
 	async say(session: string, ...turns: Turn[]) {
-		const words = `Message number ${++this.#said}.`
-		this.answers.push({ said: words, turns: [...turns, { text: `Done with ${this.#said}.` }] })
+		const words = `Message number ${this.#next(session)}.`
+		this.answers.push({ said: words, turns: [...turns, { text: `Done with ${this.#last.get(session)}.` }] })
 		const { status } = await this.call("POST", `session/${session}/prompt`, { text: words })
 		if (status !== 200) throw new Error(`The message was answered with ${status}`)
 		return words
@@ -233,8 +270,8 @@ export class Server {
 
 	/** Wakes a session without a message of the user, and has it run a command. */
 	async wake(session: string, command: string) {
-		const words = `Woken up, number ${++this.#said}.`
-		this.answers.push({ said: words, turns: [{ tools: [{ name: "shell", input: { command, description: "Try it" } }] }, { text: `Done with ${this.#said}.` }] })
+		const words = `Woken up, number ${this.#next(session)}.`
+		this.answers.push({ said: words, turns: [{ tools: [{ name: "shell", input: { command, description: "Try it" } }] }, { text: `Done with ${this.#last.get(session)}.` }] })
 		await this.call("POST", `session/${session}/synthetic`, { text: words })
 		return this.outcome(session)
 	}
@@ -249,7 +286,7 @@ export class Server {
 	async outcome(session: string): Promise<{ asked?: string; asks?: boolean; output: string }> {
 		let asked: any
 		let step: any
-		const end = `Done with ${this.#said}.`
+		const end = `Done with ${this.#last.get(session)}.`
 		await until("the call to end or to ask", async () => {
 			asked = (await this.call("GET", `session/${session}/permission`)).data[0]
 			const messages = await this.messages(session)
@@ -265,6 +302,16 @@ export class Server {
 	/** The newest messages, the oldest of them first. */
 	async messages(session: string): Promise<any[]> {
 		return (await this.call("GET", `session/${session}/context`)).data
+	}
+
+	/** How often the model was asked with `words` as the last thing that somebody said. */
+	asked(words: string) {
+		return this.#model.calls.filter(({ messages }) => messages.findLast(({ role }) => role === "user")?.text === words).length
+	}
+
+	/** Whether the model ever read `words` as something that somebody said. */
+	read(words: string) {
+		return this.#model.calls.some(({ messages }) => messages.some(({ role, text }) => role === "user" && text === words))
 	}
 
 	/** Everything the model was told in its last call. */
@@ -298,7 +345,12 @@ export class Server {
 		}
 		if (!TOOLS.has(name)) return answer(`There is no tool ${name}.`, true)
 		if (name === "list" && words.kind === "project") return list([{ id: "project_one", revision: 1, kind: "project", fields: { name: "one", directory: join(this.home, "ruled"), state: "active" } }])
+		if (name === "list" && words.kind === "event") return list(this.events)
 		if (name === "list") return list(this.rules)
+		if (words.kind === "event") {
+			this.events.push({ id: words.id, revision: 1, kind: "event", fields: words.fields })
+			return answer(this.events.at(-1))
+		}
 		if (words.fields.state !== "suggested") return answer("Only the user can switch a rule on or off. Suggest it instead.", true)
 		if (words.fields.against && !this.rules.some(({ id }) => id === words.fields.against)) return answer(`There is no rule ${words.fields.against}.`, true)
 		const record = { id: `rule_${this.rules.length}`, revision: 1, kind: "rule" as const, fields: words.fields }

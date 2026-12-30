@@ -135,6 +135,37 @@
           "on": true
         }
       ],
+      "held": [
+        {
+          "id": "aut_2bfb1a9ba001",
+          "name": "Beat",
+          "kind": "shell",
+          "runs": "curl -s https://lighthouse.example/beat >> beats.txt",
+          "to": null,
+          "when": "every 10 minutes",
+          "why": "Its task was ended, and only the user starts it again.",
+          "mark": "history_1 12 11",
+          "goal": "Light the lamps at dusk"
+        },
+        {
+          "id": "aut_2bfb1ac39001",
+          "name": "Watch the weather",
+          "kind": "prompt",
+          "runs": "Look whether a storm is coming, and say so.",
+          "to": null,
+          "when": "by the schedule 0 6 * * *",
+          "why": "Its task was removed.",
+          "mark": null,
+          "goal": null
+        }
+      ],
+      "pass": {
+        "state": "works",
+        "ends": "2027-03-29",
+        "soon": false,
+        "why": null,
+        "opens": ["pass://agents/maps"]
+      },
       "problems": []
     }
   }

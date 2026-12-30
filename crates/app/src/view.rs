@@ -2,72 +2,94 @@
 
 use host::Host as _;
 use look::{Look, corner};
-use opencode_ui::focus::FocusExt as _;
-use opencode_ui::palette::{Pal, kit, pal};
-use opencode_ui::style::UI;
-use opencode_ui::{popup, widgets};
-use rune::{Cx, El, HelpLook, Icon, Tx, el, icon, row, text};
-use rune_kit::ButtonVariant;
+use rune::{Cx, El, HelpLook, Tx, el, row, text};
 use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
 use crate::closing;
-use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box, tools};
+use crate::keyboard;
+use crate::larger;
+use crate::missing;
+use crate::no_github;
+use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box, tools, voice};
 use crate::right_click;
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if s.settings().less_motion {
         cx.reduced_motion(true);
     }
+    // Only `keyboard.rs` decides where the keyboard goes when what had it is gone.
+    cx.no_focus_rescue();
+    look::rings(s.look(), cx);
+    s.keyboard.draws();
     // Enter presses the button that has the keyboard, as Space does.
     cx.press_on_return();
-    let scale = cx.env().scale;
-    opencode_ui::scroller::set_device_scale(scale);
     projects::less_motion(s, cx.is_reduced_motion());
+    let (larger, [width, height]) = larger::draw(cx, s.settings().size, s.larger);
+    s.display.larger.set(larger);
     let look = s.look();
-    let p = &colors(look);
     // The words beside a button that the pointer rests on.
     let help = HelpLook::system(true).fill(look.raised).ink(look.text);
     cx.help_look(help.radius(corner::ROW).font(::look::text::SMALL));
     // Until it is drawn: a narrow window shows only the chat.
     s.display.hidden.set(true);
+    s.display.drawn.set(false);
+    s.display.alone.set(false);
     // Nothing else is to be seen then, so nobody can point at the display either.
     if let Some(page) = display::presented(s) {
-        return row().key("window").w_full().h_full().child(page).children(closing::layer(s));
+        s.display.alone.set(true);
+        return keyboard::heard(row())
+            .key("window")
+            .w_full()
+            .h_full()
+            .child(page)
+            .children(closing::layer(s))
+            .children(voice::sign(s, false, true));
     }
+    let room = ::projects::beside(s, width);
+    // Before anything is drawn, because what the main chat shows depends on the chats on the display.
+    s.display.drawn.set(s.page == Page::Talk && projects::shows_display(s, room));
+    s.display.alone.set(s.page == Page::Talk && !projects::shows_chat(s, room));
     let page = match s.page {
         Page::Start => {
-            let places = ::projects::Places { overview: overview::view(s), ..::projects::Places::default() };
-            projects::home(s, p, places)
+            let places =
+                ::projects::Places { overview: overview::view(s), duels: ::duel::list(s), ..Default::default() };
+            projects::home(s, places)
         }
         Page::Setup => {
-            let said = troubles(s, p, s.trouble());
+            let said = troubles(s, s.trouble());
             rune::col().key("setup").child(tools::view(s).grow(1.0).min_h(0.0)).children(said)
         }
-        Page::Talk => {
-            let room = cx.window_size().0 - projects::BAR;
-            projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s))
+        Page::SetUp => {
+            let said = troubles(s, s.trouble());
+            rune::col().key("set-up-page").child(setup::view(s).grow(1.0).min_h(0.0)).children(said)
         }
+        Page::Accounts => {
+            let said = troubles(s, s.trouble());
+            rune::col().key("accounts").child(::tools::accounts::view(s).grow(1.0).min_h(0.0)).children(said)
+        }
+        Page::Talk => projects::columns(s, room, |alone| chat(s, alone), || display::view(s)),
     };
-    let (overlays, popup, closing) = (session_view::overlays(s, p, cx), popup::view(s, p), closing::layer(s));
-    let (width, height) = cx.window_size();
-    let covered = !overlays.is_empty()
-        || !popup.is_empty()
-        || closing.is_some()
-        || s.right_click.is_some()
-        || ::projects::covers(s);
+    let page = page.w_full().grow(1.0).min_h(0.0);
+    let bar = s.chats().iter().any(|session| voice::is_on(s, session));
+    let line = voice::line(s, bar);
+    let (duel, closing) = (::duel::layer(s), closing::layer(s));
+    let covered = duel.is_some() || closing.is_some() || s.right_click.is_some() || ::projects::covers(s);
     s.display.window.set(Some([width, height]));
     s.display.hidden.set(s.display.hidden.get() || covered);
-    row()
+    let dialog = display::layer(s);
+    let sign = voice::sign(s, bar, covered || dialog.is_some() || ::conversation::covers(s));
+    keyboard::heard(row())
         .key("window")
+        // Only the root hears a paste that no text field takes.
+        .on_paste(|s: &mut App, words, tx: &mut Tx| approvals::paste(s, words, tx))
         .w_full()
         .h_full()
-        .fill(p.bg_deep)
-        .child(projects::taskbar(s, p))
-        .child(page.grow(1.0).min_w(0.0).h_full().fill(p.bg_base))
-        .children(overlays)
-        .children(display::layer(s))
-        .children(popup)
+        .fill(look.side)
+        .child(projects::taskbar(s))
+        .child(rune::col().grow(1.0).min_w(0.0).h_full().fill(look.chat).children(line).child(page))
+        .children(dialog)
+        .children(duel)
         .children(closing)
         .child(
             el().key(::projects::LAYER)
@@ -76,73 +98,131 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         )
         // Last, because a text field on that layer has such a menu too.
         .children(right_click::layer(s))
-}
-
-/// What is still drawn with OpenCode's pieces, in the colors of the app. The desktop may prefer light ones, and the app
-/// has none, so nothing here asks for that.
-pub fn colors(look: &Look) -> Pal {
-    Pal {
-        bg_base: look.chat,
-        bg_deep: look.side,
-        text: look.text,
-        muted: look.muted,
-        icon_muted: look.muted,
-        hover: look.hover,
-        ..*pal(true)
-    }
+        .children(sign)
 }
 
 /// The open conversation or thread, with the text box under it, or the request that waits in its place. `alone`: there is
 /// no room for the canvas beside it.
-fn chat(s: &App, p: &Pal, alone: bool) -> El {
-    let foot = approvals::request(s, p)
-        .unwrap_or_else(|| if s.writes() { text_box::view(s) } else { projects::thread_foot(s, p) });
-    rune::col()
-        .key("chat")
-        .child(conversation::view(s, p, s.here(), projects::heading(s, p, alone)))
-        .children(troubles(s, p, s.chat_trouble()))
+fn chat(s: &App, alone: bool) -> El {
+    let session = s.here();
+    measured(rune::col().key("chat"), display::MAIN)
+        .child(conversation::view(s, session, Some(projects::heading(s, alone))))
+        .children(troubles(s, s.chat_trouble()))
         .children(pointing::view(s))
-        .child(foot)
+        .child(foot(s, session))
+}
+
+/// Notes how large the `chat` of `session` is, or the main one. That doesn't depend on what waits in it, so it can't go back and forth.
+/// One that comes into sight is new here, so another look follows, by which its cards know since when they can be read.
+fn measured(chat: El, session: &str) -> El {
+    let session = session.to_owned();
+    chat.on_layout_tx(move |s: &mut App, [_, _, width, height], tx: &mut Tx| {
+        if s.display.rooms.insert(session.clone(), [width, height]) == Some([width, height]) {
+            tx.live_only();
+        }
+    })
+}
+
+/// The chat of another conversation or thread, on the display beside that. Its tab has its name.
+pub fn chat_beside(s: &App, session: &str) -> El {
+    let look = s.look();
+    let chat = rune::col().key(beside_key(session)).w_full().h_full().min_h(0.0);
+    let note = |words: &str| {
+        let words = text(words.to_owned()).font(::look::text::BODY).color(look.muted).wrap();
+        rune::col().w_full().padding(24.0).items_center().child(words)
+    };
+    if session == s.here() {
+        return chat.child(note("This is the conversation that is open beside the display."));
+    }
+    if s.store.is_gone(session) {
+        return chat.child(note("This conversation or thread was deleted."));
+    }
+    if s.directory_of(session).is_none() {
+        return chat.child(note("Loading"));
+    }
+    let there = session.to_owned();
+    measured(chat, session)
+        .on_focus_within_change(move |s: &mut App, within, tx: &mut Tx| keyboard::in_chat_beside(s, &there, within, tx))
+        .child(conversation::view(s, session, None))
+        .children(said(look, s.trouble_in(session)))
+        .child(foot(s, session))
+}
+
+/// The key of the chat of `session` on the display.
+pub fn beside_key(session: &str) -> String {
+    format!("beside-{session}")
+}
+
+/// The key of what stands under the messages of `session`.
+pub fn foot_key(session: &str) -> String {
+    format!("foot-of-{session}")
+}
+
+/// What stands under the messages of `session`: its text box, or what waits there. That stands above the bar of a thread
+/// that is switched to voice, because the microphone stays open.
+fn foot(s: &App, session: &str) -> El {
+    let request = approvals::request(s, session);
+    let write = || if s.writes_in(session) { text_box::view(s, session) } else { projects::thread_foot(s, session) };
+    let voice = voice::view(s, session);
+    // Above the text box it is drawn there.
+    let writes = voice.is_none() && request.is_none() && s.writes_in(session);
+    let go_on = if writes { None } else { ::projects::go_on(s, session) };
+    // The bar under a thread leads to its conversation.
+    let has_bar = voice.is_none() && request.is_none();
+    let foot_of = voice.or_else(|| request.is_none().then(write));
+    let beside = approvals::waits_beside(s, session).map(|words| {
+        let words = text(words).font(::look::text::SMALL).color(s.look().waits).truncate().min_w(0.0).shrink();
+        row().key("waits-beside").role("status").w_full().shrink_by(0.0).px(24.0).py(4.0).child(words)
+    });
+    let foot = rune::col().key(foot_key(session)).w_full().min_h(0.0).shrink().children(beside);
+    foot.children(go_on).children(notes(s, session, has_bar)).children(request).children(foot_of)
+}
+
+/// That notes about the thread `session`, such as comments on its changes, wait in the message to another conversation.
+/// `has_bar`: below it stands a button that opens the conversation which the thread belongs to.
+fn notes(s: &App, session: &str, has_bar: bool) -> Option<El> {
+    let look = s.look();
+    let to = s.takes_words_for(session).to_owned();
+    let notes = if to == session { 0 } else { ::text_box::notes_about(s, &to, session) };
+    let (notes, wait) = match notes {
+        0 => return None,
+        1 => ("1 note".to_owned(), "waits"),
+        many => (format!("{many} notes"), "wait"),
+    };
+    let words = format!("{notes} about this thread {wait} in your message to #{}, which isn't sent yet.", s.name(&to));
+    let words = text(words).font(::look::text::SMALL).color(look.waits).wrap_anywhere().min_w(0.0).shrink();
+    // On the display it may stand beside that message.
+    let leads = has_bar && s.store.root(session) == to;
+    let goes = (s.here() != to && !leads).then(|| {
+        ::look::button(look, "to-notes", "Go there").on_press(move |s: &mut App, tx: &mut Tx| s.open(&to, tx))
+    });
+    let line = row().key("notes").role("status").w_full().shrink_by(0.0).items_center();
+    Some(line.gap(::look::space::S).px(24.0).py(4.0).child(words).children(goes))
 }
 
 /// What went wrong, one line each. Only what doesn't mend by itself can be closed.
-pub fn troubles(s: &App, p: &Pal, said: Vec<String>) -> Vec<El> {
-    let line = |words: String| {
-        row()
-            .px(24.0)
-            .py(4.0)
-            .gap(8.0)
-            .w_full()
-            .center()
-            .role("alert")
-            .child(text(words).selectable(true).font(UI).color(p.muted).wrap_anywhere().shrink().min_w(0.0))
-    };
-    let mut lines: Vec<El> = said.into_iter().map(line).collect();
+pub fn troubles(s: &App, words: Vec<String>) -> Vec<El> {
+    let look = s.look();
+    // When the team ended, everything else that is wrong comes from that.
+    let missing = missing::view(s).filter(|_| !s.team_ended());
+    let mut lines: Vec<El> = missing.into_iter().chain(no_github::view(s)).chain(said(look, words)).collect();
     if let Some(problem) = &s.problem {
-        let close = icon_button(p, "close-problem", "Close this message", &icons::CLOSE_SMALL)
+        let close = ::look::icon_button(look, "close-problem", "Close this message", &icons::CLOSE_SMALL)
             .on_press(|s: &mut App, _: &mut Tx| s.problem = None);
-        lines.push(line(problem.clone()).child(close));
+        // It stays the same line when another one comes above it, and whoever is on its button stays there.
+        let line = |line: El| line.key("problem").child(close.clone());
+        lines.extend(said(look, vec![problem.clone()]).into_iter().map(line));
     }
     lines
 }
 
-pub fn icon_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon) -> El {
-    el().key(key.to_owned())
-        .role("button")
-        .label(label.to_owned())
-        .help(label.to_owned())
-        .focusable(true)
-        .size(28.0, 28.0)
-        .radius(6.0)
-        .center()
-        .hover(p.hover)
-        .press(p.pressed)
-        .focus_inset(p)
-        .child(icon(glyph, 16.0).color(p.icon_muted))
-}
-
-pub fn button(p: &Pal, key: &str, label: &str, press: impl Fn(&mut App, &mut Tx) + 'static) -> El {
-    widgets::button(label, ButtonVariant::Neutral).build(&kit(p)).key(key.to_owned()).on_press(press)
+fn said(look: &Look, words: Vec<String>) -> Vec<El> {
+    let line = |words: String| {
+        row().px(24.0).py(4.0).gap(8.0).w_full().center().role("alert").child(
+            text(words).selectable(true).font(::look::text::BODY).color(look.muted).wrap_anywhere().shrink().min_w(0.0),
+        )
+    };
+    words.into_iter().map(line).collect()
 }
 
 #[cfg(test)]
@@ -158,6 +238,10 @@ mod tests {
 
     /// The window on `page`, on a desktop that prefers dark windows or light ones.
     fn drawn(page: Page, colors: Colors, dark: bool) -> Runtime<App> {
+        drawn_in((1200.0, 700.0), page, colors, dark)
+    }
+
+    fn drawn_in(size: (f32, f32), page: Page, colors: Colors, dark: bool) -> Runtime<App> {
         let (agents, _) = opencode::testing::opencode();
         let mut app = App::new(Launch {
             agents,
@@ -165,6 +249,7 @@ mod tests {
             directory: "/work".into(),
             conversation: Conversation::New("ses_new".into()),
             start: false,
+            by_chance: false,
             kept: Kept::read(crate::kept::tests::nowhere()).unwrap(),
         });
         app.attach(std::sync::Arc::new(|| {}));
@@ -173,7 +258,6 @@ mod tests {
         app.problem = Some("Something is wrong".into());
         // The dialog of a window that waits to close.
         app.closing = Instant::now().checked_sub(Duration::from_secs(5));
-        let size = (1200.0, 700.0);
         let spec = AppSpec {
             fonts: look::FONTS,
             families: look::FAMILIES,
@@ -190,6 +274,40 @@ mod tests {
         });
     }
 
+    /// The window doesn't get larger with the text, so what doesn't fit any more makes room, and nothing is cut off.
+    #[test]
+    fn with_larger_text_less_fits_into_the_window() {
+        let both = |drawn: &Runtime<App>| drawn.find("chat").is_some() && drawn.find("display-column").is_some();
+        let within = |drawn: &Runtime<App>| {
+            let [left, _, width, _] = drawn.presented("chat").expect("it is drawn").0;
+            left + width
+        };
+        let mut plain = drawn(Page::Talk, Colors::Dark, true);
+        assert!(both(&plain));
+        plain.set_system_text_scale(1.6);
+        settle(&mut plain);
+        assert!(!both(&plain) && (within(&plain) - 750.0).abs() < 1.0, "{}", within(&plain));
+        // What still fits stays: 1500 points are 1200 of these, as much as before.
+        let mut wide = drawn_in((1500.0, 875.0), Page::Talk, Colors::Dark, true);
+        wide.set_system_text_scale(1.25);
+        settle(&mut wide);
+        assert!(both(&wide) && wide.find("show-channels").is_none());
+        assert_eq!(wide.state.display.window.get(), Some([1200.0, 700.0]));
+        // What the user marks in a recording is found by it.
+        assert_eq!(::display::DisplayHost::larger(&wide.state), 1.25);
+        // The font of Plasma does the same.
+        plain.set_system_text_scale(1.0);
+        plain.update(|s, _| s.larger = 1.6);
+        settle(&mut plain);
+        assert!(!both(&plain) && (within(&plain) - 750.0).abs() < 1.0, "{}", within(&plain));
+        // The user's own choice comes before both. One that somebody wrote into the file has limits.
+        for (size, within_it) in [(100, true), (150, false), (1000, false), (0, true)] {
+            plain.update(|s, _| s.change_settings(Settings { size: Some(size), ..s.settings().clone() }));
+            settle(&mut plain);
+            assert_eq!(both(&plain), within_it, "{size}");
+        }
+    }
+
     /// Every color on screen, with where it is.
     fn colors_of(drawn: &Runtime<App>) -> Vec<(String, [Option<Color>; 4])> {
         let elements = drawn.elements().into_iter();
@@ -197,8 +315,31 @@ mod tests {
     }
 
     #[test]
+    fn a_window_with_room_for_one_leads_from_the_display_back_to_the_chat() {
+        let mut drawn = drawn_in((700.0, 700.0), Page::Talk, Colors::Dark, true);
+        drawn.update(|s, _| {
+            s.closing = None;
+            s.projects.canvas_first = true;
+        });
+        settle(&mut drawn);
+        assert!(drawn.find("chat").is_none() && drawn.find("show-channels").is_some());
+        host::click(&mut drawn, "show-chat");
+        settle(&mut drawn);
+        assert!(drawn.find("chat").is_some() && drawn.find("show-chat").is_none());
+        assert!(drawn.find("show-display").is_some());
+        // So does the list, also with the conversation that is open.
+        host::click(&mut drawn, "show-display");
+        settle(&mut drawn);
+        host::click(&mut drawn, "show-channels");
+        settle(&mut drawn);
+        host::click(&mut drawn, "channel-ses_new");
+        settle(&mut drawn);
+        assert!(drawn.find("chat").is_some() && drawn.find("show-chat").is_none());
+    }
+
+    #[test]
     fn the_desktop_does_not_change_the_colors() {
-        for page in [Page::Start, Page::Talk, Page::Setup] {
+        for page in [Page::Start, Page::Talk, Page::Setup, Page::SetUp, Page::Accounts] {
             for (colors, look) in [(Colors::Dark, Look::dark()), (Colors::Lighter, Look::lighter())] {
                 let mut dark = drawn(page, colors, true);
                 let mut light = drawn(page, colors, false);
