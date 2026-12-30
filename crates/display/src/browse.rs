@@ -68,8 +68,13 @@ impl Browse {
             return;
         }
         let tree = paths.map_err(str::to_owned).map(|paths| {
-            let mut tree = FileTree::new().key(FOUND).build(paths.iter().map(|path| (path.clone(), ())));
+            let paths = that_fit(&words, paths);
+            let mut tree = FileTree::new().key(FOUND).build(paths.iter().map(|path| ((*path).clone(), ())));
             tree.expand_all();
+            // Enter opens this one, and the arrow keys go on from it.
+            if let Some(best) = paths.first() {
+                tree.select(best);
+            }
             tree
         });
         self.found = Some(Found { directory, tree });
@@ -78,6 +83,17 @@ impl Browse {
     pub fn gap(&mut self) {
         self.asked = None;
     }
+}
+
+/// Those of `paths` that somebody means who looks for `words`, the best first. The harness also finds files where the letters
+/// only stand somewhere in this order, which helps when nothing else fits, and is in the way otherwise.
+fn that_fit<'a>(words: &str, paths: &'a [String]) -> Vec<&'a String> {
+    let words = words.to_lowercase();
+    let name = |path: &str| path.to_lowercase().rsplit('/').next().unwrap_or_default().to_owned();
+    let mut fit: Vec<&String> = paths.iter().filter(|path| path.to_lowercase().contains(&words)).collect();
+    // Where they begin the name, then where they are in it, then where they are in a folder's.
+    fit.sort_by_key(|path| (!name(path).starts_with(&words), !name(path).contains(&words)));
+    if fit.is_empty() { paths.iter().collect() } else { fit }
 }
 
 /// The key of the column on the side `at`.
@@ -177,12 +193,7 @@ fn column<H: DisplayHost>(s: &H, session: &str, at: usize, id: &Id) -> El {
             let session = session.to_owned();
             move |s: &mut H, tx: &mut Tx| {
                 let found = s.display().browse.found.as_ref().and_then(|found| found.tree.as_ref().ok());
-                let first = found.and_then(|tree| {
-                    tree.children(None)
-                        .flat_map(|root| tree.subtree(root))
-                        .find(|node| !node.dir)
-                        .map(|one| one.path.clone())
-                });
+                let first = found.and_then(|tree| tree.cursor()).map(str::to_owned);
                 if let Some(path) = first.filter(|_| !s.display().browse.words().is_empty()) {
                     open(s, &session, &path, tx);
                 }
@@ -261,4 +272,19 @@ pub fn need<H: DisplayHost>(s: &mut H, session: &str, directory: &str, item: &It
     }
     browse.asked = Some(about.clone());
     request(s, Command::Find { directory: directory.to_owned(), words }, Asked::Find(about));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_called_like_the_words_comes_first_and_what_only_has_the_letters_last() {
+        let paths = ["bell/.opencode/plugins/x.ts", "docs/lamps/a.md", "src/old-lamp.rs", "Lamp.txt"];
+        let paths = paths.map(str::to_owned);
+        let found = |words: &str| that_fit(words, &paths).into_iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(found("lamp"), ["Lamp.txt", "src/old-lamp.rs", "docs/lamps/a.md"]);
+        assert_eq!(found("docs/la"), ["docs/lamps/a.md"]);
+        assert_eq!(found("lpx").len(), 4, "nothing has it, so whatever has the letters");
+    }
 }
