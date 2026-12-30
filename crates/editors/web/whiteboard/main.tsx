@@ -1,4 +1,5 @@
 import "./fonts"
+import "./sharp"
 import {
   CaptureUpdateAction,
   Excalidraw,
