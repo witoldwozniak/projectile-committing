@@ -6,7 +6,7 @@ use std::time::Duration;
 use rune::{Key, KeyEvent, Tx};
 use types::Item;
 
-use crate::{DisplayHost, term};
+use crate::{DisplayHost, term, web};
 
 /// How long something may take to open, in seconds.
 const OPENS: f64 = 10.0;
@@ -38,7 +38,7 @@ pub struct Opened {
 /// The user opened `item` on the display of `session`.
 pub fn by_user<H: DisplayHost>(s: &mut H, session: &str, item: &Item) {
     let takes = match item {
-        Item::Terminal { .. } => true,
+        Item::Terminal { .. } | Item::Web { .. } => true,
         Item::File { path, .. } => s.edits(&(s.directory(session).unwrap_or_default(), path.clone())),
         _ => false,
     };
@@ -89,13 +89,17 @@ pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
 /// A key while something is opening. Returns whether it is for that.
 pub fn press<H: DisplayHost>(s: &mut H, pressed: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(mut opened) = s.display_mut().opened.take() else { return false };
-    if matches!(pressed.key, Key::Escape | Key::Function(_)) || has(&opened.item, s, &opened.session, tx) == Some(true)
-    {
+    if pressed.key == Key::Escape {
+        // It would stop the agent otherwise.
+        return true;
+    }
+    if matches!(pressed.key, Key::Function(_)) || has(&opened.item, s, &opened.session, tx) == Some(true) {
         return false;
     }
     if opened.ready {
         hand_on(s, &opened.session, &opened.item, pressed, tx);
-    } else {
+    } else if !matches!(opened.item, Item::Web { .. }) {
+        // Nobody knows yet which field of a page would get it.
         opened.held.push(pressed.clone());
     }
     s.display_mut().opened = Some(opened);
@@ -105,9 +109,14 @@ pub fn press<H: DisplayHost>(s: &mut H, pressed: &KeyEvent, tx: &mut Tx) -> bool
 fn focus<H: DisplayHost>(s: &mut H, session: &str, item: &Item, tx: &mut Tx) -> Focus {
     match item {
         Item::Terminal { name } => term::focus(s, session, name, tx),
+        Item::Web { address, profile } => web::focus(s, session, address, *profile, tx),
         Item::File { path, .. } => {
             let file = (s.directory(session).unwrap_or_default(), path.clone());
-            s.focus(&file, tx)
+            let is = s.focus(&file, tx);
+            if is == Focus::Has {
+                web::focus_own(s, &file, tx);
+            }
+            is
         }
         _ => Focus::None,
     }
@@ -124,8 +133,11 @@ fn hand_on<H: DisplayHost>(s: &mut H, session: &str, item: &Item, key: &KeyEvent
     }
 }
 
-/// Whether the terminal has the keyboard. An editor in the browser can't be asked: a frame after it was given to it, it has it.
+/// Whether the terminal or the page has the keyboard. An editor in the browser can't be asked: a frame after it was given to it, it has it.
 fn has<H: DisplayHost>(item: &Item, s: &H, session: &str, tx: &Tx) -> Option<bool> {
-    let Item::Terminal { name } = item else { return None };
-    Some(term::has_keyboard(s, session, name, tx))
+    match item {
+        Item::Terminal { name } => Some(term::has_keyboard(s, session, name, tx)),
+        Item::Web { address, profile } => Some(web::has_keyboard(s, session, address, *profile, tx)),
+        _ => None,
+    }
 }
