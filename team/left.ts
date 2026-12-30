@@ -34,7 +34,8 @@ function commands(server: number) {
 	})
 }
 
-function kill(pid: number, signal: NodeJS.Signals) {
+/** Ends a process that may have ended by itself. */
+export function kill(pid: number, signal: NodeJS.Signals) {
 	try {
 		process.kill(pid, signal)
 	} catch (problem) {

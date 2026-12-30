@@ -1710,6 +1710,30 @@ fn going_back_asks_before_it_overwrites_files() {
     }
 }
 
+/// The question waits in its conversation. Somewhere else the person hears which one that is.
+#[test]
+fn a_question_about_files_is_said_where_nobody_sees_it() {
+    use host::Host as _;
+    for elsewhere in [false, true] {
+        let mut drawn = command(SESSION, "/rewind");
+        press(&mut drawn, Key::Enter);
+        click(&mut drawn, "pick-ses_lighthouse-files");
+        let ticket = Ticket(drawn.state.done.len() as u64);
+        let place = Place::Session(if elsewhere { HARBOR } else { SESSION }.into());
+        drawn.update(|s, _| s.place = place);
+        let (files, unclear) = (vec!["src/lamp.rs".into()], Vec::new());
+        let refused = Update::Refused {
+            ticket,
+            why: Refusal::Overwrites { why: "Files.".into(), files, unclear, stays: Vec::new(), nothing: false },
+        };
+        assert!(crate::shows_itself(&drawn.state, &refused), "the window says nothing");
+        let wanted = format!("In #{}: Files.", drawn.state.name(SESSION));
+        hear(&mut drawn, refused);
+        let said = matches!(last(&drawn), Done::Said(why) if *why == wanted);
+        assert_eq!(said, elsewhere, "{:?}", last(&drawn));
+    }
+}
+
 /// The answer of the harness comes while the person writes on.
 #[test]
 fn a_question_that_comes_up_takes_no_key_from_who_writes() {
@@ -2842,7 +2866,7 @@ fn large_files_are_read_again_from_where_they_are() {
     let large = |name: &str, path: Option<String>| {
         let file =
             types::Attachment { name: name.into(), mime: "a/b".into(), data: Some("A".repeat(crate::keep::MOST)) };
-        Attached { file, path }
+        Attached { path, ..file.into() }
     };
     let mut drawn = on(window(Look::dark(), SESSION));
     poll(&mut drawn);

@@ -177,8 +177,8 @@ pub fn view(s: &App) -> El {
 /// Opens the terminal once its display answered.
 fn open(s: &mut App, session: String, run: Run, answer: &Result<serde_json::Value, DisplayRefusal>, tx: &mut Tx) {
     if *answer == Err(DisplayRefusal::NoPlugin) {
-        let why = "This server has no display, so a terminal can't be shown";
-        return s.say(format!("{why}. Add the display's plugin to it, or {}.", run.by_hand));
+        let why = "The display is missing here, so a terminal can't be shown";
+        return s.say(format!("{why}. Instead, {}.", run.by_hand));
     }
     let taken =
         |name: &str| s.store.talk(&session).is_some_and(|talk| talk.terminals.iter().any(|one| one.name == name));
@@ -226,16 +226,17 @@ pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
         Update::Refused { why, .. } => match (writing.step, why) {
             // Maybe there is none yet.
             (Step::Read, _) => {
-                s.problem = None;
+                s.unsays();
                 put(s, writing, "", None);
             }
             // Somebody else changed it meanwhile, so it is read again, with their change.
             (Step::Change, Refusal::Changed(_)) => {
-                s.problem = None;
+                s.unsays();
                 s.write(&writing.home, writing.block, writing.text);
             }
             (Step::Make, Refusal::Changed(_)) => {
-                s.problem = Some(format!("{AGENTS} can't be read, so nothing was written into it."));
+                s.unsays();
+                s.say(format!("{AGENTS} can't be read, so nothing was written into it."));
             }
             // The window says why already.
             _ => {}

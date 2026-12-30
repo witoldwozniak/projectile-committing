@@ -3,7 +3,7 @@
 use rune::{El, KeyEvent, Tx, Waker};
 use serde_json::{Map, Value};
 use text_box::{State, TextBoxHost};
-use types::{Command, Update, tracker};
+use types::{Command, Ticket, Update, tracker};
 
 use crate::app::{App, Page};
 
@@ -33,9 +33,18 @@ impl TextBoxHost for App {
     fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
         self.kept.take(part, change)
     }
+    fn keep_file(&mut self, known: Option<&str>, content: &str) -> Option<Result<String, String>> {
+        Some(self.kept.keep_file(known, content))
+    }
+    fn kept_file(&self, name: &str) -> Result<String, String> {
+        self.kept.kept_file(name)
+    }
     fn chat_with_keyboard(&self) -> Option<String> {
         // An Escape that was for a program in a terminal would stop the agent.
         (self.page == Page::Talk && !crate::keyboard::types_for_nobody(self)).then(|| self.talks_in().to_owned())
+    }
+    fn goes_back(&mut self, session: &str, to: &str, files: bool, ticket: Ticket) {
+        ::conversation::went_back(self, session, to, files, ticket);
     }
     fn answers_to(&self, session: &str) -> Option<El> {
         ::projects::asked_here(self, session)
@@ -59,6 +68,7 @@ impl TextBoxHost for App {
         if from_field {
             ::display::sent(self, session);
             self.problem = None;
+            self.earlier.clear();
             // The message flies to its place, and the messages scroll to their end.
             super::conversation::sent(self, session, message, &format!("text-box-{session}/prompt"));
         }

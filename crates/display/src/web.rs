@@ -30,7 +30,7 @@ use crate::canvas::Ask;
 use crate::files::{self, Id};
 use crate::gate::{self, Asks, Content, Gate, May};
 use crate::kind::Kind;
-use crate::{DisplayHost, Focus, Seen, State, frame, offers, opened, shortcuts};
+use crate::{DisplayHost, Focus, Seen, State, frame, offers, opened, shortcuts, trouble};
 
 /// The browser and the user's sign-ins are in `~/.local/state` under this name.
 pub const HOME: &str = "projectile-committing";
@@ -62,6 +62,10 @@ pub struct Web {
     saves: bool,
     /// Stands where the page's picture would, in scenes: they have no browser.
     stand_in: Option<rune::Image>,
+    /// And why it would fail to load.
+    pub fails: Option<String>,
+    /// What the browser says itself about a page that can't be shown is open.
+    pub more: bool,
 }
 
 /// The browser asks for this one by itself.
@@ -343,6 +347,10 @@ fn alone(count: u64) -> String {
 
 /// What the user typed as the address of a page. `None`: it's no page of the web.
 pub fn address(words: &str) -> Option<String> {
+    // It would go to a search engine as words, with the password.
+    if offers::names_somebody(words) {
+        return None;
+    }
     let address = browser_pane::resolve_address(words);
     browser_pane::allowed_destination(&address, &[]).then_some(address)
 }
@@ -1020,7 +1028,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
         .w_full()
         .h_full()
         .child(bar)
-        .children(open.is_wrong.then(|| offers::wrong_address(look)))
+        .children(open.is_wrong.then(|| offers::wrong_address(look, &open.address.text)))
         .children(closing(s, session, tab, open))
         .children(shown.and_then(|tab| dialog(s, &page, tab)))
         .children(shown.and_then(|tab| refused(look, tab)))
@@ -1218,6 +1226,9 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
     if let Some(picture) = &web.stand_in {
         return col().w_full().h_full().pixels_fit(picture.pixels(), rune::SurfaceFit::Fill);
     }
+    if let Some(why) = &web.fails {
+        return trouble::view(s, &trouble::of_page(why), why, vec![look::button(look, "web-again", "Try again")]);
+    }
     if let Page::File(id) = page
         && let Some(why) = web.shut.get(id)
     {
@@ -1233,7 +1244,8 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
     let id = open.id;
     let tab = host.tab(id);
     if let Some(why) = tab.filter(|tab| !stands(tab)).and_then(|tab| tab.refusal.as_ref()) {
-        return frame::note(look, "The browser doesn't open this page", why);
+        let words = "Only pages of the web open here, and no address with a name or a password in it.".to_owned();
+        return trouble::view(s, &("This page doesn't open here", words), why, Vec::new());
     }
     if let Some(why) = tab.and_then(|tab| tab.load_error.as_ref()) {
         // It went on to an address that it can't reach.
@@ -1244,8 +1256,13 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
             return frame::note(look, "The page went to another one that didn't load", ALONE).child(again);
         }
         // The reason may name the address.
-        let why = if matches!(page, Page::Own(_)) { "Close the tab and open it again." } else { why };
-        return frame::note(look, "The page didn't load", why);
+        if let Page::Own(_) = page {
+            return frame::note(look, "The page didn't load", "Close the tab and open it again.");
+        }
+        let again = look::button(look, "web-again", "Try again")
+            .on_press(move |s: &mut H, _: &mut Tx| s.display_mut().web.host_mut().reload(id));
+        let buttons = [again].into_iter().chain(outside(s, page)).collect();
+        return trouble::view(s, &trouble::of_page(why), why, buttons);
     }
     match host.status() {
         EngineStatus::Ready => {}
@@ -1264,8 +1281,8 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
         EngineStatus::Failed(why) => {
             let again = look::button(look, "web-again", "Try again")
                 .on_press(|s: &mut H, _: &mut Tx| s.display_mut().web.host_mut().start_install());
-            let note = frame::note(look, "The built-in browser can't run", &format!("{why} {OUTSIDE}"));
-            return note.child(row().gap(space::S).child(again).children(outside(s, page)));
+            let says = ("The built-in browser can't run", format!("{} {OUTSIDE}", trouble::of_browser(&why.fault)));
+            return trouble::view(s, &says, &why.to_string(), [again].into_iter().chain(outside(s, page)).collect());
         }
         EngineStatus::Unchecked | EngineStatus::NotInstalled | EngineStatus::Installed | EngineStatus::Connecting => {
             return frame::note(look, "Starting the browser…", "");
@@ -1420,7 +1437,20 @@ mod tests {
 
     #[test]
     fn what_a_browser_has_for_itself_is_no_address() {
-        for odd in ["about:config", "javascript:1", "data:text/html,hi", "chrome://version"] {
+        for odd in [
+            "ada:4711@localhost:8091/plain",
+            "ada:4711@example.org",
+            " ada:47@11@example.org/a b",
+            "ada:pa/4711@example.org",
+            "ada:47 11@example.org",
+            "ada:47/1 1@example.org",
+            "4711@example.org/a",
+            "ada@example.org",
+            "about:config",
+            "javascript:1",
+            "data:text/html,hi",
+            "chrome://version",
+        ] {
             assert_eq!(address(odd), None, "{odd}");
         }
     }
@@ -1428,6 +1458,13 @@ mod tests {
     #[test]
     fn an_address_leads_to_the_web_or_nowhere() {
         assert_eq!(address("https://example.org/a").as_deref(), Some("https://example.org/a"));
+        for with in
+            ["https://example.org/a:b@c", "https://example.org/?at=12:30@home", "example.org/a:b@c", "example.org/@ada"]
+        {
+            assert!(address(with).is_some_and(|address| address.contains("//example.org/")), "{with}");
+        }
+        assert!(address("lamp: who is ada@example.org").is_some_and(|address| address.contains("search")));
+        assert!(address("localhost:8091/@ada").is_some_and(|address| address.ends_with("localhost:8091/@ada")));
         assert!(address("example.org").is_some_and(|address| address.starts_with("http")));
         for odd in ["file:///etc/passwd", "javascript:alert(1)", "chrome://settings", "https://me:secret@example.org"] {
             assert!(address(odd).is_none_or(|address| !address.starts_with(odd)), "{odd}");

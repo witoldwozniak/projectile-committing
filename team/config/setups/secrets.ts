@@ -23,7 +23,7 @@ const LIMIT = 30_000
 export const passFolder = () => join(dataFolder(), "proton-pass")
 
 /** Where the user finds out what to do. */
-const PAGE = 'The page "What agents have to work with" of this project says under "Secrets" what to do.'
+const PAGE = 'The page "Environment" of this project says under "Secrets" what to do.'
 const DAY_MS = 24 * 60 * 60 * 1000
 /** So long before the agents' token ends the user hears of it. */
 const SOON_DAYS = 7
@@ -105,7 +105,7 @@ export class Secrets {
 	/** Takes what team/start.ts read with the user's own sign-in. It is kept in memory only, for all folders of the server. */
 	take(token: string, agents: string | undefined) {
 		const value = bare(token)
-		if (!value) throw new Problem("The agents' token for Proton Pass is empty.")
+		if (!value) throw new Problem("The agents' sign-in for Proton Pass is empty.")
 		this.token.value = value
 		this.token.all.add(value)
 		this.token.agents = agents
@@ -124,7 +124,7 @@ export class Secrets {
 		const works = (await this.signIn()).state === "works"
 		if (token !== this.#current() || !works) {
 			const refused = await this.#tried(token)
-			if (refused !== undefined) throw new Problem(`Proton Pass doesn't take the token at ${this.kept()}.${refused}${works ? " The one before is still used." : ""}`)
+			if (refused !== undefined) throw new Problem(`Proton Pass doesn't take the sign-in at ${this.kept()}.${refused}${works ? " The one before is still used." : ""}`)
 			await this.#change(token)
 		}
 		this.token.agents = (await this.#asUser(["agent", "list", "--output", "human"])).out
@@ -202,7 +202,7 @@ export class Secrets {
 			await this.#signedIn()
 			read = await this.#pass(["item", "view", reference])
 		}
-		if (read.exit !== 0) throw new Problem(`${stops(name)} Look whether ${reference} is there, and whether the agents' token opens that vault. ${PAGE}${this.#said(read)}`)
+		if (read.exit !== 0) throw new Problem(`${stops(name)} Look whether ${reference} is there, and whether the agents' sign-in opens that vault. ${PAGE}${this.#said(read)}`)
 		const value = read.out.replace(/\r?\n$/, "")
 		if (value === "") throw new Problem(`${stops(name)} ${reference} is empty.`)
 		this.#values.add(value)
@@ -232,11 +232,11 @@ export class Secrets {
 		if (token !== undefined && refused === undefined) return this.#learn()
 		// The user has just checked another one.
 		if (token !== this.#current()) return this.#signIn()
-		if (refused === undefined) throw new NoSignIn("missing", `Agents aren't signed in to Proton Pass. The app found no token for them at ${this.kept()} when it started, or when you last pressed "Check".`)
+		if (refused === undefined) throw new NoSignIn("missing", `Agents aren't signed in to Proton Pass. The app found no sign-in for them at ${this.kept()} when it started, or when you last pressed "Check".`)
 		const ends = this.#ends()
-		if (ends !== undefined && ends < today()) throw new NoSignIn("ended", `The agents' token for Proton Pass ended on ${ends}.`)
+		if (ends !== undefined && ends < today()) throw new NoSignIn("ended", `The agents' sign-in at Proton Pass ended on ${ends}.`)
 		const perhaps = ends === undefined ? " It may have ended: each counts only for the time that it was made for." : ends === today() ? " Today is its last day, so it may have ended." : ""
-		throw new NoSignIn("refused", `Proton Pass doesn't take the agents' token.${perhaps}${refused}`)
+		throw new NoSignIn("refused", `Proton Pass doesn't take the agents' sign-in.${perhaps}${refused}`)
 	}
 
 	/** Why it isn't taken. */
