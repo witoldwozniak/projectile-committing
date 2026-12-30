@@ -1370,7 +1370,7 @@ fn a_limit_says_what_was_used_when_it_resets_and_whether_it_lasts() {
     assert!(said.contains("On track: at this pace it lasts until the reset"), "{said}");
     let both = says(vec![limit("5 hours", 60.0, 5 * HOUR, 3 * HOUR), limit("Week", 20.0, week, 4 * day)]);
     let end = bits::moment(now, now + 80 * bits::MINUTE);
-    assert!(both.contains(&format!("At this pace the limit \u{201c}5 hours\u{201d} is used up")), "{end}: {both}");
+    assert!(both.contains(&format!("At this pace the limit \u{201c}5 hours\u{201d} is used up {end}")), "{both}");
     let both = says(vec![limit("5 hours", 10.0, 5 * HOUR, 5 * HOUR - 60_000), limit("Week", 20.0, week, 4 * day)]);
     assert!(both.contains("On track: at this pace the limit \u{201c}Week\u{201d} lasts until the reset"), "{both}");
 
