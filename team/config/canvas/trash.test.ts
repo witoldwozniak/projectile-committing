@@ -455,6 +455,27 @@ test("each kind of change is taken back, and that is undone with what was noted 
 	expect(await thrown()).toEqual([])
 })
 
+/** Agents and editors read it meanwhile. */
+test("a changed file is there the whole time while it is taken back", async () => {
+	committed({ "a.md": "one\n" })
+	// Git needs a while, and nobody has to be quick to see it.
+	const [real, seen] = [Bun.which("git")!, join(dirname(home), "seen")]
+	const bin = join(dirname(home), "bin")
+	mkdirSync(bin)
+	writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *checkout*) [ -e "${join(home, "a.md")}" ] && echo there >> "${seen}";; esac\nexec ${real} "$@"\n`, { mode: 0o755 })
+	const path = process.env.PATH
+	process.env.PATH = `${bin}:${path}`
+	try {
+		write(home, "a.md", "two\n")
+		const id = (await trash().discard("a.md"))!
+		expect([readFileSync(seen, "utf8"), read(home, "a.md")]).toEqual(["there\n", "one\n"])
+		await trash().back("ses_a", id)
+		expect(read(home, "a.md")).toBe("two\n")
+	} finally {
+		process.env.PATH = path
+	}
+})
+
 test("what was written since then is never lost", async () => {
 	committed({ "a.md": "one\n" })
 	write(home, "a.md", "two\n")
