@@ -4638,6 +4638,31 @@ fn a_window_asks_before_it_closes_with_a_field_that_has_no_copy() {
     assert!(matches!(app.leaves, Some(closing::Leaves::Unkept(_))));
 }
 
+/// The text box writes only the drafts that changed since the last time.
+#[test]
+fn a_draft_is_kept_when_the_file_broke_while_the_window_was_open() {
+    for something_is_written in [true, false] {
+        let mut app = app();
+        exists(&mut app);
+        let folder = app.kept.folder().to_owned();
+        let tx = &mut Tx::default();
+        for words in ["first words", "and the last words"] {
+            text_box::insert(&mut app, ROOT, host::Insert::Text(words.into()), tx);
+            text_box::save(&mut app);
+        }
+        std::fs::write(folder.join("window.json"), "").unwrap();
+        if something_is_written {
+            host::Host::keep(&mut app, "projects", json!({"swapped": true}));
+        }
+        assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close);
+        app.quit();
+        let kept = Kept::read(folder).unwrap();
+        assert_eq!(kept.problem, None, "it is right already");
+        let kept = kept.part("text-box").unwrap().to_string();
+        assert!(kept.contains("first words") && kept.contains("and the last words"), "{kept}");
+    }
+}
+
 #[test]
 fn a_window_that_closes_and_cannot_keep_its_text_leaves_the_copy() {
     let (mut app, folder) = typed_in("a.md", "one\ntwo\n");

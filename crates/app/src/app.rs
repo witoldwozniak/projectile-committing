@@ -332,6 +332,8 @@ impl App {
     pub fn quit(&mut self) {
         voice::quit(self);
         display::end(self);
+        // The next window wouldn't have the last change of this one, and there may be nothing else to write.
+        self.kept.put_right().unwrap_or_else(|problem| last_words(&problem));
         // First, because it waits for nobody. Whatever comes of it, the changes for the tracker have their turn.
         let before = self.problem.take();
         text_box::save(self);
@@ -370,6 +372,7 @@ impl App {
                 all = false;
             }
         }
+        self.kept.problem.take().into_iter().for_each(|mended| last_words(&mended));
         crash::end(self, all);
     }
 
