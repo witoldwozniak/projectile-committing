@@ -59,13 +59,33 @@ pub struct Form {
     first: Picks,
 }
 
-/// What is picked in the dialog. The next window gets it as the words of a [`Field`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Picks {
+/// What is picked in the dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Picks {
     /// One of [`KINDS`]. `None`: the user wrote a kind of their own, which is a text.
     kind: Option<String>,
     permissions: Option<PermissionMode>,
     models: Vec<ModelChoice>,
+}
+
+/// What the user picked themselves. The next window gets it as the words of a [`Field`]. What an agent suggested isn't in
+/// it: that is looked at anew each time, because the rights of the project's Coordinator can be others by then.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Own {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permissions: Option<Rights>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    models: Option<Vec<ModelChoice>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Rights {
+    AsCoordinator,
+    Own(PermissionMode),
 }
 
 /// A duel that is being written down. The tracker takes its record first, and each id once: when it refuses it, such as
@@ -128,7 +148,7 @@ pub(crate) fn fields(form: &Form) -> Vec<Field> {
     let of = form.from.as_ref().unwrap_or(&form.home);
     let texts = [(GOAL, &form.goal), (CHECK, &form.check), (KIND, &form.kind)];
     let texts = texts.into_iter().filter_map(|(kind, edit)| Field::new(&[kind, of, &given], &edit.text));
-    let picks = Some(form.picks()).filter(|picks| *picks != form.first);
+    let picks = Some(form.own()).filter(|own| *own != Own::default());
     let picks = picks.map(|picks| serde_json::to_string(&picks).expect("it has nothing that JSON can't say"));
     texts.chain(picks.and_then(|picks| Field::new(&[PICKS, of, &given], &picks))).collect()
 }
@@ -306,7 +326,7 @@ fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
 }
 
 /// What is picked in a [`PICKS`]. `Err`: nobody can read it.
-pub(crate) fn picks_in(field: &Field) -> Result<Picks, String> {
+pub(crate) fn picks_in(field: &Field) -> Result<Own, String> {
     serde_json::from_str(&field.words).map_err(|why| format!("what was picked for a duel: {why}"))
 }
 
@@ -353,6 +373,16 @@ impl Form {
         Picks { kind, permissions: self.permissions, models: self.models.clone() }
     }
 
+    fn own(&self) -> Own {
+        let (now, first) = (self.picks(), &self.first);
+        Own {
+            kind: now.kind.filter(|kind| first.kind.as_ref() != Some(kind)),
+            permissions: (now.permissions != first.permissions)
+                .then(|| now.permissions.map_or(Rights::AsCoordinator, Rights::Own)),
+            models: (now.models != first.models).then_some(now.models),
+        }
+    }
+
     /// Puts back what an earlier window left picked. What the user picked here since then stays.
     fn pick(&mut self, field: &Field) {
         let now = self.picks();
@@ -361,11 +391,14 @@ impl Form {
         if let Some(kind) = known.filter(|_| now.kind == self.first.kind) {
             (self.picked, self.kind) = (kind, TextEdit::new(""));
         }
-        if now.permissions == self.first.permissions {
-            self.permissions = before.permissions;
+        if let Some(rights) = before.permissions.filter(|_| now.permissions == self.first.permissions) {
+            self.permissions = match rights {
+                Rights::AsCoordinator => None,
+                Rights::Own(mode) => Some(mode),
+            };
         }
-        if now.models == self.first.models {
-            self.models = before.models;
+        if let Some(models) = before.models.filter(|_| now.models == self.first.models) {
+            self.models = models;
             self.models.truncate(MOST);
         }
     }

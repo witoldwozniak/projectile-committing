@@ -495,32 +495,34 @@ fn nobody_can_work_out_whose_an_attempt_is_from_the_ids() {
     assert_eq!(lots.len(), 2, "either one can be A");
 }
 
+/// The dialog with a suggestion for which an agent asked for the rights `asked`, while the project's Coordinator `has` others.
+fn opens(asked: types::agents::PermissionMode, has: Option<types::agents::PermissionMode>) -> rune::Runtime<Window> {
+    let mut window = empty(Look::dark());
+    let talk = types::Session {
+        id: "ses_coordinator".into(),
+        project: Some("p".into()),
+        directory: crate::scenes::HOME.into(),
+        agent: Some("coordinator".into()),
+        permissions: has,
+        ..types::Session::default()
+    };
+    crate::scenes::hear(&mut window, Update::Session(Box::new(talk)));
+    suggest(&mut window);
+    for id in ["task_bell", "task_bell_0", "task_bell_1"] {
+        let Some(Content::Task(task)) = window.store.records.get(id).map(|record| record.content.clone()) else {
+            panic!()
+        };
+        let task = types::tracker::Task { permissions: Some(asked), ..*task };
+        record(&mut window, id, Author::Agent("ses_coordinator".into()), Content::Task(Box::new(task)));
+    }
+    start::from_suggestion(&mut window, "duel_bell");
+    // As small as a window gets, where the rest of the form has to be scrolled to.
+    draw(window, (1280.0, 720.0), page)
+}
+
 #[test]
 fn rights_stand_above_the_button_and_an_agent_presets_no_more_than_the_coordinator_has() {
-    use types::agents::PermissionMode::{self, *};
-    let opens = |asked: PermissionMode, has: Option<PermissionMode>| {
-        let mut window = empty(Look::dark());
-        let talk = types::Session {
-            id: "ses_coordinator".into(),
-            project: Some("p".into()),
-            directory: crate::scenes::HOME.into(),
-            agent: Some("coordinator".into()),
-            permissions: has,
-            ..types::Session::default()
-        };
-        crate::scenes::hear(&mut window, Update::Session(Box::new(talk)));
-        suggest(&mut window);
-        for id in ["task_bell", "task_bell_0", "task_bell_1"] {
-            let Some(Content::Task(task)) = window.store.records.get(id).map(|record| record.content.clone()) else {
-                panic!()
-            };
-            let task = types::tracker::Task { permissions: Some(asked), ..*task };
-            record(&mut window, id, Author::Agent("ses_coordinator".into()), Content::Task(Box::new(task)));
-        }
-        start::from_suggestion(&mut window, "duel_bell");
-        // As small as a window gets, where the rest of the form has to be scrolled to.
-        draw(window, (1280.0, 720.0), page)
-    };
+    use types::agents::PermissionMode::*;
     for (asked, has, set) in [
         (FullAccess, Some(AskFirst), None),
         (FullAccess, Some(AcceptEdits), None),
@@ -1192,7 +1194,8 @@ fn what_was_picked_is_picked_in_the_next_window() {
 
         // Of two windows the one that was opened last counts.
         let mut next = draw(home(Look::dark()), SIZE, page);
-        let older = Field { words: r#"{"kind":"bug","permissions":null,"models":[]}"#.into(), ..left.last().unwrap().clone() };
+        let older =
+            Field { words: r#"{"kind":"bug","permissions":null,"models":[]}"#.into(), ..left.last().unwrap().clone() };
         next.update(|s, tx| {
             left.iter().chain([&older]).for_each(|field| take_field(&mut s.part.state, field.clone()).unwrap());
             opens(s, tx);
@@ -1201,6 +1204,35 @@ fn what_was_picked_is_picked_in_the_next_window() {
         assert_ne!(first, wanted);
         let broken = Field { words: "{".into(), ..older };
         assert!(take_field(&mut next.state.part.state, broken).is_err());
+    }
+}
+
+/// What an agent suggested isn't the user's wish, and the Coordinator may have fewer rights in the next window.
+#[test]
+fn only_what_the_user_picked_is_kept_and_not_the_rights_that_an_agent_asked_for() {
+    use types::agents::PermissionMode::*;
+    let models = |s: &mut Window| s.part.state.start.as_mut().unwrap().models.truncate(1);
+    for picks_rights in [false, true] {
+        let mut before = opens(AcceptEdits, Some(FullAccess));
+        assert_eq!(before.state.part.state.start.as_ref().unwrap().permissions, Some(AcceptEdits));
+        before.update(|s, _| models(s));
+        if picks_rights {
+            before.state.part.state.start.as_mut().unwrap().permissions = None;
+        }
+        let left = fields(&before.state.part.state);
+
+        let mut next = opens(AcceptEdits, Some(AskFirst));
+        next.update(|s, _| left.iter().for_each(|field| take_field(&mut s.part.state, field.clone()).unwrap()));
+        let form = next.state.part.state.start.as_ref().unwrap();
+        assert_eq!((form.permissions, form.models.len()), (None, 1));
+        read(&mut next);
+        assert!(words(&mut next).contains("so it isn't set"));
+
+        // Where the agent may ask for it, the user's own word still counts.
+        let mut next = opens(AcceptEdits, Some(FullAccess));
+        next.update(|s, _| left.iter().for_each(|field| take_field(&mut s.part.state, field.clone()).unwrap()));
+        let wanted = if picks_rights { None } else { Some(AcceptEdits) };
+        assert_eq!(next.state.part.state.start.as_ref().unwrap().permissions, wanted);
     }
 }
 
