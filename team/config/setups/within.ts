@@ -1,9 +1,11 @@
 // What changed in a repository inside of the project, for the window. OpenCode isn't asked: it would load the folder, and with it
-// whatever configuration and plugins lie there. This Git starts no program that the repository names (../../front/README.md).
+// whatever configuration and plugins lie there. This Git starts no program that the repository names (../../front/README.md),
+// also in a server of the user's own, which has another one.
 
 import { realpathSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { isIn } from "../canvas/files.ts"
+import { inFront, OURS } from "../../front/front.ts"
 import { type Env, run } from "./run.ts"
 
 /** One of its files, as OpenCode tells of those of the project. The path begins in the project. */
@@ -36,7 +38,7 @@ const AROUND = 3
 
 export async function within(directory: string, path: string, whole: boolean, env: Env): Promise<Within> {
 	const git = async (folder: string, words: string[], most = MOST, fine = [0]) => {
-		const ran = await run(["git", "--no-optional-locks", "-C", folder, "-c", "core.quotepath=false", ...words], { cwd: directory, env: { ...env, LC_ALL: "C" }, limit: LIMIT_MS, most })
+		const ran = await run(["git", "--no-optional-locks", "-C", folder, "-c", "core.quotepath=false", ...words], { cwd: directory, env: { ...inFront(env), ...OURS, LC_ALL: "C" }, limit: LIMIT_MS, most })
 		if (ran.late) throw new NotWithin(`Git didn't answer in ${path}.`)
 		if (ran.exit === undefined || !fine.includes(ran.exit)) throw new NotWithin(`Git can't read the repository in ${path}. It says:\n${ran.errors.trim().slice(0, 500)}`)
 		return ran

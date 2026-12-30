@@ -337,8 +337,9 @@ async fn count_within(server: &Server, directory: &str, changes: &mut [Change]) 
 /// of its own. Of one that was taken away there is nothing to look into.
 fn is_repository(path: &str, patch: &str) -> bool {
     let heading = patch.split("\n@@ ").next().unwrap_or_default();
-    let mode =
-        |line: &str| ["new file mode ", "index "].iter().any(|word| line.starts_with(word)) && line.ends_with("160000");
+    let mode = |line: &str| {
+        ["new file mode ", "index "].iter().any(|word| line.starts_with(word)) && line.ends_with(" 160000")
+    };
     path.ends_with('/') || !heading.contains("\ndeleted file mode ") && heading.lines().any(mode)
 }
 
@@ -659,6 +660,22 @@ fn terminal_refusal(error: &WireError) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repository_is_told_from_a_file_by_its_mode() {
+        let heading = |lines: &str| format!("diff --git a/a b/a\n{lines}\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n");
+        for (path, patch, wanted) in [
+            ("a/", String::new(), true),
+            ("a", heading("index 1a2b3c4..5d6e7f8 160000") + "-Subproject commit 1\n+Subproject commit 2\n", true),
+            ("a", heading("new file mode 160000\nindex 0000000..5d6e7f8"), true),
+            ("a", heading("deleted file mode 160000\nindex 5d6e7f8..0000000"), false),
+            // The number of a content can end in the same way, and what a file says isn't its heading.
+            ("a", heading("new file mode 100644\nindex 0000000..a160000"), false),
+            ("a", heading("index 1a2b3c4..5d6e7f8 100644") + "+index 1 160000\n", false),
+        ] {
+            assert_eq!(is_repository(path, &patch), wanted, "{path} {patch}");
+        }
+    }
 
     #[test]
     fn a_terminal_says_what_runs_in_it_besides_its_shell() {

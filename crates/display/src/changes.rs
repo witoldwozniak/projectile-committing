@@ -611,8 +611,12 @@ fn look_inside<H: DisplayHost>(s: &mut H, id: &Id, path: &str) {
 
 /// Shows what changed in the repository `path`, or hides it again.
 pub fn toggle<H: DisplayHost>(s: &mut H, id: &Id, path: &str) {
-    let Some(entry) = s.display_mut().changes.0.get_mut(id) else { return };
-    if entry.inside.remove(path).is_none() {
+    let state = s.display_mut();
+    let Some(entry) = state.changes.0.get_mut(id) else { return };
+    if entry.inside.remove(path).is_some() {
+        // Opened again, it waits for its own answer.
+        state.asked.retain(|_, asked| *asked != Asked::Within(id.clone(), path.to_owned()));
+    } else {
         entry.inside.insert(path.to_owned(), Inside::default());
         look_inside(s, id, path);
     }
