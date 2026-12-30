@@ -3758,6 +3758,24 @@ fn new_tabs_that_are_out_of_sight_are_counted_and_lead_there() {
     assert_eq!(says(&mut drawn), None);
 }
 
+/// What stands before a site can be a password, and nobody else gets it.
+#[test]
+fn an_address_with_a_password_stays_in_its_field_and_says_why() {
+    let mut stage = guide(Look::dark());
+    empties(&mut stage);
+    let mut page = drawn(stage, LONE);
+    click(&mut page, "display-address");
+    for letter in "ada:4711@example.org".chars() {
+        page.key(KeyEvent { key: rune::Key::Text(letter.to_string()), mods: rune::Mods::NONE });
+    }
+    page.state.done.clear();
+    page.key(KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE });
+    (0..4).for_each(|_| _ = page.frame(1.0 / 60.0));
+    assert!(words(&mut page).contains("a name or a password stands before the site"), "{}", words(&mut page));
+    assert_eq!(page.state.done, [], "nothing opens");
+    assert_eq!(page.state.part.address.text, "ada:4711@example.org");
+}
+
 /// Enter on an address that leads to no page says so and leaves the field as it is: what is typed next is for it, too.
 #[test]
 fn an_address_that_opens_nothing_stays_in_its_field_with_the_keyboard() {

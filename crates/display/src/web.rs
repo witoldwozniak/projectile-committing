@@ -345,20 +345,10 @@ fn alone(count: u64) -> String {
     format!("project-{count}")
 }
 
-/// Whether they typed "name:password@site". That isn't taken for an address without "https://", so it would go to a search
-/// engine, with the password.
-fn has_password(words: &str) -> bool {
-    let word = words.split_whitespace().next().filter(|word| !word.contains("://"));
-    word.and_then(|word| word.split_once(':')).is_some_and(|(_, rest)| {
-        let after_port = rest.trim_start_matches(|letter: char| letter.is_ascii_digit());
-        let is_port = after_port.len() < rest.len() && after_port.starts_with('/');
-        rest.contains('@') && !is_port
-    })
-}
-
 /// What the user typed as the address of a page. `None`: it's no page of the web.
 pub fn address(words: &str) -> Option<String> {
-    if has_password(words) {
+    // It would go to a search engine as words, with the password.
+    if offers::names_somebody(words) {
         return None;
     }
     let address = browser_pane::resolve_address(words);
@@ -1038,7 +1028,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
         .w_full()
         .h_full()
         .child(bar)
-        .children(open.is_wrong.then(|| offers::wrong_address(look)))
+        .children(open.is_wrong.then(|| offers::wrong_address(look, &open.address.text)))
         .children(closing(s, session, tab, open))
         .children(shown.and_then(|tab| dialog(s, &page, tab)))
         .children(shown.and_then(|tab| refused(look, tab)))
@@ -1452,6 +1442,10 @@ mod tests {
             "ada:4711@example.org",
             " ada:47@11@example.org/a b",
             "ada:pa/4711@example.org",
+            "ada:47 11@example.org",
+            "ada:47/1 1@example.org",
+            "4711@example.org/a",
+            "ada@example.org",
             "about:config",
             "javascript:1",
             "data:text/html,hi",
@@ -1464,6 +1458,11 @@ mod tests {
     #[test]
     fn an_address_leads_to_the_web_or_nowhere() {
         assert_eq!(address("https://example.org/a").as_deref(), Some("https://example.org/a"));
+        for with in
+            ["https://example.org/a:b@c", "https://example.org/?at=12:30@home", "example.org/a:b@c", "example.org/@ada"]
+        {
+            assert!(address(with).is_some_and(|address| address.contains("//example.org/")), "{with}");
+        }
         assert!(address("lamp: who is ada@example.org").is_some_and(|address| address.contains("search")));
         assert!(address("localhost:8091/@ada").is_some_and(|address| address.ends_with("localhost:8091/@ada")));
         assert!(address("example.org").is_some_and(|address| address.starts_with("http")));
