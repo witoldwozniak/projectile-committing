@@ -116,6 +116,7 @@ pub fn heard(window: El) -> El {
         .on_any_press(|s: &mut App, _, _, tx: &mut Tx| {
             s.keyboard.acts.set(true);
             ::display::let_go(s);
+            ::conversation::unmark(s);
             let in_foot = s.chats().iter().any(|chat| tx.is_hovered(&foot_key(chat)));
             (s.keyboard.clicked, s.keyboard.presses, s.keyboard.looks) = (Some(in_foot), None, None);
             (s.keyboard.saw, s.keyboard.closed) = (::display::writable(s), None);
@@ -155,7 +156,10 @@ pub fn heard(window: El) -> El {
             }
             s.keyboard.presses =
                 tx.focused_path().filter(|_| presses(pressed, tx)).map(|path| (path.to_owned(), tx.clock()));
-            s.keyboard.writes |= approvals::types_words(pressed);
+            if approvals::types_words(pressed) {
+                s.keyboard.writes = true;
+                ::conversation::unmark(s);
+            }
             false
         })
         .on_focus_within_change(|s: &mut App, has, _: &mut Tx| {

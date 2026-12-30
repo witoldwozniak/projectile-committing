@@ -271,6 +271,9 @@ pub trait ProjectsHost: Host {
     /// Since it was offered, the session may be gone, or something may have taken the text box's place.
     fn run_command(&mut self, session: &str, id: &str, tx: &mut Tx);
 
+    /// Has the words of the search `query` marked in the message that opens next.
+    fn marks(&mut self, query: &str);
+
     /// Whether projects are summed up without a click. `None`: this window has no overview, so nothing is set there.
     fn sums_up(&self) -> Option<bool> {
         None
