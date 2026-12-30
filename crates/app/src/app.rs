@@ -179,6 +179,8 @@ pub struct App {
     pub asks: Cell<Option<(&'static str, Instant)>>,
     /// The menu of the other mouse button on text: `right_click.rs`.
     pub right_click: Option<rune::PopupMenuRequest>,
+    /// Changes to messages that wait. For each, the adapter takes messages out of the queue and puts them back.
+    pub requeues: HashSet<Ticket>,
     /// What was asked of the harness, for a test that answers it.
     #[cfg(test)]
     asked: Vec<(Ticket, Command)>,
@@ -273,6 +275,7 @@ impl App {
             right_click: None,
             #[cfg(test)]
             asked: Vec::new(),
+            requeues: HashSet::new(),
         };
         let home = std::env::home_dir().filter(|_| app.agents.is_here());
         app.store.projects.at_home_in(home.and_then(|home| home.into_os_string().into_string().ok()));
@@ -703,6 +706,9 @@ impl App {
     }
 
     fn hear(&mut self, update: &Update, tx: &mut Tx) {
+        if let Update::Done(ticket) | Update::Refused { ticket, .. } = update {
+            self.requeues.remove(ticket);
+        }
         match update {
             Update::Problem(problem) => self.says(problem.clone()),
             // What a part shows in its place isn't said twice, and doesn't push out what is said already.
@@ -1400,6 +1406,9 @@ impl App {
         #[cfg(test)]
         let asked = command.clone();
         let ticket = self.agents.send(command.clone());
+        if matches!(command, Command::Rewrite { .. } | Command::Order { .. }) {
+            self.requeues.insert(ticket);
+        }
         let more = self.blind.asked(ticket, &command);
         let more: Vec<Ticket> = more.into_iter().map(|command| self.agents.send(command)).collect();
         self.blind.parts(ticket, more);

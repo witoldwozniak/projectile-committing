@@ -3919,6 +3919,29 @@ fn a_window_that_closes_waits_for_a_message_on_its_way() {
     assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close);
 }
 
+/// The adapter takes them out of the queue and puts them back. Without the window they would stay out.
+#[test]
+fn a_window_that_closes_waits_for_changes_to_the_queue() {
+    let tx = &mut Tx::default();
+    for refused in [false, true] {
+        let (session, message) = (ROOT.to_owned(), "msg_1".to_owned());
+        for command in [
+            Command::Rewrite { session: session.clone(), message: message.clone(), text: "Red".into() },
+            Command::Order { session: session.clone(), messages: vec!["msg_2".into(), message.clone()] },
+        ] {
+            let mut app = app();
+            exists(&mut app);
+            let ticket = app.ask(command);
+            assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+            assert!(!closing::ends(&app));
+            let why = types::Refusal::Failed("No.".into());
+            app.know(if refused { Update::Refused { ticket, why } } else { Update::Done(ticket) });
+            app.hear_news(tx);
+            assert!(closing::ends(&app));
+        }
+    }
+}
+
 #[test]
 fn a_window_closes_at_once_when_all_is_saved() {
     assert_eq!(closing::asked(&mut app(), &mut Tx::default()), rune::CloseResponse::Close);

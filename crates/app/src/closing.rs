@@ -54,9 +54,10 @@ fn waits_for(s: &App) -> Vec<String> {
 }
 
 /// Whether a message is on its way, and somebody is there to take it. The first one of a conversation goes out only once the
-/// server has made that, so without the window it wouldn't go at all.
+/// server has made that, so without the window it wouldn't go at all. One in the queue that is changed or moved is in this
+/// window only for a moment.
 fn sends(s: &App) -> bool {
-    s.store.offline.is_none() && s.text_box.state.drafts().any(Draft::sending)
+    s.store.offline.is_none() && (s.text_box.state.drafts().any(Draft::sending) || !s.requeues.is_empty())
 }
 
 /// The person closes the window. A second time is no answer to what it asks then: it can be the second half of a double click,
