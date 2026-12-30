@@ -60,6 +60,16 @@ pub fn poll(s: &mut App) {
     }
 }
 
+/// The project in `old` is in `new` now, and keeps its picture.
+pub fn moved(s: &mut App, old: &str, new: &str) {
+    let chosen = projects::chosen_pictures(s);
+    if chosen.contains_key(old) && !chosen.contains_key(new) {
+        let file = folder(s).join(id_of(old));
+        take(s, new, Some(&file));
+        take(s, old, None);
+    }
+}
+
 fn read(file: &Path) -> Result<Vec<u8>, String> {
     let fails = |why: &str| format!("{} can't be a picture: {why}.", file.display());
     let about = fs::metadata(file).map_err(|e| fails(&e.to_string()))?;

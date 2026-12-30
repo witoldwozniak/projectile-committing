@@ -591,6 +591,7 @@ impl Opencode {
             Command::Rename { session, title } => self.update(ticket, session, json!({"title": title})),
             Command::Archive { session, archived } => self.update(ticket, session, json!({"archived": archived})),
             Command::Delete { session } => self.call(Some(ticket), What::Delete { session }),
+            Command::WorkIn { session, directory } => self.call(Some(ticket), What::WorkIn { session, directory }),
             Command::Viewed { session, until } => {
                 self.viewed.insert(session.clone(), until);
                 self.tell_session(&session);
@@ -1965,6 +1966,10 @@ impl Opencode {
             let id = info.id.to_string();
             if self.sessions.get(&id).is_none() {
                 new.insert(id.clone());
+            }
+            if let Some(talk) = self.talks.get_mut(&id) {
+                // It can be moved to another folder, and files that go with a message are named from there.
+                talk.directory = info.directory.to_string();
             }
             self.sessions.arrived(info);
             named.push(id);

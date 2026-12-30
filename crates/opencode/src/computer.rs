@@ -23,6 +23,9 @@ pub trait Computer: Send + Sync {
     /// When the program with the number `pid` started. `host` is the computer that it says it runs on. `None`: this computer
     /// can't tell, or it is another one.
     fn started(&self, pid: u32, host: &str) -> Option<Time>;
+
+    /// The checkout that the worktree in `folder` belongs to. `None`: nothing here says it.
+    fn checkout_of(&self, folder: &str) -> Option<String>;
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -132,6 +135,13 @@ mod here {
             }
         }
 
+        fn checkout_of(&self, folder: &str) -> Option<String> {
+            // Git leaves a file there with "gitdir: /checkout/.git/worktrees/name".
+            let text = std::fs::read_to_string(std::path::Path::new(folder).join(".git")).ok()?;
+            let (checkout, _) = text.strip_prefix("gitdir: ")?.rsplit_once("/.git/worktrees/")?;
+            std::path::Path::new(checkout).is_absolute().then(|| checkout.to_owned())
+        }
+
         fn recall(&self, name: &str) -> Result<Option<String>, String> {
             let file = file(name)?;
             match std::fs::read_to_string(&file) {
@@ -184,6 +194,30 @@ mod here {
             assert_eq!(ThisComputer.started(u32::MAX, host.trim()), None);
             let stat = "7 (a) S 1 (b) S 1 1 1 0 -1 4 1 0 0 0 0 0 0 0 20 0 1 0 1250 0 0";
             assert_eq!(started_after(stat), Some(12.5));
+        }
+
+        /// Git may write its notes differently some day.
+        #[test]
+        fn a_worktree_says_which_checkout_it_is_from() {
+            let all = std::env::temp_dir().join(format!("checkouts-{}", std::process::id()));
+            let at = |name: &str| all.join(name).to_str().unwrap().to_owned();
+            let git = |args: &[&str]| {
+                let mut git = Command::new("git");
+                git.args(["-c", "user.name=a", "-c", "user.email=a@example.org", "-c", "commit.gpgsign=false"]);
+                let ran = git.args(args).output().unwrap();
+                assert!(ran.status.success(), "{args:?} {}", String::from_utf8_lossy(&ran.stderr));
+            };
+            std::fs::create_dir_all(&all).unwrap();
+            for checkout in ["plain", "clone"].map(at) {
+                git(&["init", "--quiet", &checkout]);
+                git(&["-C", &checkout, "commit", "--quiet", "--allow-empty", "-m", "One"]);
+                git(&["-C", &checkout, "worktree", "add", "--quiet", "--detach", &at("tree")]);
+                let real = std::fs::canonicalize(&checkout).unwrap();
+                assert_eq!(ThisComputer.checkout_of(&at("tree")).as_deref(), real.to_str());
+                assert_eq!(ThisComputer.checkout_of(&checkout), None);
+                std::fs::remove_dir_all(at("tree")).unwrap();
+            }
+            std::fs::remove_dir_all(all).unwrap();
         }
 
         #[test]

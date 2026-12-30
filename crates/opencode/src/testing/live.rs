@@ -72,6 +72,10 @@ impl Computer for Recorded {
         Ok(())
     }
 
+    fn checkout_of(&self, folder: &str) -> Option<String> {
+        crate::computer::ThisComputer.checkout_of(folder)
+    }
+
     fn started(&self, pid: u32, host: &str) -> Option<types::Time> {
         ThisComputer.started(pid, host)
     }

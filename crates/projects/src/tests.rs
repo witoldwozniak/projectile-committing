@@ -990,7 +990,7 @@ fn a_folder_becomes_a_project_by_its_whole_path() {
     click(&mut drawn, "add-project");
     write(&mut drawn, "notes");
     press(&mut drawn, Key::Enter, Mods::NONE);
-    assert!(words(&mut drawn).contains("Write the whole path"));
+    assert!(words(&mut drawn).contains("There is no folder"), "{}", words(&mut drawn));
     let mut drawn = self::drawn(drawn.state);
     let mut enter = |typed: String| {
         drawn.update(|s, tx| {

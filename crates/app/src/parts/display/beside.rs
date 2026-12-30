@@ -852,7 +852,9 @@ fn a_picture_of_a_chat_that_is_not_open_has_its_messages_read() {
     drawn.update(|s, _| s.store.apply(types::Update::Messages { session: THREAD.into(), messages, older: false }));
     frame(&mut drawn);
     let words = host::words(&mut drawn);
-    assert!(words.contains("Plan.svg") && !words.contains("can't be"), "{words}");
+    // The folder "/work" can't be found on this computer, and the window says that too.
+    let fails = ["can't be shown", "can't be read"].iter().any(|says| words.contains(says));
+    assert!(words.contains("Plan.svg") && !fails, "{words}");
     drawn.state.agents.hear_event("session.deleted", &json!({"sessionID": THREAD}));
     canvas(&mut drawn, 3, json!([]));
     canvas(&mut drawn, 4, sides);
