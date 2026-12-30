@@ -540,7 +540,7 @@ impl Service {
                     self.take_record(record, now);
                 }
                 self.known().seen = self.memory.now.seen.max(revision);
-                self.take_back_duels();
+                self.take_back_answered();
                 self.saving.clear();
                 self.write_rules(now);
             }
@@ -561,7 +561,7 @@ impl Service {
                     }
                 }
                 self.known().seen = self.memory.now.seen.max(revision);
-                self.take_back_duels();
+                self.take_back_answered();
                 self.write_rules(now);
             }
             tracker::News::Offline(why) => {
@@ -1710,9 +1710,12 @@ impl Service {
 
     fn tell_event(&mut self, id: &str, event: &Event, now: Time) {
         let role = event.task.as_ref().and_then(|task| self.blind.role(task));
+        let task = event.task.as_ref().and_then(|task| self.task(task));
         let kind = match event.what {
             // A duel that is suggested or waits for the choice, and a question of an attempt.
             Happened::Asked if role.is_some() => Kind::Question,
+            // It may have been answered before this program heard of it.
+            Happened::Asked if task.is_some_and(|task| event.asks_user(task)) => Kind::Question,
             // They come all at once, and the duel says it for them.
             Happened::Finished | Happened::Failed if role == Some(Role::Attempt) => return,
             Happened::Merged => Kind::Merge,
@@ -1721,10 +1724,6 @@ impl Service {
             // Requests come from the harness, and the rest is for the timeline.
             _ => return,
         };
-        let task = event.task.as_ref().and_then(|task| match &self.records.get(task)?.content {
-            Content::Task(task) => Some(task),
-            _ => None,
-        });
         let session = task.and_then(|task| task.session.clone());
         let project = match self.records.get(&event.project).map(|record| &record.content) {
             Some(Content::Project(project)) => Some(project),
@@ -1749,7 +1748,7 @@ impl Service {
             return;
         }
         let notice = Notice {
-            key: format!("{EVENT}{id}"),
+            key: format!("{}{id}", if kind == Kind::Question && role.is_none() { QUESTION } else { EVENT }),
             kind,
             title: format!("{what}{place}"),
             text: shorten(&line(&event.text), policy::BODY),
@@ -1807,12 +1806,19 @@ impl Service {
         }
     }
 
-    /// Takes back what was told of duels once nobody waits for the user there any more.
-    fn take_back_duels(&mut self) {
+    fn task(&self, id: &str) -> Option<&types::tracker::Task> {
+        match &self.records.get(id)?.content {
+            Content::Task(task) => Some(task),
+            _ => None,
+        }
+    }
+
+    /// Takes back what was told of duels and of questions about tasks, once nobody waits for the user there any more.
+    fn take_back_answered(&mut self) {
         let shown = self.memory.now.shown.values().map(|shown| &shown.notice);
         let over = shown.filter(|notice| notice.kind == Kind::Question).filter_map(|notice| {
-            let event = notice.key.strip_prefix(EVENT)?;
-            (!self.still_waits(event)).then(|| notice.key.clone())
+            let (event, of_duel) = asked_by(&notice.key)?;
+            (!self.still_waits(event, of_duel)).then(|| notice.key.clone())
         });
         let over: HashSet<String> = over.collect();
         if !over.is_empty() {
@@ -1820,27 +1826,35 @@ impl Service {
         }
     }
 
-    /// Whether the user still has to do what the event `id` of a duel asked for.
-    fn still_waits(&self, id: &str) -> bool {
+    /// Whether the user still has to do what the event `id` of a duel or a task asked for.
+    fn still_waits(&self, id: &str, of_duel: bool) -> bool {
         let asks = |id: &str| {
             let record = self.records.get(id)?;
             match &record.content {
-                Content::Event(event) if event.what == Happened::Asked => Some((event.task.as_ref()?, record.revision)),
+                Content::Event(event) if event.what == Happened::Asked => {
+                    Some((event, event.task.as_ref()?, record.revision))
+                }
                 _ => None,
             }
         };
-        let Some((task, since)) = asks(id) else { return false };
+        let Some((event, task, since)) = asks(id) else { return false };
         // Only what the user was told can take its place: every agent can write an event about any task.
-        let shown = self.memory.now.shown.keys().filter_map(|key| asks(key.strip_prefix(EVENT)?));
-        if shown.into_iter().any(|(other, at)| other == task && at > since) {
+        let shown = self.memory.now.shown.keys().filter_map(|key| asks(asked_by(key)?.0));
+        if shown.into_iter().any(|(_, other, at)| other == task && at > since) {
             return false;
         }
-        let Some(Content::Task(now)) = self.records.get(task).map(|record| &record.content) else { return false };
-        match self.blind.role(task) {
+        let Some(now) = self.task(task) else { return false };
+        let role = self.blind.role(task);
+        if role.is_some() != of_duel {
+            // The duel was taken back, or the task went into one.
+            return false;
+        }
+        match role {
             // A choice or a suggestion, until the duel is decided or gone.
             Some(Role::Given) => true,
             Some(Role::Attempt) => now.state == TaskState::NeedsUser,
-            Some(Role::Lost) | None => false,
+            Some(Role::Lost) => false,
+            None => event.asks_user(now),
         }
     }
 
@@ -2259,6 +2273,8 @@ const NAME: &str = "delivery";
 const EVENT: &str = "event ";
 /// The same for a reminder.
 const REMINDER: &str = "reminder ";
+/// And for a question about a task that is in no duel.
+const QUESTION: &str = "question ";
 /// The choices about agents that write to each other.
 const GO_ON: &str = "go_on";
 const STOP: &str = "stop";
@@ -2285,6 +2301,12 @@ fn from_one(session: &str) -> String {
 
 fn key(record: &Record) -> Key {
     (record.id.clone(), record.revision)
+}
+
+/// The event that a note told of, and whether that was of a duel.
+fn asked_by(key: &str) -> Option<(&str, bool)> {
+    let of = |prefix, of_duel| Some((key.strip_prefix(prefix)?, of_duel));
+    of(EVENT, true).or_else(|| of(QUESTION, false))
 }
 
 fn request_key(request: &str) -> String {

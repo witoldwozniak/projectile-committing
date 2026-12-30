@@ -158,6 +158,9 @@ sends, and `format/told.json` of each that it gets. The types are in `src/window
 - A window says whether it has the focus and which sessions are on screen, when it opens and with each change. Without
   that, everything goes to the desktop.
 - When a window closes with an approval or a question that nobody answered, that becomes a notification.
+- A Worker that ends its turn with a question for the user makes no request in OpenCode. The user is told of it by the event
+  of its task (`Event::asks_user` in `crates/types/src/tracker.rs`), as with a task that starts only once they agree. It is taken
+  back when the task waits no more.
 - While the screen is locked, nobody looks at a window, whatever it says. Notifications say only which project and thread
   waits then, unless the setting `words_when_locked` is on.
 - A note with `choices` is answered with `chose`.

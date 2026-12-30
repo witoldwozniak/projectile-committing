@@ -821,7 +821,7 @@ impl Lamp {
 /// What was taken back since the last look, as the numbers of the events that it told of.
 fn taken_back(world: &mut World) -> Vec<String> {
     let closed = world.done().into_iter().filter_map(|did| match did {
-        Did::Closed(key) => Some(key.strip_prefix("event event_").expect("it was of a duel").to_owned()),
+        Did::Closed(key) => Some(key.split_once("event_").expect("it was of an event").1.to_owned()),
         _ => None,
     });
     closed.collect()
@@ -942,4 +942,58 @@ fn a_suggested_duel_is_taken_back_when_it_was_started_or_refused() {
     // The window removes it either way.
     ["task_a", "task_b", "task_given", "duel_1"].iter().for_each(|id| removed(&mut world, &mut lamp, id));
     assert_eq!(taken_back(&mut world), ["6"]);
+}
+
+/// A Worker that asks ends its turn with that, so nothing of the harness waits for the user.
+#[test]
+fn a_question_about_a_task_is_told_once_and_taken_back_with_its_answer() {
+    use types::tracker::{Asks, TaskState::*};
+    let none: [&str; 0] = [];
+    // The Worker's question, that a task starts once the user agrees, and what is told in another way.
+    let cases = [
+        (Some("ses_w"), Some(Asks::Answer), true),
+        (None, None, true),
+        (Some("ses_w"), None, false),
+        (Some("ses_w"), Some(Asks::GoOn), false),
+    ];
+    for (session, kind, told) in cases {
+        let name = format!("{session:?}, {kind:?}");
+        let (mut world, mut lamp) = (World::new(Settings::default()), Lamp(1));
+        world.record(project());
+        let mut task = |state| {
+            let mut record = lamp.task(Author::Agent("ses_a".into()), "task_1", state);
+            if let Content::Task(task) = &mut record.content {
+                task.session = session.map(str::to_owned);
+            }
+            record
+        };
+        let (works, waits) = (task(Working), task(NeedsUser));
+        world.record(works);
+        world.record(waits.clone());
+        let mut asked = lamp.asks("task_1", world.now);
+        if let Content::Event(event) = &mut asked.content {
+            (event.asks, event.text) = (kind, "The lamp: Red or blue?".into());
+        }
+        world.done();
+        world.record(asked.clone());
+        world.pass(10_000);
+        let did = world.done();
+        let expected: &[&str] = if told { &["Waits for you in Lighthouse"] } else { &none };
+        assert_eq!(titles(&did), expected, "{name}");
+        let sound: &[Sound] = if told { &[Sound::Question] } else { &[] };
+        assert_eq!(sounds(&did), sound, "{name}");
+        assert_eq!(format!("{did:?}").contains("Red or blue?"), told, "{name}");
+        // The next start knows that it was told.
+        world.kill();
+        world.arrive(vec![]);
+        world.tracker(all(lamp.0, vec![project(), waits, asked]));
+        world.pass(10_000);
+        assert_eq!(titles(&world.done()), none, "{name}");
+        let mut answered = lamp.task(Author::User, "task_1", Working);
+        if let Content::Task(task) = &mut answered.content {
+            task.session = Some("ses_w".into());
+        }
+        world.record(answered);
+        assert_eq!(taken_back(&mut world), if told { vec!["4"] } else { vec![] }, "{name}");
+    }
 }

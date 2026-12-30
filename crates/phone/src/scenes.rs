@@ -887,7 +887,7 @@ mod tests {
             assert_eq!(app.waiting().unwrap().known, ["request/"], "no record came yet");
             app.heard.records.apply(types::tracker::Update::All(duel(states, choice)));
             let all = app.waiting().unwrap();
-            assert_eq!(all.known, ["request/", "duel/"]);
+            assert_eq!(all.known, ["request/", "duel/", "task/"]);
             let duels: Vec<&String> = all.waits.iter().filter(|name| name.starts_with("duel/")).collect();
             assert_eq!(duels, waits);
             app.heard.records.apply(types::tracker::Update::Offline("It stopped.".into()));
@@ -900,6 +900,50 @@ mod tests {
             assert!(words.is_none_or(|words| shown.lines().any(|line| line == words)), "{shown}");
             assert!(drawn.find("task-task_lamp").is_none(), "nobody starts what was given");
         }
+    }
+
+    /// A notification of a Worker's question goes once it was answered, or when a newer question takes its place.
+    #[test]
+    fn the_notification_of_a_question_goes_with_its_answer() {
+        use types::tracker::{Asks, Author, Content, Event, Happened, Update as Tracked, sample};
+        let mut harness = recorded();
+        harness.says.push_back(Update::Waits(types::Waits::Known));
+        let kept = Box::new(Memory::default());
+        let mut app =
+            App::new(Box::new(harness), Box::new(tracker::Nowhere::default()), Settings::default(), kept, page("a"));
+        app.poll(0.0, &mut Tx::default());
+        app.heard.records.offline = None;
+        let worker = || Author::Agent("ses_w".into());
+        let task = |state, at| {
+            let mut record = duel([state, state], None).swap_remove(2);
+            let Content::Task(task) = &mut record.content else { panic!("it is a task") };
+            task.session = Some("ses_w".into());
+            sample("task_1", worker(), at, record.content)
+        };
+        let asked = |id: &str, at| {
+            let event = Event {
+                project: "project_1".into(),
+                task: Some("task_1".into()),
+                who: worker(),
+                what: Happened::Asked,
+                text: "Which lamp?".into(),
+                why: None,
+                asks: Some(Asks::Answer),
+                leads_to: None,
+                at,
+            };
+            sample(id, worker(), at, Content::Event(event))
+        };
+        let mut hear = |record: types::tracker::Record| {
+            app.heard.records.apply(Tracked::Record(Box::new(record)));
+            let all = app.waiting().unwrap();
+            assert!(all.known.contains(&"task/"));
+            all.waits.into_iter().filter(|name| name.starts_with("task/")).collect::<Vec<_>>()
+        };
+        assert_eq!(hear(task(TaskState::NeedsUser, 1)), [""; 0]);
+        assert_eq!(hear(asked("event_1", 2)), ["task/event_1"]);
+        assert_eq!(hear(asked("event_2", 3)), ["task/event_2"]);
+        assert_eq!(hear(task(TaskState::Working, 4)), [""; 0]);
     }
 
     /// The number on "Home", the one on its icon beside the projects and the one on the app's icon are how many stand in its
