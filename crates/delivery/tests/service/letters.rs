@@ -255,7 +255,7 @@ fn a_letter_without_a_clear_answer_for_ten_minutes_is_mentioned() {
         }
         world.pass(60_000);
     }
-    let words = "2 messages to agents have had no clear answer from OpenCode for more than ten minutes, and may not have \
+    let words = "2 messages to agents have had no clear answer for more than ten minutes, and may not have \
                  arrived. The app keeps trying.";
     assert_eq!(said, [(10, vec![words.to_owned()])], "once");
     loop {
@@ -585,7 +585,7 @@ fn a_connection_that_breaks_again_and_again_does_not_hold_letters_back_in_silenc
         );
     }
     assert_eq!(sent.first().map(|(round, ..)| *round), Some(2), "at the first connection after 20 seconds");
-    let words = "One message to an agent waits, because OpenCode hasn't told yet which conversations there are.";
+    let words = "One message to an agent waits, because the app doesn't know yet which conversations there are.";
     assert!(said.iter().any(|problem| problem == words), "{said:?}");
 }
 

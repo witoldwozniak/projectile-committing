@@ -301,7 +301,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     let by_project =
         col().w_full().child(bits::note(look, "By project. Open one for its threads and tasks")).children(by_project);
     let about = "With a subscription, the cost is what the same work would have cost through the API. What a model used to \
-                 write the overview on Home isn't counted, because OpenCode doesn't tell it.";
+                 write the overview on Home isn't counted, because the app isn't told.";
     let spent =
         col().w_full().gap(space::M).child(head).child(all).child(by_project).child(bits::note(look, about).wrap());
     let part = |key: &str, about, content| look::Part { key: key.to_owned(), about, content };

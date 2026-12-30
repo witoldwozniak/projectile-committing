@@ -238,6 +238,8 @@ async function run() {
 		await until("the pull request", async () => github.pulls.has(1))
 	})
 	await step("A comment on a changed line", async () => {
+		// Nothing is on the display yet, so it is closed.
+		await window.click({ key: "show-display" })
 		await window.click({ key: "open-changes" })
 		await window.click({ key: "since-Since the main branch" })
 		await window.point({ label: "added line 3: brightness = 20" })
@@ -261,6 +263,8 @@ async function run() {
 		if ((await window.all({ text: "The question is gone" })).length > 0) throw new Error("the window says that the question is gone, but it was answered")
 	})
 	await step("The same approval again, because it was allowed once", async () => {
+		// The thread asks, so here it is a line above the text box, and a click opens its card.
+		await window.click({ text: "Look" })
 		await window.answer({ label: "Allow once" })
 		// The text box is back, and the answer isn't in it to be sent again.
 		await window.see({ key: "prompt" })
@@ -288,6 +292,7 @@ async function run() {
 	for (const [id, name] of Object.entries(RIVALS)) rival(id, name)
 	await step("A duel starts", async () => {
 		await window.click({ key: `project-${project}` })
+		await window.click({ key: "show-display" })
 		await window.click({ key: "open-duel" })
 		await window.click({ key: "duel-goal" })
 		await window.type(DUEL)

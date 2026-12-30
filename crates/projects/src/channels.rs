@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use host::Place;
 use look::{Mark, corner, motion, size, space, text};
 use rune::{El, Key, ScrollSpec, Side, Tx, col, el, row};
-use types::{COORDINATOR, Session, State as Doing, ThreadsNote};
+use types::{COORDINATOR, Outcome, Session, State as Doing, ThreadsNote};
 
 use crate::bits::Scrolled;
 use crate::doing::{fresh, is_away, rests, runs_tool, state, was_put_away, words, working};
@@ -78,9 +78,31 @@ pub fn channels<H: ProjectsHost>(s: &H, home: &str) -> Channels {
             threads.into_iter().for_each(|thread| sort(thread, |found| &mut found.others));
         }
     }
+    found.workers.sort_by_key(|id| rank(state(s, id)));
     found.main = main;
     found.others.splice(0..0, unheard);
     found
+}
+
+/// Where a thread stands among the others: what needs the user first, then what failed, what is working, and what is done.
+fn rank(state: Doing) -> usize {
+    match state {
+        Doing::Waits => 0,
+        Doing::Unsent => 1,
+        Doing::Failed => 2,
+        Doing::Works => 3,
+        Doing::Later => 4,
+        Doing::NewReply | Doing::Draft | Doing::Idle => 5,
+    }
+}
+
+/// The threads among `threads` that are finished. One that failed or was stopped can still go on.
+fn finished<'a, H: ProjectsHost>(s: &H, threads: &'a [String]) -> Vec<&'a String> {
+    let is_done = |id: &&String| {
+        let ended = s.store().session(id).and_then(|info| s.store().outcome(info));
+        ended == Some(Outcome::Succeeded) && rests(s, id)
+    };
+    threads.iter().filter(is_done).collect()
 }
 
 /// Whether the user archived `info`, and it still rests.
@@ -104,41 +126,70 @@ pub fn threads<H: ProjectsHost>(s: &H) -> HashMap<&str, Vec<&Session>> {
 
 /// Archives `session` because the user said so. A note says it and takes it back.
 pub fn archive<H: ProjectsHost>(s: &mut H, session: &str, tx: &mut Tx) {
-    let before = s.projects().kept().settled.get(session).copied();
     let title = format!("#{} is in the archive", rename::name(s, session));
-    put(s, session, true, tx);
-    let note = Note {
-        key: format!("archived-{session}"),
-        title,
-        words: "It comes back when something happens in it.".into(),
-        mark: Mark::Quiet,
-        opens: Place::Session(session.to_owned()),
-        choices: Vec::new(),
-    };
-    notes::show_with_undo(s, note, Undo::Archived { session: session.to_owned(), before });
+    archive_all(s, &[session.to_owned()], title, "It comes back when something happens in it.", tx);
 }
 
-/// Takes the archiving of `session` back. `before`: what the user had done with it.
-pub fn unarchive<H: ProjectsHost>(s: &mut H, session: &str, before: Option<Settled>) {
+/// The same for all threads of the main channel that are finished.
+fn archive_finished<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
+    let Some(home) = home_open(s) else { return };
+    let threads = channels(s, &home).workers;
+    let finished: Vec<String> = finished(s, &threads).into_iter().cloned().collect();
+    if finished.is_empty() {
+        return;
+    }
+    let count = bits::count(finished.len(), "finished thread is", "finished threads are");
+    let words = "Each comes back when something happens in it.";
+    archive_all(s, &finished, format!("{count} in the archive"), words, tx);
+}
+
+fn archive_all<H: ProjectsHost>(s: &mut H, sessions: &[String], title: String, words: &str, tx: &mut Tx) {
+    let settled = &s.projects().kept().settled;
+    let before = sessions.iter().map(|id| (id.clone(), settled.get(id).copied())).collect();
+    put_all(s, sessions, true, tx);
+    let note = Note {
+        // Another archiving has a note of its own, so that each can be taken back.
+        key: format!("archived-{}", sessions.join("-")),
+        title,
+        words: words.into(),
+        mark: Mark::Quiet,
+        opens: s.place(),
+        choices: Vec::new(),
+    };
+    notes::show_with_undo(s, note, Undo::Archived(before));
+}
+
+/// Takes an archiving back. `before`: the sessions, each with what the user had done with it.
+pub fn unarchive<H: ProjectsHost>(s: &mut H, before: &[(String, Option<Settled>)]) {
     keep(s, |kept| {
-        match before {
-            Some(before) => kept.settled.insert(session.to_owned(), before),
-            None => kept.settled.remove(session),
-        };
+        for (session, before) in before {
+            match before {
+                Some(before) => kept.settled.insert(session.clone(), *before),
+                None => kept.settled.remove(session),
+            };
+        }
     });
 }
 
 /// Puts `session` out of sight, or brings it back.
 pub fn put<H: ProjectsHost>(s: &mut H, session: &str, away: bool, tx: &mut Tx) {
-    let Some(at) = s.store().session(session).map(Session::active) else { return };
-    let root = s.store().root(session).to_owned();
+    put_all(s, &[session.to_owned()], away, tx);
+}
+
+fn put_all<H: ProjectsHost>(s: &mut H, sessions: &[String], away: bool, tx: &mut Tx) {
+    let known = sessions.iter().filter_map(|id| Some((id.clone(), s.store().session(id)?.active())));
+    let known: Vec<_> = known.collect();
     keep(s, |kept| {
-        kept.settled.insert(session.to_owned(), Settled { away, at });
-        // Whoever puts it away has seen how it ended.
-        kept.read.insert(session.to_owned(), at);
+        for (session, at) in &known {
+            kept.settled.insert(session.clone(), Settled { away, at: *at });
+            // Whoever puts it away has seen how it ended.
+            kept.read.insert(session.clone(), *at);
+        }
     });
     // Whoever puts away what is open wants to see something else.
-    if away && root != session && s.place() == Place::Session(session.to_owned()) {
+    let Place::Session(open) = s.place() else { return };
+    let root = s.store().root(&open).to_owned();
+    if away && root != open && known.iter().any(|(session, _)| *session == open) {
         s.go(Place::Session(root), tx);
     }
 }
@@ -347,7 +398,11 @@ fn section<H: ProjectsHost>(
         })
     });
     let heading = row().key(format!("head-{name}")).w_full().h(look.row).mt(space::S).shrink_by(0.0).items_center();
-    let heading = heading.child(pressed).children(new);
+    let tidy = (name == WORKERS && finished(s, sessions).len() > 1).then(|| {
+        look::icon_button(look, "archive-finished", "Archive all finished", &bits::ARCHIVE)
+            .on_press(|s: &mut H, tx: &mut Tx| archive_finished(s, tx))
+    });
+    let heading = heading.child(pressed).children(new).children(tidy);
     let heading = Line { el: heading, height: look.row + space::S, waits: waits.then_some(key) };
     std::iter::once(heading).chain(rows).collect()
 }
@@ -381,11 +436,15 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
             dot.absolute(-space::S, (look.row - space::S) / 2.0)
         }))
         .child(sign(s, id, doing, color))
-        .child({
-            let whole = name.to_string();
-            let name = rune::text(name).font(text::BODY).color(color).truncate().grow(1.0).min_w(0.0);
-            name.help_when_truncated(whole)
-        });
+        .child(
+            rune::text(name.clone())
+                .font(text::BODY)
+                .color(color)
+                .truncate()
+                .help_when_truncated(name)
+                .grow(1.0)
+                .min_w(0.0),
+        );
     let ends = look::mark(look, mark, words);
     let ends = match doing {
         Doing::Waits => ends.key(format!("waits-{id}")).sequence(motion::waits()),

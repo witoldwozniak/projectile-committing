@@ -61,8 +61,8 @@ pub struct Notes {
 pub enum Undo {
     /// The project in this folder was taken off the list.
     Removed(String),
-    /// This session was archived. `before`: what the user had done with it.
-    Archived { session: String, before: Option<Settled> },
+    /// These sessions were archived, each with what the user had done with it before.
+    Archived(Vec<(String, Option<Settled>)>),
 }
 
 /// A note, and when it goes, on the window's clock.
@@ -257,7 +257,7 @@ fn undo<H: ProjectsHost>(look: &look::Look, what: &Undo, key: &str) -> El {
         take_back(s, &note);
         match &what {
             Undo::Removed(home) => list::undo(s, home),
-            Undo::Archived { session, before } => channels::unarchive(s, session, *before),
+            Undo::Archived(before) => channels::unarchive(s, before),
         }
     });
     row().pt(space::XS).child(button)

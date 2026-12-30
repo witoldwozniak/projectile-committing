@@ -38,7 +38,7 @@ function parts({ goal, check, agent, permissions, model, place, issue }: Task): 
 		["role", whole(agent ?? "builder")],
 		["permission mode", permissions ? whole(permissions) : "none of its own"],
 		["model", model ? whole([model.provider, model.id, model.effort].filter(Boolean).join("/")) : "that of the Coordinator"],
-		["place", "folder" in place ? whole(place.folder) : `a new worktree of ${whole(place.new_worktree.of)}, from ${place.new_worktree.branch ? whole(place.new_worktree.branch) : "what is checked out there"}`],
+		["place", "folder" in place ? whole(place.folder) : `a separate copy (Git worktree) of ${whole(place.new_worktree.of)}, from ${place.new_worktree.branch ? whole(place.new_worktree.branch) : "what is checked out there"}`],
 		["issue", issue ? whole(issue) : "none"],
 	]
 }

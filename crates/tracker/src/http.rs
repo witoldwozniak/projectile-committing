@@ -54,15 +54,17 @@ impl fmt::Display for Broken {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Broken::Stranger { older } => {
-                f.write_str("Another program answers where the work tracker should be. It got nothing from this one.")?;
+                f.write_str(
+                    "Another program answers in place of the part of the app that keeps tasks. It was sent nothing.",
+                )?;
                 if *older {
-                    f.write_str(" It may be an older version of the tracker, which has to be updated.")?;
+                    f.write_str(" It may be from an older version of the app. Close the app and open it again.")?;
                 }
                 Ok(())
             }
-            Broken::Nobody(e) => write!(f, "The work tracker can't be reached: {e}."),
-            Broken::Midway(e) => write!(f, "The connection to the work tracker broke: {e}."),
-            Broken::NotWorking(why) => write!(f, "The work tracker isn't working right now. {why}"),
+            Broken::Nobody(e) => write!(f, "The part of the app that keeps tasks can't be reached: {e}."),
+            Broken::Midway(e) => write!(f, "The connection to the part of the app that keeps tasks broke: {e}."),
+            Broken::NotWorking(why) => write!(f, "The part of the app that keeps tasks doesn't work right now. {why}"),
         }
     }
 }

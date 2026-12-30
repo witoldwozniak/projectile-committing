@@ -263,7 +263,7 @@ async fn changes(server: &Server, shared: &Shared, directory: &str, since: Since
     };
     let found = async || {
         let rows = get(format!("/api/vcs/diff{here}&mode={mode}&context={AROUND}")).await?;
-        let rows = rows.as_array().ok_or_else(|| Refusal::Failed("OpenCode's list of changes isn't one.".into()))?;
+        let rows = rows.as_array().ok_or_else(|| Refusal::Failed("The list of changes can't be read.".into()))?;
         Ok::<Vec<Change>, Refusal>(rows.iter().filter_map(change).collect())
     };
     let known = || shared.repositories.lock().expect("nobody panics while holding it");
@@ -294,13 +294,13 @@ async fn changes(server: &Server, shared: &Shared, directory: &str, since: Since
 }
 
 /// Git can read the repository now, and the server looked before that.
-const UNNOTICED: &str = "Changes can't be shown yet: OpenCode began in this folder before Git could read it. Start the \
-                         team again.";
+const UNNOTICED: &str = "Changes can't be shown yet, because the agents were started before Git could read this folder. \
+                         Close the app and open it again.";
 
 /// The same without our plugin, which knows the reason.
 fn unknown(directory: &str) -> String {
     format!(
-        "OpenCode finds no repository in {directory} that it can read, so nobody knows what changed. `git status` in a \
+        "Git finds no repository in {directory} that it can read, so it isn't known what changed. `git status` in a \
          terminal there says why."
     )
 }
@@ -361,7 +361,7 @@ fn no_file(path: &str) -> Refusal {
 }
 
 fn entries(rows: &Value) -> Result<Vec<Entry>, Refusal> {
-    let rows = rows.as_array().ok_or_else(|| Refusal::Failed("OpenCode's list of files isn't one.".into()))?;
+    let rows = rows.as_array().ok_or_else(|| Refusal::Failed("The list of files can't be read.".into()))?;
     let entry = |row: &Value| {
         let path = row["path"].as_str()?.trim_end_matches('/').to_owned();
         Some(Entry { path, folder: row["type"] == "directory" })
@@ -419,7 +419,7 @@ pub(crate) fn version(bytes: &[u8]) -> String {
 }
 
 /// What is said when the server gives no reason.
-pub(crate) const COULD_NOT: &str = "OpenCode couldn't write it there";
+pub(crate) const COULD_NOT: &str = "The app couldn't write it there";
 
 /// Why the server didn't take a file, by the client's words for it.
 fn not_taken(said: &str) -> String {
@@ -437,7 +437,7 @@ fn not_taken(said: &str) -> String {
             Some(error) => return plain(&error),
             None => {
                 note(said);
-                return "OpenCode didn't take it".to_owned();
+                return "The app didn't take it".to_owned();
             }
         },
     };
@@ -470,11 +470,11 @@ pub(crate) async fn write(
                 UploadError::Aborted => "the upload was stopped".to_owned(),
                 UploadError::Unauthorized(status) => {
                     note(&format!("an upload was refused with {status}"));
-                    "OpenCode refused the sign-in".to_owned()
+                    "the sign-in was refused".to_owned()
                 }
                 UploadError::Redirected(status) => {
                     note(&format!("an upload was answered with {status}"));
-                    "something between here and OpenCode answered in its place".to_owned()
+                    "something on the way there answered in its place".to_owned()
                 }
                 UploadError::Failed(why) => not_taken(&why),
             };
@@ -501,7 +501,7 @@ async fn no_links(server: &Server, directory: &str, path: &str) -> Result<(), Re
             "{path} can't be written: a link stands in its place or on the way to it, and may lead out of the project."
         ))),
         Some(_) => Ok(()),
-        None => Err(unclear("the server didn't say whether a link stands in its place")),
+        None => Err(unclear("the app couldn't find out whether a link stands in its place")),
     }
 }
 
@@ -642,7 +642,7 @@ async fn terminals(server: &Server, shared: &Shared, ticket: Option<Ticket>, ses
     match server.get(&list_of(&session)).await {
         Ok(list) => {
             let Some(list) = list["data"].as_array() else {
-                return vec![refused(ticket, Refusal::Failed("OpenCode's list of terminals isn't one.".into()))];
+                return vec![refused(ticket, Refusal::Failed("The list of terminals can't be read.".into()))];
             };
             vec![Heard::Terminals { session, look, terminals: list.iter().map(terminal).collect() }]
         }
@@ -670,7 +670,9 @@ async fn changed_terminals(
 fn terminal_refusal(error: &WireError) -> Refusal {
     match error.kind {
         // A server without them doesn't know the address.
-        WireKind::Status { status: 501, .. } => Refusal::NotSupported("This OpenCode server has no terminals.".into()),
+        WireKind::Status { status: 501, .. } => {
+            Refusal::NotSupported("There are no terminals on the computer where the agents work.".into())
+        }
         _ => refusal(error),
     }
 }
@@ -720,11 +722,17 @@ mod tests {
     #[test]
     fn a_file_that_was_not_taken_has_a_reason_without_the_clients_words() {
         for (said, why) in [
-            ("Upload failed with status 500", "OpenCode couldn't write it there"),
-            ("Upload failed with status 413", "This is too large for OpenCode"),
-            ("Upload timed out waiting for server response", "OpenCode didn't answer in time"),
-            ("Upload failed", "OpenCode didn't take it"),
-            ("GET /api/info: connection failed: Connection refused (os error 111)", "OpenCode isn't running"),
+            ("Upload failed with status 500", "The app couldn't write it there"),
+            ("Upload failed with status 413", "This is too large"),
+            (
+                "Upload timed out waiting for server response",
+                "The part of the app that runs the agents didn't answer in time",
+            ),
+            ("Upload failed", "The app didn't take it"),
+            (
+                "GET /api/info: connection failed: Connection refused (os error 111)",
+                "The part of the app that runs the agents isn't running",
+            ),
         ] {
             assert_eq!(not_taken(said), why);
         }
