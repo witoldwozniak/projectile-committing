@@ -558,7 +558,7 @@ fn a_tracker_that_does_not_run_is_said_also_without_a_window() {
     let problem = |why: Option<&str>| Heard::Problem(delivery::service::TRACKER, why.map(str::to_owned));
     world.hear(problem(Some("It stopped.")));
     world.hear(problem(Some("It stopped again.")));
-    assert_eq!(world.shown(), ["The tracker doesn't run"]);
+    assert_eq!(world.shown(), ["Tasks, reactions and reminders don't work right now"]);
     world.hear(problem(None));
     assert_eq!(world.done(), [Did::Closed("tracker".into())]);
 }
