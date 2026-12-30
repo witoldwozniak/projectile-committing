@@ -468,7 +468,7 @@ test("a Worker whose old turn ends just as the user answers it isn't reminded, a
 		}
 		await fake.manager.end(session, "needs_user", "Red or blue?", undefined, [])
 		await Bun.sleep(2)
-		fake.manager.heardFrom(session, true)
+		fake.manager.heardFrom(session, true, "msg_random")
 		await fake.manager.spoke(session, "msg_answer")
 		expect(state()).toBe("working")
 		// Only now the turn is over in which it asked.
@@ -678,7 +678,10 @@ test("the user's stop leaves nothing to ask, at whatever moment of a question it
 				change({ agent: COORDINATOR }, { position: 2 })
 				change({ agent: COORDINATOR }, { position: 3 })
 				expect((await step("per_1"))?.effect).toBe("ask")
-				expect([...records.records.values()].at(-1)!.fields).toMatchObject({ what: "asked", asks: "go_on" })
+				// It is written down a moment later, and on a busy computer that takes a while.
+				const last = () => [...records.records.values()].filter(({ id }) => id.startsWith("event")).at(-1)!.fields as any
+				for (const end = Date.now() + 5000; last().what !== "asked" && Date.now() < end; ) await Bun.sleep(5)
+				expect(last()).toMatchObject({ what: "asked", asks: "go_on" })
 			}
 			const { tracker } = fake.manager
 			const all = tracker.all.bind(tracker)

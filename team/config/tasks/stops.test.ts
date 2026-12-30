@@ -667,3 +667,20 @@ test("a Worker that has ended its task changes nothing more, and its run is ende
 	await world.say(worker, shell("touch mine"))
 	await until("the user's file", async () => existsSync(join(folder, "mine")))
 }, LIMIT)
+
+test("what the user writes while a Worker ends its task still counts", async () => {
+	const { folder } = await world.project("late")
+	const coordinator = await world.session(folder)
+	const goal = "Work on late"
+	// It writes for two seconds, and ends the task in the same answer.
+	world.work(goal, { ...done, text: "It is there, and I looked at it twice.", pace: 250 }, { text: "Through." })
+	await world.use(coordinator, "task_start", { goal, why: "x", where: "folder" })
+	const { id, fields } = (await world.records<any>("task")).find(({ fields }) => fields.goal === goal)!
+	const worker = fields.session as string
+	await until("its words", async () => JSON.stringify(await world.messages(worker)).includes("It is"))
+	expect(await state(id)).toBe("working")
+	await world.say(worker, shell("touch also"), { ...shell("sleep 6 && touch longer"), text: "And that." })
+	await until("the end of the task", async () => (await state(id)) === "done")
+	await until("what the user wanted", async () => existsSync(join(folder, "longer")), 20_000)
+	expect(existsSync(join(folder, "also"))).toBe(true)
+}, LIMIT)

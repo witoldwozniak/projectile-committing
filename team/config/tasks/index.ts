@@ -331,7 +331,7 @@ const plugin: Plugin.Plugin = {
 		await ctx.session.hook("prompt", async ({ sessionID, messageID, metadata }) => {
 			// Not what this plugin or another agent says.
 			const user = metadata?.sessionOrigin === undefined && (metadata?.[BY] === undefined || metadata[BY] === "user")
-			manager.heardFrom(sessionID, user)
+			manager.heardFrom(sessionID, user, messageID)
 			if (user) await manager.spoke(sessionID, messageID).catch((problem) => console.error("tasks: an answer of the user wasn't seen:", words(problem)))
 			try {
 				const now = instructions()

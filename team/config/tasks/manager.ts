@@ -33,6 +33,8 @@ const DAY = 24 * HOUR
 const BETWEEN_MS = 10_000
 const MINUTE = 60_000
 const BACK = "Its task was put back for later."
+/** So long after a step has begun OpenCode may take to say which messages went into it. */
+const HANDED_MS = 1000
 /** So long the message that has a Worker go on may be on its way. */
 const ARRIVES_MS = 30_000
 /** Only this one ends with a word of the user, because the task may still give all that its Worker has. */
@@ -284,6 +286,8 @@ export class Manager {
 	readonly #workers = new Map<string, { session: string; task: string }>()
 	/** Sessions whose last message says that it is the user's, and when it came. */
 	readonly #spoken = new Map<string, number>()
+	/** What the user wrote to each conversation and its agent hasn't read, by the ids of the messages. */
+	readonly #unread = new Map<string, Set<string>>()
 	/** Workers that have ended their task, and when, until their run is over. */
 	readonly #ending = new Map<string, number>()
 	/** What is known of the tasks whose Workers began here. It is written down a little later, and a kill before that only makes a
@@ -873,7 +877,7 @@ export class Manager {
 			const found = await this.standing(session)
 			// Also when something was taken away from it: here nobody is asked. One that somebody opened again in the tracker is on Home
 			// with its "Stop", so nothing is hidden there.
-			if (found && found.now !== "ended" && found.state !== "working" && (await this.#storage.get(`over:${found.task}`)) === found.session) {
+			if (found && found.now !== "ended" && found.state !== "working" && (await this.#storage.get(`over:${found.task}`)) === found.session && !(await this.#wrote(found.task, found.session))) {
 				await this.#endLate(found.session)
 				return { effect: "deny", reads: true, why: "You ended your task with `task_end`, so you change and run nothing more. End your turn now, with one short sentence. The user can have you go on, and the Coordinator with `task_go_on`. If another agent asked you for more, tell it that with `message_send`." }
 			}
@@ -888,6 +892,19 @@ export class Manager {
 		}
 	}
 
+	/** Whether a Worker has read something of the user since it ended its task, which was on its way to it at that moment. Their word
+	 * counts more than "done", whenever it arrives. What comes later lifts the hold at once (`spoke`). */
+	async #wrote(task: string, session: string): Promise<boolean> {
+		const late = String((await this.#storage.get(`late:${task}`)) ?? "").split(" ").filter(Boolean)
+		if (late.length === 0) return false
+		// OpenCode says a moment later that it handed them over.
+		for (const end = Date.now() + HANDED_MS; late.every((id) => this.#unread.get(session)?.has(id)); await Bun.sleep(20)) if (Date.now() > end) return false
+		await this.#storage.set(`late:${task}`, "")
+		await this.#storage.set(`over:${task}`, "")
+		this.#ending.delete(session)
+		return true
+	}
+
 	/** Ends the run of a Worker that goes on although it has ended its task, once it had the time for a last sentence. Otherwise it
 	 * would work where nobody looks any more. Returns whether it still runs. */
 	async #endLate(session: string): Promise<boolean> {
@@ -897,7 +914,8 @@ export class Manager {
 		// The clock may have been set back.
 		if (Math.abs(Date.now() - since) < this.#policy.last_words_seconds * SECOND) return true
 		// The user may have written to it just now.
-		if ((this.#spoken.get(session) ?? 0) <= since) await this.harness.stop(session)
+		const task = (await this.#workerOf(session))?.task
+		if ((this.#spoken.get(session) ?? 0) <= since && !(task && (await this.#wrote(task, session)))) await this.harness.stop(session)
 		return true
 	}
 
@@ -955,9 +973,11 @@ export class Manager {
 	}
 
 	/** Who wrote to a session last, as far as the message says. */
-	heardFrom(session: string, user: boolean) {
-		if (user) this.#spoken.set(session, Date.now())
-		else this.#spoken.delete(session)
+	heardFrom(session: string, user: boolean, id: string) {
+		if (user) {
+			this.#spoken.set(session, Date.now())
+			this.#unread.set(session, (this.#unread.get(session) ?? new Set()).add(id))
+		} else this.#spoken.delete(session)
 	}
 
 	/** Starts a session with something that this program says, when it may run. Otherwise the user is asked. */
@@ -1318,6 +1338,7 @@ export class Manager {
 					{ change: { as: session, task: now.id, session, set } },
 					{ keep: { key: `question:${now.id}`, value: state === "needs_user" ? "open" : "" } },
 					{ keep: { key: `over:${now.id}`, value: session } },
+					{ keep: { key: `late:${now.id}`, value: [...(this.#unread.get(session) ?? [])].join(" ") } },
 					event(session, { project: now.fields.project, task: now.id, who: session, what, text: `${goal}: ${state === "needs_user" ? question(summary) : line(summary, 300)}`, why: state === "needs_user" ? undefined : check && line(check, 500), ...(state === "needs_user" && { asks: "answer" as const }), leads_to: pulls[0] ? { pull_request: pulls[0] } : { session } }, id),
 					...(parent ? [{ save: { as: session, id, fields: { to: { session: parent }, text: result({ ...now, fields: { ...now.fields, ...set } }, state, summary, check) } } }] : []),
 				],
@@ -1469,6 +1490,7 @@ export class Manager {
 		await this.#storage.set(`sent:${record.id}`, String(Date.now()))
 		await this.#storage.set(`nudged:${record.id}`, "0")
 		await this.#storage.set(`over:${record.id}`, "")
+		this.#ending.delete(session)
 		if (!(await this.#storage.get(`question:${record.id}`))) return
 		const parent = await this.#parentOf(record)
 		await this.#change(record.id, async (now) => ({
@@ -1510,11 +1532,15 @@ export class Manager {
 		this.#listening?.end.abort()
 		const listening = new AbortController()
 		this.#listening = { to: ctx, end: listening }
-		const types = ["session.execution.started", "session.execution.failed", "session.execution.interrupted", "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled"] as const
+		const types = ["session.execution.started", "session.execution.failed", "session.execution.interrupted", "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled", "session.inbox.delivered", "session.inbox.cancelled"] as const
 		void (async () => {
 			for await (const event of ctx.event.subscribe({ types: [...types], signal: listening.signal } as any)) {
 				const { type, data } = event as unknown as { type: string; data: any }
 				const session = data.sessionID ?? data.form?.sessionID
+				if (type.startsWith("session.inbox.")) {
+					this.#unread.get(session)?.delete(data.inboxID)
+					continue
+				}
 				// In their order for each session, and none waits for another session.
 				if (typeof session === "string") void this.#one(`session:${session}`, () => this.#heard(type, session, data)).catch((problem) => this.#say(problem))
 			}
