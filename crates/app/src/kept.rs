@@ -5,10 +5,11 @@
 //! What can't be written, on a full disk for example, is written later ([`Kept::again_what_failed`]). A file that is broken
 //! is put aside, and the one from before the last change takes its place.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rune_core::blake3::{self, Hash};
 use serde::Serialize;
@@ -24,8 +25,12 @@ const PARTS: &str = "window.json";
 /// pictures can be 50 MB, and [`PARTS`] is read and written whole.
 const LONG: usize = 1 << 20;
 const ASIDE: &str = "in the file";
-/// The parts that can have such texts. The text box can't: [`Kept::take`] doesn't know of them.
+/// The parts that can have such texts. The text box can't: [`Kept::take`] doesn't know of them. It has [`Kept::keep_file`].
 const WITH_LONG: [&str; 1] = [editors::UNSAVED];
+/// How the names of the files begin that hold what is attached to a draft. The drafts in [`PARTS`] name them.
+const ATTACHED: &str = "draft-";
+/// One that no draft names yet can be of a window that is about to say so.
+const UNNAMED: Duration = Duration::from_secs(3600);
 /// Whoever holds it may read a file and write it again. It is empty.
 const LOCK: &str = ".lock";
 
@@ -97,6 +102,10 @@ impl Kept {
                     .map_err(|why| format!("{} can't be put right: {why}", folder.join(name).display()))?;
                 problems.extend(mend(&folder, &Wrote::new(), name)?.1);
             }
+        }
+        if folder.is_dir() {
+            // Nothing is lost when it doesn't work, and the next window does it.
+            lock(&folder).ok().and_then(|_lock| sweep(&folder).ok());
         }
         let (settings, unknown) = settings_of(read(&folder.join(SETTINGS))?.unwrap_or_default());
         let parts = read_parts(&folder)?;
@@ -297,8 +306,90 @@ impl Kept {
             *late = merge(&before, &after, late.take());
         }
         self.tell(mended);
+        self.let_go(&before, &after);
         Ok(taken)
     }
+
+    /// Keeps `content` in a file of its own, which is named by it. `known`: that is its name, when it is still there.
+    pub fn keep_file(&mut self, known: Option<&str>, content: &str) -> Result<String, String> {
+        if let Some(known) = known.filter(|known| self.folder.join(known).is_file()) {
+            return Ok(known.to_owned());
+        }
+        let name = attached(content);
+        if !self.folder.join(&name).is_file() {
+            write_text(&self.folder, &name, content)?;
+        }
+        Ok(name)
+    }
+
+    /// What [`Self::keep_file`] keeps under `name`.
+    pub fn kept_file(&self, name: &str) -> Result<String, String> {
+        // The name comes from a file, so nothing else is read by it.
+        if !attached_in(name).contains(name) {
+            return Err(format!("{PARTS} names a file that it can't have: {name}"));
+        }
+        let file = self.folder.join(name);
+        let content = fs::read_to_string(&file).map_err(|why| format!("{} can't be read: {why}", file.display()))?;
+        if attached(&content) != name {
+            return Err(format!("{} isn't what was kept in it", file.display()));
+        }
+        Ok(content)
+    }
+
+    /// Removes the files that a change took the last name of. One that stays goes when a window opens ([`sweep`]).
+    fn let_go(&self, before: &Value, after: &Value) {
+        let (before, after) = (attached_in(&before.to_string()), attached_in(&after.to_string()));
+        let gone: Vec<&String> = before.difference(&after).collect();
+        if gone.is_empty() {
+            return;
+        }
+        // Another window may have the same one, and names it before this one has the lock, or writes it again after that.
+        let Ok(_lock) = lock(&self.folder) else { return };
+        let Ok(parts) = fs::read_to_string(self.folder.join(PARTS)) else { return };
+        gone.into_iter().filter(|name| !parts.contains(name.as_str())).for_each(|name| {
+            fs::remove_file(self.folder.join(name)).ok();
+        });
+    }
+}
+
+/// The name of the file for `content`.
+fn attached(content: &str) -> String {
+    format!("{ATTACHED}{}.txt", blake3::hash(content.as_bytes()).to_hex())
+}
+
+/// The names of such files in `text`.
+fn attached_in(text: &str) -> BTreeSet<String> {
+    const HASH: usize = 64;
+    let all = text.match_indices(ATTACHED).filter_map(|(at, _)| {
+        let hash = at + ATTACHED.len();
+        let is_hash = text.get(hash..hash + HASH)?.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let name = text.get(at..hash + HASH + ".txt".len())?;
+        (is_hash && name.ends_with(".txt")).then(|| name.to_owned())
+    });
+    all.collect()
+}
+
+/// Removes the files of drafts that nobody names any more, such as after a crash. Only for whoever holds the lock.
+fn sweep(folder: &Path) -> Result<(), String> {
+    let why = |problem: io::Error| format!("{} can't be tidied up: {problem}", folder.display());
+    let mut named = BTreeSet::new();
+    for name in [PARTS.to_owned(), last(PARTS)] {
+        match fs::read_to_string(folder.join(name)) {
+            Ok(text) => named.extend(attached_in(&text)),
+            Err(problem) if problem.kind() == ErrorKind::NotFound => {}
+            Err(problem) => return Err(why(problem)),
+        }
+    }
+    for entry in fs::read_dir(folder).map_err(why)? {
+        let entry = entry.map_err(why)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_ours = attached_in(&name).contains(&name) && !named.contains(&name);
+        let age = entry.metadata().and_then(|file| file.modified()).ok().and_then(|at| at.elapsed().ok());
+        if is_ours && age.is_some_and(|age| age > UNNAMED) {
+            fs::remove_file(entry.path()).ok();
+        }
+    }
+    Ok(())
 }
 
 /// What goes into [`PARTS`], and the long texts by the names of their files.
@@ -982,6 +1073,57 @@ pub mod tests {
         fs::write(folder.join(PARTS), "").unwrap();
         one.keep("display", json!(1)).unwrap();
         assert_eq!(holds("text-box"), Some(json!({})), "what the other one took doesn't come back");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_of_a_draft_stays_for_as_long_as_a_draft_names_it() {
+        let folder = nowhere();
+        let mut one = Kept::read(folder.clone()).unwrap();
+        let mut two = Kept::read(folder.clone()).unwrap();
+        let there = || {
+            let all = fs::read_dir(&folder).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap());
+            all.filter(|name| name.starts_with(ATTACHED)).count()
+        };
+        let name = one.keep_file(None, "a picture").unwrap();
+        assert_eq!(one.keep_file(Some(&name), "a picture"), Ok(name.clone()));
+        let names = |kept: &mut Kept, draft: &str, name: Option<&str>| {
+            kept.take("text-box", |drafts| match name {
+                Some(name) => _ = drafts.insert(draft.into(), json!(format!(r#"{{"stored":"{name}"}}"#))),
+                None => _ = drafts.remove(draft),
+            })
+            .unwrap();
+        };
+        names(&mut one, "a", Some(&name));
+        // The same picture in another window.
+        assert_eq!(two.keep_file(None, "a picture"), Ok(name.clone()));
+        names(&mut two, "b", Some(&name));
+        names(&mut one, "a", None);
+        assert_eq!((there(), one.kept_file(&name).as_deref()), (1, Ok("a picture")));
+        names(&mut two, "b", None);
+        assert_eq!(there(), 0);
+        // It is written again when it went away in between.
+        assert_eq!(two.keep_file(Some(&name), "a picture"), Ok(name.clone()));
+        assert_eq!(there(), 1);
+
+        // Only what is as it was, and nothing outside of the folder.
+        fs::write(folder.join(&name), "a pic").unwrap();
+        assert!(one.kept_file(&name).unwrap_err().contains("isn't what was kept"));
+        for odd in ["../secret", "settings.json", &format!("../{name}"), &format!("{name}/../x")] {
+            assert!(one.kept_file(odd).unwrap_err().contains("can't have"), "{odd}");
+        }
+
+        // A window that crashed may have left some. A new one can be of a window that is about to name it.
+        let age = |name: &str, hours: u64| {
+            let file = File::options().write(true).open(folder.join(name)).unwrap();
+            file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600 * hours)).unwrap();
+        };
+        let (new, old) = (one.keep_file(None, "new").unwrap(), one.keep_file(None, "old").unwrap());
+        let used = one.keep_file(None, "used").unwrap();
+        names(&mut one, "c", Some(&used));
+        [(&name, 2), (&old, 2), (&used, 2), (&new, 0)].into_iter().for_each(|(name, hours)| age(name, hours));
+        let next = Kept::read(folder.clone()).unwrap();
+        assert_eq!((there(), next.kept_file(&new).is_ok(), next.kept_file(&used).is_ok()), (2, true, true));
         fs::remove_dir_all(folder).unwrap();
     }
 

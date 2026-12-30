@@ -1186,7 +1186,7 @@ mod tests {
 
     fn picture() -> Attached {
         let file = Attachment { name: "lamp.png".into(), mime: "image/png".into(), data: Some("AAAA".into()) };
-        Attached { file, path: None }
+        file.into()
     }
 
     fn texts(draft: &Draft) -> Vec<String> {
