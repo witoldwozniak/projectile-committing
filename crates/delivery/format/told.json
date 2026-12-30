@@ -4,7 +4,7 @@
       "key": "request per_1",
       "kind": "question",
       "title": "Waits for you in lighthouse",
-      "text": "First room\nAsks to use shell: git push origin lamp",
+      "text": "First room\nWants to run: git push origin lamp",
       "opens": { "session": "ses_first_room" },
       "session": "ses_first_room",
       "home": "/work/lighthouse"

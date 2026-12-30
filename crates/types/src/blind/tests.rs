@@ -555,7 +555,7 @@ fn whatever_comes_first_no_request_says_a_name_and_in_the_end_all_is_shown() {
         for request in window.store.requests() {
             assert_eq!(request.session, Some(session(0)));
             let words = request.words();
-            assert!(words.starts_with("Asks to use shell: git commit") && words.contains(HIDDEN), "{words}");
+            assert!(words.starts_with("Wants to run: git commit") && words.contains(HIDDEN), "{words}");
         }
         assert_eq!(window.store.requests().len(), 2);
         window.pair(Some(Verdict::Tie));
@@ -626,7 +626,7 @@ fn the_filter_asks_by_itself_what_the_models_are_called() {
     window.hear(Update::Catalog { directory: "/elsewhere".into(), catalog: Ok(Catalog::default()) });
     assert_eq!(window.store.request("r").unwrap().words(), format!("Asks: {HELD}"), "that is another list");
     window.hear(Update::Catalog { directory: "/rooms".into(), catalog: Ok(Catalog::default()) });
-    assert_eq!(window.store.request("r").unwrap().words(), format!("Asks to use shell: {HIDDEN}"));
+    assert_eq!(window.store.request("r").unwrap().words(), format!("Wants to run: {HIDDEN}"));
 }
 
 #[test]

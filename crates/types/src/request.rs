@@ -213,20 +213,48 @@ pub enum Answer {
     Dismiss,
 }
 
+impl Automation {
+    /// What an agent wants to do with it.
+    pub fn wants(&self) -> &'static str {
+        match self.runs {
+            Some(Runs::Command(_)) => "schedule a command",
+            Some(Runs::Code(_)) => "schedule a script",
+            Some(Runs::Prompt(_)) => "schedule a message to an agent",
+            None => "schedule something",
+        }
+    }
+}
+
+/// What the harness's `action` means to somebody who doesn't know its tools: with what it is about behind it, and alone. `None`
+/// for one of a plugin or of a server for tools, which only its name tells.
+pub fn wants(action: &str) -> Option<(&'static str, &'static str)> {
+    Some(match action {
+        "shell" => ("run", "run a command"),
+        "edit" => ("change", "change files"),
+        "read" => ("read", "read files"),
+        "external_directory" => ("go outside the project", "go outside the project"),
+        _ => return None,
+    })
+}
+
 impl Request {
     /// What an agent waits for, in a line.
     pub fn words(&self) -> String {
         match &self.ask {
             Ask::Approval(approval) if !approval.message.is_empty() => approval.message.clone(),
             Ask::Approval(Approval { automation: Some(automation), .. }) => {
-                format!("Asks to set up something that runs by itself: {}", automation.name)
+                format!("Wants to {}: {}", automation.wants(), automation.name)
             }
             // `*` says nothing about what it is for.
             Ask::Approval(Approval { action, resources, .. }) if resources.iter().all(|resource| resource == "*") => {
-                format!("Asks to use {action}")
+                wants(action).map_or_else(|| format!("Wants to use {action}"), |(_, alone)| format!("Wants to {alone}"))
             }
             Ask::Approval(Approval { action, resources, .. }) => {
-                format!("Asks to use {action}: {}", resources.join(", "))
+                let about = resources.join(", ");
+                match wants(action) {
+                    Some((does, _)) => format!("Wants to {does}: {about}"),
+                    None => format!("Wants to use {action}: {about}"),
+                }
             }
             Ask::Questions(Questions { title, questions }) => {
                 let words = questions.iter().flat_map(|question| [&question.text, &question.title]).chain([title]);
@@ -249,12 +277,12 @@ mod tests {
     fn a_request_says_what_it_is_about() {
         let resources = vec!["ls".into(), "rm x".into()];
         let approval = Approval { action: "shell".into(), resources, ..Approval::default() };
-        assert_eq!(request(Ask::Approval(approval)).words(), "Asks to use shell: ls, rm x");
+        assert_eq!(request(Ask::Approval(approval)).words(), "Wants to run: ls, rm x");
         let approval = Approval { action: "execute".into(), resources: vec!["*".into()], ..Approval::default() };
-        assert_eq!(request(Ask::Approval(approval.clone())).words(), "Asks to use execute");
+        assert_eq!(request(Ask::Approval(approval.clone())).words(), "Wants to use execute");
         let automation = Some(Automation { name: "Lamp check".into(), ..Automation::default() });
         let words = request(Ask::Approval(Approval { automation, ..approval })).words();
-        assert_eq!(words, "Asks to set up something that runs by itself: Lamp check");
+        assert_eq!(words, "Wants to schedule a command: Lamp check");
         let color = Question {
             key: "k".into(),
             title: "Color".into(),

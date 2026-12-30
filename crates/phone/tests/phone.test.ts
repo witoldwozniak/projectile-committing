@@ -45,7 +45,7 @@ test("a phone is paired, sees what waits and answers it", async () => {
 	await world.opened(page)
 	await says(page, "Home, 1 waits for you")
 	await touch(page, "button", /made-by-agent/)
-	await says(page, "wants to use")
+	await says(page, "wants to run")
 	// What was touched before the card stood still isn't meant for it.
 	await Bun.sleep(600)
 	await touch(page, "button", "Allow once")
@@ -499,7 +499,7 @@ test("a notification leads to what waits, and goes once that was answered elsewh
 	const worker = new Promise<string>((found) => browser.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => registrations[0] && found(registrations[0].registrationId)))
 	await browser.send("ServiceWorker.enable")
 	const about = `request/${request!.id}`
-	const data = JSON.stringify({ about, title: "lighthouse: waits for you", text: "Asks to use shell", opens: about })
+	const data = JSON.stringify({ about, title: "lighthouse: waits for you", text: "Wants to run a command", opens: about })
 	// Chromium forgets a notification when it is asked for the list while it shows it. The app asks when a request comes,
 	// and the computer sends seconds later.
 	await Bun.sleep(1000)
@@ -510,7 +510,7 @@ test("a notification leads to what waits, and goes once that was answered elsewh
 
 	// What the worker tells the page when it is touched.
 	await page.evaluate((opens) => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { opens } })), about)
-	await says(page, "wants to use")
+	await says(page, "wants to run")
 	await world.opencode("POST", `/api/session/${session}/permission/${request!.id}/reply`, { decision: "once" })
 	await until("the notification to go", async () => (await notes()).length === 0)
 	await context.close()

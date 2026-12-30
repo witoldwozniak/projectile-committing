@@ -493,7 +493,7 @@ fn behind_a_locked_screen_nobody_looks_at_a_window_and_no_words_are_shown() {
         shown.collect()
     };
     let title = || "Waits for you in lighthouse".to_owned();
-    for (words_when_locked, text) in [(false, "Title of ses_a"), (true, "Title of ses_a\nAsks to use shell: ls")] {
+    for (words_when_locked, text) in [(false, "Title of ses_a"), (true, "Title of ses_a\nWants to run: ls")] {
         let mut world = World::new(Settings { words_when_locked, ..everything() });
         // The approval's own thread is on screen.
         world.window(1, true, &["ses_a"]);

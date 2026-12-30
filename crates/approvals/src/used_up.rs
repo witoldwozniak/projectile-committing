@@ -127,15 +127,15 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     let limit = used_up.limit.as_ref().map_or_else(|| "a limit".to_owned(), |limit| format!("the limit “{limit}”"));
     let head = card::title(look, format!("{of}: {limit} is used up"));
     card.add(row().shrink_by(0.0).items_center().gap(space::S).child(card::waits(look, &id)).child(head.shrink()));
-    let stopped = format!("{} for your answer", threads(count, "stopped and waits", "stopped and wait"));
+    let stopped = threads(count, "stopped and needs your answer", "stopped and need your answer");
     let when = match &renews {
-        Some(renews) => format!("It renews {renews}. {stopped}."),
-        None => format!("It isn't known when it renews. {stopped}."),
+        Some(renews) => format!("It resets {renews}. {stopped}."),
+        None => format!("It isn't known when it resets. {stopped}."),
     };
     card.add(card::note(look, when).shrink_by(0.0));
     if let Some(first) = banked(s, &used_up.provider).first() {
         let says = format!(
-            "You have a banked reset for it, to use by {}. This app never uses one by itself.",
+            "You have a saved reset for this limit, to use by {}. The app never uses one by itself.",
             time::day(first.until)
         );
         card.add(card::note(look, says).shrink_by(0.0));
@@ -214,8 +214,8 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     let mut choices = vec![match &renews {
         Some(renews) => choice(
             "wait".into(),
-            "Wait until it renews",
-            &format!("Goes on by itself {renews}. Costs nothing"),
+            "Wait until it resets",
+            &format!("Continues by itself {renews}. Costs nothing"),
             Way::Wait,
         ),
         None => choice("wait".into(), "Try again now", "With the same model. Costs nothing", Way::Wait),
@@ -233,7 +233,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     match models {
         Err(why) => choices.push(card::note(look, why).px(space::S)),
         Ok((catalog, models)) => choices.extend(models.into_iter().map(|model| {
-            let label = format!("Go on now with {}", model.name);
+            let label = format!("Continue now with {}", model.name);
             let about = format!("{} · {}", model.provider_name, cost(catalog, &model.provider).0);
             let way = Way::Model { provider: model.provider.clone(), id: model.id.clone() };
             choice(format!("{}/{}", model.provider, model.id), &label, &about, way)
@@ -249,18 +249,18 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     let ready = ways.iter().all(Option::is_some);
     let waits = ways.iter().filter(|way| **way == Some(Way::Wait)).count();
     let says = match (ready, waits) {
-        (false, _) => "Choose how they go on".to_owned(),
-        (true, 0) => format!("{} on now", threads(count, "goes", "go")),
+        (false, _) => "Choose how they continue".to_owned(),
+        (true, 0) => format!("{} now", threads(count, "continues", "continue")),
         (true, _) if waits == count && renews.is_some() => format!("{} for the limit", threads(count, "waits", "wait")),
         (true, _) if waits == count => format!("{} again now", threads(count, "tries", "try")),
         (true, _) if renews.is_some() => {
             format!(
-                "{} for the limit, {} on now",
+                "{} for the limit, {} now",
                 threads(waits, "waits", "wait"),
-                threads(count - waits, "goes", "go")
+                threads(count - waits, "continues", "continue")
             )
         }
-        (true, _) => format!("{} on now", threads(count, "goes", "go")),
+        (true, _) => format!("{} now", threads(count, "continues", "continue")),
     };
     let money = if costs > 0 { format!("{says}. {} money", threads(costs, "costs", "cost")) } else { says };
     let color = if costs > 0 { look.waits } else { look.muted };
