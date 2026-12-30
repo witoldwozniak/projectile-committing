@@ -123,6 +123,10 @@ pub(crate) fn all() -> Vec<Made> {
         scene("text-box/rewind", "The messages to go back to", WIDE, rewind),
         scene("text-box/dictation", "Words appear while the user speaks", (760.0, 110.0), speaks),
         scene("text-box/no-hex", "The microphone without Hex", (760.0, 110.0), deaf),
+        scene("text-box/no-microphone", "Hex without a microphone, and a draft that stays", (760.0, 190.0), no_sound),
+        scene("text-box/no-microphone-touch", "The same for fingers", (390.0, 260.0), |look| {
+            no_sound(look.for_touch())
+        }),
     ]
 }
 
@@ -467,8 +471,20 @@ fn speaks(look: Look) -> Window {
 }
 
 fn deaf(look: Look) -> Window {
+    fails(written(look), "Hex isn't running. Start it to dictate.")
+}
+
+pub(crate) fn no_sound(look: Look) -> Window {
     let mut stage = written(look);
-    let said = Heard::Failed("Hex isn't running. Start it to dictate.".into());
+    stage.part.draft_mut(SESSION).expect("just made").files = vec![picture().into()];
+    let why = "Hex got no sound from a microphone. Check that one is plugged in and that no other program is using it, \
+               then try again.";
+    fails(stage, why)
+}
+
+/// The user dictated, and it failed.
+fn fails(mut stage: Window, why: &str) -> Window {
+    let said = Heard::Failed(why.into());
     stage.part.ears = Box::new(Script(vec![said]));
     dictation::toggle(&mut stage, SESSION);
     poll(&mut stage, &mut Tx::default());
