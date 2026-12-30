@@ -291,6 +291,9 @@ pub struct Start {
     /// The session that it reports to. `None` starts a conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// What it is called. `None`: the harness names it after what it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// `None` keeps to what the harness's own settings say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<PermissionMode>,
@@ -649,10 +652,17 @@ pub struct Entry {
 }
 
 /// A terminal on the server. It runs on when nobody looks.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Terminal {
     pub id: String,
+    /// What it was called when it was started. It stays, whatever the shell calls itself.
     pub name: String,
+    /// Where it was started. Empty when nobody knows.
+    #[serde(default)]
+    pub folder: String,
+    /// What runs in it besides its shell.
+    #[serde(default)]
+    pub program: Option<String>,
     /// Whether the program in it still runs.
     pub runs: bool,
 }

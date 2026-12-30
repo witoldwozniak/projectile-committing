@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use host::{Host, Place};
-use rune::Tx;
+use rune::{El, Tx};
 use serde_json::{Map, Value};
 use types::{Command, ModelChoice, Refusal, Ticket, Time, Update, tracker};
 
@@ -34,7 +34,7 @@ use policy::{
 };
 pub use scenes::scenes;
 use source::{Models, Need, Ran, plain, prompt, sources};
-pub use view::view;
+pub use view::{action, view};
 
 /// What this part needs of the window besides [`Host`].
 pub trait OverviewHost: Host {
@@ -43,6 +43,11 @@ pub trait OverviewHost: Host {
 
     /// Whether the window is in front.
     fn in_front(&self) -> bool;
+
+    /// The icon of the project in the folder `home`, as it stands everywhere else. The window knows the pictures.
+    fn project_icon(&self, home: &str, side: f32) -> El {
+        look::project(self.look(), self.store().projects.name(home), side)
+    }
 
     /// Changes what is kept as [`PART`] in one step: `change` gets what the file holds now, and no other window reads or
     /// writes until it is done. When it can't be written, nothing changed.
@@ -64,6 +69,13 @@ pub struct State {
     asked: Option<Mine>,
     /// The projects that had something new when the user clicked, by the ids of their records. Each is asked about once.
     wanted: BTreeSet<String>,
+    /// The user stopped it. Nothing more is asked until they click or come back to the start screen. What a model writes
+    /// at that moment is still taken in.
+    stopped: bool,
+    /// When a model was asked last or the user clicked, on the window's clock.
+    began: Option<f64>,
+    /// When the last question ended, on the same clock.
+    ended: Option<f64>,
     /// Since when the user looks at the start screen, on the window's clock.
     since: Option<f64>,
     /// Nothing is looked through before this time, on the window's clock. Whatever changes sets it back.
@@ -99,7 +111,7 @@ fn change<H: OverviewHost, T>(s: &mut H, change: impl FnOnce(&mut Kept) -> T) ->
         kept.write(entries);
     });
     if let Some(problem) = unread {
-        s.say(format!("What was kept of the overview can't be read. It begins anew, and nothing is summed up before you ask for it: \
+        s.say(format!("What was kept of the overview can't be read. It begins anew, and nothing is summed up by itself until you switch that on in the settings: \
              {problem}"));
     }
     let state = s.overview_mut();
@@ -114,9 +126,12 @@ fn change<H: OverviewHost, T>(s: &mut H, change: impl FnOnce(&mut Kept) -> T) ->
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: OverviewHost>(s: &mut H, tx: &mut Tx) -> bool {
-    if s.place() != Place::Home || !s.in_front() {
+    let at_home = s.place() == Place::Home;
+    if !at_home || !s.in_front() {
         let state = s.overview_mut();
         state.since = None;
+        // Whoever stops it and looks at another program still wants it stopped.
+        state.stopped &= at_home;
         state.wanted.clear();
         return false;
     }
@@ -163,7 +178,7 @@ fn look<H: OverviewHost>(s: &mut H, clock: f64) -> (f64, bool) {
         change(s, |_| ());
         return (OTHER_WINDOW, true);
     }
-    if state.kept.only_on_click && state.wanted.is_empty() {
+    if state.stopped || (state.kept.only_on_click && state.wanted.is_empty()) {
         return (f64::INFINITY, false);
     }
     let looks = clock - state.since.expect("the user looks at it");
@@ -179,13 +194,60 @@ fn look<H: OverviewHost>(s: &mut H, clock: f64) -> (f64, bool) {
     ask(s)
 }
 
-/// The user clicked: whatever is new now is asked about, once for each project.
+/// The user clicked: whatever is new now is asked about, once for each project. Between two projects this button stands for
+/// a moment where the one that stops was, so a click right then was meant for that.
 fn want<H: OverviewHost>(s: &mut H) {
+    let clock = s.clock();
+    let state = s.overview();
+    let goes_on =
+        |source: &source::Source| matches!(source.need(s, &state.kept, &state.models), Need::Now | Need::Models);
+    let between = !state.kept.only_on_click && !state.stopped && is_too_soon(state.ended, clock);
+    if between && sources(s).iter().any(goes_on) {
+        return stop(s);
+    }
     let state = s.overview();
     let is_new = |source: &source::Source| !matches!(source.need(s, &state.kept, &state.models), Need::None);
     let wanted = sources(s).iter().filter(|source| is_new(source)).map(|source| source.project.to_owned()).collect();
     let state = s.overview_mut();
-    (state.wanted, state.next) = (wanted, 0.0);
+    (state.wanted, state.stopped, state.next) = (wanted, false, 0.0);
+    state.began = Some(clock);
+}
+
+fn is_too_soon(since: Option<f64>, clock: f64) -> bool {
+    since.is_some_and(|since| clock - since < look::motion::TOO_SOON.as_secs_f64())
+}
+
+/// The button that stops takes the place of the one that begins. A click right after that was meant for the other one.
+fn stop<H: OverviewHost>(s: &mut H) {
+    if is_too_soon(s.overview().began, s.clock()) {
+        return;
+    }
+    let state = s.overview_mut();
+    state.stopped = true;
+    state.wanted.clear();
+}
+
+/// Whether projects are summed up without a click. The settings page shows it.
+pub fn by_itself<H: OverviewHost>(s: &H) -> bool {
+    if s.overview().read {
+        return !s.overview().kept.only_on_click;
+    }
+    // Nobody looked at the start screen yet, so what an earlier window kept wasn't taken in.
+    match s.kept(PART) {
+        Some(Value::Object(entries)) => !Kept::read(entries).unwrap_or_else(|_| Kept::unreadable()).only_on_click,
+        _ => true,
+    }
+}
+
+/// Has projects summed up without a click, or not any more.
+pub fn sum_up_by_itself<H: OverviewHost>(s: &mut H, on: bool) {
+    if change(s, |kept| kept.only_on_click = !on).is_none() {
+        let why = s.overview().broken.clone().expect("it says why nothing was kept");
+        s.say(format!("This setting couldn't be kept: {why}"));
+    }
+    let state = s.overview_mut();
+    // What was kept is known now, also when nobody looked at the start screen yet.
+    (state.read, state.next) = (state.read || state.broken.is_none(), 0.0);
 }
 
 fn ask<H: OverviewHost>(s: &mut H) -> (f64, bool) {
@@ -267,6 +329,7 @@ fn ask<H: OverviewHost>(s: &mut H) -> (f64, bool) {
             let ticket = s.send(Command::Compose { prompt, model: Some(model) });
             let state = s.overview_mut();
             state.wanted.remove(&project);
+            state.began = Some(clock);
             state.asked = Some(Mine { ticket, project, model: name, said });
             (ANSWERS as f64 / 1000.0, true)
         }
@@ -307,7 +370,10 @@ fn failed<H: OverviewHost>(s: &mut H, why: String) {
 }
 
 fn end<H: OverviewHost>(s: &mut H, then: impl FnOnce(&mut Kept, Time)) {
-    let mine = s.overview_mut().asked.take().expect("this window asked");
+    let clock = s.clock();
+    let state = s.overview_mut();
+    state.ended = Some(clock);
+    let mine = state.asked.take().expect("this window asked");
     let now = s.now();
     let asked = Asked { project: mine.project, at: mine.said.at };
     change(s, |kept| {

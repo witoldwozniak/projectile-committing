@@ -5,16 +5,12 @@ use look::{Look, corner, motion, size, space, text};
 use rune::memo::layout_size;
 use rune::{El, Key, KeyEvent, Mods, Tx, col, el, row};
 use rune_core::time::Instant;
-use rune_kit::{MinApplies, SplitAxis, SplitPane, TextInput};
+use rune_kit::{MinApplies, SplitAxis, SplitPane};
 use rune_theme_opencode::icons;
-use types::agents::Since;
-use types::{Command, Item};
+use types::Item;
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
-use crate::{DisplayHost, State, attached, changes, files, folder, shown, term, web};
-
-/// The key of the field for the address of a web page.
-pub const ADDRESS: &str = "display-address";
+use crate::{DisplayHost, State, attached, changes, files, folder, offers, opened, shown, term, terminals, web};
 
 /// The least width in which two things stand beside each other.
 const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
@@ -211,8 +207,9 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .child(rune::spacer())
         .children(over.map(|over| row().key("beside").shrink_by(0.0).pr(space::XS).child(over)));
     let empty = tabs.is_empty();
-    let sheet = (empty || s.display().plus.get(session) == Some(&at)).then(|| {
-        let (sheet, session) = (sheet(s, session), session.to_owned());
+    let is_offering = empty || s.display().plus.get(session) == Some(&at);
+    let sheet = is_offering.then(|| {
+        let (sheet, session) = (offers::view(s, session, empty), session.to_owned());
         // Without a tab there is nothing under it to go back to.
         if empty {
             sheet
@@ -222,18 +219,19 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
             })
         }
     });
-    let content = match front {
-        Some(tab) => content(s, session, Some(&tab.id), &tab.item),
-        None => note(look, "Nothing here yet", "You and the agent can open files, pages and more here while you talk."),
-    };
+    let content = front.map(|tab| {
+        let content = content(s, session, Some(&tab.id), &tab.item);
+        col().w_full().h(0.0).grow(1.0).min_h(0.0).child(content)
+    });
     col()
         .w_full()
         .h_full()
         .child(strip)
         .child(look::line_across(look))
-        .child(col().w_full().h(0.0).grow(1.0).min_h(0.0).child(content))
-        .children((at == 0).then(|| s.notice(session)).flatten())
         .children(sheet)
+        .children((!empty && is_offering).then(|| look::line_across(look)))
+        .children(content)
+        .children((at == 0).then(|| s.notice(session)).flatten())
 }
 
 /// That nobody has seen it yet.
@@ -282,7 +280,7 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
                 .min_w(0.0),
         )
         .child(close);
-    let (session, id) = (session.to_owned(), tab.id.clone());
+    let (session, id, item) = (session.to_owned(), tab.id.clone(), tab.item.clone());
     row()
         .key(format!("tab-{}", tab.id))
         .role("tab")
@@ -305,6 +303,7 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .on_press(move |s: &mut H, _: &mut Tx| {
             s.display_mut().canvases.open(&session, &id);
             crate::ask(s, &session, Ask::Open { tab: id.clone() });
+            opened::by_user(s, &session, &item);
         })
 }
 
@@ -351,100 +350,15 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
             let host = address.split("://").last().unwrap_or(address);
             host.trim_end_matches('/').to_owned()
         }
-        Item::Terminal { name } => name.clone(),
+        Item::Terminal { name } => {
+            let called = terminals::called(s, session).into_iter().find(|(one, _)| one.name == *name);
+            called.map_or_else(|| name.clone(), |(_, called)| called)
+        }
         Item::Chat { session } => format!("# {}", s.name(session)),
         Item::Duel { .. } => "Duel".to_owned(),
         Item::Attached { .. } => attached::title(s.store(), item),
         Item::Asked { path, .. } => last(path),
     }
-}
-
-/// The sheet with it leaves room for what is on the display, and scrolls when it has more.
-const SHEET: f32 = 360.0;
-
-/// What the user can open. An editor adds a button here that makes a new file and shows it.
-fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
-    let look: &Look = s.look();
-    let opens = |key: &str, words: &str, item: Item| {
-        let session = session.to_owned();
-        look::button(look, key, words).on_press(move |s: &mut H, tx: &mut Tx| {
-            crate::show(s, &session, item.clone(), host::Beside::Tab, tx);
-        })
-    };
-    // Over the window, because a deleted file can't have a tab.
-    let left = |directory: String| [s.left(&directory), s.display().files.stuck_in(&directory)].concat();
-    let left = s.directory(session).map(left).unwrap_or_default();
-    let left = left.into_iter().map(|path| {
-        let (session, item) = (session.to_owned(), Item::File { path: path.clone(), lines: None });
-        look::button(look, &format!("open-left-{path}"), &path).on_press(move |s: &mut H, tx: &mut Tx| {
-            crate::show(s, &session, item.clone(), host::Beside::Over, tx);
-        })
-    });
-    let left: Vec<El> = left.collect();
-    let left = (!left.is_empty()).then(|| {
-        let words = rune::text("Not saved, waits for you").font(text::SMALL).color(look.muted);
-        col().w_full().gap(space::S).child(words).child(row().w_full().flex_wrap().gap(space::XS).children(left))
-    });
-    let terminals = s.store().talk(session).map(|talk| talk.terminals.clone()).unwrap_or_default();
-    let next = (1..).map(|at| format!("Terminal {at}")).find(|name| terminals.iter().all(|one| one.name != *name));
-    let new = {
-        let (session, name) = (session.to_owned(), next.expect("there is always a next number"));
-        look::button(look, "open-terminal", "New terminal").on_press(move |s: &mut H, tx: &mut Tx| {
-            s.send(Command::StartTerminal { session: session.clone(), name: name.clone(), command: None });
-            crate::show(s, &session, Item::Terminal { name: name.clone() }, host::Beside::Tab, tx);
-        })
-    };
-    let running = terminals
-        .iter()
-        .map(|one| opens(&format!("open-terminal-{}", one.id), &one.name, Item::Terminal { name: one.name.clone() }));
-    let threads = s.store().threads(session);
-    let threads = threads.iter().map(|thread| {
-        let words = format!("# {}", s.name(&thread.id));
-        opens(&format!("open-chat-{}", thread.id), &words, Item::Chat { session: thread.id.clone() })
-    });
-    let buttons = row()
-        .w_full()
-        .flex_wrap()
-        .gap(space::XS)
-        .child(opens("open-files", "Files", Item::Folder { path: String::new() }))
-        .child(opens("open-changes", "Changes", Item::Changes { since: Since::LastCommit }))
-        .children(running)
-        .child(new)
-        .children(s.more(session));
-    // Any number of them can be there, so they come last.
-    let threads: Vec<El> = threads.collect();
-    let threads = (!threads.is_empty()).then(|| row().w_full().flex_wrap().gap(space::XS).children(threads));
-    let address = {
-        let session = session.to_owned();
-        TextInput::new(&s.display().address)
-            .label("Address of a web page")
-            .placeholder("Address of a web page")
-            .on_edit(|s: &mut H| &mut s.display_mut().address)
-            .on_submit(move |s: &mut H, tx: &mut Tx| {
-                let words = std::mem::take(&mut s.display_mut().address).text.clone();
-                let Some(address) = web::address(&words) else { return };
-                let page = Item::Web { address, profile: types::Profile::User };
-                crate::show(s, &session, page, host::Beside::Tab, tx);
-            })
-            .build(&look.kit())
-            .key(ADDRESS)
-    };
-    col()
-        .key("display-sheet")
-        .w_full()
-        .shrink_by(1.0)
-        .min_h(0.0)
-        .max_h(SHEET)
-        .scroll(rune::ScrollSpec { stick_bottom: false })
-        .padding(space::M)
-        .gap(space::S)
-        .fill(look.side)
-        .children(left)
-        .child(rune::text("Open").font(text::SMALL).color(look.muted))
-        .child(buttons)
-        .child(row().w_full().max_w(420.0).child(address.w_full()))
-        .children(threads)
-        .transition(motion::arrive())
 }
 
 /// The dialog over the window, with a file that a link led to. The window draws it above everything else.

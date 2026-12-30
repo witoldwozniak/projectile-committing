@@ -60,7 +60,7 @@ pub fn scenes() -> Vec<Scene> {
             gone,
             told,
         ),
-        Scene::new("editors/trash", "What \"+\" offers, with the temporary files open", (740.0, 300.0), thrown, plus),
+        Scene::new("editors/trash", "What \"+\" offers, with the temporary files open", (368.0, 860.0), thrown, plus),
     ]
 }
 
@@ -96,9 +96,10 @@ fn new_doc(s: &Window, _: &mut Cx<Window>) -> El {
 }
 
 fn plus(s: &Window, _: &mut Cx<Window>) -> El {
-    let buttons = rune::row().w_full().flex_wrap().gap(look::space::XS);
-    let buttons = buttons.children(super::buttons(s, LIGHTHOUSE_COORDINATOR, FOLDER));
-    rune::col().w_full().padding(look::space::L).child(buttons)
+    let tiles = super::tiles(s, LIGHTHOUSE_COORDINATOR, FOLDER, true).into_iter().map(|tile| tile.w(168.0));
+    let tiles = rune::row().w_full().flex_wrap().children(tiles);
+    let trash = super::trash(s, LIGHTHOUSE_COORDINATOR, FOLDER);
+    rune::col().w_full().max_w(368.0).padding(look::space::L).child(tiles).children(trash)
 }
 
 /// The answer of the display's plugin about a trash with `files`: an id, a name, and how many days are left.
@@ -131,7 +132,10 @@ fn thrown(look: Look) -> Window {
     let files =
         [("a", "Lamps.sheet.json", Some(7)), ("b", "Document 2.md", Some(3)), ("c", "Whiteboard.excalidraw", Some(1))];
     let answer = trash_of(&files, stage.now);
-    let mut drawn = host::draw(stage, (740.0, 300.0), plus);
+    let mut stage = stage;
+    poll(&mut stage, &mut Tx::default());
+    answers(&mut stage, Ok(answer.clone()));
+    let mut drawn = host::draw(stage, (740.0, 860.0), plus);
     host::click(&mut drawn, "trash");
     let mut stage = drawn.state;
     answers(&mut stage, Ok(answer));
@@ -438,7 +442,7 @@ mod tests {
         for editor in EDITORS.iter().filter(|editor| !editor.is_made_by_a_program()) {
             let stage = opened(Look::dark(), DOC, "");
             let plus = |s: &Window, _: &mut Cx<Window>| {
-                rune::col().children(buttons(s, LIGHTHOUSE_COORDINATOR, FOLDER)).w_full()
+                rune::col().children(tiles(s, LIGHTHOUSE_COORDINATOR, FOLDER, true)).w_full()
             };
             let mut drawn = host::draw(stage, SIZE, plus);
             host::click(&mut drawn, &format!("new-{}", editor.name().replace(' ', "-")));
@@ -929,10 +933,15 @@ mod tests {
         let mut stage = thrown(Look::dark());
         assert_eq!(asked(&stage).last(), Some(&("trash", &trash["request"]["body"]["input"])));
         stage.part.temporary = Default::default();
-        let mut drawn = host::draw(stage, (740.0, 300.0), plus);
+        // Nobody knows of any yet, and then nobody knows whether there are some.
+        let mut drawn = host::draw(stage, (740.0, 1200.0), plus);
+        assert!(drawn.find("trash").is_none());
+        poll(&mut drawn.state, &mut Tx::default());
+        answers(&mut drawn.state, Err(types::agents::DisplayRefusal::Failed("no answer".into())));
+        let mut drawn = host::draw(drawn.state, (740.0, 1200.0), plus);
         host::click(&mut drawn, "trash");
         answers(&mut drawn.state, Ok(trash["response"]["body"]["output"].clone()));
-        let mut drawn = host::draw(drawn.state, (740.0, 300.0), plus);
+        let mut drawn = host::draw(drawn.state, (740.0, 1200.0), plus);
         assert!(host::words(&mut drawn).contains("Lamps.md"));
         host::click(&mut drawn, "open-.projectile/new/Lamps 2.md");
         let item = types::Item::File { path: ".projectile/new/Lamps 2.md".into(), lines: None };
@@ -944,10 +953,17 @@ mod tests {
         answers(&mut drawn.state, Ok(back["response"]["body"]["output"].clone()));
         let item = types::Item::File { path: ".projectile/new/Lamps.md".into(), lines: None };
         assert_eq!(drawn.state.done.last(), Some(&host::Done::Showed(item, host::Beside::Tab)));
-        let mut drawn = host::draw(drawn.state, (740.0, 300.0), plus);
+        let mut drawn = host::draw(drawn.state, (740.0, 1200.0), plus);
         assert!(host::words(&mut drawn).contains("The trash is empty"));
         host::click(&mut drawn, "trash");
         assert!(!host::words(&mut drawn).contains("The trash is empty"));
+        // It stays as long as there are new files, and goes with the last one, also when the row is open.
+        assert!(drawn.find("trash").is_some());
+        host::click(&mut drawn, "trash");
+        look_again(&mut drawn.state.part);
+        poll(&mut drawn.state, &mut Tx::default());
+        answers(&mut drawn.state, Ok(json!({"folder": "/work", "days": 7, "files": [], "new": []})));
+        assert!(host::draw(drawn.state, (740.0, 1200.0), plus).find("trash").is_none());
     }
 
     #[test]

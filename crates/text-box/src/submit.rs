@@ -333,7 +333,8 @@ fn go<H: TextBoxHost>(s: &mut H, session: &str, prompt: Prompt, when: When, from
     let ticket = s.send(if !has_begun(s, &session) {
         let permissions = prompt.permissions;
         let place = Place::Folder(commands::directory(s, &session));
-        Ask::Start(Box::new(Start { session: session.clone(), place, parent: None, permissions, prompt }))
+        let title = s.starts_as(&session);
+        Ask::Start(Box::new(Start { session: session.clone(), place, parent: None, title, permissions, prompt }))
     } else {
         Ask::Send { session: session.clone(), prompt, when }
     });

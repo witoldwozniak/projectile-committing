@@ -9,13 +9,16 @@ it, asks for the content through `host::Host`, and says when the user types.
 | `lib.rs` | `State`, `DisplayHost`, and what the window calls: `hear`, `poll`, `key`, `show`, `read`, `forget` |
 | `canvas.rs` | What is on the display, as the plugin says ([format](../../format/README.md), "The display") |
 | `copies.rs` | What changed of what was typed and isn't saved, for the copies that survive a crash |
-| `frame.rs` | Tabs, the two sides, the sheet behind "+", and the dialog |
+| `frame.rs` | Tabs, the two sides, and the dialog |
+| `offers.rs` | What can be opened and made: the page of an empty display, and what "+" shows above what is there |
 | `kind.rs`, `files.rs` | Which view shows a file, and those views |
 | `shared.rs`, `merge.rs` | The user and an agent change the same file |
 | `folder.rs`, `changes.rs`, `comment.rs` | The tree of files, changes in the code, and comments on lines |
 | `attached.rs` | Pictures, PDFs and text that came with a message |
 | `links.rs` | Where a link leads |
 | `web.rs`, `term.rs` | The browser and the terminal. Not in a browser build, where `elsewhere/` says so |
+| `terminals.rs` | What runs in the terminals, and what they are called |
+| `opened.rs` | What the user opened gets the keyboard, and what they press until then |
 | `gate.rs` | What a web page of the project gets, and that nothing leaves it |
 
 ## A new kind of view
@@ -28,8 +31,9 @@ A PDF and an editor's file are files, so nothing changes in the format or the pl
 - `draw(file)` makes the view. `file.content` is the text or the bytes of what isn't text.
   `file.version` grows with every content that came from the disk, for a view that keeps something made from it.
   `file.key` is for the view's keys, and `file.from` is the harness's version, for `Command::Write`.
-- `more(session)` gives buttons for the sheet behind "+", such as a new document. To make a file, send `Command::Write`
-  with `from: None`, and `host.show` it after the answer.
+- `more(session, roomy)` adds rows and tiles to what can be opened and made, such as a new document. `look` draws them
+  (`entry`, `tile` and `quiet_entry`), so all look the same. To make a file, send `Command::Write` with
+  `from: None`, and `host.show` it after the answer.
 
 A view that only reads is done with that. One that changes the file:
 
@@ -39,13 +43,16 @@ A view that only reads is done with that. One that changes the file:
 - **Saves the file itself.** The display never writes a file that `draws` names, and has no button for its source, so only
   one of the two brings changes together.
 
-An editor that does everything with its file, from reading it to saying why it can't be opened, has five other methods, and
+An editor that does everything with its file, from reading it to saying why it can't be opened, has seven other methods, and
 they come before `draws`. The display then doesn't read the file, so an editor stays on screen with what the user typed also
 when its file is deleted:
 
 - `edits(file)` says that there is one for it.
 - `edit(file)` is called before each frame while the file is on screen, and opens it.
 - `editor(session, file, over)` draws it. `over`: in the dialog.
+- `focus(file)` gives its editor the keyboard, when the user opened the file. It is called before each frame until the answer
+  isn't `Focus::Later`. What an agent opens never gets it.
+- `pressed(file, key)` hands over what the user pressed before that, in order, right after `Focus::Has`.
 - `left(directory)` names the files with something unsaved that no tab shows. "+" lists them first.
 - `go_to(file, lines)` has it scroll to lines that somebody named, once for each time that they are named.
 
@@ -238,7 +245,7 @@ internet and takes 10 to 30 minutes (9 minutes for a debug build with 4 processo
 **Projectile Committing** from the app menu, open the project, and write "Hello" to have a conversation. The display is
 the large area on the left. If it says "Nothing can show here", the server runs without the plugin of the team.
 
-1. **A web page.** Press "+", write `https://en.wikipedia.org` under "Address of a web page", press Enter. The first time it
+1. **A web page.** Press "+", write `https://en.wikipedia.org` behind "Browser", press Enter. The first time it
    says "Getting the browser…" for 139 MB. Then the page is there, sharp, and scrolls smoothly.
 2. **Typing and the clipboard in it.** Type `żółw` and an emoji from the desktop's picker into its search field: each
    letter comes once. Copy a sentence of the page with Ctrl+C and paste it into the text box of the chat, then copy
