@@ -10,7 +10,7 @@ use crate::scenes::{
 use crate::table::{Score, scores};
 use crate::{DuelHost, start};
 
-const SIZE: (f32, f32) = (1240.0, 900.0);
+const SIZE: (f32, f32) = (1240.0, 1040.0);
 
 fn no_name(shown: &str) {
     for name in NAMES {

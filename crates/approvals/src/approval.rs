@@ -15,8 +15,8 @@ use crate::card::{self, Card};
 use crate::{ApprovalsHost, Outdated, asks, give, usable};
 
 /// How tall the commands get before they scroll, and what the buttons cover.
-const COMMANDS: f32 = 220.0;
-const COVERS: f32 = 240.0;
+const COMMANDS: f32 = 250.0;
+const COVERS: f32 = 276.0;
 /// More lines than this, or letters, are drawn in pieces, and only those near what is in sight.
 const LINES: usize = 200;
 const LETTERS: usize = 20_000;
@@ -70,7 +70,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     card.long(s, "commands", COMMANDS, &(evidence.amount.clone() + amount), evidence.view::<H>(look, id));
 
     let fact = |name: &str, what: El| {
-        let name = rune::text(name.to_owned()).font(text::SMALL).color(look.muted).w(98.0).shrink_by(0.0);
+        let name = rune::text(name.to_owned()).font(text::SMALL).color(look.muted).w(114.0).shrink_by(0.0);
         // Beside its name, or below it where that leaves only a word or two to a line.
         let all = row().w_full().shrink_by(0.0).flex_wrap().gap(2.0);
         all.child(name).child(what.grow(1.0).min_w(120.0))

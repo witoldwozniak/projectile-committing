@@ -189,13 +189,10 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         .px(space::L)
         .gap(space::XS)
         .child(rune::text(name).font(text::HEADING).color(look.text).truncate())
-        .child(bits::glyph(look, &bits::DOWN, 14.0))
-        .children(
-            s.settings()
-                .muted
-                .contains(&home)
-                .then(|| row().grow(1.0).justify_end().child(bits::glyph(look, &bits::SILENT, 14.0)).help("Muted")),
-        );
+        .child(bits::glyph(look, &bits::DOWN, size::SMALL_SIGN))
+        .children(s.settings().muted.contains(&home).then(|| {
+            row().grow(1.0).justify_end().child(bits::glyph(look, &bits::SILENT, size::SMALL_SIGN)).help("Muted")
+        }));
     let heading = menu::button::<H>(heading, Of::Project(home.clone()), "project-menu");
     let found = channels(s, &home);
     let main = found.main.as_deref();
@@ -268,7 +265,7 @@ fn section<H: ProjectsHost>(
         .px(space::S)
         .gap(space::XS)
         .child(rune::text(words).font(text::SMALL).color(if news { look.text } else { look.muted }))
-        .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, 12.0))
+        .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, size::ARROW))
         .children(waits.then(rune::spacer))
         .children(waits.then(|| look::mark(look, Mark::Waits, "needs you")))
         .on_press(move |s: &mut H, _: &mut Tx| {
@@ -337,7 +334,7 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
             row.child(ends).child(button)
         } else {
             let ends = ends.group_opacity(1.0, 0.0);
-            row.child(el().h_full().items_center().child(ends).child(row_end(button)).min_w(22.0))
+            row.child(el().h_full().items_center().child(ends).child(row_end(button)).min_w(size::LOW))
         }
     } else {
         row.child(ends)
@@ -373,7 +370,7 @@ fn row_end(button: El) -> El {
 /// What stands before a channel's name. It moves while the agent works: dots while a tool runs, a breath while it thinks.
 fn sign<H: ProjectsHost>(s: &H, id: &str, doing: Doing, color: rune::Color) -> El {
     let look = s.look();
-    let place = row().size(14.0, 20.0).shrink_by(0.0).center().gap(2.0);
+    let place = row().size(16.0, 22.0).shrink_by(0.0).center().gap(2.0);
     if doing == Doing::Works && runs_tool(s, id) {
         let dots = (0..3).map(|at| el().size(3.0, 3.0).radius(1.5).fill(look.link).looping(motion::runs(at)));
         return place.children(dots);

@@ -181,6 +181,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let back = was.filter(|was| now.is_none() && s.chats().contains(was));
     if let Some(there) = back
         && !super::approvals::waits(s, &there)
+        && !crate::keyboard::is_in_display(s)
         && let Some(draft) = s.text_box.state.draft_mut(&there)
     {
         draft.edit.focused = true;

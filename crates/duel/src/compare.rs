@@ -309,7 +309,12 @@ fn changes<H: DuelHost>(s: &H, id: &str, open: bool) -> El {
             );
             // After the choice they are read again with all names. Under the same key the old ones would stay on screen.
             let read = if open { "hidden" } else { "whole" };
-            let diff = diff.key(format!("duel-diff-{read}-{id}")).build(s, &look.kit()).w_full().h_full();
+            let diff = diff
+                .code_font(text::CODE)
+                .key(format!("duel-diff-{read}-{id}"))
+                .build(s, &look.kit())
+                .w_full()
+                .h_full();
             col().w_full().h_full().child(bar).child(col().w_full().grow(1.0).min_h(0.0).child(diff))
         }
         Some(Changes::Failed(why)) => middle(&format!("What it changed didn't load. {why}")),
