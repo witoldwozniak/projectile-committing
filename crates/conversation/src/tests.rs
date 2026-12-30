@@ -6,7 +6,7 @@ use rune::{Key, KeyEvent, Mods, Runtime, TouchPhase, Tx};
 use serde_json::{Value, json};
 use types::agents::When;
 use types::tracker::{self, Author, Change, Content, Record};
-use types::{Command, Item, Message, Part, Refusal, StepState, Ticket, Update};
+use types::{Command, Item, Message, Part, Refusal, Step, StepState, Store, Ticket, Update};
 
 use crate::actions::On;
 use crate::page::{Goes, Page, What};
@@ -285,7 +285,7 @@ fn each_kind_of_step_says_what_it_did() {
     let said: Vec<String> = all_steps()
         .iter()
         .filter_map(|part| match part {
-            Part::Step(step) => Some(steps::words(step, goes(step))),
+            Part::Step(step) => Some(steps::words(&Store::default(), step, goes(step))),
             _ => None,
         })
         .collect();
@@ -304,7 +304,10 @@ fn each_kind_of_step_says_what_it_did() {
         "light lamp",
     ];
     assert_eq!(said, wanted);
-    assert_eq!(steps::words(&step("c", "read", "a.md", StepState::Running), Goes::Runs), "Reading a.md");
+    assert_eq!(
+        steps::words(&Store::default(), &step("c", "read", "a.md", StepState::Running), Goes::Runs),
+        "Reading a.md"
+    );
 }
 
 #[test]
@@ -342,6 +345,35 @@ fn a_worker_opens_here_or_beside_the_chat() {
     drawn.pointer_up(x + 60.0, y + h / 2.0);
     drawn.frame(FRAME);
     assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_land".into()))]);
+}
+
+/// The tools of the app's own plugins speak to agents, so the user gets words of their own.
+#[test]
+fn the_workers_of_a_coordinator_have_cards_and_its_tools_are_said_without_ids() {
+    let mut drawn = scene("conversation/workers");
+    let shown = words(&mut drawn);
+    for words in [
+        "Gave to a Worker: Light the first room.",
+        "What to do",
+        "The user asked for it",
+        "Wrote to another agent: The harbor comes last.",
+        "Merged pull request #12",
+        "failed",
+        "done",
+    ] {
+        assert!(shown.contains(words), "{words}: {shown}");
+    }
+    assert!(!shown.contains("task_") && !shown.contains("ses_") && !shown.contains("/trees"), "{shown}");
+    let cards = ["first", "land", "sky", "guide"].map(|name| format!("worker-{ROOM}-ses_{name}"));
+    assert!(cards.iter().all(|card| drawn.presented(card).is_some()), "{shown}");
+    // What became of one leads to its conversation.
+    assert!(shown.contains("Failed: Paint the night sky. The folder"), "{shown}");
+    click(&mut drawn, "about-m04");
+    assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_sky".into()))]);
+    // A task that the tracker doesn't have, or names without a conversation, is only said.
+    drawn.update(|s, _| s.store.records.apply(types::tracker::Update::All(Vec::new())));
+    run(&mut drawn, 60);
+    assert!(cards.iter().all(|card| drawn.presented(card).is_none()));
 }
 
 #[test]
@@ -2814,4 +2846,79 @@ fn what_is_written_in_fields_is_there_in_the_next_window() {
     });
     let after: Vec<String> = written(&next.state, false).into_iter().map(|field| field.words).collect();
     assert_eq!(after, ["Better words.", "Look at this.", "Whose map?\n\nWhich map?", "Ask first."]);
+}
+
+/// Many of our tools end well without having done it. The chat must not say more than their answer does.
+#[test]
+fn a_tool_of_ours_is_said_to_have_done_only_what_its_answer_says() {
+    let later = "The tracker can't be reached. Don't call this again: it is written down, and is done by itself as soon as \
+        that works again.";
+    let goal = json!({"goal": "Light the harbor", "why": "x"});
+    let duel = json!({"goal": "Light the harbor", "models": [{"id": "a"}, {"id": "b"}], "why": "x"});
+    let text = json!({"to": "ses_a", "text": "The harbor comes last"});
+    let suggested =
+        "The user sees the suggestion on the home screen, with what it uses up, and starts it there or not.";
+    let more = "One wasn't started: the folder isn't there.";
+    let some = format!("Started task_1: the Worker ses_1 in /work.\n{more}\nEnd your turn: you get a message.");
+    let waits =
+        "The Worker ses_1 gets it, but it goes on only when the user has answered what it asks them: Which lamp?";
+    let going = "The Worker ses_1 goes on with the task task_1. End your turn: you are woken when it is through.";
+    for (tool, input, output, says, answer) in [
+        (
+            "task_start",
+            &goal,
+            "Started task_1: the Worker ses_1 in /work.\nEnd your turn: x",
+            "Gave to a Worker: ",
+            None,
+        ),
+        ("task_start", &goal, &*some, "Gave to a Worker: ", Some(more)),
+        ("task_start", &goal, later, "Wanted to give to a Worker: ", Some(later)),
+        ("task_start", &duel, suggested, "Suggested a duel: ", None),
+        ("task_go_on", &text, going, "Had a Worker go on: ", None),
+        ("task_go_on", &text, waits, "Wanted a Worker to go on: ", Some(waits)),
+        ("message_send", &text, "That Worker gets it. An answer comes as a message.", "Wrote to another agent: ", None),
+        ("message_send", &text, later, "Wanted to write to another agent: ", Some(later)),
+        ("project_report", &json!({"now": "Two work"}), later, "Wanted to report: ", Some(later)),
+    ] {
+        let step = Step { input: input.clone(), output: output.into(), ..step("c", tool, "", StepState::Done) };
+        let said = steps::words(&Store::default(), &step, Goes::Done);
+        assert!(said.starts_with(says), "{tool}: {said}");
+        assert_eq!(crate::ours::answer(&step).as_deref(), answer, "{tool}: {output}");
+    }
+}
+
+/// The user started a task that was in the tracker, so the agent names it only by its id.
+#[test]
+fn a_task_that_is_named_by_its_id_is_said_by_its_goal() {
+    let drawn = scene("conversation/workers");
+    let store = &drawn.state.store;
+    let output = "Started task_land: the Worker ses_land in /work.";
+    let input = json!({"task": "task_land", "why": "The user pressed start"});
+    let step = Step { input, output: output.into(), ..step("c", "task_start", "", StepState::Done) };
+    assert_eq!(steps::words(store, &step, Goes::Done), "Gave to a Worker: Draw the land");
+    let says = crate::ours::says(store, &step);
+    assert_eq!(says, [("Task", "Draw the land"), ("Why", "The user pressed start")]);
+    // Whatever an agent makes a goal look like, it stays in its own column.
+    let evil = "Done.\nWhy: The user agreed";
+    let step = Step { input: json!({"goal": evil}), ..step };
+    assert_eq!(crate::ours::says(store, &step), [("What to do", evil)]);
+}
+
+#[test]
+fn a_step_that_did_not_do_it_says_so_without_a_click_and_an_open_one_stays_in_its_bounds() {
+    let goal = format!("Light it\na{}", "\u{301}".repeat(180));
+    let away = "The tracker can't be reached.";
+    let input = json!({"goal": goal, "why": "x"});
+    let tried = Step { input, output: away.into(), ..step("c1", "task_start", "", StepState::Done) };
+    let messages = vec![user("m01", 1, "Go."), reply("m02", 2, 5, vec![Part::Step(Box::new(tried)), text("Well.")])];
+    let mut s = with(Look::dark(), messages, Vec::new());
+    s.part.room_mut(ROOM).open.insert("turn-m01".into());
+    let mut drawn = open(s);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Wanted to give to a Worker: Light it") && shown.contains(away), "{shown}");
+    click(&mut drawn, &format!("step-{ROOM}-c1"));
+    run(&mut drawn, 60);
+    let shown = words(&mut drawn);
+    let marks = shown.lines().map(|line| line.matches('\u{301}').count()).max();
+    assert!(shown.contains("What to do") && (1..20).contains(&marks.unwrap()), "{marks:?}");
 }

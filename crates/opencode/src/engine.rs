@@ -1400,10 +1400,10 @@ impl Opencode {
                 self.guard_more();
             }
             Heard::NotSent { session, id, why } => self.not_sent(&session, id, why),
-            Heard::Page { session, asked, messages: Messages { list, authors, older } } => {
+            Heard::Page { session, asked, messages: Messages { list, authors, about, older } } => {
                 let mut again = false;
                 if let Some(talk) = self.talks.get_mut(&session) {
-                    talk.learn_authors(authors);
+                    talk.learn_authors(authors, about);
                     again = talk.messages(list, older, asked);
                     self.touch(&session);
                 }
@@ -1478,7 +1478,7 @@ impl Opencode {
         self.tell_messages(session.clone(), &touched);
         let parent = self.parent(&session);
         let talk = self.talks.get_mut(&session).expect("found above");
-        talk.learn_authors(messages.authors);
+        talk.learn_authors(messages.authors, messages.about);
         let new = talk.earlier(messages.list, messages.older);
         let messages: Vec<Message> = new.iter().map(|message| talk.told(message, parent.as_deref())).collect();
         let older = talk.older.is_some();
