@@ -124,7 +124,7 @@ fn a_banked_reset_is_announced_a_week_and_a_day_before_it_ends_and_never_used() 
             }
             world.kill();
         }
-        let title = "Stand-in Max: a banked reset ends soon".to_owned();
+        let title = "Stand-in Max: a saved reset ends soon".to_owned();
         let text = |left: &str| format!("{left} left to use it. The app never uses one by itself.");
         assert_eq!(said, [(3, title.clone(), text("7 days")), (9, title, text("24 hours"))], "told: {told}");
         let harmless = |command: &Command| {
@@ -141,7 +141,7 @@ fn only_what_is_left_to_say_of_a_banked_reset_is_said() {
     settings.resets.insert("anthropic".into(), vec![BankedReset::new(START + 12 * HOUR)]);
     let mut world = World::silent(settings.clone());
     let said = days(&mut world, 2);
-    let words = "anthropic: a banked reset ends soon. 12 hours left to use it. The app never uses one by itself.";
+    let words = "anthropic: a saved reset ends soon. 12 hours left to use it. The app never uses one by itself.";
     assert!(said.len() == 1 && said[0].1.starts_with(&words[..36]), "{said:?}");
 
     // Two at once are one announcement each time, and two that end on other days are their own.
@@ -151,7 +151,7 @@ fn only_what_is_left_to_say_of_a_banked_reset_is_said() {
     let mut world = World::silent(settings.clone());
     let said = days(&mut world, 21);
     assert_eq!(said.iter().map(|(day, _)| *day).collect::<Vec<_>>(), [1, 7, 13, 19]);
-    assert!(said[0].1.starts_with("anthropic: 2 banked resets end soon. 7 days left"), "{said:?}");
+    assert!(said[0].1.starts_with("anthropic: 2 saved resets end soon. 7 days left"), "{said:?}");
 
     let mut world = World::silent(Settings { notifications: Notifications::Off, ..settings });
     assert_eq!(days(&mut world, 21), []);
@@ -181,6 +181,6 @@ fn resets_that_end_together_are_counted_each_and_another_id_is_no_other_reset() 
         }
         let left: Vec<&str> = said.iter().map(|(_, text)| text.split(" left").next().unwrap()).collect();
         assert_eq!(left, ["7 days", "24 hours"], "by the adapter: {by_adapter}");
-        assert!(said.iter().all(|(title, _)| title.ends_with(": 2 banked resets end soon")), "{said:?}");
+        assert!(said.iter().all(|(title, _)| title.ends_with(": 2 saved resets end soon")), "{said:?}");
     }
 }

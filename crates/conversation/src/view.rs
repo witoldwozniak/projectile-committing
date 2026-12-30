@@ -255,7 +255,7 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
     } else {
         None
     };
-    let anyway = choice("overwrite", "Overwrite the files", "Your changes to them are lost", look.waits)
+    let anyway = choice("overwrite", "Overwrite the files", "What is in them now is lost", look.waits)
         .on_press(step(Step { overwrite: true, ..asks.step.clone() }));
     let files = col()
         .key(format!("files-{session}"))
@@ -1112,7 +1112,7 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
     inside.extend(is_refused.then(|| {
         let model = turn.replies(talk).next_back().and_then(|last| last.model.as_ref());
         let service = model.map(|model| model.provider.clone());
-        small_button(look, &format!("accounts-{}", one.key), "Sign in again under \"AI providers\"")
+        small_button(look, &format!("accounts-{}", one.key), "Sign in again under \"Accounts\"")
             .self_start()
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Accounts(service.clone()), tx))
     }));

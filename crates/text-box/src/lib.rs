@@ -555,7 +555,7 @@ fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
         let effort = now.model.and_then(|model| model.effort).unwrap_or_else(|| "default effort".into());
         picks(Kind::Effort, "effort", effort, format!("Effort ({})", keyboard::EFFORT.shown()))
     });
-    let mode = now.permissions.map_or("Permissions", choice::mode_name).to_owned();
+    let mode = now.permissions.map_or("Default", choice::mode_name).to_owned();
     let help = format!("Permissions: what the agent may do without asking ({})", keyboard::PERMISSIONS.shown());
     let mode = picks(Kind::Permissions, "permissions", mode, help);
     group(look, format!("picked-{session}"))
@@ -617,10 +617,14 @@ fn fullness<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     let look = s.look();
     let (used, holds) = context(s, session)?;
     let percent = holds.map(|holds| used * 100 / holds);
-    let words = percent.map_or(format!("{} used", choice::tokens(used)), |percent| format!("{percent}% of context"));
+    let words = match percent {
+        // The names beside it need the room. The help says of what.
+        Some(percent) => format!("{percent}%"),
+        None => format!("{} used", choice::tokens(used)),
+    };
     let color = if percent.is_some_and(|percent| percent >= 80) { look.waits } else { look.muted };
     // OpenCode does that by itself, unless its settings say otherwise.
-    let says = format!("{}. When it's nearly full, older messages are summed up", fullness_words(s, session)?);
+    let says = format!("{}. When it's nearly full, older messages are usually summed up", fullness_words(s, session)?);
     let here = session.to_owned();
     let words = rune::text(words).font(text::SMALL).color(color).nowrap();
     let button = pressable(look, &format!("full-{session}")).h(least(look, 24.0)).shrink_by(0.0).px(space::XS);

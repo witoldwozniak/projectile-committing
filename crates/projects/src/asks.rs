@@ -457,7 +457,7 @@ fn nobody_would<H: ProjectsHost>(s: &H, home: &str, what: &str) -> Option<String
 fn nobody_for<H: ProjectsHost>(s: &H, record: &Record, what: &str) -> Option<String> {
     match home_of(s, record) {
         Some(home) => nobody_would(s, home, what),
-        None => Some("The project of this task was removed.".into()),
+        None => Some("The project of this task isn't in the list of projects with tasks.".into()),
     }
 }
 

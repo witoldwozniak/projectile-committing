@@ -206,7 +206,7 @@ pub(crate) fn permissions<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
         (PermissionMode::AskFirst, "Asks before commands and changes"),
         (
             PermissionMode::AcceptEdits,
-            "Changes files without asking, except secrets such as .env. Asks before other things",
+            "Asks before commands. Changes files without asking, except secrets such as .env",
         ),
         (PermissionMode::FullAccess, "Runs commands and changes files without asking"),
     ];

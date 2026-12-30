@@ -1963,7 +1963,7 @@ impl Service {
                 continue;
             }
             let plan = self.plan_name(&provider);
-            let what = if count == 1 { "a banked reset ends".into() } else { format!("{count} banked resets end") };
+            let what = if count == 1 { "a saved reset ends".into() } else { format!("{count} saved resets end") };
             let text = format!("{} left to use it. The app never uses one by itself.", left(until - wall));
             self.usage(format!("reset {provider} {until}"), Kind::Usage, format!("{plan}: {what} soon"), text, now);
         }

@@ -334,7 +334,7 @@ impl Opencode {
             let before = before.filter(|note| info.idle.get().is_none_or(|idle| idle < note.made));
             let restarts = before.map_or(0, |note| note.restarts) + 1;
             if restarts > RESTARTS {
-                let why = format!("{} was cut off {RESTARTS} times in a row, so it waits for you.", info.title);
+                let why = format!("{} was cut off {RESTARTS} times in a row, so it needs you.", info.title);
                 self.news.push(Update::Problem(why));
                 continue;
             }
@@ -473,8 +473,7 @@ impl Opencode {
         let later = info.and_then(|info| self.note(info)).and_then(|note| note.later.as_ref());
         if later.and_then(|later| later.tried).is_some_and(|tried| now() - tried >= AT_MOST) {
             self.give_up(session);
-            let why =
-                format!("{title} couldn't go on for a whole day, so it waits for you now. The last reason: {why}");
+            let why = format!("{title} couldn't go on for a whole day, so it needs you now. The last reason: {why}");
             self.news.push(Update::Problem(why));
         } else if is_first {
             let again = " It is tried again, every minute at first, and for a day at most.";
