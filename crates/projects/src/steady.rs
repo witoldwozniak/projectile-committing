@@ -1,11 +1,14 @@
 //! The rows of the tasks on Home keep their places while somebody has the pointer among them, and for a while after one
 //! changed. Agents end, fail and ask all the time, and a click that was meant for one task must not land on another that
-//! came up in its place. What ended meanwhile stays in the list with its result until then.
+//! came up in its place. What ended meanwhile stays in the list with its result until then, and each row keeps its height.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::time::Duration;
 
-use rune::{El, Tx};
+use rune::{El, Tx, col};
+use types::tracker::Record;
 
 use crate::ProjectsHost;
 
@@ -29,10 +32,24 @@ pub struct Steady {
 
 struct Row {
     task: String,
+    /// The task as it was last, for one that somebody removes.
+    record: Rc<Record>,
     /// How the task stands, in the words of its row.
     stands: &'static str,
-    /// Which of the lines below it were drawn.
+    /// How high all the lines below it are. `None` until they were laid out, and then they take the room that they need.
+    height: Option<f32>,
+    /// How many times it was free to take another height.
+    freed: usize,
+    /// Which of those lines were drawn when it was free last, and what the task gave then.
     lines: Vec<&'static str>,
+    told: BTreeMap<String, String>,
+}
+
+impl Row {
+    fn free(&mut self) {
+        self.height = None;
+        self.freed += 1;
+    }
 }
 
 /// Whether somebody is at the list with the pointer.
@@ -41,34 +58,41 @@ fn is_over<H: ProjectsHost>(s: &H) -> bool {
 }
 
 /// Puts `now`, the tasks as they would stand by themselves with how each stands, into the order in which they are drawn.
-/// `ended` says of one that isn't among them whether it was done: it stays for a while, with `None` for how it stands.
-pub fn order<H: ProjectsHost>(
-    s: &H,
-    now: &[(&str, &'static str)],
-    ended: impl Fn(&str) -> bool,
-) -> Vec<(String, Option<&'static str>)> {
-    /// Of a task that is done. No other row says this.
-    const ENDED: &str = "";
+/// One that isn't among them any more stays for a while, with `None` for how it stands.
+pub fn order<H: ProjectsHost>(s: &H, now: &[(&Record, &'static str)]) -> Vec<(Rc<Record>, Option<&'static str>)> {
+    /// Of a task that has no place in the list any more. No other row says this.
+    const GONE: &str = "";
     let (steady, clock) = (&s.projects().steady, s.clock());
     let mut rows = steady.rows.borrow_mut();
     let first = rows.is_empty();
-    let stands = |task: &str| now.iter().find(|(other, _)| *other == task).map(|(_, stands)| *stands);
+    let find = |task: &str| now.iter().find(|(record, _)| record.id == task);
     let over = is_over(s);
     let holds = |until: Option<f64>| over || until.is_some_and(|until| clock < until);
     let held = holds(steady.until.get());
     let mut changed = false;
-    // An ended one goes when nobody is there any more, or something else became of it.
-    rows.retain(|row| stands(&row.task).is_some() || ended(&row.task) && (row.stands != ENDED || held));
+    rows.retain(|row| find(&row.task).is_some() || row.stands != GONE || held);
     for row in rows.iter_mut() {
-        let stands = stands(&row.task).unwrap_or(ENDED);
+        let found = find(&row.task);
+        let stands = found.map_or(GONE, |(_, stands)| *stands);
         if row.stands != stands {
             (row.stands, changed) = (stands, true);
+            // The user did that themselves, and is answered at once.
+            if stands == "stopped" {
+                row.free();
+            }
+        }
+        if let Some((record, _)) = found
+            && record.revision != row.record.revision
+        {
+            row.record = Rc::new((*record).clone());
         }
     }
-    for (task, stands) in now {
-        if !rows.iter().any(|row| row.task == *task) {
+    for (record, stands) in now {
+        if !rows.iter().any(|row| row.task == record.id) {
             changed |= !first;
-            rows.push(Row { task: (*task).to_owned(), stands, lines: Vec::new() });
+            let (task, record) = (record.id.clone(), Rc::new((*record).clone()));
+            let (lines, told) = Default::default();
+            rows.push(Row { task, record, stands, height: None, freed: 0, lines, told });
         }
     }
     if changed {
@@ -76,31 +100,68 @@ pub fn order<H: ProjectsHost>(
     }
     if !holds(steady.until.get()) {
         steady.shown.set(0);
-        let place = |row: &Row| now.iter().position(|(task, _)| *task == row.task);
+        let place = |row: &Row| now.iter().position(|(record, _)| record.id == row.task);
         rows.sort_by_key(place);
     }
-    rows.iter().map(|row| (row.task.clone(), Some(row.stands).filter(|stands| *stands != ENDED))).collect()
+    rows.iter().map(|row| (row.record.clone(), Some(row.stands).filter(|stands| *stands != GONE))).collect()
 }
 
-/// Whether to draw `line` below the row of `task`, when it `wants` to be there. While somebody is at the list none comes: all
-/// rows below would move.
-pub fn has_line<H: ProjectsHost>(s: &H, task: &str, line: &'static str, wants: bool) -> bool {
+/// The height that the lines below the row of `task` have to keep, because somebody is at the list.
+fn held<H: ProjectsHost>(s: &H, row: &Row) -> Option<f32> {
+    row.height.filter(|_| is_over(s))
+}
+
+/// Whether `line` can be drawn below the row of `task` now. While somebody is at the list no other one comes.
+pub fn has_room<H: ProjectsHost>(s: &H, task: &str, line: &str) -> bool {
+    let rows = s.projects().steady.rows.borrow();
+    let row = rows.iter().find(|row| row.task == task);
+    row.is_none_or(|row| held(s, row).is_none() || row.lines.contains(&line))
+}
+
+/// The `lines` below the row of `task`, each with its name. `told` is what the task gives, as they and the row say it.
+/// While somebody is at the list they are as high together as they were: with room where one went, and cut off where one
+/// got longer.
+pub fn below<H: ProjectsHost>(
+    s: &H,
+    task: &str,
+    told: BTreeMap<String, String>,
+    lines: Vec<(&'static str, El)>,
+) -> Option<El> {
     let mut rows = s.projects().steady.rows.borrow_mut();
-    let Some(row) = rows.iter_mut().find(|row| row.task == task) else { return wants };
-    let had = row.lines.contains(&line);
-    if is_over(s) && !had {
-        return false;
+    let row = rows.iter_mut().find(|row| row.task == task)?;
+    let held = held(s, row);
+    if held.is_none() {
+        row.lines = lines.iter().map(|(name, _)| *name).collect();
+        row.told = told;
     }
-    row.lines.retain(|other| *other != line);
-    row.lines.extend(wants.then_some(line));
-    wants
+    let task = task.to_owned();
+    // It hears of its first place, so each time that the row is free it is a new one.
+    let below = col().key(format!("below-{task}-{}", row.freed)).w_full();
+    let below = below.children(lines.into_iter().map(|(_, line)| line));
+    let below = match held {
+        Some(height) => below.h(height).clip_y(),
+        None => below,
+    };
+    Some(below.on_layout_tx(move |s: &mut H, [_, _, _, height]: [f32; 4], tx: &mut Tx| {
+        if let Some(row) = s.projects_mut().steady.rows.get_mut().iter_mut().find(|row| row.task == task) {
+            row.height = Some(height);
+        }
+        // Nothing is drawn differently for it.
+        tx.live_only();
+    }))
 }
 
-/// The same for what the user did themselves, which is answered at once.
-pub fn answers<H: ProjectsHost>(s: &H, task: &str, line: &'static str) {
-    let mut rows = s.projects().steady.rows.borrow_mut();
-    if let Some(row) = rows.iter_mut().find(|row| row.task == task && !row.lines.contains(&line)) {
-        row.lines.push(line);
+/// Whether the task gives something else than its row could say, because the row keeps its height.
+pub fn hides<H: ProjectsHost>(s: &H, task: &str, gives: &BTreeMap<String, String>) -> bool {
+    let rows = s.projects().steady.rows.borrow();
+    rows.iter().find(|row| row.task == task).is_some_and(|row| held(s, row).is_some() && row.told != *gives)
+}
+
+/// Lets the row of `task` say all, for what the user does there themselves.
+pub fn free<H: ProjectsHost>(s: &mut H, task: &str) {
+    let rows = s.projects_mut().steady.rows.get_mut();
+    if let Some(row) = rows.iter_mut().find(|row| row.task == task) {
+        row.free();
     }
 }
 

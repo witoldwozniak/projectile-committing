@@ -8,7 +8,7 @@ use look::motion;
 use rune::{El, Tx};
 use types::tracker::Content;
 
-use crate::ProjectsHost;
+use crate::{ProjectsHost, steady};
 
 /// How long it is said that a click didn't count, in seconds.
 const SAYS: f64 = 3.0;
@@ -96,6 +96,7 @@ pub fn miss<H: ProjectsHost>(s: &mut H, of: &str, button: &str) {
     let settled = &mut s.projects_mut().settled;
     settled.missed = Some((of.to_owned(), clock));
     settled.moved.insert(button.to_owned(), clock);
+    steady::free(s, of);
 }
 
 /// What to say beside the buttons of `of` when a click on one didn't count.

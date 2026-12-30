@@ -10,7 +10,7 @@ use types::tracker::{
 };
 use types::{Command, Refusal, ShortcutKind, Ticket, Time, Update};
 
-use crate::{ProjectsHost, bits, home, keep, settled, waits};
+use crate::{ProjectsHost, bits, home, keep, settled, steady, waits};
 
 /// How long a report is waited for. An agent has to write it, after what it does now.
 const WAITS: Time = 10 * bits::MINUTE;
@@ -630,7 +630,7 @@ pub fn gives_line<H: ProjectsHost>(s: &H, task: &Task) -> El {
         .flex_wrap()
         .gap(space::S)
         .child(bits::note(look, mode).color(if free { look.waits } else { look.muted }))
-        .child(bits::note(look, others.join("  ")).wrap_anywhere().min_w(0.0))
+        .child(bits::note(look, others.join("  ")).wrap_anywhere().shrink().min_w(0.0))
 }
 
 /// Says in the user's name what they did with a task. An agent can change the task's record too, but no agent can write
@@ -1144,14 +1144,14 @@ pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
         if starting(s, &this) {
             return;
         }
-        if !settled::settled(s, &pressed) || !settled::read(s, &id) {
+        let Content::Task(task) = &content else { unreachable!("it was made of one") };
+        if !settled::settled(s, &pressed) || !settled::read(s, &id) || steady::hides(s, &id, &parts(task)) {
             return settled::miss(s, &id, &pressed);
         }
         // Without anybody to start it, it would stand there as one that is worked on.
         if let Some(why) = nobody_for(s, &this, "start tasks") {
             return s.say(why);
         }
-        let Content::Task(task) = &content else { unreachable!("it was made of one") };
         let word = word(s, &id, task, Happened::Started, "Started it.");
         let ticket = s.save(Change::Save { id: id.clone(), content: content.clone(), revision });
         s.projects_mut().asks.starting.insert(ticket, Starting { task: id.clone(), word });

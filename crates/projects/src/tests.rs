@@ -2590,6 +2590,120 @@ fn nothing_that_an_agent_changes_makes_a_row_higher_under_the_pointer() {
     assert_ne!(place(&drawn), below);
 }
 
+/// Whatever others do with the tasks above, each row keeps its height, and the button stays under the pointer.
+#[test]
+fn nothing_that_others_do_moves_a_row_under_the_pointer() {
+    use tracker::{Content, Record, TaskState, Update};
+    let change = |s: &mut Window, id: &str, change: &dyn Fn(&mut tracker::Task)| {
+        let mut record = s.store.records.get(id).unwrap().clone();
+        let Content::Task(task) = &mut record.content else { panic!("it is a task") };
+        change(task);
+        record.changed.by = tracker::Author::Agent("ses_land".into());
+        s.hear_tracker(Update::Record(Box::new(Record { revision: record.revision + 1, ..record })));
+    };
+    let long = "it rings at noon and at midnight, ".repeat(12);
+    type Does<'a> = &'a dyn Fn(&mut Window, &str);
+    let does: [(&str, Does); 8] = [
+        ("starts", &|s, id| becomes(s, id, TaskState::Working)),
+        ("ends", &|s, id| becomes(s, id, TaskState::Done)),
+        ("fails", &|s, id| becomes(s, id, TaskState::Failed)),
+        ("asks", &|s, id| becomes(s, id, TaskState::NeedsUser)),
+        ("longer", &|s, id| change(s, id, &|task| task.check = long.clone())),
+        ("shorter", &|s, id| change(s, id, &|task| task.check = "It rings.".into())),
+        ("rights", &|s, id| change(s, id, &|task| task.permissions = Some(types::agents::PermissionMode::FullAccess))),
+        ("removes", &|s, id| {
+            let revision = s.store.records.get(id).unwrap().revision + 1;
+            s.hear_tracker(Update::Removed { id: id.into(), revision });
+        }),
+    ];
+    let start = "start-task_next_3";
+    for width in [1300.0, 640.0] {
+        for (what, does) in does {
+            let mut stage = crate::scenes::work(Look::dark());
+            for id in ["task_next_1", "task_next_2"] {
+                change(&mut stage, id, &|task| task.check = "The bell rings at noon. ".repeat(12));
+                let Content::Task(task) = &stage.store.records.get(id).unwrap().content else { panic!() };
+                let agreed = asks::parts(task);
+                keep(&mut stage, |kept| _ = kept.agreed.insert(id.into(), agreed));
+            }
+            stage.part.asks.all = true;
+            let mut drawn = drawn_in(stage, (width, 4000.0));
+            settle(&mut drawn);
+            let (x, y) = drawn.find(start).unwrap();
+            let place = drawn.presented(start).map(|(place, _)| place);
+            drawn.pointer_move(x, y);
+            drawn.frame(1.0 / 60.0);
+            for id in ["task_next_1", "task_next_2"] {
+                drawn.update(|s, _| does(s, id));
+                (0..4).for_each(|_| settle(&mut drawn));
+                assert_eq!(drawn.presented(start).map(|(place, _)| place), place, "{what} {id} at {width}");
+            }
+            // Then the row says all again.
+            drawn.pointer_move(1.0, 1.0);
+            (0..4).for_each(|_| settle(&mut drawn));
+            if what != "asks" {
+                assert_ne!(drawn.presented(start).map(|(place, _)| place), place, "{what} at {width}");
+            }
+        }
+    }
+}
+
+/// While somebody is at the list, the row doesn't get higher for a word that something changed. So the click says it.
+#[test]
+fn a_task_that_somebody_changed_starts_only_after_its_row_said_so() {
+    let mut stage = crate::scenes::work(Look::dark());
+    let tracker::Content::Task(task) = &stage.store.records.get("task_next_2").unwrap().content else { panic!() };
+    let agreed = asks::parts(task);
+    keep(&mut stage, |kept| _ = kept.agreed.insert("task_next_2".into(), agreed));
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let (x, y) = drawn.find("start-task_next_2").unwrap();
+    drawn.pointer_move(x, y);
+    drawn.frame(1.0 / 60.0);
+    drawn.update(|s, tx| {
+        let mut record = s.store.records.get("task_next_2").unwrap().clone();
+        let tracker::Content::Task(task) = &mut record.content else { panic!("it is a task") };
+        task.goal.push_str(" and delete the garden");
+        record.changed.by = tracker::Author::Agent("ses_land".into());
+        let record = tracker::Record { revision: record.revision + 1, ..record };
+        let update = tracker::Update::Record(Box::new(record));
+        s.hear_tracker(update.clone());
+        hear_tracker(s, &update, tx);
+    });
+    (0..3).for_each(|_| settle(&mut drawn));
+    let click = |drawn: &mut Runtime<Window>| {
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        settle(drawn);
+        drawn.state.done.iter().filter(|done| matches!(done, Done::Saved(_))).count()
+    };
+    assert!(!words(&mut drawn).contains("#land changed this"));
+    assert_eq!(click(&mut drawn), 0);
+    let said = words(&mut drawn);
+    assert!(said.contains("#land changed this") && said.contains("click again"), "{said}");
+    assert!(click(&mut drawn) > 0, "then it counts");
+}
+
+/// Whoever starts a task agrees to all of it, so none of it runs out of the card.
+#[test]
+fn what_a_task_gives_is_wrapped_inside_of_its_card() {
+    for width in [1300.0, 640.0, 390.0] {
+        let height = |check: &str| {
+            let mut stage = crate::scenes::work(Look::dark());
+            let mut record = stage.store.records.get("task_next_2").unwrap().clone();
+            let tracker::Content::Task(task) = &mut record.content else { panic!("it is a task") };
+            task.check = check.into();
+            let record = tracker::Record { revision: record.revision + 1, ..record };
+            stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+            let mut drawn = drawn_in(stage, (width, 5000.0));
+            settle(&mut drawn);
+            drawn.presented("below-task_next_2-0").map(|(place, _)| place[3]).unwrap()
+        };
+        let (short, long) = (height("It rings."), height(&"It rings at noon and at midnight. ".repeat(20)));
+        assert!(long > short * 2.0, "{short} and {long} at {width}");
+    }
+}
+
 /// It is there from before the night, and nobody has touched it since.
 #[test]
 fn a_pointer_that_lies_still_holds_the_rows_for_a_minute() {
