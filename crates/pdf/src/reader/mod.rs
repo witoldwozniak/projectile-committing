@@ -602,7 +602,7 @@ fn copying<H: PdfHost>(look: &Look, viewer: &Viewer, key: &str) -> Option<El> {
                     1 => ", without 1 that couldn't be read".to_owned(),
                     without => format!(", without {without} that couldn't be read"),
                 };
-                format!("{pages} pages are ready to copy{without}. You copied something else in the meantime.")
+                format!("{pages} pages are ready to copy{without}. The clipboard changed in the meantime.")
             }
             Copied::TooMuch => "Nothing was copied: it is too much text at once. Select fewer pages.".to_owned(),
             Copied::Lost => "Nothing was copied: it was interrupted. Select the text and copy it again.".to_owned(),

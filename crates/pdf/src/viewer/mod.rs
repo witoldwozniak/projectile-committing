@@ -80,7 +80,8 @@ impl Clipboard {
 pub enum Copied {
     /// It is on the clipboard, but for so many pages that couldn't be read.
     Without(usize),
-    /// Something else was copied meanwhile, and that isn't replaced without a word: so many pages wait, and so many of them
+    /// The clipboard changed meanwhile. Mostly somebody copied something else, and that isn't replaced without a word. It also
+    /// changes when the program ends that filled it. So many pages wait, and so many of them
     /// couldn't be read.
     Waits { pages: usize, without: usize },
     /// It is more text than is copied at once.

@@ -392,7 +392,7 @@ fn a_long_copy_does_not_replace_what_was_copied_meanwhile() {
         until(&mut drawn, "it ends", |drawn| !viewer(drawn).is_copying());
         assert!(drawn.take_copy_request().is_none(), "it isn't on the clipboard");
         let words = host::words(&mut drawn);
-        assert!(words.contains("400 pages are ready to copy. You copied something else"), "{words}");
+        assert!(words.contains("400 pages are ready to copy. The clipboard changed"), "{words}");
         // Nor does it go away with its tab.
         drawn.update(|s, _| s.pdf_mut(KEY).unwrap().is_seen(false));
         assert!(pdf_of(&drawn).unseen().is_none());
