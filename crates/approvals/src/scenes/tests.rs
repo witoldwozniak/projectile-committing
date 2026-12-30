@@ -737,6 +737,65 @@ fn the_second_click_of_a_double_click_does_not_answer_the_next_request() {
     assert_eq!(answered(&drawn), [(request, Answer::Once), ("per_thread".into(), Answer::Once)]);
 }
 
+/// Whoever goes on writing after a click that came too soon must not press the button with their next space.
+#[test]
+fn a_click_that_does_not_count_leaves_the_keyboard_where_it_was() {
+    for make in [approval as fn(Look) -> Window, long, file, automation, question, used_up] {
+        for clicks in 1..6 {
+            let mut drawn = drawn(make(Look::dark()));
+            let card = card(&drawn.state, LIGHTHOUSE_COORDINATOR, FOLDER);
+            let card = card.or_else(|| crate::card(&drawn.state, HARBOR, FOLDER)).expect("something waits");
+            drawn.update(|_, tx| tx.focus(card.clone(), false));
+            drawn.frame(FRAME);
+            let mut buttons: Vec<String> = drawn
+                .elements()
+                .into_iter()
+                .filter(|one| ["button", "radio", "checkbox"].contains(&one.role))
+                .filter_map(|one| one.key.map(|key| key.to_string()))
+                .collect();
+            buttons.retain(|key| drawn.find(key).is_some());
+            // The frame around a field is there to be written in.
+            buttons.retain(|key| !key.starts_with("around-"));
+            assert!(!buttons.is_empty());
+            for button in buttons {
+                drawn.state.part.shown_for(Duration::ZERO);
+                for _ in 0..clicks {
+                    drawn.state.part.pass(Duration::from_millis(70));
+                    if drawn.find(&button).is_some() {
+                        host::click(&mut drawn, &button);
+                    }
+                }
+                assert_eq!(drawn.presented_focus_key(), Some(&*card), "{button}, {clicks} clicks");
+                drawn.state.part.pass(TOO_SOON * 3);
+                drawn.key(press(Key::Text(" ".into())));
+                drawn.frame(FRAME);
+                drawn.key_up(press(Key::Text(" ".into())));
+                drawn.frame(FRAME);
+                assert_eq!(drawn.state.done, [], "{button}, {clicks} clicks");
+            }
+        }
+    }
+}
+
+/// They went to "Allow once" with the keys, and then the card asked for something else.
+#[test]
+fn a_button_that_means_something_else_now_gives_the_keyboard_back() {
+    let mut drawn = drawn(approval(Look::dark()));
+    let request = first(&drawn.state);
+    let (once, card) = (format!("once-{request}"), format!("request-{request}"));
+    drawn.update(|_, tx| tx.focus(once.clone(), true));
+    drawn.frame(FRAME);
+    assert_eq!(drawn.presented_focus_key(), Some(&*once));
+    tell_anew(&mut drawn, wider);
+    assert_eq!(drawn.presented_focus_key(), Some(&*card));
+    drawn.state.part.shown_for(TOO_SOON);
+    drawn.key(press(Key::Text(" ".into())));
+    drawn.frame(FRAME);
+    drawn.key_up(press(Key::Text(" ".into())));
+    drawn.frame(FRAME);
+    assert_eq!(answered(&drawn), []);
+}
+
 /// Somebody allows a command that looks harmless, and goes on clicking while the next ones come to the same place.
 #[test]
 fn a_row_of_fast_clicks_answers_only_the_first_of_several_requests() {

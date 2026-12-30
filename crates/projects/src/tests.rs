@@ -198,13 +198,135 @@ fn the_coordinator_stands_on_top_and_a_click_opens_a_channel() {
     assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_land".into()))]);
 }
 
+/// The conversation `id` of the project "Lighthouse" with another agent than the Coordinator.
+fn beside(id: &str, created: types::Time) -> types::Session {
+    let (directory, agent) = (folder("Lighthouse"), Some("build".to_owned()));
+    types::Session { id: id.into(), title: id.into(), directory, agent, created, ..Default::default() }
+}
+
 #[test]
-fn a_finished_thread_is_put_away_brought_back_and_returns_when_something_happens() {
+fn the_channels_have_a_heading_that_folds_them_and_begins_a_new_one() {
+    let home = folder("Lighthouse");
+    let mut stage = project(Look::dark());
+    let now = stage.now;
+    for (id, created) in [("ses_early", now - 2), ("ses_late", now - 1)] {
+        stage.hear(Update::Session(Box::new(beside(id, created))));
+    }
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let main = format!("channel-{LIGHTHOUSE_COORDINATOR}");
+    let from_top =
+        ["section-channels", &*main, "channel-ses_late", "channel-ses_early", "section-workers", "channel-ses_land"];
+    let places = |drawn: &Runtime<Window>| from_top.map(|key| drawn.find(key).map(|(_, y)| y));
+    let there = places(&drawn);
+    assert!(there.iter().all(Option::is_some) && there.is_sorted_by(|a, b| a < b), "{there:?}");
+    click(&mut drawn, "section-channels");
+    settle(&mut drawn);
+    // The open one stays in sight.
+    let shown = places(&drawn).map(|at| at.is_some());
+    assert_eq!(shown, [true, true, false, false, true, true]);
+    assert_eq!(channels::in_order(&drawn.state, &home)[0], "ses_first_room");
+    drawn.state.done.clear();
+    click(&mut drawn, "new-channel");
+    assert_eq!(drawn.state.done, [Done::Went(Place::New(home))]);
+}
+
+#[test]
+fn the_old_main_channel_gets_a_name_that_is_free_and_an_archived_one_keeps_its_threads_in_sight() {
+    let mut stage = project(Look::dark());
+    let old = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
+    let name = general::until(&stage, &old);
+    assert_eq!(name, format!("{}, until {}", old.title, bits::long_date(stage.now)));
+    for (id, title) in [("ses_one", name.clone()), ("ses_two", format!("{name} (2)"))] {
+        stage.hear(Update::Session(Box::new(types::Session { title, ..beside(id, 1) })));
+    }
+    assert_eq!(general::until(&stage, &old), format!("{name} (3)"));
+    // Another project has names of its own, and the first one has none of its own here.
+    let harbor = stage.store.session("ses_harbor").unwrap().clone();
+    let harbor = types::Session { title: old.title.clone(), ..harbor };
+    assert_eq!(general::until(&stage, &harbor), name);
+    let nameless = types::Session { title: String::new(), ..harbor };
+    assert!(general::until(&stage, &nameless).starts_with("general, until "));
+    // It was put away in an earlier version, which had no effect while it was the main one.
+    channels::put(&mut stage, LIGHTHOUSE_COORDINATOR, true, &mut Tx::default());
+    let found = channels::channels(&stage, &folder("Lighthouse"));
+    assert!(found.main.as_deref() == Some(LIGHTHOUSE_COORDINATOR) && found.workers.contains(&GUIDE.to_owned()));
+}
+
+/// It goes on by itself once the limit renews, and tells the old channel what it found.
+#[test]
+fn a_thread_that_waits_for_a_limit_still_needs_the_main_channel() {
+    let home = folder("Lighthouse");
+    for halted in [false, true] {
+        let mut stage = project(Look::dark());
+        for id in ["ses_land", "ses_night_sky"] {
+            stage.hear(Update::Works { session: id.into(), works: false });
+        }
+        let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+        asked.into_iter().for_each(|id| stage.hear(Update::Answered(id)));
+        let guide = stage.store.session(GUIDE).unwrap().clone();
+        let halted_by = halted.then(|| types::Halted { why: types::Halt::Restart, until: Some(stage.now + bits::DAY) });
+        stage.hear(Update::Session(Box::new(types::Session { halted: halted_by, ..guide })));
+        assert_eq!(general::may_begin_afresh(&mut stage, &home, &mut Tx::default()), !halted);
+    }
+}
+
+/// The first channel stands on top when there is no main one, and it goes like the others.
+#[test]
+fn whatever_is_archived_goes_at_once_and_the_main_channel_can_only_begin_afresh() {
+    let home = folder("Lighthouse");
+    let menu_of = |stage: Window, session: &str| {
+        let mut drawn = drawn(stage);
+        settle(&mut drawn);
+        let (x, y) = drawn.find(&format!("channel-{session}")).unwrap();
+        drawn.secondary_down(x, y);
+        drawn.secondary_up(x, y);
+        settle(&mut drawn);
+        drawn
+    };
+    let mut drawn = menu_of(project(Look::dark()), LIGHTHOUSE_COORDINATOR);
+    assert!(drawn.find("menu-put").is_none());
+    click(&mut drawn, "menu-afresh");
+    assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::Afresh(home.clone()))));
+    // The menu of the project and the palette have it too, with its name.
+    drawn.state.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+    let name = drawn.state.store.session(LIGHTHOUSE_COORDINATOR).unwrap().title.clone();
+    let titles = |s: &Window, words: &str| {
+        let found = finder::found(s, Mode::Commands, words).into_iter();
+        found.map(|one| (one.title, one.note)).collect::<Vec<_>>()
+    };
+    assert!(titles(&drawn.state, "afresh").contains(&(format!("Start #{name} afresh"), "/clear".to_owned())));
+    assert!(titles(&drawn.state, "new channel").contains(&("New channel".to_owned(), String::new())));
+
+    let mut stage = project(Look::dark());
+    let now = stage.now;
+    let main = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
+    stage.hear(Update::Session(Box::new(types::Session { agent: Some("build".into()), ..main })));
+    stage.hear(Update::Session(Box::new(beside("ses_late", now))));
+    let main = |s: &Window| channels::channels(s, &home).main;
+    assert_eq!(main(&stage).as_deref(), Some("ses_late"));
+    let mut drawn = menu_of(stage, "ses_late");
+    assert!(drawn.find("menu-afresh").is_none());
+    click(&mut drawn, "menu-put");
+    settle(&mut drawn);
+    assert_eq!(main(&drawn.state).as_deref(), Some(LIGHTHOUSE_COORDINATOR));
+    assert!(channels::channels(&drawn.state, &home).away.contains(&"ses_late".to_owned()));
+}
+
+#[test]
+fn a_finished_thread_is_archived_restored_and_returns_when_something_happens() {
     let home = folder("Lighthouse");
     let away = |s: &Window| channels::channels(s, &home).away.contains(&"ses_player_guide".to_owned());
     let mut drawn = drawn(project(Look::dark()));
     assert!(!away(&drawn.state));
-    assert!(drawn.find("put-ses_land").is_none(), "one that works can't be put away");
+    assert!(drawn.find("put-ses_land").is_none(), "one that is working can't be archived");
+    // Undo also where the user never archived anything.
+    click(&mut drawn, "put-ses_player_guide");
+    settle(&mut drawn);
+    assert!(away(&drawn.state));
+    click(&mut drawn, "undo-archived-ses_player_guide");
+    settle(&mut drawn);
+    assert!(!away(&drawn.state) && drawn.state.part.kept.settled.is_empty());
     click(&mut drawn, "put-ses_player_guide");
     settle(&mut drawn);
     assert!(away(&drawn.state));
@@ -214,7 +336,18 @@ fn a_finished_thread_is_put_away_brought_back_and_returns_when_something_happens
     click(&mut drawn, "put-ses_player_guide");
     assert!(!away(&drawn.state));
 
-    // Put away again, it comes back by itself once it has worked.
+    // Whoever hits it by mistake takes it back.
+    settle(&mut drawn);
+    let before = drawn.state.part.kept.settled.clone();
+    click(&mut drawn, "put-ses_player_guide");
+    settle(&mut drawn);
+    assert!(away(&drawn.state) && words(&mut drawn).contains("#player-guide is in the archive"));
+    click(&mut drawn, "undo-archived-ses_player_guide");
+    settle(&mut drawn);
+    assert!(!away(&drawn.state) && !words(&mut drawn).contains("is in the archive"));
+    assert_eq!(drawn.state.part.kept.settled, before);
+
+    // Archived again, it comes back by itself once it has worked.
     let mut stage = drawn.state;
     channels::put(&mut stage, "ses_player_guide", true, &mut Tx::default());
     assert!(away(&stage));
@@ -224,7 +357,7 @@ fn a_finished_thread_is_put_away_brought_back_and_returns_when_something_happens
     stage.hear(Update::Works { session: guide.id.clone(), works: false });
     stage.hear(Update::Session(Box::new(types::Session { idle: guide.idle.map(|idle| idle + 1), ..guide })));
     assert!(!away(&stage), "it has something new to say");
-    // Nobody has to put away what has been quiet for long.
+    // Nobody has to archive what has been quiet for long.
     stage.now += 2 * bits::DAY;
     poll(&mut stage, &mut Tx::default());
     stage.place = Place::Session("ses_player_guide".into());
@@ -1454,12 +1587,12 @@ fn a_folded_section_says_what_waits_or_is_new_in_it() {
     let color = |s: &Window| channels::folded(s, &folder("Lighthouse"));
     click(&mut drawn, "section-workers");
     settle(&mut drawn);
-    assert!(says(&drawn, "Workers")[0].ends_with("needs you"), "{:?}", says(&drawn, "Workers"));
+    assert!(says(&drawn, "Threads")[0].ends_with("needs you"), "{:?}", says(&drawn, "Threads"));
     assert_eq!(color(&drawn.state), (true, true));
     let id = drawn.state.store.requests()[0].id.clone();
     drawn.update(|s, _| s.hear(Update::Answered(id.clone())));
     drawn.frame(0.1);
-    assert!(!says(&drawn, "Workers")[0].contains("waits"));
+    assert!(!says(&drawn, "Threads")[0].contains("waits"));
     assert_eq!(color(&drawn.state), (false, true), "a thread ended that the user hasn't seen");
 }
 
@@ -4913,6 +5046,7 @@ fn how_much_waits_is_said_as_a_least_while_nobody_knows_all_of_it() {
                 unsent: false,
                 was_in: Some(types::Deleted::default()),
                 replaces: true,
+                afresh: false,
             })
             .collect();
         assert_eq!((crate::waiting(&stage), crate::waiting_unsure(&stage)), (waits, knows != types::Waits::Known));
@@ -5043,7 +5177,7 @@ fn nothing_that_happens_meanwhile_ends_the_renaming_but_the_end_of_its_conversat
     settle(&mut drawn);
     channels::put(&mut drawn.state, GUIDE, true, &mut Tx::default());
     settle(&mut drawn);
-    assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field), "it is put away, and that section is folded");
+    assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field), "it is archived, and that section is folded");
     types(&mut drawn, "p");
     drawn.state.done.clear();
     press(&mut drawn, Key::Enter, Mods::NONE);
@@ -5176,14 +5310,22 @@ fn the_first_conversation_of_a_project_is_general() {
         let directory = home.to_owned();
         let session = "ses_new".into();
         let words = Some("Light it".into());
-        stage.drafts.push(types::Draft { session, directory, words, unsent: false, was_in: None, replaces: false });
+        stage.drafts.push(types::Draft {
+            session,
+            directory,
+            words,
+            unsent: false,
+            was_in: None,
+            replaces: false,
+            afresh: false,
+        });
         stage
     };
     let there = |stage: &mut Window, id: &str, directory: &str, more: types::Session| {
         let (id, directory, title) = (id.into(), directory.into(), "Rose bed".into());
         stage.hear(Update::Session(Box::new(types::Session { id, directory, title, created: 1, ..more })));
     };
-    let named = |stage: &Window| crate::starts_as(stage, "ses_new");
+    let named = |stage: &Window| crate::starts_as(stage, "ses_new", false);
     let general = || Some("general".to_owned());
 
     let mut stage = begin();
@@ -5238,6 +5380,14 @@ fn a_double_click_in_the_folded_channels_renames_above_the_chat() {
         }
         settle(&mut drawn);
         assert!(drawn.find("second-click").is_none(), "what is behind it gets the next click");
+        // One right after it, but somewhere else.
+        click(&mut drawn, "show-channels");
+        settle(&mut drawn);
+        click_there(&mut drawn);
+        click(&mut drawn, "show-channels");
+        assert!(drawn.find("channels").is_some() && drawn.find(&format!("rename-heading-{GUIDE}")).is_none());
+        press(&mut drawn, Key::Escape, Mods::NONE);
+        settle(&mut drawn);
     }
 }
 

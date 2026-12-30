@@ -13,7 +13,7 @@ use crate::{ProjectsHost, bits, keep, work};
 mod page;
 
 pub use page::{More, Page, hits, leave, poll as poll_page, search, show, view};
-pub(crate) use page::{look_for, plainly};
+pub(crate) use page::{look_for, plain, plainly};
 
 fn change<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Settings)) {
     let mut settings = s.settings().clone();
