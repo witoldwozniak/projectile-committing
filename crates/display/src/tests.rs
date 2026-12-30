@@ -820,6 +820,41 @@ fn the_next_window_shows_pages_where_they_were_last() {
     assert_eq!(kept_as(&next, PART)["moved"].as_array().unwrap().len(), 1);
 }
 
+/// It never came to its end, where a window keeps what is left.
+#[test]
+fn the_pages_of_a_window_that_was_killed_are_there_in_the_next() {
+    let page = |address: &str| Item::Web { address: address.into(), profile: Profile::User };
+    let tabs: &[&[(Item, bool)]] = &[&[(page("page-1"), true), (page("page-2"), false)]];
+    let mut stage = shows(Look::dark(), tabs);
+    let typed = json!({"unsaved": [], "comments": [], "pages": {}, "of a newer version": 1});
+    stage.keep(PART, typed);
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    let opened = |address: &str, passing| Mine { session: ROOT.into(), address: address.into(), passing };
+    stage.part.mine.0.insert("page-1".into(), opened("https://example.org/mine", false));
+    stage.part.mine.0.insert("page-2".into(), opened("https://example.org/pop-up?code=4711", true));
+    // Typed or pasted by the user, on the display of a conversation that isn't read yet.
+    for (name, address) in [("page-3", "https://example.org/a?token=4711"), ("page-4", "https://me:4711@example.org/")]
+    {
+        stage.part.mine.0.insert(name.into(), Mine { session: "ses_other".into(), ..opened(address, false) });
+    }
+    let mut stage = drawn(stage, LONE);
+    stage.update(|s, tx| drop(poll(s, tx)));
+    stage.update(|s, _| s.part.went(ROOT, "0", "page-1", "https://example.org/mine/2"));
+    stage.update(|s, tx| drop(poll(s, tx)));
+    let kept = stage.state.kept(PART).unwrap().clone();
+    assert!(!kept.to_string().contains("4711"), "{kept}");
+    assert_eq!(kept["of a newer version"], 1);
+    let mut next = shows(Look::dark(), tabs);
+    next.keep(PART, kept);
+    hear(&mut next, &Update::Connected, &mut Tx::default());
+    assert_eq!(next.part.stands_at(ROOT, "0", "page-1"), Some("https://example.org/mine/2"));
+    // Closed, nobody finds it in the file any more.
+    stage.update(|s, _| s.part.canvases = shows(Look::dark(), &[&[(page("page-2"), true)]]).part.canvases);
+    stage.update(|s, tx| drop(poll(s, tx)));
+    let kept = stage.state.kept(PART).unwrap().to_string();
+    assert!(!kept.contains("example.org"), "{kept}");
+}
+
 #[test]
 fn what_was_typed_in_a_deleted_file_is_found_and_decided() {
     let writes = |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Write { .. }))).count();

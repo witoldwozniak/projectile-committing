@@ -51,6 +51,9 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   then goes nowhere, and the window says so in yellow above the text box. A click into the page gives it the keyboard.
 - Each window that is open at the same time has a browser of its own, so what you sign in to in the first isn't signed in in the
   second. The first keeps your sign-ins, and the second its own, for the next time that there are two.
+- The addresses of the pages that you have open with your sign-ins stand in `window.json` in the app's folder, which only you can
+  read, so that they come back after a crash. They leave it when you close the tab. An address with a code or a password in it
+  isn't kept, and its page doesn't come back.
 - A page that another one opened can't answer it: the engine hands over only its address. Where a site signs you in with such a
   window ("Sign in with …"), the site doesn't hear of it. Open it in your own browser.
 - A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A

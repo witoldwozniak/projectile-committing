@@ -118,6 +118,8 @@ pub struct State {
     restored: bool,
     /// Under which name this window keeps its own. `None`: it can't, or not yet.
     keeps_in: Option<&'static str>,
+    /// Those of the user's pages and where pages went, as they were kept last ([`keep_pages`]).
+    pages_kept: (HashMap<String, Mine>, Vec<Moved>),
     /// How wide and high things are, by their keys: the displays and the terminals.
     rooms: HashMap<String, [f32; 2]>,
     /// Pixels of the screen for one of the window's units.
@@ -477,7 +479,7 @@ fn put_there<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, 
 struct Pages(HashMap<String, Mine>);
 
 /// A page of the user's.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Mine {
     session: String,
     address: String,
@@ -533,7 +535,8 @@ impl State {
     /// Those that the next window may still show.
     fn moved_to_keep(&self) -> Vec<&Moved> {
         let there = |moved: &&Moved| {
-            let is = |tab: &Tab| tab.id == moved.tab;
+            let is_from = |item: &Item| matches!(item, Item::Web { address, .. } if *address == moved.from);
+            let is = |tab: &Tab| tab.id == moved.tab && is_from(&tab.item);
             self.canvases.get(&moved.session).is_none_or(|canvas| canvas.tabs().any(is))
         };
         self.moved.iter().filter(there).collect()
@@ -622,6 +625,19 @@ fn without_secrets(address: &str) -> Option<String> {
     Some(kept)
 }
 
+/// Whether nothing in an address of the user's lets in whoever has it.
+#[cfg(not(target_arch = "wasm32"))]
+fn may_be_kept(address: &str) -> bool {
+    let site = address.split_once("://").and_then(|(_, rest)| rest.split(['/', '?', '#']).next());
+    without_secrets(address).is_some() && site.is_some_and(|site| !site.contains('@'))
+}
+
+/// There are no pages of the user's here.
+#[cfg(target_arch = "wasm32")]
+fn may_be_kept(_: &str) -> bool {
+    false
+}
+
 /// How the names begin. No address of the web does.
 const NAME: &str = "page-";
 
@@ -647,7 +663,7 @@ impl Pages {
             let is = |tab: &Tab| matches!(&tab.item, Item::Web { address, .. } if address == name);
             canvases.get(&page.session).is_none_or(|canvas| canvas.tabs().any(is))
         };
-        self.0.iter().filter(|(name, page)| !page.passing && there(name, page)).collect()
+        self.0.iter().filter(|(name, page)| !page.passing && may_be_kept(&page.address) && there(name, page)).collect()
     }
 }
 
@@ -857,6 +873,7 @@ pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     // After the terminals were attached to.
     opened::poll(s, tx);
     shown::keep(s);
+    keep_pages(s);
     changed
 }
 
@@ -1020,6 +1037,30 @@ pub fn saving<H: DisplayHost>(s: &H) -> Vec<String> {
 pub fn to_keep<H: DisplayHost>(s: &H) -> Vec<(&'static str, Value)> {
     let state = s.display();
     keeping(s, &state.files.to_keep(), &state.comments.to_keep())
+}
+
+/// Keeps where the pages are as soon as that changes, and not only at the end: a window that is killed has none.
+fn keep_pages<H: DisplayHost>(s: &mut H) {
+    let state = s.display();
+    let Some(place) = state.keeps_in else { return };
+    let (pages, moved) = (state.mine.to_keep(&state.canvases), state.moved_to_keep());
+    let is_kept = |(kept_pages, kept_moved): &(HashMap<String, Mine>, Vec<Moved>)| {
+        pages.len() == kept_pages.len()
+            && pages.iter().all(|(name, page)| kept_pages.get(*name) == Some(*page))
+            && moved.iter().copied().eq(kept_moved)
+    };
+    if is_kept(&state.pages_kept) {
+        return;
+    }
+    let pages = pages.into_iter().map(|(name, page)| (name.clone(), page.clone())).collect();
+    let now = (pages, moved.into_iter().cloned().collect());
+    // The rest stays as an earlier window kept it, until this one ends.
+    let mut kept = s.kept(place).filter(|kept| kept.is_object()).cloned();
+    let kept = kept.get_or_insert_with(|| json!({"unsaved": [], "comments": []}));
+    (kept["pages"], kept["moved"]) = (json!(now.0), json!(now.1));
+    let kept = kept.take();
+    s.display_mut().pages_kept = now;
+    s.keep(place, kept);
 }
 
 /// Whether [`to_keep`] has what was typed.
