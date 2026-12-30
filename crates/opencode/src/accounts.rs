@@ -4,8 +4,9 @@
 use opencode_kit::client::Server;
 use opencode_kit::integration::{AttemptStatus, Connection, Field, FieldKind, Integration, Method, MethodKind};
 use serde_json::Value;
-use types::accounts::{Account, Answers, Ask, Asked, From, Goes, Key, Service, SignIn, Told, Way, WayKind};
+use types::accounts::{Account, Answers, Ask, Asked, From, Goes, Key, KeyIs, Service, SignIn, Told, Way, WayKind};
 
+use crate::display::SETUPS;
 use crate::reasons::plain_text;
 
 /// `None`: it was done, and there is nothing to tell. No word of a key is in what went wrong.
@@ -19,10 +20,14 @@ pub(crate) async fn answer(server: &Server, ask: Ask) -> Result<Option<Told>, St
             let all = all.iter().filter(|one| one.source.as_deref() != Some("mcp")).map(service);
             Some(Told::Services(all.filter(|one| !one.ways.is_empty() || !one.accounts.is_empty()).collect()))
         }
-        Ask::Save { service, key, answers } => {
+        Ask::Save { service, key, answers, anyway } => {
+            let is = if anyway { KeyIs::NotTried { why: String::new() } } else { tried(server, &service, &key).await };
+            if is == KeyIs::Wrong {
+                return Ok(Some(Told::Key(is)));
+            }
             let saved = server.connect_key(&service, None, key.reveal(), given(&answers).as_ref()).await;
             saved.map_err(|why| said(without(&why, &key)))?;
-            None
+            Some(Told::Key(is))
         }
         Ask::Use { service, way, answers } => {
             server.connect_external(&service, None, &way, given(&answers).as_ref()).await.map_err(said)?;
@@ -91,6 +96,14 @@ pub(crate) async fn answer(server: &Server, ask: Ask) -> Result<Option<Told>, St
             None
         }
     })
+}
+
+/// Asks the plugin of the team, which knows the providers (`team/config/setups/keys.ts`). A server without it can't tell.
+async fn tried(server: &Server, service: &str, key: &Key) -> KeyIs {
+    let input = serde_json::json!({ "input": { "service": service, "key": key.reveal() } });
+    let answer = server.write("POST", &format!("/api/rpc/{SETUPS}/try_key"), Some(input)).await;
+    let is = answer.ok().and_then(|mut answer| serde_json::from_value(answer["output"].take()).ok());
+    is.unwrap_or_else(|| KeyIs::NotTried { why: "The app couldn't ask the provider.".into() })
 }
 
 /// A service or a program between may repeat what it was given.
@@ -164,6 +177,14 @@ mod tests {
     use super::*;
     use opencode_kit::integration::parse_integration;
     use serde_json::json;
+
+    #[test]
+    fn what_the_plugin_says_about_a_key_is_understood() {
+        let example: Value = serde_json::from_str(include_str!("../../../format/setups/try_key.json")).unwrap();
+        let is: Vec<KeyIs> = serde_json::from_value(example["response"]["output"].clone()).unwrap();
+        let why = "The app doesn't know how to ask this provider.".to_owned();
+        assert_eq!(is, [KeyIs::Works, KeyIs::Wrong, KeyIs::NotTried { why }]);
+    }
 
     #[test]
     fn a_service_says_its_ways_and_who_is_signed_in() {

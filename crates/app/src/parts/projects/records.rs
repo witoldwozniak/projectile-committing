@@ -21,7 +21,7 @@ pub struct Records {
 }
 
 /// The same for the same folder, so that two windows make the same record.
-fn id_of(directory: &str) -> String {
+pub(super) fn id_of(directory: &str) -> String {
     let hash = ring::digest::digest(&ring::digest::SHA256, directory.as_bytes());
     let digits: String = hash.as_ref()[..8].iter().map(|byte| format!("{byte:02x}")).collect();
     format!("project_{digits}")
@@ -57,7 +57,8 @@ pub fn poll(s: &mut App) {
     }
     let (projects, records) = (&s.store.projects, &s.store.records);
     let change = |home: &String| {
-        let name = projects.name(home).to_owned();
+        // Not the one that the user gave it in the app: agents wouldn't know who is meant.
+        let name = projects.own_name(home).to_owned();
         // The server names a folder without a slash at the end, and somebody who types it may not.
         let directory = match home.trim_end_matches('/') {
             "" => home,

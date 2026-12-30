@@ -6,7 +6,7 @@ use rune::{El, Tx, col, el, row};
 use types::Waits;
 
 use crate::finder::{self, Mode};
-use crate::{ProjectsHost, bits};
+use crate::{ProjectsHost, Provider, bits};
 
 /// Whether nobody wrote anything yet. Until the harness listed all of it, nobody knows.
 pub fn begins<H: ProjectsHost>(s: &H) -> bool {
@@ -15,10 +15,10 @@ pub fn begins<H: ProjectsHost>(s: &H) -> bool {
     known && store.offline.is_none() && store.waits == Waits::Known && store.all_conversations().is_empty()
 }
 
-/// `provider` is what to do while no model can answer. It comes last, though it matters before an answer: it is known a
-/// moment later, and nothing above it may move or go away while the user is about to click. The buttons act at the press,
-/// so a page that changes until the release takes nothing from them.
-pub fn steps<H: ProjectsHost>(s: &H, provider: Option<El>) -> Vec<El> {
+/// `provider` is known only after a few seconds. Its step is there from the start and has the same height whatever comes, so
+/// nothing moves while the user is about to click. The buttons act at the press, so a page that changes until the release
+/// takes nothing from them.
+pub fn steps<H: ProjectsHost>(s: &H, provider: Provider) -> Vec<El> {
     let look = s.look();
     let project = s.store().projects.order().first();
     let mut steps: Vec<(&str, &str, Option<El>)> = Vec::new();
@@ -35,9 +35,17 @@ pub fn steps<H: ProjectsHost>(s: &H, provider: Option<El>) -> Vec<El> {
         start.self_start().press_on_down().on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::New(home.clone()), tx))
     });
     steps.push(("Write to an agent", "Say in your own words what you want done.", start));
-    if let Some(provider) = provider {
-        steps.push(("Connect a model provider", "Its models answer you.", Some(provider)));
-    }
+    let state = |words: &str| row().h(look.row).items_center().child(bits::note(look, words));
+    let connect = match provider {
+        Provider::Unknown => state("Looking for models\u{2026}"),
+        Provider::Connected => state("Done. A provider is connected."),
+        Provider::Missing => look::button(look, "first-provider", "Connect a provider")
+            .fill(look.selected)
+            .self_start()
+            .press_on_down()
+            .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Accounts(None), tx)),
+    };
+    steps.push(("Connect an AI provider", "Its models answer you.", Some(connect)));
     let drawn = steps.into_iter().enumerate().map(|(at, (title, says, does))| {
         let number = rune::text((at + 1).to_string()).font(text::NAME).color(look.text);
         let number =
