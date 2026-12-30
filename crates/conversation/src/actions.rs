@@ -561,7 +561,12 @@ fn more<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
     // A file that an agent names leads there too.
     let is_path = link.is_some_and(|link| !link.contains("://") && !link.starts_with("mailto:"));
     let mut items = Vec::new();
-    items.extend(copies("do-copy-link", if is_path { "Copy the path" } else { "Copy the link" }, link));
+    // In a link, these two of its letters are written in another way ([`crate::files::Files::link`]).
+    let path = link.filter(|_| is_path).map(|link| link.replace("%23", "#").replace("%25", "%"));
+    items.extend(match path {
+        Some(path) => copies("do-copy-link", "Copy the path", Some(&path)),
+        None => copies("do-copy-link", "Copy the link", link),
+    });
     items.extend(copies("do-copy-words", "Copy the selected words", picked.and_then(|picked| picked.words.as_ref())));
     items.extend([
         opens("do-react", &icons::SMILE, "React", Kind::Emoji),

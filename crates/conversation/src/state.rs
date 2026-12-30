@@ -17,7 +17,7 @@ use crate::actions::{agent_reads, corrected, remove};
 use crate::files::Files;
 use crate::links::Leads;
 use crate::pace::Pace;
-use crate::page::{Page, Source, is_after, is_older, is_quiet, place as place_of, running};
+use crate::page::{Page, Source, is_after, is_left_out, is_older, is_quiet, place as place_of, rests, running};
 use crate::{ConversationHost, offset};
 
 /// How long a fold and a new row are watched after they began to move. Longer than any spring in [`motion`] takes.
@@ -898,7 +898,7 @@ fn newest(store: &Store, session: &str) -> Option<String> {
 fn before_turn(store: &Store, session: &str, reply: &str) -> Option<String> {
     let messages = &store.talk(session)?.messages;
     let at = messages.iter().rposition(|message| message.id() == reply)?;
-    let before = at.checked_sub(1).map(|before| &messages[before]);
+    let before = messages[..at].iter().rfind(|message| !is_left_out(message));
     match before {
         Some(Message::Reply(_)) => None,
         Some(before) => Some(format!("turn-{}", before.id())),
@@ -909,8 +909,12 @@ fn before_turn(store: &Store, session: &str, reply: &str) -> Option<String> {
 /// The turn that the agent works on, by its key.
 fn live(store: &Store, session: &str) -> Option<String> {
     let talk = store.talk(session).filter(|_| store.works(session))?;
+    if rests(&talk.messages) {
+        return None;
+    }
     let until = running(talk).unwrap_or(talk.messages.len());
-    let before = talk.messages[..until].iter().rfind(|message| !matches!(message, Message::Reply(_)));
+    let ends = |message: &&Message| !matches!(message, Message::Reply(_)) && !is_left_out(message);
+    let before = talk.messages[..until].iter().rfind(ends);
     Some(format!("turn-{}", before.map_or("", Message::id)))
 }
 

@@ -126,7 +126,7 @@ impl Page {
         let mut before = "";
         let works = to.is_none() && store.works(id);
         let running = if works { running(talk) } else { None };
-        for (at, message) in talk.messages[..until].iter().enumerate() {
+        for (at, message) in talk.messages[..until].iter().enumerate().filter(|(_, message)| !is_left_out(message)) {
             let ends = match message {
                 Message::Reply(_) => {
                     let begin = || (format!("turn-{before}"), Turn::default());
@@ -164,7 +164,7 @@ impl Page {
             page.put(&thread, Row { key: id.to_owned(), what: ends, news: false, day: None });
             before = id;
         }
-        if works && running.is_none() {
+        if works && running.is_none() && !rests(&talk.messages[..until]) {
             let (_, turn) = turn.get_or_insert_with(|| (format!("turn-{before}"), Turn::default()));
             turn.live = true;
         }
@@ -297,7 +297,7 @@ pub(crate) fn is_after(talk: &Talk, id: &str, other: &str) -> bool {
 pub(crate) fn running(talk: &Talk) -> Option<usize> {
     let wrote = |message: &Message| match message {
         Message::User(_) => true,
-        Message::Notice(notice) => !notice.text.is_empty(),
+        Message::Notice(notice) => !notice.text.is_empty() || is_left_out(message),
         Message::Reply(_) | Message::Compaction(_) => false,
     };
     let at = talk.messages.iter().rposition(|message| !wrote(message))?;
@@ -305,11 +305,23 @@ pub(crate) fn running(talk: &Talk) -> Option<usize> {
     matches!(&talk.messages[at], Message::Reply(reply) if open(reply)).then_some(at)
 }
 
+/// Whether nobody has to know of this notice, and it ends nothing: the agent goes on around it.
+pub(crate) fn is_left_out(message: &Message) -> bool {
+    matches!(message, Message::Notice(notice) if notice.text.is_empty() && !notice.ends_turn && notice.failure.is_none())
+}
+
+/// Whether the last turn has ended, and nothing was said since. The harness still calls the session working for a moment
+/// then, in which no other turn begins.
+pub(crate) fn rests(messages: &[Message]) -> bool {
+    let last = messages.iter().rfind(|message| !is_left_out(message));
+    matches!(last, Some(Message::Notice(notice)) if notice.ends_turn)
+}
+
 /// How many messages these are for a person: all replies of a turn are one.
 pub(crate) fn count(messages: &[Message]) -> usize {
     let mut turn = false;
     let mut count = 0;
-    for message in messages {
+    for message in messages.iter().filter(|message| !is_left_out(message)) {
         let reply = matches!(message, Message::Reply(_));
         let silent = matches!(message, Message::Notice(notice) if notice.text.is_empty());
         if !silent && !(reply && turn) {
