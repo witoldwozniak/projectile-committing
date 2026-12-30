@@ -120,8 +120,7 @@ impl ToolsHost for App {
         save(self, &before, outside);
     }
     fn back(&mut self, tx: &mut Tx) {
-        let place = self.info().map_or(host::Place::Home, |session| host::Place::Session(session.id.clone()));
-        self.go(place, tx);
+        crate::back::back(self, tx);
     }
     /// It opens beside a conversation of the page's project, because a terminal belongs to one: the open one, or the latest.
     /// Without any it is a new one, which the server takes once something is written there.
@@ -185,7 +184,7 @@ fn open(s: &mut App, session: String, run: Run, answer: &Result<serde_json::Valu
     let name = names.find(|name| !taken(name)).expect("there is always another number");
     s.open(&session, tx);
     s.ask(Command::StartTerminal { session, name: name.clone(), command: Some(run.command) });
-    s.show(Item::Terminal { name }, Beside::Tab, tx);
+    s.show(Item::Terminal { name, id: None }, Beside::Tab, tx);
 }
 
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {

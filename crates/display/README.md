@@ -93,7 +93,8 @@ server:
 4. If both changed the same lines, the user sees the agent's, and is asked whether to keep both, their own or the agent's.
    Nothing is written until then.
 
-A deleted file is never made again by itself. The text stays, and the user chooses "Make it again" or "Discard".
+A deleted file is never made again by itself. The text stays, also when nothing in it was
+unsaved, and the user chooses "Make it again" or "Discard" ("Don't show it").
 
 What the user typed is never dropped. When it can't be saved (the answer is missing, the file can't be read or isn't text any
 more), closing the tab says so, the text stays and is found under "+", and agents stop waiting. The window writes
@@ -103,12 +104,13 @@ several windows left of one file comes in one after the other, each against the 
 The same survives a crash. While the window is open, it has copies written of whatever isn't in its file, and of comments that
 aren't in a message, within about a second (`copies.rs` says what changed, and `crates/app/src/crash.rs` writes it).
 
-## A tab that the user types in
+## The tab that the user is in
 
-What shows no file, such as a chat, a terminal or a web page, is held as a tab (`held.rs`). The app calls `display::hold`
-before each frame with what has the keyboard, and `display::sent` when a message leaves a text box. The plugin then lets no
-agent cover or close that tab until half a minute after the last letter, or until the message is sent. It stays held as long
-as unsent words stand in a chat that has the keyboard.
+The tab with the keyboard is held (`held.rs`), however long ago the last letter was: whoever waits at a prompt for a password
+types nothing for a while, and must not find something else under their hands. The app calls `display::hold` before each frame
+with what has the keyboard, and `display::sent` when a message leaves a text box. The plugin then lets no agent cover that tab.
+One that an agent closes stays, and says so, until the user closes it. When the keyboard is elsewhere, the tab is free half a
+minute after the last letter, or at once when nothing was typed or the message is sent.
 
 An empty display has no tab to hold. While the user is in its field for an address, that stays above what an agent shows, as
 if they had opened it with "+".
@@ -201,6 +203,9 @@ DISPLAY=:77 cargo test -p display -- --ignored
 ```
 
 ## The terminal
+
+A tab goes by the terminal's id (`terminals.rs`), because a program can give its terminal any name. An agent, and a tab from
+before, has only the name. The window finds the terminal for it once, when exactly one has that name, and tells the plugin.
 
 A terminal can open before the first message of its conversation: the server takes it by the id that the conversation will
 have, and it stays when the conversation begins.

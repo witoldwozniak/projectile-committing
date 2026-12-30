@@ -166,6 +166,9 @@ What to know about the rest:
   the empty conversation away. OpenCode gives a shortcut an id of its own. So one comes back too, as `Unsure`, unless
   a list from after it was sent has no message that could be it. While another window changes the order of what waits, a
   list can lack it for a moment. A shortcut that is taken for read then doesn't come back.
+- **Clones of one repository** are one project for the server, which names one folder for all of them. For a conversation
+  that works in another folder the adapter asks which checkout that is (`checkouts.rs`), and says it in
+  `Session::checkout`. When the folder is gone, it says nothing, and the conversation stays with the project.
 - **A new worktree** that no conversation came to is removed again, unless one works in it, it has new or changed files,
   or it may have a commit that is on no branch. For the last two the person hears that it is still there. Files that Git
   ignores don't count, and go with it. The agents of a new worktree of a named branch, and what its settings forbid, are

@@ -102,12 +102,29 @@ test("an agent asks for one thing that is there", async () => {
 	await expect(show({ thread: "ses_gone" })).rejects.toThrow("There is no session")
 })
 
+test("a tab keeps its terminal, whatever another one calls itself", async () => {
+	await window("show", { item: { kind: "terminal", name: "Bank" }, beside: false })
+	await window("terminal", { tab: "1", id: "pty_1" })
+	expect(await shown()).toEqual([{ kind: "terminal", name: "Bank", id: "pty_1" }])
+	// The first answer counts, and an agent that names it means the one that is there.
+	await window("terminal", { tab: "1", id: "pty_2" })
+	await show({ terminal: "Bank" })
+	expect(await shown()).toEqual([{ kind: "terminal", name: "Bank", id: "pty_1" }])
+	await window("show", { item: { kind: "terminal", name: "Bank", id: "pty_2" }, beside: false })
+	expect((await shown()).length).toBe(2)
+	await window("close", { tab: "2" })
+	// It ended, and the user starts another one under its name.
+	await window("show", { item: { kind: "terminal", name: "Bank" }, beside: false })
+	expect(await shown()).toEqual([{ kind: "terminal", name: "Bank" }])
+	await expect(window("terminal", { tab: "7", id: "pty_1" })).rejects.toThrow("There is no tab 7")
+})
+
 test("an agent leaves a chat alone that the user types in", async () => {
 	await show({ thread: THREAD })
 	await window("typing", { tab: "1", until: Date.now() + 60_000 })
-	expect(await show({ file: "docs/guide.md" })).toContain("The user types in tab 1, which stays in front")
+	expect(await show({ file: "docs/guide.md" })).toContain("The user is in tab 1, which stays in front")
 	expect((await window("read", {})).sides[0]!.open).toBe("1")
-	await expect(tools.get("canvas_close")!({ tab: "1" })).rejects.toThrow("The user types in tab 1")
+	expect(await tools.get("canvas_close")!({ tab: "1" })).toContain("the user was in it, so it stays")
 	await window("typing", { tab: "1", until: 0 })
 	await show({ file: "docs/guide.md" })
 	expect((await window("read", {})).sides[0]!.open).toBe("2")
@@ -118,9 +135,9 @@ test("an agent leaves a chat alone that the user types in", async () => {
 test("an agent leaves alone what the user types in, until they are done", async () => {
 	await show({ file: "docs/guide.md" })
 	await window("typing", { path: "docs/guide.md", until: Date.now() + 60_000 })
-	expect(await show({ file: "docs/rooms.md" })).toContain("The user types in tab 1, which stays in front")
+	expect(await show({ file: "docs/rooms.md" })).toContain("The user is in tab 1, which stays in front")
 	expect((await window("read", {})).sides[0]!.open).toBe("1")
-	await expect(tools.get("canvas_close")!({ tab: "1" })).rejects.toThrow("The user types in tab 1")
+	expect(await tools.get("canvas_close")!({ tab: "1" })).toContain("the user was in it, so it stays")
 	await tools.get("canvas_close")!({})
 	expect(await shown()).toEqual([{ kind: "file", path: "docs/guide.md" }])
 
@@ -131,8 +148,13 @@ test("an agent leaves alone what the user types in, until they are done", async 
 	await before("edit", { path: "docs/rooms.md" })
 	await before("read", { path })
 
+	// They stop, and the keyboard is still there: the file can be changed, and nothing covers it.
 	await window("typing", { path: "docs/guide.md", until: 0 })
+	await window("typing", { tab: "1", until: Date.now() + 60_000 })
 	await before("edit", { path })
+	await show({ file: "docs/rooms.md" })
+	expect((await window("read", {})).sides[0]!.open).toBe("1")
+	await window("typing", { tab: "1", until: 0 })
 	await show({ file: "docs/rooms.md" })
 	expect((await window("read", {})).sides[0]!.open).toBe("3")
 })

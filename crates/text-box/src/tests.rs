@@ -1519,7 +1519,7 @@ fn commands_do_what_they_say() {
         ("/fork", Done::Sent(Ask::Fork { session: here(), before: None })),
         ("/clear", Done::Went(Place::New("/work/lighthouse".into()))),
         ("/usage", Done::Went(Place::Usage)),
-        ("/open terminal", Done::Showed(Item::Terminal { name: "terminal".into() }, Beside::Tab)),
+        ("/open terminal", Done::Showed(Item::Terminal { name: "terminal".into(), id: None }, Beside::Tab)),
         ("/open mend", Done::Showed(Item::Chat { session: "ses_stairs".into() }, Beside::Tab)),
         (
             "/open https://example.org/Lamp",
@@ -2823,26 +2823,26 @@ fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
     };
     later(&mut drawn, 0.0);
     later(&mut drawn, 1.5);
-    assert!(!words(&mut drawn).contains("no model provider is connected"));
+    assert!(!words(&mut drawn).contains("no AI provider is connected"));
     // Whoever wants to send something is told at once.
     let mut sends = with(Look::dark(), SESSION, "Light the harbor.");
     hear(&mut sends, Vec::new());
     let mut sends = on(sends);
     press(&mut sends, Key::Enter);
-    assert!(words(&mut sends).contains("no model provider is connected") && text(&sends) == "Light the harbor.");
+    assert!(words(&mut sends).contains("no AI provider is connected") && text(&sends) == "Light the harbor.");
     later(&mut sends, 0.0);
-    assert!(words(&mut sends).contains("no model provider is connected"));
+    assert!(words(&mut sends).contains("no AI provider is connected"));
     later(&mut drawn, 1.0);
-    assert!(words(&mut drawn).contains("no model provider is connected"));
+    assert!(words(&mut drawn).contains("no AI provider is connected"));
     // They were there, and are gone for a moment.
     drawn.update(|s, _| hear(s, known.models.clone()));
     later(&mut drawn, 1.0);
     drawn.update(|s, _| hear(s, Vec::new()));
     later(&mut drawn, 1.0);
-    assert!(!words(&mut drawn).contains("no model provider is connected"));
+    assert!(!words(&mut drawn).contains("no AI provider is connected"));
     later(&mut drawn, 2.5);
     let shown = words(&mut drawn);
-    assert!(shown.contains("no model provider is connected"), "{shown}");
+    assert!(shown.contains("no AI provider is connected"), "{shown}");
     press(&mut drawn, Key::Enter);
     assert_eq!(draft(&drawn).edit.text, "Light the harbor.");
     assert!(

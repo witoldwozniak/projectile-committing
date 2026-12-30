@@ -127,10 +127,15 @@ pub enum Command {
         path: String,
     },
     /// Reads what changed in `directory` since the last commit, or since the branch left the main one
-    /// ([`Update::Changes`]).
+    /// ([`Update::Changes`]). [`Refusal::NoRepository`] when nothing keeps versions there.
     Changes {
         directory: String,
         since: Since,
+    },
+    /// Starts a repository in `directory`, which has none, and commits nothing. Only for a click of the user. Refused while
+    /// an agent there waits for an answer: the harness would forget the question.
+    StartGit {
+        directory: String,
     },
 
     // Talking
@@ -381,6 +386,8 @@ pub enum Refusal {
         why: String,
         path: String,
     },
+    /// Neither the folder nor one above it is a repository. [`Command::StartGit`] makes it one.
+    NoRepository(String),
     /// It was changed by somebody else since, so nothing was done.
     Changed(String),
     /// It would overwrite files that may hold something of the person's, so nothing was done. The command can be given
@@ -657,6 +664,9 @@ pub struct Terminal {
     pub id: String,
     /// What it was called when it was started. It stays, whatever the shell calls itself.
     pub name: String,
+    /// Whether somebody gave it that name. Otherwise it is what the program in it says, which can say anything.
+    #[serde(default)]
+    pub named: bool,
     /// Where it was started. Empty when nobody knows.
     #[serde(default)]
     pub folder: String,
@@ -665,6 +675,14 @@ pub struct Terminal {
     pub program: Option<String>,
     /// Whether the program in it still runs.
     pub runs: bool,
+}
+
+impl Terminal {
+    /// The name for a new one, which none of `all` has.
+    pub fn free_name(all: &[Terminal]) -> String {
+        let mut names = (1..).map(|at| format!("Terminal {at}"));
+        names.find(|name| all.iter().all(|one| one.name != *name)).expect("there is always a next number")
+    }
 }
 
 /// Why it isn't known who answers in the conversations of a folder that have no agent.
@@ -705,6 +723,7 @@ impl Refusal {
         match self {
             Refusal::NotSupported(why)
             | Refusal::Failed(why)
+            | Refusal::NoRepository(why)
             | Refusal::Changed(why)
             | Refusal::NoFile { why, .. }
             | Refusal::Overwrites { why, .. }
