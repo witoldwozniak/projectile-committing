@@ -559,6 +559,18 @@ fn page(look: Look) -> Window {
     stage
 }
 
+fn failed_page(look: Look) -> Window {
+    let address = "https://example.org/lamps".to_owned();
+    #[allow(unused_mut, reason = "without a browser there is nothing to say")]
+    let mut stage = one(look, Item::Web { address, profile: Profile::Agents });
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        stage.part.web.fails = Some("ERR_CERT_AUTHORITY_INVALID".to_owned());
+        stage.part.web.more = true;
+    }
+    stage
+}
+
 fn dialog(look: Look) -> Window {
     let mut stage = split(look);
     show(&mut stage, ROOT, a("docs/rooms.csv"), Beside::Over, &mut Tx::default());
@@ -675,6 +687,7 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("display/web", "A web page, with a picture in place of the browser", ONE, page, draw),
+        Scene::new("display/web-failed", "A web page that can't be shown, with \"More\" open", ONE, failed_page, draw),
         Scene::new(
             "display/project-page",
             "A page of the project with its files, so its scripts don't run",
