@@ -20,10 +20,12 @@ use crate::{DisplayHost, Focus, Seen, frame, terminals};
 /// How many lines above the screen can be scrolled back to.
 const BACK: usize = 10_000;
 
-/// The most of a paste's text that the terminal takes at once. OpenCode's `terminal` crate drops a paste whose text is
-/// over 1 MiB (`1 << 20` bytes) as a whole — not a byte of it reaches the program — so a larger paste is sent in pieces
-/// no bigger than this. Kept well under that 1 MiB so the bracketed-paste frame around each piece can't carry it over.
-const PASTE_PIECE: usize = 512 * 1024;
+/// The most of a paste's text a terminal takes at once. OpenCode's `terminal` crate sends a paste as one message and
+/// drops it whole — not a byte reaches the program — when the text is over 1 MiB (`1 << 20` bytes). The pieces of a
+/// larger paste are put back together before this limit (one worker step drains them into a single message), so it can't
+/// be split from here without risking a silent loss. Rather than lose it without a word, a larger paste is refused with a
+/// message and nothing is sent; splitting it for real would have to happen in the package, which this app only drives.
+const PASTE_CAP: usize = 1 << 20;
 
 #[derive(Default)]
 pub struct Terminals {
@@ -361,7 +363,8 @@ fn pastes(ev: &KeyEvent) -> bool {
 pub fn paste<H: DisplayHost>(s: &mut H, id: &str, words: &str) {
     let Some(framed) = with(s, id, |open| open.session.snapshot().bracketed_paste) else { return };
     match judge(words, framed) {
-        Some(words) => drop(with(s, id, |open| send_paste(open, words))),
+        Some(text) if too_large(text) => too_large_note(s, text.len()),
+        Some(text) => drop(with(s, id, |open| open.session.paste(text))),
         None => s.display_mut().terminals.pasting = Some((id.to_owned(), words.to_owned())),
     }
 }
@@ -386,28 +389,16 @@ fn one_line(words: &str) -> &str {
     words.strip_suffix("\r\n").or_else(|| words.strip_suffix(['\n', '\r'])).unwrap_or(words)
 }
 
-/// `words` split into pieces of at most `PASTE_PIECE` bytes, each ending on a character boundary, in order and whole, so a
-/// paste larger than the terminal's limit arrives in full instead of being dropped. Empty for empty `words`.
-fn in_pieces(words: &str) -> Vec<&str> {
-    let mut pieces = Vec::new();
-    let mut start = 0;
-    while start < words.len() {
-        let mut end = (start + PASTE_PIECE).min(words.len());
-        while !words.is_char_boundary(end) {
-            end -= 1;
-        }
-        pieces.push(&words[start..end]);
-        start = end;
-    }
-    pieces
+/// Whether a paste's text is too large to reach the program in one message (`PASTE_CAP`), so it would be dropped whole.
+fn too_large(text: &str) -> bool {
+    text.len() > PASTE_CAP
 }
 
-/// Sends a paste to the program in pieces small enough that none is dropped (`in_pieces`). The program sees each piece as
-/// its own bracketed paste when it asked for that, which inserts the same text; what matters is that nothing is lost.
-fn send_paste(open: &Open, words: &str) {
-    for piece in in_pieces(words) {
-        open.session.paste(piece);
-    }
+/// Tells the person, above the text box, that a paste won't fit in a terminal and nothing was sent, with its size, so a
+/// large paste is never lost without a word.
+fn too_large_note<H: DisplayHost>(s: &mut H, bytes: usize) {
+    let mb = bytes as f64 / 1_000_000.0;
+    s.say(format!("This paste is too large for a terminal ({mb:.1} MB). Nothing was pasted."));
 }
 
 /// What a paste shows in the question: every character that nobody sees spelled out as its name (`⟨U+202E⟩`), so that a
@@ -437,7 +428,11 @@ fn question<H: DisplayHost>(s: &H, id: &str) -> Option<El> {
         .child(yes.on_press(|s: &mut H, _: &mut Tx| {
             let Some((id, words)) = s.display_mut().terminals.pasting.take() else { return };
             let text = one_line(&words).replace("\u{1b}[201~", "");
-            with(s, &id, |open| send_paste(open, &text));
+            if too_large(&text) {
+                too_large_note(s, text.len());
+            } else {
+                with(s, &id, |open| open.session.paste(&text));
+            }
         }));
     Some(col().w_full().shrink_by(0.0).fill(look.raised).child(bar).child(words))
 }
@@ -667,19 +662,13 @@ mod tests {
     }
 
     #[test]
-    fn a_paste_too_big_for_the_terminal_is_cut_into_whole_pieces() {
-        // Nothing to send for nothing, and a small paste stays in one piece.
-        assert!(in_pieces("").is_empty());
-        assert_eq!(in_pieces("ls -l\n"), vec!["ls -l\n"]);
-        // Over the terminal's 1 MiB limit (today the whole paste is dropped), with multibyte letters landing on the piece
-        // boundaries, it is cut into more than one piece, none over the limit, each on a character boundary (an off-
-        // boundary cut would panic the slice below), and in order the pieces rebuild the paste exactly.
-        let big = "aé🦀".repeat(200_000);
-        assert!(big.len() > PASTE_PIECE);
-        let pieces = in_pieces(&big);
-        assert!(pieces.len() > 1);
-        assert!(pieces.iter().all(|piece| piece.len() <= PASTE_PIECE));
-        assert_eq!(pieces.concat(), big);
+    fn a_paste_too_big_for_a_terminal_is_told_apart_so_it_is_refused_not_lost() {
+        // Up to the terminal's 1 MiB limit still goes through in one message; a single byte over it would be dropped
+        // whole, so it counts as too large and is refused with a word instead.
+        assert!(!too_large(&"a".repeat(PASTE_CAP)));
+        assert!(too_large(&"a".repeat(PASTE_CAP + 1)));
+        // Measured in bytes, not characters: a multibyte letter tips a paste over with fewer than `PASTE_CAP` of them.
+        assert!(too_large(&"🦀".repeat(PASTE_CAP / 4 + 1)));
     }
 
     #[test]
