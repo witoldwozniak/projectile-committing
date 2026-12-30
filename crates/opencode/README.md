@@ -16,7 +16,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `calls.rs` | What this adapter asks of the server by itself, where OpenCode's client can't or doesn't say who asked |
 | `halts.rs`, `engine/halts.rs` | Sessions that stand still: a used-up limit, a run that was cut off, and going on later |
 | `outdated.rs` | Whether a file was changed since an agent asked to change it |
-| `permissions.rs` | The three permission modes as OpenCode's rules |
+| `permissions.rs` | The four permission modes as OpenCode's rules |
 | `guard.rs` | Keeps what is forbidden in force: whether the server has read its settings, files that it can't read, the plugin |
 | `going_back.rs` | Which files a step back, or forward again, would overwrite although the person changed them |
 | `files.rs` | Files, changes, terminals, and commands that agents left in the background |
@@ -195,7 +195,9 @@ What to know about the rest:
 - **Permission modes:** "ask first" lets an agent read and search inside the folder, and asks before each command, each change and
   everything else. "Accept edits" lets it edit there too. Files with secrets (`.env`, `.envrc`) still ask in both, for looking and
   for changes, and so does a change of what Git or OpenCode takes programs, settings or skills from (`.git`, `.opencode`,
-  `.claude`, `.agents`, `opencode.json`). Rules that are none of the three show as `None`. A conversation from an earlier version, whose "ask first" asked
+  `.claude`, `.agents`, `opencode.json`). "Auto" has the rules of "accept edits", and the team's plugin answers
+  for the person what a small model lets run (`team/config/setups/auto`). A server without it asks about all of that. Only the metadata tells the two
+  apart, so a conversation that an agent started without it counts as "accept edits". Rules that are none of the four show as `None`. A conversation from an earlier version, whose "ask first" asked
   about reading too, gets these rules when it is looked at next.
 - **"Always allow" isn't offered** when the words of an approval end as in `format/each-time.json`: the team's plugin asks
   about that file, change or link each time.

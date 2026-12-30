@@ -111,7 +111,7 @@ pub fn kinds() -> Vec<Kind> {
                 must("goal", .Text),
                 may("agent", .Text),
                 may("model", model()),
-                may("permissions", word(["ask_first", "accept_edits", "full_access"])),
+                may("permissions", word(["ask_first", "accept_edits", "auto", "full_access"])),
                 must("place", place()),
                 must("check", .Text),
                 must("state", word(["next", "working", "needs_user", "done", "failed"])),

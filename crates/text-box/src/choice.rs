@@ -316,12 +316,12 @@ pub(crate) fn efforts<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<
     [own].into_iter().chain(theirs).filter(|row| row.title.to_lowercase().contains(&search)).collect()
 }
 
-/// What holds while nobody picked one of the three.
+/// What holds while nobody picked one of the four.
 pub(crate) const DEFAULT_PERMISSIONS: &str = "Default permissions";
 
 pub(crate) fn permissions<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
     let now = now(s, session).permissions;
-    // A conversation that has one of the three doesn't get back to what it was before.
+    // A conversation that has one of the four doesn't get back to what it was before.
     let had_none = s.store().session(session).is_none_or(|runs| runs.permissions.is_none());
     let own = had_none.then(|| Row {
         checked: now.is_none(),
@@ -333,6 +333,10 @@ pub(crate) fn permissions<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
         (
             PermissionMode::AcceptEdits,
             "Asks before commands. Changes files without asking, except secrets such as .env",
+        ),
+        (
+            PermissionMode::Auto,
+            "Works without asking. A small model checks commands first and stops dangerous ones, and asks you when it isn't sure",
         ),
         (PermissionMode::FullAccess, "Runs commands and changes files without asking"),
     ];
@@ -412,6 +416,7 @@ pub(crate) fn mode_name(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::AskFirst => "Ask first",
         PermissionMode::AcceptEdits => "Accept edits",
+        PermissionMode::Auto => "Auto",
         PermissionMode::FullAccess => "Full access",
     }
 }

@@ -11,7 +11,7 @@ import { last, type Rule } from "./denied.ts"
 import { real } from "./guard.ts"
 
 /** The one that allows the least first, as the window writes them (crates/opencode/src/permissions.rs). */
-const MODES = ["ask_first", "accept_edits", "full_access"]
+const MODES = ["ask_first", "accept_edits", "auto", "full_access"]
 const MODE = "projectile-committing-mode"
 
 const INSTEAD = "To give work to somebody else, make a task or write a message with the tracker's tools, or tell the user."

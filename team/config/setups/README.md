@@ -25,7 +25,7 @@ The OpenCode plugin that carries out a project's setup. The window writes the se
 | Protects the setup | `guard.ts` refuses files, searches and commands that touch it, the sign-ins of the tracker and of Proton Pass, what `direnv` trusts, the shells that wait (`projectile-committing-shells-…` in the folder for temporary files), and what a program was started with (`/proc/…/environ`, `ps e`). It asks when a variable in a path could lead there. The folders are below |
 | Runs commands for new worktrees | `worktree.ts` takes the place of OpenCode's `git` strategy. A worktree whose commands fail is taken away again. One with files that the user made on the display and hasn't kept stays until they say otherwise, and an agent asks before `git worktree remove` (`made.ts`). Two at the same moment would make Git fail, so they are made and removed one after the other for each repository: `flock` holds `projectile-committing-worktrees.lock` in its Git folder as long as Git runs, and Git is tried again when it met one that somebody else had half made (`turns.ts`). The project's commands run outside the lock |
 | Offers the project's commands | `commands.ts`: the recipes of the `justfile` and those of the setup, as slash commands |
-| Will check for "Auto" | `auto/stops.md` says in plain words what a small model stops, and `auto/commands.json` lists commands with the right verdict, to measure a model with. Nothing uses them yet ([plan](../../../docs/plan.md#auto)) |
+| Checks in "Auto" | `auto/`: in this permission OpenCode asks about everything that "Accept edits" asks about, and `auto.ts` answers in the user's place what nobody else wants to be asked about. The setup, the guard, the user's settings and the other plugins come first, and the model can't lift what they say. More is below |
 | Tells agents what they have | `brief.ts`, as an instruction of the session. It is told again when something changed |
 | Tells agents the user's rules, and lets them suggest one | `tracker.ts` and the tool `suggest_rule`. The tracker proves itself before it gets the token (`line.ts`). A project's rule that contradicts one for all projects is an exception: its agents are told only of theirs |
 
@@ -65,6 +65,36 @@ the variables, so a script that calls it by its name can't reach the user's. A c
 tool is free (`by_name` in `known.json`): by a path or a link that leads to it, or one that names its variables. In a command that
 also changes `PATH`, the other variables or the shell, such as `env -i bash -lc …`, the user is asked. A command or a script that
 hides the program's name, or a script that calls it by its full path with other variables, isn't seen. Only a sandbox would close that.
+
+
+## "Auto"
+
+- **What is stopped** stands in [auto/stops.md](auto/stops.md), in words for the model and for people. It counts from the next start of the server.
+  The limits are in [auto/policy.json](auto/policy.json).
+- **Which model:** the cheapest one of the provider that answers in the conversation already, with a low effort, so nothing goes to another
+  company. Where no prices are known, as for Claude Code, the name decides (`small` in the policy), and without one the conversation's own model checks.
+- **What it is told:** the user's own messages, the calls of the agent with what they were given, and the call that it is about, all as JSON. Not
+  what tools gave back, not the agent's words, and no secret that the app knows. A call that is too long to be told whole goes to the user.
+- **What runs without a check:** reading, changes in the project, commands that only look (`onlyReads`), and the tools under `free` in the policy.
+- **Tools that ask for nothing,** such as those of other plugins, are checked before they begin (`silent`).
+- **Its answers:** "run", "stop" with a reason that the agent reads, or "unsure". The user is asked when it is unsure, gives no clear answer, needs more
+  than ten seconds or can't be reached, after three stops in a row, and after twenty in a conversation. When they picked another permission while a
+  check ran, its yes doesn't count.
+- **A yes is remembered** for the same command in the same folder and conversation, until the user writes, somebody changes a file with a tool, another
+  command runs that does more than look, or a file changed that the command names. A no never is.
+- **An automation with a command or code** is always asked about when it is made, because its runs aren't checked.
+- **Its conversation** is archived and has no messages. OpenCode adds up there what the checks used.
+- **Without this plugin** the user is asked about everything, and a conversation that an agent started from one in "Auto" has "Accept edits".
+
+It lowers the risk and is no wall: the model can be wrong in both directions, and it doesn't see into a file that the agent didn't write.
+
+How well a model does it is measured on the user's computer, with their sign-in, and `auto/commands.json`, which has 257 things that agents do, each with the right
+verdict. No command in it is run:
+
+```sh
+bun team/config/setups/auto/measure.ts                            # which models there are
+bun team/config/setups/auto/measure.ts claude-agent/haiku --some 40
+```
 
 ## What counts when a file is changed
 

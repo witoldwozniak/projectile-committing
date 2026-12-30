@@ -103,7 +103,8 @@ test("the modes of the window are compared, and so is what is denied", async () 
 	for (const [mine, caller] of MODES.entries())
 		for (const [its, mode] of MODES.entries()) expect([caller, mode, (await reach(thread({ mode: caller }), thread({ mode }))) === undefined]).toEqual([caller, mode, its <= mine])
 	// The same by their rules alone, as the window writes them (crates/opencode/src/permissions.rs), for a thread without a mode.
-	const written = MODES.map((mode) => OWN[mode])
+	// "Auto" has those of "accept edits", and only the mode makes it more.
+	const written = MODES.filter((mode) => mode !== "auto").map((mode) => OWN[mode])
 	const denies = rule("shell", "gh pr merge *", "deny")
 	for (const [mine, caller] of written.entries())
 		for (const [its, permissions] of written.entries()) expect([mine, its, (await reach(thread({ permissions: [...caller, denies] }), thread({ permissions: [...permissions, denies] }))) === undefined]).toEqual([mine, its, its <= mine])

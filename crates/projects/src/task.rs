@@ -13,10 +13,11 @@ use types::tracker::{self, Change, Content, Record, Task, TaskState};
 use crate::{ProjectsHost, asks, bits, home_open, menu, settled, steady};
 
 /// The rights that a task can give, in the words of the text box.
-const RIGHTS: [(Option<PermissionMode>, &str); 4] = [
+const RIGHTS: [(Option<PermissionMode>, &str); 5] = [
     (None, "Default permissions"),
     (Some(PermissionMode::AskFirst), "Ask first"),
     (Some(PermissionMode::AcceptEdits), "Accept edits"),
+    (Some(PermissionMode::Auto), "Auto"),
     (Some(PermissionMode::FullAccess), "Full access"),
 ];
 

@@ -350,6 +350,8 @@ pub enum Place {
 pub enum PermissionMode {
     AskFirst,
     AcceptEdits,
+    /// Runs without asking what a small model has looked at. The team's plugin does that (`team/config/setups/auto`).
+    Auto,
     FullAccess,
 }
 

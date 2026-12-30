@@ -3759,7 +3759,7 @@ fn the_permissions_that_hold_are_named_and_marked() {
     assert_eq!(marked(&drawn), ["Ask first"]);
     // Nobody can take away again which mode a conversation has.
     let running = on(window(Look::dark(), SESSION));
-    assert_eq!(crate::choice::permissions(&running.state, SESSION).len(), 3);
+    assert_eq!(crate::choice::permissions(&running.state, SESSION).len(), 4);
 }
 
 #[test]

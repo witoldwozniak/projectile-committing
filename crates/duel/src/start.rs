@@ -206,7 +206,8 @@ fn far(mode: PermissionMode) -> u8 {
     match mode {
         PermissionMode::AskFirst => 0,
         PermissionMode::AcceptEdits => 1,
-        PermissionMode::FullAccess => 2,
+        PermissionMode::Auto => 2,
+        PermissionMode::FullAccess => 3,
     }
 }
 
@@ -662,6 +663,7 @@ fn rights<H: DuelHost>(s: &H, form: &Form) -> El {
         (None, "As the project's Coordinator"),
         (Some(PermissionMode::AskFirst), "Ask first"),
         (Some(PermissionMode::AcceptEdits), "Accept edits"),
+        (Some(PermissionMode::Auto), "Auto"),
         (Some(PermissionMode::FullAccess), "Full access"),
     ];
     let options = all.into_iter().enumerate().map(|(at, (mode, words))| {
@@ -818,6 +820,9 @@ fn may<H: DuelHost>(s: &H, form: &Form) -> El {
     let mode = form.permissions.or_else(|| coordinator(s, &form.home));
     let does = match mode {
         Some(PermissionMode::FullAccess) => "full access: they run commands and change files without asking",
+        Some(PermissionMode::Auto) => {
+            "auto: they work without asking, and a small model checks each command and what else could do harm"
+        }
         Some(PermissionMode::AcceptEdits) => {
             "they change files by themselves, except secrets such as .env, and ask before other things"
         }
@@ -831,6 +836,7 @@ fn may<H: DuelHost>(s: &H, form: &Form) -> El {
     let asked = form.too_much.filter(|asked| form.permissions != Some(*asked)).map(|asked| {
         let asked = match asked {
             PermissionMode::FullAccess => "full access",
+            PermissionMode::Auto => "the right to work without asking after a small model has checked",
             PermissionMode::AcceptEdits => "the right to change files without asking",
             PermissionMode::AskFirst => "the right to ask first",
         };

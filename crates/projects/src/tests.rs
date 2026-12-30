@@ -4552,7 +4552,7 @@ fn the_menu_of_a_task_offers_what_fits_it() {
     menu_of(&mut drawn, "task_next_2");
     click(&mut drawn, "menu-change");
     settle(&mut drawn);
-    click(&mut drawn, "task-rights-3");
+    click(&mut drawn, "task-rights-4");
     click(&mut drawn, "task-save");
     let (tasks, _) = saved(&drawn.state);
     let [(id, task, from)] = &tasks[..] else { panic!("{tasks:?}") };

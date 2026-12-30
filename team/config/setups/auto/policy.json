@@ -1,0 +1,16 @@
+{
+	"about": "The limits of the check for \"Auto\" (auto.ts). What it stops stands in stops.md.",
+	"wait_ms": 10000,
+	"late_at_most": 3,
+	"in_a_row": 3,
+	"in_all": 20,
+	"effort": "low",
+	"small": ["haiku", "nano", "mini", "lite", "luna", "flash", "small"],
+	"letters": { "about_to": 24000, "each": 3000, "did": 40000, "user": 12000, "why": 300 },
+	"messages": 40,
+	"free": ["question", "skill", "subagent", "todowrite", "message_send", "message_react", "note_decision", "suggest_rule", "task_list", "task_end", "canvas_show", "canvas_close", "canvas_look"],
+	"reads": ["read", "glob", "grep"],
+	"writes": ["write", "edit", "patch"],
+	"ask_themselves": ["shell", "write", "edit", "patch", "read", "glob", "grep", "webfetch", "websearch", "skill", "subagent", "execute", "automation_create", "automation_update", "automation_list"],
+	"started_from": ["package.json", "justfile", "Justfile", ".justfile", "Makefile", "makefile", "GNUmakefile", "build.rs", "Cargo.toml", "pyproject.toml", "composer.json", "Rakefile", "Taskfile.yml"]
+}
