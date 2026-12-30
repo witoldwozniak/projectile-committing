@@ -1,4 +1,4 @@
-use host::{Done, click, draw, words};
+use host::{Done, Field, click, draw, words};
 use look::Look;
 use types::tracker::{self, Author, Change, Content, Duel, Happened, TaskState, Verdict};
 use types::{Command, Refusal, Ticket, Update};
@@ -8,7 +8,7 @@ use crate::scenes::{
     session, state, suggest, through, waits,
 };
 use crate::table::{Score, scores};
-use crate::{DuelHost, start};
+use crate::{DuelHost, fields, start, take_field};
 
 const SIZE: (f32, f32) = (1240.0, 1040.0);
 
@@ -113,7 +113,7 @@ fn what_becomes_of_the_winner_is_said_apart_from_its_attempt() {
         let mut drawn = draw(window, SIZE, one);
         let shown = words(&mut drawn);
         assert_eq!(shown.matches("didn't finish").count(), 1, "only the second attempt failed: {goes:?}\n{shown}");
-        assert_eq!(shown.matches("says it is done").count(), 2, "{goes:?}\n{shown}");
+        assert_eq!(shown.matches("finished").count(), 2, "{goes:?}\n{shown}");
         (shown, drawn.find("duel-next").is_some())
     };
     let done = (Done, Some((&worker, Happened::Finished)));
@@ -202,7 +202,7 @@ fn what_one_attempt_did_is_shown_only_when_all_are_through() {
     assert_eq!(window.done, [], "asking for its changes would show that it is through");
     let mut drawn = draw(window, SIZE, one);
     let shown = words(&mut drawn);
-    assert_eq!(shown.lines().filter(|line| *line == "works").count(), 3, "{shown}");
+    assert_eq!(shown.lines().filter(|line| *line == "working").count(), 3, "{shown}");
     assert!(drawn.find("duel-best-B").is_none() && drawn.find("duel-tie").is_none());
     through(&mut drawn.state, "lamp", "Turn it");
     look(&mut drawn);
@@ -582,7 +582,7 @@ fn a_duel_that_is_only_partly_there_says_so_and_can_be_taken_away() {
     let mut drawn = draw(window, SIZE, page);
     look(&mut drawn);
     let shown = words(&mut drawn);
-    assert!(shown.contains("A duel that isn't whole"), "{shown}");
+    assert!(shown.contains("An incomplete duel"), "{shown}");
     read(&mut drawn);
     click(&mut drawn, "duel-away-duel_gone");
     assert_eq!(removed(&drawn.state), ["duel_gone"]);
@@ -610,12 +610,12 @@ fn the_table_counts_wins_ties_and_none_and_says_when_that_means_little() {
     assert_eq!(all, wanted.map(|(at, score)| (choice(at), score)), "by their names, whoever won most");
     let (bugs, _) = scores(&window, Some("bug"));
     assert_eq!(bugs[0], (choice(0), score(2, 0, 0, 0)));
-    assert_eq!(crate::won(&window, &choice(0)).as_deref(), Some("won 2 of 5 duels, which says little"));
+    assert_eq!(crate::won(&window, &choice(0)).as_deref(), Some("won 2 of 5 duels, which isn't much"));
     assert_eq!(crate::won(&window, &types::ModelChoice::default()), None);
     let shown = words(&mut draw(window, SIZE, page));
-    assert!(shown.contains("Only 5 duels stand behind this, which says little."), "{shown}");
+    assert!(shown.contains("Based on only 5 duels."), "{shown}");
     for word in ["best", "winner", "recommend"] {
-        assert!(!shown.to_lowercase().contains(word), "{word}: {shown}");
+        assert!(!shown.to_lowercase().replace("no winner", "").contains(word), "{word}: {shown}");
     }
 }
 
@@ -1083,4 +1083,87 @@ fn a_duel_that_was_started_leaves_an_empty_dialog() {
         crate::poll(s, tx);
     });
     assert!(drawn.state.part.state.start.is_none() && drawn.state.part.state.kept.is_empty());
+}
+
+/// What an earlier window left is in the dialog when it opens again, and an answer in its field.
+#[test]
+fn what_is_written_is_there_in_the_next_window() {
+    let window = || {
+        let mut drawn = suggested(SIZE);
+        click(&mut drawn, "duel-cancel");
+        drawn.update(|s, _| s.part.state.kept.clear());
+        drawn
+    };
+    let mut before = window();
+    before.update(start::open);
+    change(&mut before, |form| (form.goal, form.kind) = (rune::TextEdit::new("Paint"), rune::TextEdit::new("bug")));
+    // Also in one that was closed.
+    before.update(start::close);
+    before.update(|s, _| start::from_suggestion(s, "duel_bell"));
+    change(&mut before, |form| form.goal = rune::TextEdit::new("Mine"));
+    before.state.part.state.answers.insert("task_1".into(), rune::TextEdit::new("Yes."));
+    let left = fields(&before.state.part.state);
+    let take = |left: &[Field]| {
+        let mut next = window();
+        next.update(|s, _| left.iter().for_each(|field| take_field(&mut s.part.state, field.clone()).unwrap()));
+        next
+    };
+    let mut next = take(&left);
+    assert_eq!(fields(&next.state.part.state).len(), left.len(), "nobody opened it yet, and it can close again");
+    assert_eq!(next.state.part.state.answers["task_1"].text, "Yes.");
+    next.update(|s, _| start::from_suggestion(s, "duel_bell"));
+    let texts = |s: &Window| {
+        let form = s.part.state.start.as_ref().unwrap();
+        format!("{} | {}", form.goal.text, form.kind.text)
+    };
+    assert!(texts(&next.state).starts_with("Mine | ") && !words(&mut next).contains("changed"));
+    next.update(start::close);
+    next.update(start::open);
+    assert_eq!(texts(&next.state), "Paint | bug");
+    // What was written about an older suggestion doesn't come back as if it were about this one.
+    let older: Vec<Field> = left
+        .iter()
+        .cloned()
+        .map(|mut field| {
+            if field.of[1] == "duel_bell" {
+                field.of[2] = "0".into();
+            }
+            field
+        })
+        .collect();
+    let mut next = take(&older);
+    next.update(|s, _| start::from_suggestion(s, "duel_bell"));
+    assert!(!texts(&next.state).starts_with("Mine"));
+    assert!(take_field(&mut next.state.part.state, Field::new(&["goal"], "x").unwrap()).is_err());
+}
+
+/// Nothing of what two windows left, or of what is typed before the older words are back, takes the place of the other.
+#[test]
+fn two_texts_for_the_dialog_are_both_there() {
+    let goal = |words: &str| Field::new(&["goal", scenes::HOME, ""], words).unwrap();
+    let words = |s: &Window| s.part.state.start.as_ref().unwrap().goal.text.clone();
+    let mut drawn = draw(runs(Look::dark()), SIZE, one);
+    drawn.update(|s, tx| {
+        take_field(&mut s.part.state, goal("newer")).unwrap();
+        take_field(&mut s.part.state, goal("older")).unwrap();
+        assert_eq!(fields(&s.part.state), [goal("newer\n\nolder")]);
+        start::open(s, tx);
+    });
+    assert_eq!(words(&drawn.state), "newer\n\nolder");
+    // The dialog is open, or was closed, when they come.
+    for closed in [false, true] {
+        let mut drawn = draw(runs(Look::dark()), SIZE, one);
+        drawn.update(start::open);
+        change(&mut drawn, |form| form.goal = rune::TextEdit::new("typed now"));
+        if closed {
+            drawn.update(start::close);
+        }
+        drawn.update(|s, _| take_field(&mut s.part.state, goal("from before")).unwrap());
+        let both = "from before\n\ntyped now";
+        assert_eq!(fields(&drawn.state.part.state), [goal(both)], "closed: {closed}");
+        if closed {
+            drawn.update(start::open);
+        }
+        assert_eq!(words(&drawn.state), both, "closed: {closed}");
+    }
 }

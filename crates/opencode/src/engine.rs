@@ -595,6 +595,17 @@ impl Opencode {
                 self.file(ticket, files::What::Watch { directory, path });
             }
             Command::Changes { directory, since } => self.file(ticket, files::What::Changes { directory, since }),
+            Command::StartGit { directory } => {
+                // OpenCode loads the folder anew then, and drops what waits there.
+                let there =
+                    |session: &str| self.sessions.get(session).is_some_and(|info| *info.directory == *directory);
+                if self.requests.iter().any(|request| there(request.session())) {
+                    let why =
+                        "An agent in this folder waits for an answer, and its question would be lost. Answer it first.";
+                    return self.refuse(ticket, Refusal::Failed(why.into()));
+                }
+                self.file(ticket, files::What::StartGit { directory });
+            }
             Command::Terminals { session } => self.file(ticket, files::What::Terminals { session }),
             Command::StartTerminal { session, name, command } => {
                 let talk = self.talks.get(&session).filter(|_| self.sessions.get(&session).is_none());
@@ -1567,7 +1578,7 @@ impl Opencode {
         let what = match list {
             List::Projects => "The projects didn't load",
             List::Conversations => "The conversations didn't load",
-            List::Running => "What runs and what waits for you may be out of date",
+            List::Running => "What runs and what needs you may be out of date",
         };
         self.unlisted.insert(list, format!("{what}: {}", plain(error)));
         self.list_landed(list);

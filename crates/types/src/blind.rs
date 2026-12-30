@@ -1014,6 +1014,7 @@ fn reworded(why: Refusal, words: impl Fn(String) -> String) -> Refusal {
         Refusal::NotSupported(text) => Refusal::NotSupported(words(text)),
         Refusal::Failed(text) => Refusal::Failed(words(text)),
         Refusal::Unsure(text) => Refusal::Unsure(words(text)),
+        Refusal::NoRepository(text) => Refusal::NoRepository(words(text)),
         Refusal::Changed(text) => Refusal::Changed(words(text)),
         Refusal::NoFile { why, path } => Refusal::NoFile { why: words(why), path },
         Refusal::Overwrites { why, files, unclear } => Refusal::Overwrites { why: words(why), files, unclear },
@@ -1059,7 +1060,8 @@ fn folder(command: &Command) -> Option<&String> {
         | Command::List { directory, .. }
         | Command::Read { directory, .. }
         | Command::Write { directory, .. }
-        | Command::Watch { directory, .. } => Some(directory),
+        | Command::Watch { directory, .. }
+        | Command::StartGit { directory } => Some(directory),
         _ => None,
     }
 }

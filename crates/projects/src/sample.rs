@@ -311,7 +311,7 @@ pub fn gives(task: &str, at: Time, why: &str) -> Record {
         task: Some(task.into()),
         who: boss.clone(),
         what: Happened::Asked,
-        text: "Start it like that?".into(),
+        text: "Start this task?".into(),
         why: Some(why.into()),
         asks: None,
         leads_to: None,

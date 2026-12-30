@@ -1,4 +1,5 @@
 use super::*;
+use host::keys;
 use host::{Done, Insert, click, words};
 use rune::Runtime;
 use types::{FileLinks, WebLinks};
@@ -481,6 +482,89 @@ fn a_tab_keeps_its_terminal_whatever_a_program_calls_itself() {
     assert_eq!(means(&known, Some("pty_1")), Ok("pty_1".into()));
 }
 
+/// The key for the terminal goes to the one that was used last, and back to where one was.
+#[test]
+fn a_key_leads_to_the_terminal_and_back() {
+    let terminal = |id: &str, name: &str, runs| Terminal {
+        id: id.into(),
+        name: name.into(),
+        named: true,
+        runs,
+        ..Terminal::default()
+    };
+    let hears = |s: &mut Window, terminals: Vec<Terminal>| {
+        s.hear(Update::Terminals { session: ROOT.into(), terminals });
+    };
+    let press = |s: &mut Window, key, path: Option<&str>| {
+        s.done.clear();
+        let done = shortcut(s, key, path, &mut Tx::default());
+        (done, asked(s).pop())
+    };
+    let shows_terminal = |asked: Option<(String, Value)>, id: Option<&str>| {
+        let (method, input) = asked.expect("it asks for it");
+        assert_eq!((&*method, input["item"]["id"].as_str()), ("show", id));
+    };
+    let writes = Some("window/chat/input");
+    let mut stage = shows(Look::dark(), &[&[(a("docs/guide.md"), true), (changes(), false)]]);
+    hears(&mut stage, Vec::new());
+    // None runs, so the first is started.
+    let (done, asks) = press(&mut stage, keys::TERMINAL, writes);
+    assert_eq!(done, Pressed::Done);
+    shows_terminal(asks, None);
+    assert!(
+        matches!(stage.done.first(), Some(Done::Sent(Command::StartTerminal { name, .. })) if name == "Terminal 1")
+    );
+    // Two run, and a third has ended.
+    let all = vec![terminal("pty_1", "One", true), terminal("pty_2", "Two", true), terminal("pty_3", "Three", false)];
+    hears(&mut stage, all);
+    shows_terminal(press(&mut stage, keys::TERMINAL, writes).1, Some("pty_2"));
+    let path = format!("window/display-{ROOT}/side-0/anything/terminal-pty_1");
+    held::poll(&mut stage, Some(&path), true, &mut Tx::default());
+    shows_terminal(press(&mut stage, keys::TERMINAL, writes).1, Some("pty_1"));
+    // It came to the front, and the same key leads back to the document and the message.
+    let item = json!({"kind": "terminal", "name": "One", "id": "pty_1"});
+    let document = stage.part.canvases.get(ROOT).unwrap().tabs().next().unwrap().id.clone();
+    let tabs = json!([{"id": document, "item": a("docs/guide.md"), "by": "user", "shown": 1},
+        {"id": "9", "item": item, "by": "user", "shown": 2}]);
+    let sides = json!([{"open": "9", "tabs": tabs}]);
+    let canvas = json!({"revision": 90, "next": 10, "front": 0, "ratio": 0.5, "sides": sides});
+    hear(&mut stage, &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) }, &mut Tx::default());
+    let (done, asks) = press(&mut stage, keys::TERMINAL, Some(&path));
+    assert_eq!(done, Pressed::Back(writes.map(str::to_owned)));
+    assert_eq!(asks.unwrap(), ("open".to_owned(), json!({"session": ROOT, "tab": document})));
+    // Its tab comes back before the server knows, and closes with a key.
+    assert_eq!(press(&mut stage, keys::TERMINAL, writes).1.unwrap().1["tab"], "9");
+    assert_eq!(
+        press(&mut stage, keys::CLOSE, None).1.unwrap(),
+        ("close".to_owned(), json!({"session": ROOT, "tab": "9"}))
+    );
+    let new = press(&mut stage, keys::NEW_TERMINAL, Some(&path));
+    shows_terminal(new.1, None);
+}
+
+/// The others open what the rows do. Where no conversation is open, they do nothing.
+#[test]
+fn keys_open_what_the_rows_do() {
+    let mut stage = shows(Look::dark(), &[&[(a("docs/guide.md"), true)]]);
+    for (key, item) in [(keys::CHANGES, changes()), (keys::FILES, Item::Folder { path: String::new() })] {
+        stage.done.clear();
+        assert_eq!(shortcut(&mut stage, key, None, &mut Tx::default()), Pressed::Done);
+        assert_eq!(asked(&stage).pop().unwrap().1["item"], serde_json::to_value(item).unwrap());
+    }
+    let mut drawn = drawn(stage, LONE);
+    let says = words(&mut drawn);
+    assert!(!says.contains("Address of a web page"), "{says}");
+    drawn.update(|s, tx| _ = shortcut(s, keys::ADDRESS, None, tx));
+    (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    assert!(drawn.elements().iter().any(|one| one.focused && one.path.contains(offers::ADDRESS)));
+    let mut home = Stage::new(State::default(), Look::dark(), &recordings::lighthouse(), Place::Home);
+    home.done.clear();
+    for (key, ..) in keys::ALL {
+        assert_eq!(shortcut(&mut home, key, None, &mut Tx::default()), Pressed::No);
+    }
+    assert!(home.done.is_empty());
+}
+
 /// What was opened may never come, and then the letters go nowhere else either.
 #[test]
 fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
@@ -503,6 +587,59 @@ fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
     // A file that no editor opens takes no keyboard.
     show(&mut stage, ROOT, a("src/lamp.rs"), Beside::Tab, &mut Tx::default());
     assert!(!is_opening(&stage));
+}
+
+/// Nothing but the click starts it, and the changes are asked for at once then.
+#[test]
+fn a_click_starts_git_where_there_is_none() {
+    let sent = |s: &Window, is: fn(&Command) -> bool| {
+        let found = s.done.iter().rposition(|done| matches!(done, Done::Sent(command) if is(command)));
+        found.map(|at| Ticket(at as u64 + 1))
+    };
+    let start = |s: &Window| sent(s, |command| matches!(command, Command::StartGit { .. }));
+    let look = |s: &Window| sent(s, |command| matches!(command, Command::Changes { .. })).unwrap();
+    let hears = |drawn: &mut Runtime<Window>, update: Update| {
+        drawn.update(|s, tx| hear(s, &update, tx));
+        drawn.frame(1.0 / 60.0);
+    };
+    let none = |ticket| Update::Refused { ticket, why: Refusal::NoRepository("The folder has no Git.".into()) };
+    let mut drawn = drawn(shows(Look::dark(), &[&[(changes(), true)]]), LONE);
+    let later = |drawn: &mut Runtime<Window>| {
+        drawn.update(|s, tx| {
+            s.clock += 60.0;
+            poll(s, tx);
+        });
+    };
+    later(&mut drawn);
+    let first = look(&drawn.state);
+    hears(&mut drawn, none(first));
+    assert!(words(&mut drawn).contains("This folder has no Git, so changes can't be shown"));
+    assert_eq!(start(&drawn.state), None);
+    let id = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    assert_eq!(drawn.state.part.changes.counts(&id), None, "no number says how much changed");
+
+    click(&mut drawn, "start-git");
+    drawn.frame(1.0 / 60.0);
+    let ticket = start(&drawn.state).expect("the click");
+    assert!(words(&mut drawn).contains("Starting Git…"));
+    hears(&mut drawn, Update::Refused { ticket, why: Refusal::Failed("The disk is full.".into()) });
+    let says = words(&mut drawn);
+    assert!(says.lines().any(|line| line == "Git didn't start: The disk is full."), "{says}");
+
+    click(&mut drawn, "start-git");
+    let again = start(&drawn.state).unwrap();
+    assert_ne!(again, ticket);
+    later(&mut drawn);
+    let before = look(&drawn.state);
+    hears(&mut drawn, Update::Done(again));
+    // What was asked before that is out of date.
+    hears(&mut drawn, none(before));
+    assert!(!words(&mut drawn).contains("has no Git"));
+    drawn.update(|s, tx| _ = poll(s, tx));
+    let after = look(&drawn.state);
+    assert_ne!(after, before, "it looks again at once");
+    hears(&mut drawn, Update::Changes { ticket: after, changes: Vec::new() });
+    assert!(words(&mut drawn).contains("Nothing changed"));
 }
 
 /// Nobody tells the window what the user does in their own editor or in a terminal.
@@ -564,9 +701,12 @@ fn what_the_rows_say_is_asked_once_and_quietly() {
     let refused = |ticket| Update::Refused { ticket: Ticket(ticket), why: Refusal::Failed("no Git here".into()) };
     let quiet = asked.iter().filter(|ticket| shows_itself(&stage.part, &refused(**ticket)));
     assert_eq!(quiet.count(), 2);
-    // With something open and "+" closed, nobody sees the rows.
-    let closed = shows(Look::dark(), &[&[(a("docs/guide.md"), true)]]);
-    assert_eq!(count(&closed), 0);
+    // With something open and "+" closed, nobody sees the rows. The key for the terminal needs to know once which one runs.
+    let mut closed = shows(Look::dark(), &[&[(a("docs/guide.md"), true)]]);
+    assert_eq!(count(&closed), 1);
+    closed.clock += 60.0;
+    poll(&mut closed, &mut Tx::default());
+    assert_eq!(count(&closed), 1);
 }
 
 #[test]
@@ -1189,7 +1329,7 @@ fn a_picture_is_drawn_again_when_it_was_read() {
 fn a_picture_that_cannot_be_shown_says_why() {
     let says = |stage: Window| words(&mut drawn(stage, (1240.0, 760.0)));
     let without = says(attached(Look::dark(), None));
-    assert!(without.contains("can't be shown") && without.contains("only its name"), "{without}");
+    assert!(without.contains("can't be shown") && without.contains("Only its name"), "{without}");
     let broken = says(attached(Look::dark(), Some(kind::base64(b"no picture"))));
     assert!(broken.contains("can't be read"), "{broken}");
     // The conversation began anew without its older messages, and later they come.

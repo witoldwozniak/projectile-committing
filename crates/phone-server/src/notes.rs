@@ -91,7 +91,7 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec
     let requests = requests.map(|request| (request, store.home_of_request(request))).filter(|(_, home)| loud(home));
     let requests = requests.map(|(request, home)| {
         let opens = format!("request/{}", request.id);
-        note(format!("request/{}", request.id), home, "waits for you".into(), request.words(), opens)
+        note(format!("request/{}", request.id), home, "needs you".into(), request.words(), opens)
     });
 
     let limits = store.used_up().into_iter().filter_map(|by| {
@@ -99,8 +99,8 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec
         let (provider, limit) = (&by.used_up.provider, by.used_up.limit.as_deref().unwrap_or("limit"));
         let about = format!("limit/{provider}/{limit}/{}", by.used_up.renews.unwrap_or_default());
         let text = match by.sessions.len() {
-            1 => "One thread waits until you say how to go on.".to_owned(),
-            count => format!("{count} threads wait until you say how to go on."),
+            1 => "One thread stopped. Say how to continue.".to_owned(),
+            count => format!("{count} threads stopped. Say how to continue."),
         };
         let opens = format!("session/{}", heard.id);
         Some(note(about, None, format!("{provider}: the {limit} is used up"), text, opens))
@@ -115,9 +115,9 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec
         let about = types::blind::note_name(record, attempt);
         let text = match attempt.map(types::blind::letter) {
             Some(letter) => format!("Attempt {letter} in a duel needs you."),
-            None => "All attempts in a duel are through, and you choose.".to_owned(),
+            None => "All attempts in a duel have finished. Choose the best one.".to_owned(),
         };
-        loud(&home).then(|| note(about, home, "waits for you".into(), text, "home".into()))
+        loud(&home).then(|| note(about, home, "needs you".into(), text, "home".into()))
     });
 
     let tasks = store.questions().into_iter().filter_map(|(record, event, session)| {
@@ -127,7 +127,7 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec
         });
         let opens = session.map_or_else(|| "home".to_owned(), |session| format!("session/{session}"));
         let about = types::question_name(record);
-        loud(&home).then(|| note(about, home, "waits for you".into(), event.text.clone(), opens))
+        loud(&home).then(|| note(about, home, "needs you".into(), event.text.clone(), opens))
     });
 
     // A thread reports to its coordinator, which tells the user.
@@ -306,7 +306,7 @@ mod tests {
         assert_eq!(notes.due(&store, &settings, &phones, GRACE - 1), Ok(Vec::new()));
         let due = notes.due(&store, &settings, &phones, GRACE).unwrap();
         assert_eq!(abouts(&due), [format!("request/{}", asked().id)]);
-        assert!(due[0].note.message().contains("lamp: waits for you"));
+        assert!(due[0].note.message().contains("lamp: needs you"));
         notes.done(&due[0]).unwrap();
         assert_eq!(notes.due(&store, &settings, &phones, 9 * GRACE), Ok(Vec::new()));
         let mut notes = Notes::read(&folder.0).unwrap();
@@ -534,7 +534,7 @@ mod tests {
         let through = sample("task_b", Author::User, 2, task(TaskState::Done, "ses_duel_b"));
         let (told, _) = blind.hear_tracker(tracker::Update::Record(Box::new(through)));
         told.into_iter().for_each(|update| store.records.apply(update));
-        assert_eq!(texts(&store), ["All attempts in a duel are through, and you choose."]);
+        assert_eq!(texts(&store), ["All attempts in a duel have finished. Choose the best one."]);
         // After the choice they are conversations like any other, and the user knows how they ended.
         let decided = Duel { choice: Some(tracker::Verdict::Tie), ..duel };
         let (told, said) = blind.hear_tracker(tracker::Update::Record(Box::new(sample(
