@@ -30,6 +30,7 @@ mod offers;
 mod opened;
 mod scenes;
 mod shared;
+mod shortcuts;
 mod shown;
 #[cfg(not(target_arch = "wasm32"))]
 mod term;
@@ -54,6 +55,7 @@ pub use offers::{More, offers};
 pub use opened::{Focus, is_opening, let_go, press};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
+pub use shortcuts::{Pressed, press as shortcut};
 pub use shown::record;
 #[cfg(not(target_arch = "wasm32"))]
 pub use terminal::{TerminalConfig, TerminalSession};
@@ -76,6 +78,9 @@ pub struct State {
     /// Which terminal each name on a tab means.
     names: terminals::Names,
     opened: Option<opened::Opened>,
+    /// The terminal that the user typed into last, by its id, in each session.
+    used: HashMap<String, String>,
+    before: shortcuts::Before,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
     comments: comment::Comments,
@@ -364,6 +369,16 @@ fn measured<H: DisplayHost>(el: El, key: String) -> El {
 /// Whether words go to the element at Rune's path `path`, although it is no text field: a page of the browser or a terminal.
 pub fn takes_words(path: &str) -> bool {
     web::leads_here(path) || term::leads_here(path)
+}
+
+/// Whether Rune's path leads to a page of the browser, one of an editor's too.
+pub fn is_page(path: &str) -> bool {
+    web::leads_here(path)
+}
+
+/// Whether it leads to an editor's page.
+pub fn is_editor(path: &str) -> bool {
+    path.split('/').any(|part| part == "own-page")
 }
 
 /// The sessions whose chat is in front on the display that is on screen.

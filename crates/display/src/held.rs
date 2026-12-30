@@ -8,7 +8,7 @@ use rune::Tx;
 use types::{Item, Time};
 
 use crate::canvas::Ask;
-use crate::{DisplayHost, frame, offers, opened, terminals};
+use crate::{DisplayHost, frame, offers, opened, term, terminals};
 
 /// So long after the last letter agents leave the tab alone, when the keyboard is elsewhere since.
 const QUIET: Time = 30_000;
@@ -65,6 +65,9 @@ fn opening<H: DisplayHost>(s: &H) -> Option<(String, String, Option<String>)> {
 /// there since the last frame.
 pub fn poll<H: DisplayHost>(s: &mut H, path: Option<&str>, types: bool, tx: &mut Tx) {
     keep_sheet(s, path);
+    if let Some((session, id)) = path.and_then(|path| Some((s.here()?, term::id_at(path)?))) {
+        s.display_mut().used.insert(session, id);
+    }
     let now = s.now();
     let at = path.and_then(|path| tab_at(s, path)).or_else(|| opening(s));
     let before = s.display_mut().held.take();
