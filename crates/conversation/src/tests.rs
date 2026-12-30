@@ -1748,6 +1748,13 @@ fn pictures_show_in_the_message_whole_and_no_larger_than_they_are() {
         drawn.update(|s, tx| _ = poll(s, tx));
         run(&mut drawn, 2);
     }
+    // With less room it gets lower, too, and no bars stand around it.
+    drawn.set_viewport((300.0, SIZE.1), 1.0);
+    run(&mut drawn, 30);
+    let ([_, _, wide, high], _) = drawn.presented("attached-m01--0").expect("it is drawn");
+    assert!(wide < 260.0 && (wide / high - 4.0).abs() < 0.1, "{wide}, {high}");
+    drawn.set_viewport(SIZE, 1.0);
+    run(&mut drawn, 30);
     // What can't be read still has its name.
     assert!(words(&mut drawn).contains("broken.png"));
     click(&mut drawn, "attached-m01--1");
