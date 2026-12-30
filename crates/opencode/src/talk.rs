@@ -310,8 +310,8 @@ impl Talk {
         let known = self.talk.messages.iter().rev().find(|message| message.id() == reply.id);
         let Some(Message::Assistant(known)) = known else { return };
         let Some((count, (at, last))) = texts(&reply.parts).enumerate().last() else { return };
-        // It has the text after all, or went on after it.
-        if !last.is_empty() || at + 1 != reply.parts.len() {
+        // It has the text after all.
+        if !last.is_empty() {
             self.kept.remove(&*reply.id);
             return;
         }
@@ -843,7 +843,7 @@ mod tests {
         // The person's stop writes the text down first.
         late.messages(page("Second", true), None, 2);
         assert_eq!(told(&late).1.unwrap(), "It was stopped here.");
-        // So does the beginning of a step after it. Then there was no text.
+        // With some providers a text ends only with the whole answer, so a step can stand behind one that is lost.
         let mut went_on = json!({"id": "msg_2", "type": "assistant", "agent": "build", "time": {"created": 2, "completed": 3},
             "error": {"type": "aborted", "message": "Step interrupted"}, "content": [{"type": "text", "text": ""}]});
         let is_lost = |reply: &Value| {
@@ -854,7 +854,7 @@ mod tests {
         assert!(is_lost(&went_on));
         let step = json!({"type": "tool", "id": "c1", "name": "read", "state": {"status": "completed", "input": {}}});
         went_on["content"].as_array_mut().unwrap().push(step);
-        assert!(!is_lost(&went_on));
+        assert!(is_lost(&went_on));
     }
 
     fn talk() -> (Talk, Runs) {

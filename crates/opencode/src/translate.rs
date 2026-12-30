@@ -253,8 +253,12 @@ pub fn message(message: &theirs::Message) -> Message {
 fn reply(assistant: &theirs::Assistant) -> Reply {
     let provider = assistant.model.as_deref().map(|model| model.provider.as_str()).unwrap_or_default();
     let ended = assistant.completed.get().unwrap_or(assistant.created);
-    // Whatever follows a text begins only once that is written down.
-    let is_lost = matches!(assistant.parts.last(), Some(theirs::Part::Text { text }) if text.as_cow().is_empty());
+    // Whatever follows it: with some providers a text ends only with the whole answer.
+    let last = assistant.parts.iter().rev().find_map(|part| match part {
+        theirs::Part::Text { text } => Some(text.as_cow().is_empty()),
+        _ => None,
+    });
+    let is_lost = last.unwrap_or(false);
     let said = assistant.error().map(|message| Failure {
         kind: String::new(),
         message: message.to_owned(),
