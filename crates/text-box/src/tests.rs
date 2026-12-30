@@ -3611,6 +3611,23 @@ fn the_text_box_has_the_same_two_lines_whatever_is_in_it() {
             assert!(dictate[1] + dictate[3] <= add[1], "and what sends is above them");
         }
     }
+    // While an agent works, there is a button more at the end of the first line.
+    for width in [340.0, 545.0, 760.0] {
+        let mut stage = window(Look::dark(), HARBOR);
+        stage.hear(Update::Works { session: HARBOR.into(), works: true });
+        stage.part.draft_mut(HARBOR).unwrap().pick.permissions = Some(PermissionMode::AcceptEdits);
+        let mut drawn = draw(stage, (width, 700.0), crate::scenes::draw);
+        let place = |drawn: &Drawn, key: &str| drawn.presented(&format!("{key}-{HARBOR}")).unwrap().0;
+        let pickers = |drawn: &Drawn| ["add", "model", "permissions", "full"].map(|key| place(drawn, key));
+        rest(&mut drawn);
+        let before = pickers(&drawn);
+        click(&mut drawn, &format!("text-box-{HARBOR}/prompt"));
+        type_in(&mut drawn, "H");
+        rest(&mut drawn);
+        assert_eq!(pickers(&drawn), before, "{width}");
+        let ends = before.iter().chain([&place(&drawn, "send")]).all(|[x, _, wide, _]| x + wide <= width);
+        assert!(ends && place(&drawn, "other")[1] < before[0][1], "{width}: {before:?}");
+    }
 }
 
 #[test]
