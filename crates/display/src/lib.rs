@@ -602,6 +602,12 @@ fn without_secrets(address: &str) -> Option<String> {
         "clientsecret",
         "passcode",
         "pin",
+        "pass",
+        "pw",
+        "bearer",
+        "access",
+        "reset",
+        "csrf",
         "passphrase",
         "verifier",
         "invite",
@@ -646,17 +652,10 @@ fn without_secrets(address: &str) -> Option<String> {
     Some(kept)
 }
 
-/// Whether nothing in an address of the user's lets in whoever has it.
-#[cfg(not(target_arch = "wasm32"))]
-fn may_be_kept(address: &str) -> bool {
-    let site = address.split_once("://").and_then(|(_, rest)| rest.split(['/', '?', '#']).next());
-    without_secrets(address).is_some() && site.is_some_and(|site| !site.contains('@'))
-}
-
 /// There are no pages of the user's here.
 #[cfg(target_arch = "wasm32")]
-fn may_be_kept(_: &str) -> bool {
-    false
+fn without_secrets(_: &str) -> Option<String> {
+    None
 }
 
 /// How the names begin. No address of the web does.
@@ -679,12 +678,16 @@ impl Pages {
     }
 
     /// Those that the next window may still show.
-    fn to_keep(&self, canvases: &Canvases) -> HashMap<&String, &Mine> {
+    fn to_keep(&self, canvases: &Canvases) -> HashMap<&String, Mine> {
         let there = |name: &str, page: &Mine| {
             let is = |tab: &Tab| matches!(&tab.item, Item::Web { address, .. } if address == name);
             canvases.get(&page.session).is_none_or(|canvas| canvas.tabs().any(is))
         };
-        self.0.iter().filter(|(name, page)| !page.passing && may_be_kept(&page.address) && there(name, page)).collect()
+        let kept = self.0.iter().filter(|(name, page)| !page.passing && there(name, page));
+        // What the user typed can hold a secret, too.
+        let safe =
+            |(name, page): (_, &Mine)| Some((name, Mine { address: without_secrets(&page.address)?, ..page.clone() }));
+        kept.filter_map(safe).collect()
     }
 }
 
@@ -1080,13 +1083,13 @@ fn keep_pages<H: DisplayHost>(s: &mut H) {
     let (pages, moved) = (state.mine.to_keep(&state.canvases), state.moved_to_keep());
     let is_kept = |(kept_pages, kept_moved): &(HashMap<String, Mine>, Vec<Moved>)| {
         pages.len() == kept_pages.len()
-            && pages.iter().all(|(name, page)| kept_pages.get(*name) == Some(*page))
+            && pages.iter().all(|(name, page)| kept_pages.get(*name) == Some(page))
             && moved.iter().copied().eq(kept_moved)
     };
     if is_kept(&state.pages_kept) {
         return;
     }
-    let pages = pages.into_iter().map(|(name, page)| (name.clone(), page.clone())).collect();
+    let pages = pages.into_iter().map(|(name, page)| (name.clone(), page)).collect();
     let now = (pages, moved.into_iter().cloned().collect());
     // The rest stays as an earlier window kept it, until this one ends.
     let mut kept = s.kept(place).filter(|kept| kept.is_object()).cloned();
