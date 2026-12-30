@@ -13,6 +13,7 @@ use types::{Message, Time};
 
 use crate::bits;
 use crate::doing::{is_away, rests, whole_words, words};
+use crate::list::{Again, Move};
 use crate::settings::{plain, plainly};
 use crate::{ProjectsHost, channels, columns, general, home_open, list, menu, paths, settings, task, timeline, work};
 
@@ -52,7 +53,7 @@ pub struct Finder {
     /// Whether the project shall go to this folder was asked at this time, on the window's clock.
     asked: Option<(String, f64)>,
     /// The project that is looked for: its folder is gone, and it gets the one that is picked.
-    moves: Option<String>,
+    moves: Option<Move>,
     /// The user went to a row with the keyboard.
     went: bool,
     /// The system has no window for a folder.
@@ -165,9 +166,9 @@ pub fn add<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
 }
 
 /// Asks where the project is now that was in the folder `home`.
-pub fn find_again<H: ProjectsHost>(s: &mut H, home: String, tx: &mut Tx) {
+pub fn find_again<H: ProjectsHost>(s: &mut H, what: Move, tx: &mut Tx) {
     open(s, Mode::Folder, tx);
-    s.projects_mut().finder.as_mut().expect("it was just opened").moves = Some(home);
+    s.projects_mut().finder.as_mut().expect("it was just opened").moves = Some(what);
     pick(s, tx);
 }
 
@@ -639,10 +640,10 @@ fn open_folder<H: ProjectsHost>(s: &mut H, folder: String, tx: &mut Tx) {
         Ok(folder) => folder,
         Err(why) => return s.projects_mut().finder.iter_mut().for_each(|finder| finder.fails(why.clone())),
     };
-    if let Some(old) = s.projects().finder.as_ref().and_then(|finder| finder.moves.clone()) {
+    if let Some(what) = s.projects().finder.as_ref().and_then(|finder| finder.moves.clone()) {
         // Its conversations belong to the project that the folder is in, and the user is asked about that one.
         let folder = list::home_of(s, &folder);
-        return ask_to_move(s, &old, folder, tx);
+        return ask_to_move(s, &what, folder, tx);
     }
     if s.same_folders()
         && let Some(why) = too_wide(&folder)
@@ -661,16 +662,16 @@ fn open_folder<H: ProjectsHost>(s: &mut H, folder: String, tx: &mut Tx) {
     }
 }
 
-/// Moves the project in `old` to `folder` when it is chosen a second time. In a wrong folder its agents would change files that
+/// Moves a project to `folder` when it is chosen a second time. In a wrong folder its agents would change files that
 /// have nothing to do with it.
-fn ask_to_move<H: ProjectsHost>(s: &mut H, old: &str, folder: String, tx: &mut Tx) {
+fn ask_to_move<H: ProjectsHost>(s: &mut H, what: &Move, folder: String, tx: &mut Tx) {
     let wide = host::holds_home(Path::new(&folder));
     let why = match wide {
         true => {
             "Your home folder is in there, and agents could change everything in it. Choose the folder of the project."
                 .to_owned()
         }
-        false => list::moving(s, old, &folder),
+        false => list::moving(s, what, &folder),
     };
     let clock = s.clock();
     let finder = s.projects_mut().finder.as_mut().expect("it asks for the folder");
@@ -678,7 +679,7 @@ fn ask_to_move<H: ProjectsHost>(s: &mut H, old: &str, folder: String, tx: &mut T
     match asked {
         Some(at) if clock - at >= READS_IT => {
             s.projects_mut().finder = None;
-            list::show_where(s, old, &folder, tx);
+            list::show_where(s, what, &folder, tx);
         }
         // The second press of the same haste.
         Some(_) => {}
@@ -692,11 +693,10 @@ fn ask_to_move<H: ProjectsHost>(s: &mut H, old: &str, folder: String, tx: &mut T
 }
 
 /// The question whether the project in `old` goes to `folder`, for a scene.
-pub(crate) fn ask_in_scene<H: ProjectsHost>(s: &mut H, old: &str, folder: &str) {
+pub(crate) fn ask_in_scene<H: ProjectsHost>(s: &mut H, old: String, folder: &str) {
     let tx = &mut Tx::default();
     open(s, Mode::Folder, tx);
-    s.projects_mut().finder.as_mut().expect("it was just opened").moves = Some(old.to_owned());
-    ask_to_move(s, old, folder.to_owned(), tx);
+    ask_to_move(s, &Move { home: old, again: None }, folder.to_owned(), tx);
 }
 
 /// So many seconds pass before an answer to a question counts.
@@ -889,8 +889,15 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     let problem = finder.problem.as_ref().filter(|problem| problem.typed == *query).map(|problem| &*problem.why);
     let sure =
         finder.asked.as_ref().map(|(folder, _)| folder.clone()).filter(|folder| problem.is_some() && folder == query);
+    let again = finder.moves.as_ref().and_then(|what| what.again.as_ref());
+    let undoes = again.map(|again| {
+        let Again { from, to, .. } = again;
+        format!("Nothing can go back to {from}, because that folder is gone. Until you say where the project is, it stays in {to}.")
+    });
+    let undoes = undoes.unwrap_or_default();
     let hint = match (finder.mode, problem) {
         (_, Some(problem)) => Some(problem),
+        (Mode::Folder, None) if !undoes.is_empty() => Some(&*undoes),
         (Mode::Folder, None) if finder.no_dialog => {
             Some("This desktop has no window for picking a folder. Write its name or its path.")
         }

@@ -29,7 +29,7 @@ impl ProjectsHost for Window {
     fn folder_is(&self, folder: &str) -> crate::OnDisk {
         self.part.folders.get(folder).copied().unwrap_or_default()
     }
-    fn folder_moved(&mut self, old: &str, new: &str) {
+    fn folder_moved(&mut self, old: &str, new: &str, _: bool) {
         self.say(format!("Moved {old} to {new}"));
     }
     fn take_picture(&mut self, home: &str, file: Option<&std::path::Path>) {
@@ -733,7 +733,7 @@ pub(crate) fn folder_gone(look: Look) -> Window {
 /// The user picked the folder of another project for it.
 fn joining(look: Look) -> Window {
     let mut stage = folder_gone(look);
-    finder::ask_in_scene(&mut stage, &sample::folder("Lighthouse"), "/work/garden");
+    finder::ask_in_scene(&mut stage, sample::folder("Lighthouse"), "/work/garden");
     stage
 }
 

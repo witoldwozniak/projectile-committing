@@ -65,11 +65,15 @@ pub fn says_itself(s: &App, update: &Update) -> bool {
 /// The project in `old` is in `new` now. Its tasks, reports and rules belong to its record, so that goes along.
 pub fn moved(s: &mut App, old: &str, new: &str) {
     let records = &s.store.records;
-    // One that is there already has its own.
-    let Some(record) = records.project_at(old).filter(|_| records.project_at(new).is_none()) else { return };
+    let Some(record) = records.project_at(old) else { return };
+    // The one that was made when the user only opened the new folder. Nothing belongs to it.
+    let empty = records.project_at(new).map(|empty| Change::Remove { id: empty.id.clone(), revision: empty.revision });
     let Content::Project(project) = &record.content else { unreachable!("it was found as one") };
     let content = Content::Project(Project { directory: new.to_owned(), ..project.clone() });
     let change = Change::Save { id: record.id.clone(), content, revision: record.revision };
+    if let Some(empty) = empty {
+        s.save(empty);
+    }
     let asked = Some(s.save(change));
     s.projects.records.moving.push(Moving { old: old.to_owned(), new: new.to_owned(), asked });
 }

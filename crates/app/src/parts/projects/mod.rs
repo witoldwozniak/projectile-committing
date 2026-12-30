@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use look::space;
-use projects::{MoreSettings, Offered, OnDisk, Places, ProjectsHost, Provider, Wanted};
+use projects::{MoreSettings, Move, Offered, OnDisk, Places, ProjectsHost, Provider, Wanted};
 use rune::{El, KeyEvent, Tx, Waker, col};
 use text_box::commands::{self, Own, What};
 use types::agents::When;
@@ -171,11 +171,14 @@ impl ProjectsHost for App {
     fn folder_is(&self, folder: &str) -> OnDisk {
         self.projects.folders.known(folder)
     }
-    fn permissions_move(&mut self, old: &str, new: &str, joins: bool) -> Result<bool, String> {
-        super::tools::project_moves(self, old, new, joins)
+    fn permissions_move(&mut self, what: &Move, new: &str, joins: bool) -> Result<bool, String> {
+        super::tools::project_moves(self, what, new, joins)
     }
-    fn folder_moved(&mut self, old: &str, new: &str) {
+    fn folder_moved(&mut self, old: &str, new: &str, joins: bool) {
         self.project_moved(old, new);
+        if joins {
+            return;
+        }
         pictures::moved(self, old, new);
         records::moved(self, old, new);
     }

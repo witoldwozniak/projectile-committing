@@ -6,7 +6,7 @@ use std::path::Path;
 use host::Place;
 use look::{Mark, corner, size, space, text};
 use rune::{El, FileDialogOptions, Tx, col};
-use types::{Command, Update};
+use types::{Command, Update, tracker};
 
 use crate::bits::count;
 use crate::notes::Undo;
@@ -154,78 +154,139 @@ pub fn home_of<H: ProjectsHost>(s: &H, folder: &str) -> String {
     checkout.unwrap_or_else(|| s.store().projects.around(folder)).to_owned()
 }
 
-/// Whether the project in `old` would come to one that is there already.
-pub fn joins<H: ProjectsHost>(s: &H, new: &str) -> bool {
-    let store = s.store();
-    let projects = &store.projects;
-    projects.order().iter().any(|home| home == new)
-        || projects.at(new).is_some()
-        || store.records.project_at(new).is_some()
+/// A project whose folder is gone, on its way to another one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Move {
+    /// Under this folder stands what is kept of it, such as its name and what its agents may do.
+    pub home: String,
+    /// It is moved once more, because the first folder was a wrong one.
+    pub again: Option<Again>,
 }
 
-/// What the user is asked before the project in `old` goes to `new`: its agents change the files there, and there is no way
-/// back in one step.
-pub fn moving<H: ProjectsHost>(s: &H, old: &str, new: &str) -> String {
+#[derive(Clone, Debug, PartialEq)]
+pub struct Again {
+    /// Where the first move led from and to.
+    pub from: String,
+    pub to: String,
+    /// The conversations that it moved, and in which folder below [`Move::home`] each works. Others stay where they are.
+    pub took: Vec<(String, String)>,
+}
+
+/// Whether somebody works in the project in `new` already. One that was only opened is as good as empty.
+pub fn joins<H: ProjectsHost>(s: &H, new: &str) -> bool {
+    let (store, records) = (s.store(), &s.store().records);
+    let has = |project: &tracker::Record| records.of_project(&project.id).next().is_some();
+    !store.conversations(new).is_empty() || records.project_at(new).is_some_and(has)
+}
+
+/// What the user is asked before a project goes to `new`: its agents change the files there.
+pub fn moving<H: ProjectsHost>(s: &H, what: &Move, new: &str) -> String {
     let projects = &s.store().projects;
-    let (name, there) = (projects.name(old), projects.name(new));
+    let (old, name, there) = (&what.home, projects.name(&what.home), projects.name(new));
     if joins(s, new) {
         return format!(
-            "\u{201c}{there}\u{201d} in {new} is another project already. The channels of \u{201c}{name}\u{201d} would join it for \
-             good, and their agents would change its files. Is that what you want?"
+            "\u{201c}{there}\u{201d} in {new} is another project already. The channels of \u{201c}{name}\u{201d} from {old} would \
+             join it, and their agents would change its files. The tasks and settings of \u{201c}{name}\u{201d} don't come \
+             along. Is that what you want?"
         );
     }
     format!(
-        "The channels of \u{201c}{name}\u{201d} continue in {new}, and their agents change the files there. Is that its folder?"
+        "The channels of \u{201c}{name}\u{201d} would continue in {new} instead of {old}, and their agents would change the files \
+         there. Is that the folder of the project?"
     )
 }
 
-/// Moves the project in `old`, whose folder is gone, to `new`, once what its agents may do holds there.
-pub fn show_where<H: ProjectsHost>(s: &mut H, old: &str, new: &str, tx: &mut Tx) {
+/// Moves a project to `new`, once what its agents may do holds there.
+pub fn show_where<H: ProjectsHost>(s: &mut H, what: &Move, new: &str, tx: &mut Tx) {
     let joins = joins(s, new);
-    match s.permissions_move(old, new, joins) {
-        Ok(true) => relocate(s, old, new, tx),
+    match s.permissions_move(what, new, joins) {
+        Ok(true) => relocate(s, what, new, joins, tx),
         Ok(false) => {}
         Err(why) => s.say(format!("Nothing was moved. {why}")),
     }
 }
 
-/// The project in `old`, whose folder is gone, is in `new` from now on, and so are its conversations.
-pub fn relocate<H: ProjectsHost>(s: &mut H, old: &str, new: &str, tx: &mut Tx) {
-    let (now, known) = (s.now(), s.store().projects.order().to_vec());
+/// The project is in `new` from now on, and so are its conversations. When it `joins` another one there, that one keeps what
+/// is its own, and what was kept of this one stays under its old folder.
+pub fn relocate<H: ProjectsHost>(s: &mut H, what: &Move, new: &str, joins: bool, tx: &mut Tx) {
+    let (now, known, old) = (s.now(), s.store().projects.order().to_vec(), &*what.home);
+    let name = s.store().projects.name(old).to_owned();
     let below = |folder: &str| Path::new(folder).strip_prefix(old).ok().map(|rest| Path::new(new).join(rest));
     let store = s.store();
     // The threads of a conversation go along with it.
-    let conversations = store.sessions().filter(|info| store.root(&info.id) == info.id);
-    let moves = conversations.filter_map(|info| {
-        let to = below(&info.directory)?;
-        // One that worked in a folder of it which is no more goes on in the project's own.
-        let to = if to.is_dir() { to.to_str()?.trim_end_matches('/').to_owned() } else { new.to_owned() };
-        Some((info.id.clone(), to))
-    });
-    let moves: Vec<(String, String)> = moves.collect();
+    let all: Vec<(String, String)> = match &what.again {
+        Some(again) => again.took.iter().filter(|(session, _)| store.session(session).is_some()).cloned().collect(),
+        None => {
+            let ours = store.sessions().filter(|info| store.root(&info.id) == info.id);
+            ours.map(|info| (info.id.clone(), info.directory.clone())).collect()
+        }
+    };
+    let all: Vec<(String, String, String)> = all
+        .into_iter()
+        .filter_map(|(session, from)| {
+            let to = below(&from)?;
+            // One that worked in a folder of it which is no more goes on in the project's own.
+            let to = if to.is_dir() { to.to_str()?.trim_end_matches('/').to_owned() } else { new.to_owned() };
+            Some((session, from, to))
+        })
+        .collect();
     // Whoever is in a conversation stays there. Until the harness has moved them, the new folder has none.
     let here = match s.place() {
-        Place::Session(here) => Some(here).filter(|here| moves.iter().any(|(session, _)| session == here)),
+        Place::Session(here) => Some(here).filter(|here| all.iter().any(|(session, ..)| session == here)),
         _ => None,
     };
     let latest = || s.store().conversations(old).first().map(|info| info.id.clone());
-    let then = here.or_else(latest).map_or_else(|| Place::Project(new.to_owned()), Place::Session);
-    s.folder_moved(old, new);
-    keep(s, |kept| kept.relocate(&known, old, new, now));
-    if let Some(model) = s.settings().project_models.get(old).cloned() {
-        let mut settings = s.settings().clone();
-        settings.project_models.remove(old);
-        settings.project_models.entry(new.to_owned()).or_insert(model);
-        s.change_settings(settings);
+    let any = || all.first().map(|(session, ..)| session.clone());
+    let then = here.or_else(latest).or_else(any).map_or_else(|| Place::Project(new.to_owned()), Place::Session);
+    s.folder_moved(old, new, joins);
+    if joins {
+        keep(s, |kept| _ = kept.added.remove(old));
+    } else {
+        keep(s, |kept| kept.relocate(&known, old, new, now));
+        if let Some(model) = s.settings().project_models.get(old).cloned() {
+            let mut settings = s.settings().clone();
+            settings.project_models.remove(old);
+            settings.project_models.entry(new.to_owned()).or_insert(model);
+            s.change_settings(settings);
+        }
+        if s.settings().muted.contains(old) {
+            menu::mute(s, old, false);
+            menu::mute(s, new, true);
+        }
     }
-    if s.settings().muted.contains(old) {
-        menu::mute(s, old, false);
-        menu::mute(s, new, true);
+    for (session, _, directory) in &all {
+        s.send(Command::WorkIn { session: session.clone(), directory: directory.clone() });
     }
-    for (session, directory) in moves {
-        s.send(Command::WorkIn { session, directory });
-    }
+    let took = all.into_iter().map(|(session, from, to)| (session, if joins { from } else { to })).collect();
+    // Another try still leads back to the first folder.
+    let from = what.again.as_ref().map_or(old, |again| &again.from).to_owned();
+    let back = Move {
+        home: if joins { old } else { new }.to_owned(),
+        again: Some(Again { from: from.clone(), to: new.to_owned(), took }),
+    };
+    let title = match joins {
+        true => format!("\u{201c}{name}\u{201d} joined \u{201c}{}\u{201d}", s.store().projects.name(new)),
+        false => format!("\u{201c}{name}\u{201d} was moved"),
+    };
+    let note = Note {
+        key: format!("moved-{new}"),
+        title,
+        words: format!("From {from} to {new}."),
+        mark: Mark::Done,
+        opens: Place::Project(new.to_owned()),
+        choices: Vec::new(),
+    };
+    notes::show_with_undo(s, note, Undo::Moved(back));
     s.go(then, tx);
+}
+
+/// Takes a move back. When the first folder is still gone nothing can go there, so the user is asked where the project is.
+pub fn undo_move<H: ProjectsHost>(s: &mut H, what: &Move, tx: &mut Tx) {
+    let from = &what.again.as_ref().expect("only a move that was made is taken back").from;
+    if Path::new(from).is_dir() {
+        return show_where(s, what, &from.clone(), tx);
+    }
+    finder::find_again(s, what.clone(), tx);
 }
 
 /// What stands above the text box while the folder that the conversation `session` works in is gone. Every tool of its agent
@@ -254,7 +315,7 @@ pub fn folder_note<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
         )
     } else {
         look::button(look, "find-again", "Show where it is now\u{2026}")
-            .on_press(move |s: &mut H, tx: &mut Tx| finder::find_again(s, home.clone(), tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| finder::find_again(s, Move { home: home.clone(), again: None }, tx))
     };
     let words = rune::text(says).font(text::BODY).color(look.text).w_full().wrap_anywhere();
     let panel = col().key("folder-gone").role("status").w_full().padding(space::M).gap(space::S).items_start();

@@ -149,7 +149,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
                 match s.folder_is(home) {
                     OnDisk::Gone => {
                         let folder = home.clone();
-                        let act = move |s: &mut H, tx: &mut Tx| finder::find_again(s, folder.clone(), tx);
+                        let what = list::Move { home: folder.clone(), again: None };
+                        let act = move |s: &mut H, tx: &mut Tx| finder::find_again(s, what.clone(), tx);
                         item("find-again", "Show where it is now\u{2026}", Box::new(act));
                     }
                     OnDisk::There { git: false } => {

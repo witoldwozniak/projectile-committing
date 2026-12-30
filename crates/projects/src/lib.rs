@@ -53,7 +53,7 @@ pub use icons::{
     all_chosen as chosen_pictures, chose as chose_picture, found as found_icon, icon, show_chosen as show_picture,
 };
 pub use kept::PART;
-pub use list::{add as add_project, folder_note, relocate as move_project, undo as bring_back};
+pub use list::{Again, Move, add as add_project, folder_note, relocate as move_project, undo as bring_back};
 pub use notes::{
     Choice, Chosen, Note, ask_on_home, asks as asks_in_a_note, choose, chosen as chosen_in_notes, not_passed_on,
     questions, questions_gone, show as show_note, take_back as take_back_note,
@@ -218,15 +218,16 @@ pub trait ProjectsHost: Host {
         OnDisk::Unknown
     }
 
-    /// Has what agents may do in `old` hold in `new` too, before any of them works there. `joins`: `new` is another project
+    /// Has what agents may do in a project hold in `new` too, before any of them works there. `joins`: `new` is another project
     /// already. `Ok(false)`: that is being saved, and [`move_project`] is called afterwards. An error says why nothing may
     /// move.
-    fn permissions_move(&mut self, _old: &str, _new: &str, _joins: bool) -> Result<bool, String> {
+    fn permissions_move(&mut self, _what: &Move, _new: &str, _joins: bool) -> Result<bool, String> {
         Ok(true)
     }
 
-    /// The project in the folder `old` is in `new` from now on: its record and its picture go with it.
-    fn folder_moved(&mut self, old: &str, new: &str);
+    /// The project in the folder `old` is in `new` from now on: its record and its picture go with it, unless it `joins`
+    /// another project there.
+    fn folder_moved(&mut self, old: &str, new: &str, joins: bool);
 
     /// What the text box offers after a `/` in `session` right now, for the palette.
     fn commands(&self, session: &str) -> Vec<Offered>;

@@ -324,7 +324,7 @@ fn a_project_whose_folder_is_gone_says_so_and_goes_on_in_the_new_one() {
     press(&mut drawn, Key::Enter, Mods::NONE);
     let moves = |s: &Window| s.done.iter().any(|done| matches!(done, Done::Sent(Command::WorkIn { .. })));
     let said = words(&mut drawn);
-    assert!(said.contains("Is that its folder?") && !moves(&drawn.state), "{said}");
+    assert!(said.contains(&format!("continue in {new} instead of {old}")) && !moves(&drawn.state), "{said}");
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert!(!moves(&drawn.state), "that was the same haste");
     settle(&mut drawn);
@@ -353,7 +353,8 @@ fn a_project_whose_folder_is_gone_says_so_and_goes_on_in_the_new_one() {
 fn a_project_joins_another_one_only_after_a_question() {
     let all = Folders::new("joins", &["other/.git", "other/src", "pier"]);
     let mut drawn = drawn(crate::scenes::folder_gone(Look::dark()));
-    drawn.update(|s, _| list::add(s, &all.at("other")));
+    let info = types::Session { id: "ses_other".into(), directory: all.at("other"), ..Default::default() };
+    drawn.update(|s, _| s.hear(Update::Session(Box::new(info))));
     click(&mut drawn, "find-again");
     settle(&mut drawn);
     // A folder in it belongs to it too.
@@ -377,6 +378,71 @@ fn a_project_joins_another_one_only_after_a_question() {
     settle(&mut drawn);
     click(&mut drawn, "move-it");
     assert_eq!(goes(&drawn.state), Some(all.at("pier")));
+}
+
+/// The harness takes no conversation back to a folder that is gone, so whoever was wrong says where it is instead.
+#[test]
+fn a_move_to_the_wrong_folder_is_taken_back() {
+    let there = types::Session { id: "ses_yard".into(), ..Default::default() };
+    // Into an empty folder, and into another project.
+    for joins in [false, true] {
+        let all = Folders::new(&format!("back-{joins}"), &["yard", "pier"]);
+        let (old, wrong, right) = (folder("Lighthouse"), all.at("yard"), all.at("pier"));
+        let mut stage = crate::scenes::folder_gone(Look::dark());
+        let ours: Vec<String> = stage.store.conversations(&old).iter().map(|info| info.id.clone()).collect();
+        let colors = |s: &Window, home: &str| s.part.kept().colors.get(home).copied();
+        if joins {
+            let info = types::Session { directory: wrong.clone(), created: stage.now, ..there.clone() };
+            stage.hear(Update::Session(Box::new(info)));
+        }
+        let mut drawn = drawn(stage);
+        drawn.update(|s, _| list::rename(s, &old, "The tower"));
+        let color = colors(&drawn.state, &old);
+        let picks = |drawn: &mut Runtime<Window>, folder: &str| {
+            settle(drawn);
+            drawn.update(|s, _| finder::write(s, folder));
+            press(drawn, Key::Enter, Mods::NONE);
+            settle(drawn);
+            let from = drawn.state.done.len();
+            click(drawn, "move-it");
+            let sent = drawn.state.done[from..].iter().filter_map(|done| match done {
+                Done::Sent(Command::WorkIn { session, directory }) => Some((session.clone(), directory.clone())),
+                _ => None,
+            });
+            let sent: Vec<(String, String)> = sent.collect();
+            for (session, directory) in &sent {
+                let info = drawn.state.store.session(session).unwrap().clone();
+                let info = types::Session { directory: directory.clone(), project: None, ..info };
+                drawn.update(|s, _| s.hear(Update::Session(Box::new(info.clone()))));
+            }
+            sent.into_iter().map(|(session, _)| session).collect::<std::collections::BTreeSet<_>>()
+        };
+        click(&mut drawn, "find-again");
+        let first = picks(&mut drawn, &wrong);
+        assert!(ours.iter().all(|id| first.contains(id)) && !first.contains("ses_yard"), "{first:?}");
+        let name = drawn.state.store.projects.name(&wrong).to_owned();
+        assert_eq!(name, if joins { "yard" } else { "The tower" }, "another project keeps its own name");
+        click(&mut drawn, &format!("undo-moved-{wrong}"));
+        settle(&mut drawn);
+        let said = words(&mut drawn);
+        assert!(said.contains(&format!("Nothing can go back to {old}")), "{said}");
+        assert_eq!(picks(&mut drawn, &right), first, "the same go on, and nobody else");
+        let s = &drawn.state;
+        assert_eq!((s.store.projects.name(&right), colors(s, &right)), ("The tower", color));
+        assert_eq!(s.store.conversations(&wrong).len(), usize::from(joins));
+    }
+}
+
+/// When the first folder is there again, such as on a disk that is back, everything goes there at once.
+#[test]
+fn a_move_is_undone_at_once_when_the_first_folder_is_back() {
+    let all = Folders::new("undone", &["first", "second"]);
+    let mut stage = crate::scenes::folder_gone(Look::dark());
+    let took = vec![(LIGHTHOUSE_COORDINATOR.to_owned(), all.at("second"))];
+    let again = Some(list::Again { from: all.at("first"), to: all.at("second"), took });
+    list::undo_move(&mut stage, &list::Move { home: all.at("second"), again }, &mut Tx::default());
+    let goes = Command::WorkIn { session: LIGHTHOUSE_COORDINATOR.into(), directory: all.at("first") };
+    assert!(stage.done.contains(&Done::Sent(goes)), "{:?}", stage.done);
 }
 
 /// Folders on the disk for one test, gone with it.

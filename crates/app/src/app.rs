@@ -148,6 +148,9 @@ pub struct App {
     pub lists: (bool, bool),
     /// Sessions that were deleted, and what was said, that the window has yet to act on. The store knows of both.
     gone: Vec<Gone>,
+    /// The folder of the project that was moved last, and its conversations that the server doesn't know yet. When the move
+    /// was a mistake, they are looked for in another project.
+    went: (String, Vec<String>),
     news: Vec<Update>,
     /// The sessions with words of the user that the server's list left out, and that it was asked for since the connection.
     looked_up: HashSet<String>,
@@ -237,6 +240,7 @@ impl App {
             focused: false,
             lists: (false, false),
             gone: Vec::new(),
+            went: Default::default(),
             looked_up: HashSet::new(),
             news: Vec::new(),
             instead: None,
@@ -915,8 +919,11 @@ impl App {
             self.last.insert(new.to_owned(), last);
         }
         // What wasn't sent yet begins in the new folder.
-        let unheard = self.text_box.state.drafts().filter(|draft| draft.directory == old && self.is_new(draft));
+        let (from, before) = &self.went;
+        let ours = |draft: &&Draft| draft.directory == old || from == old && before.contains(&draft.session);
+        let unheard = self.text_box.state.drafts().filter(ours).filter(|draft| self.is_new(draft));
         let unheard: Vec<String> = unheard.map(|draft| draft.session.clone()).collect();
+        self.went = (old.to_owned(), unheard.clone());
         for session in unheard {
             self.text_box.state.draft_mut(&session).expect("it was just there").directory = new.to_owned();
             self.ask(Command::Open { session, directory: new.to_owned() });

@@ -6,7 +6,7 @@ use host::{Beside, Host as _};
 use rune::{El, Tx};
 use tools::{Block, Differs, Run, SetupsFile, State, ToolsHost};
 use types::agents::DisplayRefusal;
-use types::{Command, Item, Refusal, Setups, Ticket, Update};
+use types::{Command, Item, Refusal, Setup, Setups, Ticket, Update};
 
 use crate::app::{App, Page};
 
@@ -27,9 +27,27 @@ pub struct Part {
     saving: Option<(Ticket, Setups)>,
     next: Option<Setups>,
     /// The project that goes from the one folder to the other once `saving` is stored.
-    moves: Option<(String, String)>,
+    moves: Option<Moves>,
+    /// What the last project that joined another one brought along, so that it can be taken back.
+    joined: Option<Joined>,
     /// Waits for the display of this session to say whether it is there: without it, nobody would see the terminal.
     runs: Option<(Ticket, String, Run)>,
+}
+
+struct Moves {
+    what: projects::Move,
+    new: String,
+    joins: bool,
+    joined: Option<Joined>,
+}
+
+#[derive(Clone)]
+struct Joined {
+    old: String,
+    new: String,
+    /// The setup of the project in `new`.
+    before: Option<Setup>,
+    after: Option<Setup>,
 }
 
 /// A block on its way into a project's `AGENTS.md`.
@@ -63,6 +81,7 @@ impl Part {
             saving: None,
             next: None,
             moves: None,
+            joined: None,
             runs: None,
         }
     }
@@ -161,9 +180,9 @@ fn save(s: &mut App, before: &Setups, setups: Setups) {
     s.tools.saving = Some((ticket, setups));
 }
 
-/// Has the setup of the project in `old` hold in `new`. Its agents must not work there before: they could do what the user
+/// Has the setup of the project hold in `new`. Its agents must not work there before: they could do what the user
 /// forbade them. See [`projects::ProjectsHost::permissions_move`].
-pub fn project_moves(s: &mut App, old: &str, new: &str, joins: bool) -> Result<bool, String> {
+pub fn project_moves(s: &mut App, what: &projects::Move, new: &str, joins: bool) -> Result<bool, String> {
     s.tools.file.look();
     if let Some(differs) = s.tools.file.differs() {
         return Err(format!(
@@ -175,12 +194,29 @@ pub fn project_moves(s: &mut App, old: &str, new: &str, joins: bool) -> Result<b
         return Err("What agents have to work with is still being saved. Try again in a moment.".into());
     }
     let before = s.tools.file.setups().clone();
-    let Some(setups) = before.moved(old, new, joins, tools::limit) else { return Ok(true) };
+    let (old, mut setups) = (&*what.home, before.clone());
+    // What it brought to the project that it joined by mistake goes from there, unless the user changed that one since.
+    if let Some(joined) = s.tools.joined.as_ref().filter(|joined| joined.old == old && what.again.is_some())
+        && setups.projects.get(&joined.new) == joined.after.as_ref()
+    {
+        match &joined.before {
+            Some(own) => _ = setups.projects.insert(joined.new.clone(), own.clone()),
+            None => _ = setups.projects.remove(&joined.new),
+        }
+    }
+    setups = setups.moved(old, new, joins, tools::limit).unwrap_or(setups);
+    let of = |setups: &Setups| setups.projects.get(new).cloned();
+    let joined = Joined { old: old.to_owned(), new: new.to_owned(), before: of(&before), after: of(&setups) };
+    let joined = joins.then_some(joined);
+    if setups == before {
+        s.tools.joined = joined;
+        return Ok(true);
+    }
     let input = serde_json::json!({ "before": before, "setups": setups });
     // The old folder is gone, and nothing answers from there.
     let ticket = s.ask(Command::Setups { directory: new.to_owned(), method: "take_setups".into(), input });
     s.tools.saving = Some((ticket, setups));
-    s.tools.moves = Some((old.to_owned(), new.to_owned()));
+    s.tools.moves = Some(Moves { what: what.clone(), new: new.to_owned(), joins, joined });
     Ok(false)
 }
 
@@ -231,8 +267,9 @@ pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
         }
         let problem = problem.map(|why| if moves.is_some() { format!("Nothing was moved. {why}") } else { why });
         saved(s, stored, problem);
-        if let Some((old, new)) = moves.filter(|_| is_stored) {
-            projects::move_project(s, &old, &new, tx);
+        if let Some(Moves { what, new, joins, joined }) = moves.filter(|_| is_stored) {
+            s.tools.joined = joined;
+            projects::move_project(s, &what, &new, joins, tx);
         }
         return;
     }

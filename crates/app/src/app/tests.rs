@@ -1747,12 +1747,18 @@ fn a_moved_project_leaves_nothing_in_the_old_folder() {
     told.borrow_mut().sent.clear();
     asked.take(&app.agents);
 
-    app.folder_moved("/old", "/new");
+    app.folder_moved("/old", "/new", false);
     knows(&mut app, session("ses_a", None, "/new", 1));
     ::projects::add_project(&mut app, "/new");
     (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
     assert!(!app.store.projects.order().contains(&"/old".to_owned()), "{:?}", app.store.projects.order());
     assert_eq!(app.directory_of(&new), Some("/new"));
+    // What isn't sent yet comes back from another project too.
+    app.folder_moved("/new", "/garden", true);
+    assert_eq!(app.directory_of(&new), Some("/garden"));
+    app.folder_moved("/new", "/further", false);
+    assert_eq!(app.directory_of(&new), Some("/further"));
+    app.folder_moved("/further", "/new", false);
     assert_eq!(app.directory_of("ses_a"), Some("/new"), "files that go with a message are named from there");
     // Tasks, reports and rules belong to the record, so it goes along, and there is no second one.
     let sent = std::mem::take(&mut told.borrow_mut().sent);
@@ -1790,7 +1796,7 @@ fn a_project_that_moves_twice_keeps_its_one_record() {
     says(&mut app, vec![record("/a", 1)]);
     told.borrow_mut().sent.clear();
     for (at, [old, new]) in [["/a", "/b"], ["/b", "/c"], ["/c", "/d"]].into_iter().enumerate() {
-        app.folder_moved(old, new);
+        app.folder_moved(old, new, false);
         ::projects::add_project(&mut app, new);
         // The tracker is quicker than the server, so the conversation is in the old folder for a while.
         (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
@@ -3640,6 +3646,7 @@ fn a_setup_is_stored_by_the_plugin_and_a_change_from_elsewhere_is_said() {
 #[test]
 fn a_project_moves_only_once_its_permissions_hold_in_the_new_folder() {
     use ::projects::ProjectsHost as _;
+    let of = |home: &str| ::projects::Move { home: home.into(), again: None };
     let (mut app, _, folder) = on_setup();
     let own =
         |home: &str| json!({"general": {"tools": {"gh": "freely"}}, "projects": {home: {"tools": {"gh": "never"}}}});
@@ -3664,14 +3671,14 @@ fn a_project_moves_only_once_its_permissions_hold_in_the_new_folder() {
         crate::parts::tools::hear(app, &update, &mut Tx::default());
     };
     let tx = &mut Tx::default();
-    assert_eq!(app.permissions_move("/old", "/new", false), Ok(false));
+    assert_eq!(app.permissions_move(&of("/old"), "/new", false), Ok(false));
     let (first, _, _) = asked(&app);
-    assert!(app.permissions_move("/old", "/new", false).unwrap_err().contains("still being saved"));
+    assert!(app.permissions_move(&of("/old"), "/new", false).unwrap_err().contains("still being saved"));
     answers(&mut app, first, Err(types::agents::DisplayRefusal::Refused("The disk is full.".into())));
     assert_eq!(app.problem.take().unwrap(), "Nothing was moved. The disk is full.");
     assert!(!goes(&app));
 
-    assert_eq!(app.permissions_move("/old", "/new", false), Ok(false));
+    assert_eq!(app.permissions_move(&of("/old"), "/new", false), Ok(false));
     let (second, sent, directory) = asked(&app);
     assert_eq!(directory, "/new", "nothing answers from a folder that is gone");
     let same = |one: &serde_json::Value| serde_json::from_value::<types::Setups>(one.clone()).unwrap();
@@ -3680,8 +3687,28 @@ fn a_project_moves_only_once_its_permissions_hold_in_the_new_folder() {
     put(&own("/new"));
     answers(&mut app, second, Ok(json!({})));
     assert!(goes(&app));
+    // One that joins another by mistake makes that one stricter, and takes it along again.
+    let two = |other: serde_json::Value, home: &str| {
+        let mut all = own(home);
+        all["projects"]["/garden"] = other;
+        all
+    };
+    let garden = json!({"variables": {"LAMP": "on"}});
+    put(&two(garden.clone(), "/new"));
+    assert_eq!(app.permissions_move(&of("/new"), "/garden", true), Ok(false));
+    let (joins, sent, _) = asked(&app);
+    let strict = json!({"variables": {"LAMP": "on"}, "tools": {"gh": "never"}});
+    assert_eq!(same(&sent), same(&two(strict.clone(), "/new")));
+    put(&two(strict, "/new"));
+    answers(&mut app, joins, Ok(json!({})));
+    let again = ::projects::Again { from: "/new".into(), to: "/garden".into(), took: Vec::new() };
+    let back = ::projects::Move { home: "/new".into(), again: Some(again) };
+    assert_eq!(app.permissions_move(&back, "/right", false), Ok(false));
+    let (undone, sent, _) = asked(&app);
+    assert_eq!(same(&sent), same(&two(garden, "/right")));
+    answers(&mut app, undone, Ok(json!({})));
     // One without anything of its own needs no answer.
-    assert_eq!(app.permissions_move("/other", "/further", false), Ok(true));
+    assert_eq!(app.permissions_move(&of("/other"), "/further", false), Ok(true));
     crate::parts::tools::hear(&mut app, &Update::PluginsChanged, tx);
     std::fs::remove_dir_all(folder).unwrap();
 }

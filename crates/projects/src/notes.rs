@@ -63,6 +63,8 @@ pub enum Undo {
     Removed(String),
     /// Not something to take back, but to do: this folder has no Git.
     StartGit(String),
+    /// The project was moved to another folder.
+    Moved(list::Move),
     /// This session was archived. `before`: what the user had done with it.
     Archived { session: String, before: Option<Settled> },
 }
@@ -254,11 +256,12 @@ fn undo<H: ProjectsHost>(look: &look::Look, what: &Undo, key: &str) -> El {
     let (what, note) = (what.clone(), key.to_owned());
     let words = if matches!(what, Undo::StartGit(_)) { "Start Git" } else { "Undo" };
     let button = look::button(look, &format!("undo-{key}"), words).fill(look.selected);
-    let button = button.on_press(move |s: &mut H, _: &mut Tx| {
+    let button = button.on_press(move |s: &mut H, tx: &mut Tx| {
         take_back(s, &note);
         match &what {
             Undo::Removed(home) => list::undo(s, home),
             Undo::StartGit(home) => list::start_git(s, home),
+            Undo::Moved(back) => list::undo_move(s, back, tx),
             Undo::Archived { session, before } => channels::unarchive(s, session, *before),
         }
     });
