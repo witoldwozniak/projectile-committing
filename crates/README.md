@@ -155,12 +155,14 @@ What other parts fill or connect later:
 - `Command::GoOnAfterRestart` is sent once at the start and with each change of `Settings::go_on`. Before the first one the
   adapter leaves the work alone that a restart cut off.
 
-Two things that are known:
+Three things that are known:
 
 - While `settings.json` can't be read, because somebody broke it by hand while the window was open, a setting that is
   changed holds only until the window closes. The window says so each time, and never overwrites the file.
 - On Sway, a project icon that is dropped stays where it was. Sway takes the keyboard away from the window just before the
   drop, and Rune then cancels the drag. In KWin it works. On Sway the menu of an icon moves it: "Move up" and "Move down".
+- After a menu of the right mouse button closes with Escape, the wheel does nothing until the pointer moves. Rune forgets where
+  the pointer is when it opens such a menu (`release_pointer_for_popup` in its `popup.rs`), and a window can't tell it.
 
 ## Where to find what the plan asks for
 
