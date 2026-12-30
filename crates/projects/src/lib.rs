@@ -32,6 +32,7 @@ mod usage;
 mod waits;
 mod work;
 
+use host::keys::{self, Shortcut};
 use host::{Host, Place, Scene};
 use look::{motion, size};
 use rune::{El, Key, KeyEvent, Tx, col, row};
@@ -93,8 +94,11 @@ pub struct State {
     share: Option<f32>,
     /// Less motion is asked for, by the system or by the setting. The window says so with each frame.
     still: std::cell::Cell<bool>,
-    /// The window has no room for the channels beside a session. It says how wide it is with each frame.
+    /// The channels don't stand beside a session: the window has no room for them, or the user hid them. It says how wide it is
+    /// with each frame.
     narrow: std::cell::Cell<bool>,
+    /// The user hid them, also where there is room.
+    hidden: bool,
     /// In such a window, the channels lie over this session.
     channels_over: Option<Place>,
     /// They closed with a click on this channel, and until then, on the window's clock, a second one renames it.
@@ -139,6 +143,9 @@ impl State {
 pub trait ProjectsHost: Host {
     fn projects(&self) -> &State;
     fn projects_mut(&mut self) -> &mut State;
+
+    /// Does what this key of the display does. The palette offers it too.
+    fn press(&mut self, _key: Shortcut, _tx: &mut Tx) {}
 
     /// Whether the window has the focus, so that the user sees what is on it.
     fn focused(&self) -> bool;
@@ -411,9 +418,21 @@ use open as home_open;
 /// fold, and a button in the heading lays them over the session.
 pub fn beside<H: ProjectsHost>(s: &H, width: f32) -> f32 {
     let room = width - STRIP - CHANNELS;
-    let narrow = room < BOTH;
+    let narrow = s.projects().hidden || room < BOTH;
     s.projects().narrow.set(narrow);
     if narrow { width - STRIP } else { room }
+}
+
+/// Hides the channels beside the session, or shows them again. Without room for them there, they come and go over it.
+fn toggle_channels<H: ProjectsHost>(s: &mut H) {
+    let place = s.place();
+    let state = s.projects_mut();
+    if state.hidden || !state.narrow.get() {
+        state.hidden = !state.hidden;
+        state.channels_over = None;
+    } else {
+        state.channels_over = if state.channels_over.as_ref() == Some(&place) { None } else { Some(place) };
+    }
 }
 
 /// Whether the folded channels lie over the session. They go once another one is open.
@@ -619,20 +638,24 @@ fn read_thread<H: ProjectsHost>(s: &mut H) -> bool {
 pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let talks = matches!(s.place(), Place::Session(_));
     // What is behind the palette or a menu doesn't move.
-    let open = s.projects().finder.is_some() || s.projects().menu.is_some();
-    if open && !ev.is_command('k') && !ev.is_command('f') {
+    let covered = s.projects().finder.is_some() || s.projects().menu.is_some();
+    let is = |keys: &[Shortcut]| keys.iter().any(|key| key.is(ev, tx));
+    let (commands, searches) = (is(&[keys::PALETTE, keys::HELP, keys::COMMANDS]), is(&[keys::SEARCH, keys::GO_TO]));
+    if covered && !commands && !searches {
         return false;
     }
-    if ev.is_command('k') {
+    if commands {
         finder::open(s, Mode::Commands, tx);
-    } else if ev.is_command('f') && s.place() == Place::Settings && !open {
+    } else if keys::SEARCH.is(ev, tx) && s.place() == Place::Settings && !covered {
         settings::search(s, tx);
-    } else if ev.is_command('f') {
+    } else if searches {
         finder::open(s, Mode::Search, tx);
-    } else if ev.is_command(',') {
+    } else if keys::SETTINGS.is(ev, tx) {
         s.go(Place::Settings, tx);
-    } else if ev.is_command('\\') && talks {
+    } else if keys::SWAP.is(ev, tx) && talks {
         columns::swap(s, tx);
+    } else if keys::CHANNELS.is(ev, tx) && open(s).is_some() {
+        toggle_channels(s);
     } else if ev.mods.alt && matches!(ev.key, Key::Up | Key::Down) && talks {
         next_channel(s, ev.key == Key::Up, tx);
     } else {

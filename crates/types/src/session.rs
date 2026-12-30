@@ -44,6 +44,9 @@ pub struct Session {
     /// It stands still in the middle of its work.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub halted: Option<Halted>,
+    /// Its run waits because the service with its model can't be reached. It goes on by itself when that is back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_network: bool,
     /// The message it went back to. That one and all after it are hidden until the next message is sent or the step back
     /// is undone.
     #[serde(skip_serializing_if = "Option::is_none")]
