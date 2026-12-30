@@ -114,7 +114,7 @@ export const agents: Row = {
 		await reread(at, token, placeOf(own))
 		say("It is saved in Proton Pass.")
 		await server(at, `${RPC}/check_sign_in`, {}, CHECK_MS).catch(() => {
-			throw new Problem("The new sign-in is saved, but the team that runs didn't take it. It counts from the next start of the app. The one before wasn't deleted.")
+			throw new Problem("The new sign-in is saved, but the team that runs didn't take it. It works from the next start of the app. The one before wasn't deleted.")
 		})
 		const opens = { mark: markOf(token), items }
 		note(at, { ...opens, old: true })
