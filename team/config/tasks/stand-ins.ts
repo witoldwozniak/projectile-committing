@@ -107,6 +107,8 @@ export class Tracker {
 			if (there && !["issue", "task"].includes(kind) && !same(there.made.by, by)) return { refused: "You didn't make this record." }
 			if (kind === "event" && !fields.who?.agent) return { refused: "In an event, name an agent in who." }
 		}
+		// As `fits` in tracker/src/records.blood has it.
+		if (id.length > 128 || !new RegExp(`^${kind}_[A-Za-z0-9]+$`).test(id)) return { refused: `The id of a record is "${kind}_" and letters or digits.` }
 		if ((there?.revision ?? 0) !== revision) return { conflict: there ?? null, why: `${id} was changed since.` }
 		if (fields.project && !this.records.has(fields.project)) return { refused: `There is no project ${fields.project}.` }
 		const mark = { by, at: Date.now() }
