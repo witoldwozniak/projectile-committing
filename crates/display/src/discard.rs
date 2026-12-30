@@ -126,7 +126,7 @@ pub fn answered<H: DisplayHost>(s: &mut H, id: &Id, path: &str, about: &Ask, ans
 /// Why the plugin did nothing.
 pub fn why(refusal: &DisplayRefusal) -> String {
     match refusal {
-        DisplayRefusal::NoPlugin => "The server runs without the app's plugin, which does this.".into(),
+        DisplayRefusal::NoPlugin => "This can't be done now: a part of the app is missing. Start the app again.".into(),
         DisplayRefusal::Refused(why) | DisplayRefusal::Failed(why) => why.clone(),
     }
 }

@@ -247,9 +247,9 @@ export class Trash {
 			const file = join(root, path)
 			if (path === "" || !isIn(root, file) || (await this.#isLinked(root, dirname(file)))) throw new Refusal(`${JSON.stringify(path)} is outside the project ${root}.`)
 			// The Git of this folder knows nothing of a file in there, so it would go away as a new one.
-			if (await isInAnother(root, file)) throw new Refusal(`${JSON.stringify(path)} is in a repository of its own. Take it back there.`)
+			if (await isInAnother(root, file)) throw new Refusal(`${JSON.stringify(path)} is in a repository of its own. It can only be discarded there, such as with \`git restore\` in a terminal.`)
 			const there = await kindOf(file)
-			if (there === "folder") throw new Refusal(`${JSON.stringify(path)} is a folder, and only files are taken back.`)
+			if (there === "folder") throw new Refusal(`${JSON.stringify(path)} is a folder. Only what changed in a file can be discarded.`)
 			const committed = await git.committed(path)
 			if (!there && !committed) throw new Refusal(`Nothing changed in ${JSON.stringify(path)} any more.`)
 			if (committed) await git.checked(path)
