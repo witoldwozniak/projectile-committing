@@ -231,12 +231,18 @@ pub(crate) fn take_aside<H: TextBoxHost>(s: &mut H, name: &str) -> Result<Option
     if !has_files {
         return Ok(Some((written, Vec::new())));
     }
-    let mut lost = Vec::new();
-    written.files.retain_mut(|file| {
-        // One that can't be read may still be where it came from. Otherwise it is told of.
-        take_stored(s, file).ok();
-        fill(file, &mut lost)
-    });
+    let (mut left, mut lost) = (Vec::new(), Vec::new());
+    for mut file in std::mem::take(&mut written.files) {
+        let taken = take_stored(s, &mut file);
+        // One that can't be read may still be where it came from.
+        if fill(&mut file, &mut lost) {
+            left.push(file);
+        } else if let Err(why) = taken {
+            // The next try may read it, so the draft stays where it is.
+            return Err(format!("This draft can't be brought back now, and stays saved: {why}"));
+        }
+    }
+    written.files = left;
     // Another window may have taken it meanwhile.
     let is_ours = change(s, |kept| kept.aside.remove(name).is_some())?;
     Ok(is_ours.then_some((written, lost)))
@@ -538,7 +544,7 @@ pub(crate) fn missing(lost: &[String]) -> String {
 /// Puts the content back into `file` from the file of its own.
 fn take_stored<H: TextBoxHost>(s: &H, file: &mut Attached) -> Result<(), String> {
     if let (None, Some(name)) = (&file.file.data, &file.stored.0) {
-        file.file.data = Some(s.kept_file(name)?);
+        file.file.data = s.kept_file(name)?;
     }
     Ok(())
 }

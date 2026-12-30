@@ -391,10 +391,10 @@ pub fn corner(s: &App) -> Vec<El> {
         move |s: &mut App, tx: &mut Tx| {
             (s.projects.single, s.projects.canvas_first) = (true, display);
             if !display {
-                // One with nothing on it is closed. The next thing opens it by itself.
+                // One with nothing for the user is closed then. The next thing opens it by itself.
                 let session = s.here().to_owned();
-                s.projects.single = !::display::can_close(s, &session);
                 ::display::leave(s, &session);
+                s.projects.single = is_open(s);
                 to_text_box(s, tx);
             }
         }

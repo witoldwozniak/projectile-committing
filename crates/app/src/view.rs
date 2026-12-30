@@ -6,6 +6,7 @@ use rune::{Cx, El, HelpLook, Tx, el, row, text};
 use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
+use crate::back;
 use crate::closing;
 use crate::keyboard;
 use crate::larger;
@@ -64,15 +65,19 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         }
         Page::Setup => {
             let said = troubles(s, s.trouble());
-            rune::col().key("setup").child(tools::view(s).grow(1.0).min_h(0.0)).children(said)
+            rune::col().key("setup").child(back::way(s)).child(tools::view(s).grow(1.0).min_h(0.0)).children(said)
         }
         Page::SetUp => {
             let said = troubles(s, s.trouble());
-            rune::col().key("set-up-page").child(setup::view(s).grow(1.0).min_h(0.0)).children(said)
+            rune::col().key("set-up-page").child(back::way(s)).child(setup::view(s).grow(1.0).min_h(0.0)).children(said)
         }
         Page::Accounts => {
             let said = troubles(s, s.trouble());
-            rune::col().key("accounts").child(::tools::accounts::view(s).grow(1.0).min_h(0.0)).children(said)
+            rune::col()
+                .key("accounts")
+                .child(back::way(s))
+                .child(::tools::accounts::view(s).grow(1.0).min_h(0.0))
+                .children(said)
         }
         Page::Talk => projects::columns(s, room, |alone| chat(s, alone), || display::view(s)),
     };

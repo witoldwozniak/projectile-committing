@@ -65,6 +65,8 @@ pub struct Web {
     stand_in: Option<rune::Image>,
     /// And why it would fail to load.
     pub fails: Option<String>,
+    /// The window closes, and the pages are asked whether that loses something.
+    leaves: Option<Leaving>,
     /// What the browser says itself about a page that can't be shown is open.
     pub more: bool,
 }
@@ -132,6 +134,14 @@ enum Closes {
     Unsaved,
     /// It didn't answer. The question may still be answered.
     Hangs(u64),
+}
+
+/// The answers of all pages to the end of the window.
+struct Leaving {
+    /// The numbers of the questions, each with what the page is called.
+    waits: Vec<(u64, String)>,
+    until: f64,
+    unsaved: Vec<String>,
 }
 
 /// So many seconds a page has to answer.
@@ -750,6 +760,51 @@ pub fn own_link<H: DisplayHost>(s: &mut H, address: &str, link: &str, tx: &mut T
         return;
     }
     s.follow(&session, link, None, false, tx);
+}
+
+/// The window closes: asks each page whether it has something to lose. [`unsaved`] has the answer.
+pub fn ask_all<H: DisplayHost>(s: &mut H) {
+    let until = s.clock() + ANSWERS;
+    let web = &mut s.display_mut().web;
+    let mut waits = Vec::new();
+    if let Some(host) = web.host.as_mut().filter(|host| matches!(host.status(), EngineStatus::Ready)) {
+        for (page, open) in &web.pages {
+            let Some(tab) = host.tab(open.id).filter(|_| matches!(page, Page::Tab(..))) else { continue };
+            if tab.load_error.is_some() || tab.refusal.is_some() {
+                continue;
+            }
+            let name = if tab.title.trim().is_empty() { tab.url.clone() } else { tab.title.clone() };
+            let script = json!({"expression": WOULD_ASK, "returnByValue": true});
+            if let Ok(request) = host.send_cdp(open.id, "Runtime.evaluate", script, None) {
+                waits.push((request, name));
+            }
+        }
+    }
+    web.leaves = Some(Leaving { waits, until, unsaved: Vec::new() });
+}
+
+/// What the pages are called that said they have something to lose. `None`: not all have answered yet. One that doesn't
+/// answer in time has said nothing.
+pub fn unsaved<H: DisplayHost>(s: &mut H) -> Option<Vec<String>> {
+    let now = s.clock();
+    let web = &mut s.display_mut().web;
+    let leaves = web.leaves.as_mut()?;
+    if let Some(host) = &mut web.host {
+        // An answer waits behind these, and nobody reads them.
+        host.clear_cdp_events();
+        leaves.waits.retain(|(request, name)| {
+            let answer = host.take_cdp_response(*request);
+            if matches!(&answer, Some(Ok(answer)) if answer["result"]["value"] == true) {
+                leaves.unsaved.push(name.clone());
+            }
+            answer.is_none()
+        });
+    }
+    if !leaves.waits.is_empty() && now < leaves.until {
+        return None;
+    }
+    leaves.unsaved.sort();
+    web.leaves.take().map(|leaves| leaves.unsaved)
 }
 
 /// "×" on the tab of a page. Returns whether the page is asked first, and the tab stays until then.

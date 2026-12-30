@@ -250,8 +250,12 @@ impl Index {
         let fits = |entry: &&Entry| words.iter().all(|word| entry.lower.contains(word));
         let named = |all: &[Entry]| {
             let mut found: Vec<Found> = all.iter().filter(fits).map(|entry| entry.found.clone()).collect();
-            // What begins with the words comes first.
-            found.sort_by_key(|found| !plainly(found.title.trim_start_matches('/')).starts_with(&query));
+            // What is called just that comes first, then what begins with the words, then what has them side by side.
+            found.sort_by_cached_key(|found| {
+                let title = plainly(found.title.trim_start_matches(['/', '#']));
+                let query = query.trim_start_matches(['/', '#']);
+                (title != query, !title.starts_with(query), !title.contains(query))
+            });
             found.truncate(MOST);
             found
         };

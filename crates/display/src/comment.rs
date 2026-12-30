@@ -203,7 +203,7 @@ pub fn bar<H: DisplayHost>(s: &H, session: &str, path: Option<&str>) -> Option<E
         .key("comment-words")
         .w_full();
     let empty = comment.words.text.trim().is_empty();
-    let button = look::button(look, "comment-add", "Add to message").fill(look.accent);
+    let button = look::main(look, look::button(look, "comment-add", "Add to message"));
     let buttons = row()
         .w_full()
         .items_center()

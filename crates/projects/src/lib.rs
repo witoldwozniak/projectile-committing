@@ -38,8 +38,8 @@ mod work;
 
 use host::keys::{self, Shortcut};
 use host::{Host, Place, Scene};
-use look::{motion, size};
-use rune::{El, Key, KeyEvent, Tx, col, row};
+use look::{Ringed as _, motion, size};
+use rune::{Cursor, El, Key, KeyEvent, Phase, Tx, col, el, row};
 use types::{Command, Update, tracker};
 
 pub use asks::{
@@ -70,7 +70,9 @@ use kept::Kept;
 
 /// The width of the strip and of the channels, each with the line after it.
 const STRIP: f32 = size::STRIP + size::LINE;
-const CHANNELS: f32 = size::CHANNELS + size::LINE;
+/// The least and the most that the list of the channels gets, and how far an arrow key moves its edge.
+const CHANNELS: [f32; 2] = [200.0, 400.0];
+const STEP: f32 = 10.0;
 
 /// What this part itself keeps.
 #[derive(Default)]
@@ -102,6 +104,9 @@ pub struct State {
     pictures: icons::Pictures,
     /// The column in the center while the line is dragged.
     share: Option<f32>,
+    /// How wide the user drags the list of the channels right now, and how wide it is.
+    channels: Option<f32>,
+    channels_wide: Wide,
     /// Less motion is asked for, by the system or by the setting. The window says so with each frame.
     still: std::cell::Cell<bool>,
     /// The channels don't stand beside a session: the window has no room for them, or the user hid them. It says how wide it is
@@ -146,6 +151,15 @@ impl State {
     /// `waker` is called when something is ready that was read beside the window.
     pub fn attach(&mut self, waker: rune::Waker) {
         self.pictures.attach(waker);
+    }
+}
+
+/// How wide the list of the channels is. The window says with each frame how much room there is.
+struct Wide(std::cell::Cell<f32>);
+
+impl Default for Wide {
+    fn default() -> Wide {
+        Wide(std::cell::Cell::new(size::CHANNELS))
     }
 }
 
@@ -427,10 +441,17 @@ use open as home_open;
 /// What a window that is `width` wide has beside [`side`]. Without room there for the chat and the display, the channels
 /// fold, and a button in the heading lays them over the session. While a name is written in them they stay as they are.
 pub fn beside<H: ProjectsHost>(s: &H, width: f32) -> f32 {
-    let room = width - STRIP - CHANNELS;
-    let narrow = if rename::holds_the_list(s) { s.projects().narrow.get() } else { s.projects().hidden || room < BOTH };
-    s.projects().narrow.set(narrow);
-    if narrow { width - STRIP } else { room }
+    let state = s.projects();
+    let wish = state.channels.or(state.kept().channels).unwrap_or(size::CHANNELS).clamp(CHANNELS[0], CHANNELS[1]);
+    let rest = width - STRIP - size::LINE;
+    // The list gives way down to its least before it folds. How wide the user wants it doesn't count for that, or it would
+    // fold under the pointer that drags it.
+    let no_room = rest - CHANNELS[0] < BOTH;
+    let narrow = if rename::holds_the_list(s) { state.narrow.get() } else { state.hidden || no_room };
+    state.narrow.set(narrow);
+    let wide = if no_room { wish } else { wish.min(rest - BOTH) };
+    state.channels_wide.0.set(wide);
+    if narrow { width - STRIP } else { rest - wide }
 }
 
 /// Hides the channels beside the session, or shows them again. Without room for them there, they come and go over it.
@@ -462,9 +483,50 @@ pub fn side<H: ProjectsHost>(s: &H) -> El {
         let list =
             motion::comes(col().key("channels-come").h_full().child(channels::view(s)), Some(motion::From::Left));
         let ground = col().key("channels-side").h_full().shrink_by(0.0).fill(look.side).clip_x();
-        side = side.child(ground.child(list)).child(look::line_down(look));
+        side = side.child(ground.child(list)).child(look::line_down(look).child(edge::<H>(look)));
     }
     with_layers(s, side)
+}
+
+/// The edge of the list of the channels, which can be dragged. A double click brings back the width from the start.
+fn edge<H: ProjectsHost>(look: &look::Look) -> El {
+    el().key("channels-edge")
+        .role("separator")
+        .label("Resize the channels")
+        .focusable(true)
+        .ring(look)
+        .pin(Some(-3.0), Some(0.0), None, Some(0.0))
+        .w(7.0)
+        .cursor(Cursor::ResizeColumn)
+        .on_drag(|s: &mut H, drag, tx: &mut Tx| {
+            match drag.phase {
+                Phase::Down if drag.clicks == 2 => {
+                    s.projects_mut().channels = None;
+                    keep(s, |kept| kept.channels = None);
+                }
+                Phase::Down => drag.data = s.projects().channels_wide.0.get(),
+                Phase::Move => {
+                    s.projects_mut().channels = Some((drag.data + drag.dx).clamp(CHANNELS[0], CHANNELS[1]));
+                }
+                Phase::Up => {
+                    if let Some(wide) = s.projects_mut().channels.take() {
+                        keep(s, |kept| kept.channels = Some(wide));
+                    }
+                }
+            }
+            tx.instant();
+        })
+        .on_key(|s: &mut H, ev, tx: &mut Tx| {
+            let by = match ev.key {
+                Key::Left => -STEP,
+                Key::Right => STEP,
+                _ => return false,
+            };
+            let wide = (s.projects().channels_wide.0.get() + by).clamp(CHANNELS[0], CHANNELS[1]);
+            keep(s, |kept| kept.channels = Some(wide));
+            tx.instant();
+            true
+        })
 }
 
 /// Whether one of those is there, so that something of the window can be behind it.

@@ -511,8 +511,7 @@ pub fn view<H: ToolsHost>(s: &H) -> El {
     });
     let back = state.done.is_some().then(|| {
         let says = if s.store().all_conversations().is_empty() { "Back" } else { "Back to your conversation" };
-        look::button(look, "back-to-talk", says)
-            .fill(look.accent)
+        look::main(look, look::button(look, "back-to-talk", says))
             .self_start()
             .on_press(|s: &mut H, tx: &mut Tx| s.back(tx))
     });
@@ -904,8 +903,7 @@ fn way_in<H: ToolsHost>(s: &H, service: &Service, way: &Way, open: &Open) -> El 
     let more = has_more.then(|| row().w_full().flex_wrap().gap(space::S).children(page).children(anyway));
     let wrong = open.wrong.clone().map(|wrong| words(wrong, text::SMALL, look.failed).role("alert").w_full().wrap());
     let busy = s.tools().accounts.is_busy();
-    let act = look::button(look, "do-way", if busy { "One moment…" } else { does })
-        .fill(look.accent)
+    let act = look::main(look, look::button(look, "do-way", if busy { "One moment…" } else { does }))
         .on_press(|s: &mut H, _: &mut Tx| go(s));
     let last = row().w_full().items_center().gap(space::S);
     let last = match key {

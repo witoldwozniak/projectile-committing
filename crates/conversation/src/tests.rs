@@ -706,6 +706,28 @@ fn an_answer_that_names_a_message_goes_where_it_belongs() {
     assert_eq!(page.marks["m6"].answers.as_deref(), Some("m1"));
 }
 
+/// The harness also tells the agent things that nobody has to know, such as the date.
+#[test]
+fn a_notice_that_is_left_out_cuts_no_turn_in_two() {
+    let silent = |id: &str| Message::Notice(types::Notice { id: id.into(), ..types::Notice::default() });
+    let messages = vec![
+        user("m1", 1, "Begin."),
+        silent("m2"),
+        reply("m3", 1, 1, vec![does("a", StepState::Done)]),
+        silent("m4"),
+        reply("m5", 1, 2, vec![text("Done.")]),
+        silent("m6"),
+    ];
+    for works in [true, false] {
+        let mut s = with(Look::dark(), messages.clone(), Vec::new());
+        s.hear(Update::Works { session: ROOM.into(), works });
+        let page = Page::new(&source(&s, ROOM), None, 0);
+        let keys: Vec<&str> = page.rows.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys, ["m1", "turn-m1"], "works: {works}");
+        assert!(matches!(&page.rows[1].what, What::Turn(turn) if turn.replies.len() == 2 && turn.live == works));
+    }
+}
+
 #[test]
 fn a_message_in_the_middle_of_the_work_ends_the_turn_before_it() {
     let messages = vec![
@@ -857,6 +879,39 @@ fn a_key_that_was_refused_leads_to_its_service() {
         click(&mut drawn, KEY);
         let went = Done::Went(Place::Accounts(model.map(str::to_owned)));
         assert_eq!(drawn.state.done.last(), Some(&went));
+    }
+}
+
+/// The harness says which files are others after a reply than before, whoever changed them.
+#[test]
+fn a_file_that_the_agent_can_not_have_changed_is_not_said_to_be_its_work() {
+    let change = types::Change {
+        path: "guide.md".into(),
+        change: types::ChangeKind::Modified,
+        added: 1,
+        removed: 0,
+        patch: None,
+    };
+    let edit = types::Step { changes: vec![change], ..step("b", "edit", "guide.md", StepState::Done) };
+    let unnamed = step("b", "edit", "guide.md", StepState::Failed);
+    let shown = |steps: Vec<types::Step>| {
+        let parts = steps.into_iter().map(|step| Part::Step(Box::new(step))).chain([text("Done.")]).collect();
+        let mut answer = reply("m2", 1, 1, parts);
+        let Message::Reply(one) = &mut answer else { unreachable!() };
+        one.changed = vec!["guide.md".into(), "mine.md".into()];
+        words(&mut open(with(Look::dark(), vec![user("m1", 1, "Go."), answer], Vec::new())))
+    };
+    let read = || step("a", "read", "guide.md", StepState::Done);
+    let nothing = shown(vec![read()]);
+    assert!(!nothing.contains("changed") && !nothing.contains("mine.md"), "{nothing}");
+    let one = shown(vec![read(), edit.clone()]);
+    assert!(one.contains("1 file changed") && !one.contains("mine.md"), "{one}");
+    // Nobody knows what these did.
+    for unclear in
+        [step("c", "shell", "Tidy up", StepState::Done), step("c", "lamps_light", "", StepState::Done), unnamed]
+    {
+        let both = shown(vec![edit.clone(), unclear]);
+        assert!(both.contains("2 files changed") && both.contains("mine.md"), "{both}");
     }
 }
 
@@ -1916,6 +1971,16 @@ fn a_right_click_on_a_link_can_copy_where_it_leads() {
     click(&mut drawn, "do-copy-link-m2");
     assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "https://example.com/rooms");
     assert_eq!(drawn.state.done, [], "nothing was opened");
+
+    // The path of a file as it is on the disk.
+    let read = types::Step { input: json!({"path": "docs/50% #1.md"}), ..step("a", "read", "", StepState::Done) };
+    let messages =
+        vec![user("m1", 1, "Where?"), reply("m2", 1, 1, vec![Part::Step(Box::new(read)), text("`docs/50% #1.md:12`")])];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    right_click(&mut drawn, "\u{2066}", 20.0);
+    click(&mut drawn, "do-copy-link-m2");
+    assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "docs/50% #1.md:12");
 }
 
 #[test]
@@ -3237,10 +3302,17 @@ fn to_its_end(rows: i64, before: impl Fn(bool) -> Vec<Part>) -> (Vec<f32>, Vec<u
         thinking.push(words(&mut drawn).matches("Thinking").count());
         stood.extend(done.then(|| top(&drawn, "text-v2")));
     }
-    drawn.update(|s, tx| tell(s, Update::Works { session: ROOM.into(), works: false }, tx));
-    for _ in 0..60 {
-        run(&mut drawn, 1);
-        stood.push(top(&drawn, "text-v2"));
+    // The harness says that the turn has ended before it says that the session rests.
+    let ended = types::Notice { id: "v3".into(), ends_turn: true, ..types::Notice::default() };
+    let ended = Update::Message { session: ROOM.into(), message: Box::new(Message::Notice(ended)) };
+    for update in [ended, Update::Works { session: ROOM.into(), works: false }] {
+        drawn.update(|s, tx| tell(s, update, tx));
+        for _ in 0..30 {
+            drawn.update(|s, tx| _ = poll(s, tx));
+            run(&mut drawn, 1);
+            stood.push(top(&drawn, "text-v2"));
+        }
+        thinking.push(words(&mut drawn).matches("Thinking").count());
     }
     (stood, thinking)
 }
@@ -3278,13 +3350,13 @@ fn an_answer_stays_where_it_is_when_the_turn_ends() {
 fn thinking_is_said_once_and_then_how_long_it_took() {
     // Before the first word, while it thinks aloud, after that, while it answers, and when the answer is there.
     let (_, thinking) = to_its_end(1, |done| vec![think(done)]);
-    assert_eq!(thinking, [1, 1, 0, 0, 0]);
+    assert_eq!(thinking, [1, 1, 0, 0, 0, 0, 0]);
     let (_, thinking) =
         to_its_end(1, |done| vec![does("a", StepState::Done)].into_iter().chain(done.then(|| think(true))).collect());
-    assert_eq!(thinking, [1, 1, 0, 0, 0], "between a step and the next");
+    assert_eq!(thinking, [1, 1, 0, 0, 0, 0, 0], "between a step and the next");
     // The end of the thought is known only at the end of the reply.
     let (_, thinking) = to_its_end(1, |_| vec![think(false)]);
-    assert_eq!(thinking, [1, 1, 1, 0, 0]);
+    assert_eq!(thinking, [1, 1, 1, 0, 0, 0, 0]);
 }
 
 /// Where the marked words stand, from the top of the window.

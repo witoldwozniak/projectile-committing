@@ -126,7 +126,7 @@ impl Page {
         let mut before = "";
         let works = to.is_none() && store.works(id);
         let running = if works { running(talk) } else { None };
-        for (at, message) in talk.messages[..until].iter().enumerate() {
+        for (at, message) in talk.messages[..until].iter().enumerate().filter(|(_, message)| !is_left_out(message)) {
             let ends = match message {
                 Message::Reply(_) => {
                     let begin = || (format!("turn-{before}"), Turn::default());
@@ -164,7 +164,7 @@ impl Page {
             page.put(&thread, Row { key: id.to_owned(), what: ends, news: false, day: None });
             before = id;
         }
-        if works && running.is_none() {
+        if works && running.is_none() && !rests(&talk.messages[..until]) {
             let (_, turn) = turn.get_or_insert_with(|| (format!("turn-{before}"), Turn::default()));
             turn.live = true;
         }
@@ -297,7 +297,7 @@ pub(crate) fn is_after(talk: &Talk, id: &str, other: &str) -> bool {
 pub(crate) fn running(talk: &Talk) -> Option<usize> {
     let wrote = |message: &Message| match message {
         Message::User(_) => true,
-        Message::Notice(notice) => !notice.text.is_empty(),
+        Message::Notice(notice) => !notice.text.is_empty() || is_left_out(message),
         Message::Reply(_) | Message::Compaction(_) => false,
     };
     let at = talk.messages.iter().rposition(|message| !wrote(message))?;
@@ -305,11 +305,23 @@ pub(crate) fn running(talk: &Talk) -> Option<usize> {
     matches!(&talk.messages[at], Message::Reply(reply) if open(reply)).then_some(at)
 }
 
+/// Whether nobody has to know of this notice, and it ends nothing: the agent goes on around it.
+pub(crate) fn is_left_out(message: &Message) -> bool {
+    matches!(message, Message::Notice(notice) if notice.text.is_empty() && !notice.ends_turn && notice.failure.is_none())
+}
+
+/// Whether the last turn has ended, and nothing was said since. The harness still calls the session working for a moment
+/// then, in which no other turn begins.
+pub(crate) fn rests(messages: &[Message]) -> bool {
+    let last = messages.iter().rfind(|message| !is_left_out(message));
+    matches!(last, Some(Message::Notice(notice)) if notice.ends_turn)
+}
+
 /// How many messages these are for a person: all replies of a turn are one.
 pub(crate) fn count(messages: &[Message]) -> usize {
     let mut turn = false;
     let mut count = 0;
-    for message in messages {
+    for message in messages.iter().filter(|message| !is_left_out(message)) {
         let reply = matches!(message, Message::Reply(_));
         let silent = matches!(message, Message::Notice(notice) if notice.text.is_empty());
         if !silent && !(reply && turn) {
@@ -551,7 +563,8 @@ impl Turn {
         all
     }
 
-    /// The files it changed, each once, with all that was added to it and removed.
+    /// The files it changed, each once, with all that was added to it and removed. The harness only knows which files were
+    /// others after each reply than before. When no step can have changed one of them, somebody else did: mostly the person.
     pub fn changes(&self, talk: &Talk) -> Vec<Changed> {
         let mut all: Vec<Changed> = Vec::new();
         let mut add = |path: &str, change: Option<&Change>| {
@@ -564,11 +577,23 @@ impl Turn {
                 all[at].lines = Some((added + change.added, removed + change.removed));
             }
         };
+        let may_change_more = self.replies(talk).flat_map(Reply::steps).any(may_change_more);
         for reply in self.replies(talk) {
             reply.steps().flat_map(|step| &step.changes).for_each(|change| add(&change.path, Some(change)));
-            reply.changed.iter().for_each(|path| add(path, None));
+            reply.changed.iter().filter(|_| may_change_more).for_each(|path| add(path, None));
         }
         all
+    }
+}
+
+/// Whether `step` can have changed files that it doesn't name. So can every tool that isn't known here.
+fn may_change_more(step: &Step) -> bool {
+    match step.tool.as_str() {
+        "read" | "glob" | "grep" | "list" | "search" | "codesearch" | "webfetch" | "websearch" | "question"
+        | "skill" | "todowrite" | "todo" => false,
+        // One that failed may have done a part of it.
+        "write" | "edit" | "patch" | "apply_patch" | "multiedit" => step.changes.is_empty(),
+        _ => true,
     }
 }
 
