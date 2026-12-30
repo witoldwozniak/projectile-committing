@@ -309,11 +309,17 @@ pub trait EditorsHost: Host {
         });
     }
 
-    /// The user makes a new file on the display of `session`. [`Self::show_file`] comes once it is there, and what they type
-    /// meanwhile is for it. `false`: it couldn't be made.
-    fn makes(&mut self, session: &str, _: bool) {
-        let _ = session;
+    /// The user makes a new file on the display of `session`, and what they type meanwhile is for it. Returns the number by which
+    /// the window knows it until [`Self::made`] or [`Self::not_made`].
+    fn makes(&mut self, _session: &str) -> u64 {
+        0
     }
+
+    /// The new file number `made` is at `path`. [`Self::show_file`] comes next.
+    fn made(&mut self, _made: u64, _path: &str) {}
+
+    /// It couldn't be made.
+    fn not_made(&mut self, _made: u64) {}
 
     /// Shows the file on the display: of `session` if there is one, otherwise wherever the user sees it best. Its folder is
     /// `directory`, which needn't be that of the open session.

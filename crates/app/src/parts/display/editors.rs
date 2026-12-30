@@ -57,12 +57,14 @@ impl EditorsHost for App {
         tx.set_full_screen(on);
         true
     }
-    fn makes(&mut self, session: &str, goes_on: bool) {
-        if goes_on {
-            display::makes(self, session);
-        } else {
-            display::let_go(self);
-        }
+    fn makes(&mut self, session: &str) -> u64 {
+        display::makes(self, session)
+    }
+    fn made(&mut self, made: u64, path: &str) {
+        display::made(self, made, path);
+    }
+    fn not_made(&mut self, made: u64) {
+        display::not_made(self, made);
     }
     fn show_file(&mut self, session: Option<&str>, directory: &str, path: &str, tx: &mut Tx) {
         let id = (directory.to_owned(), path.to_owned());

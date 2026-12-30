@@ -2879,6 +2879,71 @@ fn a_new_document_has_the_keyboard_and_its_title_is_typed_over() {
     assert_eq!(text(&drawn, HERE), "draft!");
 }
 
+/// The server takes its time, and they go on with something else.
+#[test]
+fn what_was_typed_for_a_file_that_is_not_there_yet_is_never_lost_without_a_word() {
+    let lost = |words: &str| format!("What you typed is lost, because its file wasn't there yet: {words}");
+    let begins = || {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(HERE));
+        clicks(&mut drawn, "display-plus");
+        clicks(&mut drawn, "new-document");
+        for letter in ["F", "a", "s", "t"] {
+            types(&mut drawn, letter);
+        }
+        press(&mut drawn, Key::Enter);
+        types(&mut drawn, "one");
+        drawn
+    };
+    let says = |drawn: &mut Runtime<App>, words: &str| {
+        let all = host::words(drawn);
+        assert!(all.contains(&lost(words)), "{words}: {all}");
+    };
+    // Into their message, which gets only what comes after that.
+    let mut drawn = begins();
+    clicks(&mut drawn, &in_text_box(HERE));
+    says(&mut drawn, "Fast one");
+    types(&mut drawn, "MSG");
+    assert_eq!(text(&drawn, HERE), "MSG");
+    // Away with Escape.
+    let mut drawn = begins();
+    press(&mut drawn, Key::Escape);
+    says(&mut drawn, "Fast one");
+    // Nothing was typed, so there is nothing to say.
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, "display-plus");
+    clicks(&mut drawn, "new-document");
+    clicks(&mut drawn, &in_text_box(HERE));
+    assert!(!host::words(&mut drawn).contains("is lost"));
+}
+
+/// Two new files at once, of which the first is there first.
+#[test]
+fn what_is_typed_for_a_second_new_file_never_goes_into_the_first() {
+    let mut drawn = as_it_runs(THERE);
+    drawn.update(|s, _| {
+        let first = display::makes(s, HERE);
+        let second = display::makes(s, HERE);
+        assert_ne!(first, second);
+    });
+    types(&mut drawn, "two");
+    drawn.update(|s, tx| {
+        display::made(s, 1, ".projectile/new/Document.md");
+        display::by_user(s, HERE, &Item::File { path: ".projectile/new/Document.md".into(), lines: None });
+        // The first can't be made, long after they went on with the second.
+        display::not_made(s, 1);
+        _ = tx;
+    });
+    assert!(!host::words(&mut drawn).contains("is lost"));
+    drawn.update(|s, _| {
+        assert!(display::is_opening(s), "the second one still waits");
+        display::not_made(s, 2);
+        assert!(!display::is_opening(s));
+    });
+    frames(&mut drawn);
+    assert!(host::words(&mut drawn).contains("wasn't there yet: two"));
+}
+
 /// An agent opens a terminal while they write to it.
 #[test]
 fn what_an_agent_opens_never_takes_the_keyboard() {
