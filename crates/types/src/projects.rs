@@ -111,6 +111,11 @@ impl Projects {
         known.max_by_key(|folder| folder.len()).unwrap_or(directory)
     }
 
+    /// The folders that the harness has a project for, also those that aren't shown.
+    pub fn known(&self) -> impl Iterator<Item = &str> {
+        self.known.iter().map(|project| &*project.directory)
+    }
+
     /// The project in the folder `home`, when the harness has one there.
     pub fn at(&self, home: &str) -> Option<&Project> {
         self.known.iter().find(|p| p.directory == home)

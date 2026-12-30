@@ -165,6 +165,9 @@ pub struct App {
     arranged: usize,
     /// Sessions that were deleted, and what was said, that the window has yet to act on. The store knows of both.
     gone: Vec<Gone>,
+    /// By the folder of a project that was moved: where to, and its conversations that the server doesn't know yet. When the
+    /// move was a mistake, they are looked for in another project.
+    went: HashMap<String, (String, Vec<String>)>,
     news: Vec<Update>,
     /// The sessions with words of the user that the server's list left out, and that it was asked for since the connection.
     looked_up: HashSet<String>,
@@ -265,6 +268,7 @@ impl App {
             #[cfg(test)]
             arranged: 0,
             gone: Vec::new(),
+            went: Default::default(),
             looked_up: HashSet::new(),
             news: Vec::new(),
             instead: None,
@@ -305,6 +309,7 @@ impl App {
             Ok(folder) => self.projects.delivery.connect(folder, projects::delivery::PATIENCE, waker.clone()),
             Err(problem) => self.say(problem),
         }
+        self.projects.look_after_folders(&waker);
         self.attach(waker);
         pointing::connect(self);
     }
@@ -637,11 +642,10 @@ impl App {
             return self.text_box.state.draft(session).and_then(Draft::known).cloned();
         };
         let title = Some(info.title.trim().to_owned()).filter(|title| !title.is_empty());
+        // While it isn't known in which clone it works, only its own folder is sure to be the right one.
         let home = self.store.home(session).unwrap_or(&info.directory);
         // A conversation can work in a folder of its project. A thread's worktree goes with its task.
-        // While it isn't known in which clone it works, only its own folder is sure to be the right one.
-        let placed = self.store.projects.is_placed(info);
-        let stays = info.parent.is_none() && (!placed || self.store.projects.around(&info.directory) == home);
+        let stays = info.parent.is_none() && self.store.projects.around(&info.directory) == home;
         let folder = if stays { info.directory.clone() } else { home.to_owned() };
         Some(Known { name: title, folder })
     }
@@ -734,6 +738,15 @@ impl App {
             Update::AllSessions => {
                 self.lists.1 = true;
                 self.arrange();
+            }
+            Update::Session(info) => {
+                // It can be moved to another folder, by the person or by an agent.
+                if let Some(draft) = self.text_box.state.draft_mut(&info.id)
+                    && draft.directory != info.directory
+                {
+                    draft.directory.clone_from(&info.directory);
+                    self.ask(Command::Catalog { directory: info.directory.clone() });
+                }
             }
             _ => {}
         }
@@ -955,6 +968,29 @@ impl App {
         // A later one's id comes first in the alphabet.
         found.sort_by_key(|draft| &draft.session);
         found
+    }
+
+    /// The project in the folder `old` is in `new` from now on.
+    pub fn project_moved(&mut self, old: &str, new: &str) {
+        for opened in self.opened.iter_mut().chain([&mut self.directory]).filter(|opened| *opened == old) {
+            new.clone_into(opened);
+        }
+        if let Some(last) = self.last.remove(old) {
+            self.last.insert(new.to_owned(), last);
+        }
+        // What wasn't sent yet begins in the new folder.
+        let before = self.went.remove(old);
+        let is_back = |draft: &Draft| {
+            before.as_ref().is_some_and(|(to, all)| draft.directory == *to && all.contains(&draft.session))
+        };
+        let ours = |draft: &&Draft| draft.directory == old || is_back(draft);
+        let unheard = self.text_box.state.drafts().filter(ours).filter(|draft| self.is_new(draft));
+        let unheard: Vec<String> = unheard.map(|draft| draft.session.clone()).collect();
+        self.went.insert(old.to_owned(), (new.to_owned(), unheard.clone()));
+        for session in unheard {
+            self.text_box.state.draft_mut(&session).expect("it was just there").directory = new.to_owned();
+            self.ask(Command::Open { session, directory: new.to_owned() });
+        }
     }
 
     /// Shows a project: the conversation that was last open in it, otherwise its latest one, otherwise one that only holds
