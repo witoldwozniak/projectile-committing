@@ -165,7 +165,7 @@ What to know about the rest:
 - **A message to an agent that isn't there**, or that the settings switch off, comes back with that reason. OpenCode
   would take it, and nobody would answer. When the server doesn't say for sure that the agent is missing, the message
   goes.
-- **"OpenCode doesn't have this conversation"** (`Session not found`) has two causes, as far as a search with three
+- **"This conversation isn't there any more"** (`Session not found`) has two causes, as far as a search with three
   windows and thousands of commands found: another window acts on a conversation in the moment before it is created, or
   on one whose first message was refused, because the adapter takes an empty conversation away again. No conversation
   that was there when it was asked for was "not found". A conversation is made only when its first message can go, about

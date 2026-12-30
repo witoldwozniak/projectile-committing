@@ -414,7 +414,7 @@ test("the tracker gets the window's token, nothing of the browser's, and only af
 
 	const stranger = await list()
 	expect(stranger.status).toBe(502)
-	expect(JSON.parse(stranger.text).message).toContain("Another program answers where the work tracker should be.")
+	expect(JSON.parse(stranger.text).message).toContain("Another program answers in place of the part of the app that keeps tasks.")
 	expect(signed).toEqual([])
 
 	honest = true
