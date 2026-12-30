@@ -9,10 +9,10 @@ use rune::{El, PayloadHoverPhase, ScrollSpec, Side, Tx, col, el, row};
 
 use crate::bits::{self, Scrolled, count};
 use crate::doing::{Sum, goings, sums};
-use crate::finder::{self, Mode};
+use crate::finder;
 use crate::kept::{Dragged, Folder, Item, Target};
 use crate::menu::{self, Of};
-use crate::{ProjectsHost, icons, keep, open};
+use crate::{OnDisk, ProjectsHost, icons, keep, open};
 
 /// The height that each icon has for itself.
 const SLOT: f32 = size::PROJECT + space::S;
@@ -73,7 +73,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         .help("Open a folder as a project")
         .help_side(Side::Right)
         .child(bits::glyph(look, &bits::PLUS, 18.0))
-        .on_press(|s: &mut H, tx: &mut Tx| finder::open(s, Mode::Folder, tx));
+        .on_press(|s: &mut H, tx: &mut Tx| finder::add(s, tx));
     let at_home = s.place() == Place::Home;
     let start = el()
         .size(size::PROJECT, size::PROJECT)
@@ -217,14 +217,16 @@ impl<H: ProjectsHost> Strip<'_, H> {
         let sum = self.sum(home);
         let muted = self.s.settings().muted.contains(home);
         let news = sum.news();
+        let gone = self.s.folder_is(home) == OnDisk::Gone;
         let says = match (news, muted) {
+            _ if gone => format!("{name}: its folder can't be found"),
             (true, _) => format!("{name}: {}", sum.words()),
             (false, true) => format!("{name}, muted"),
             (false, false) => name.to_owned(),
         };
         let dragged = Dragged::Project(home.to_owned());
         let icon = icons::icon(self.s, home, size::PROJECT);
-        let icon = if muted { icon.opacity(0.5) } else { icon };
+        let icon = if muted || gone { icon.opacity(0.5) } else { icon };
         let icon = if self.aims(&Target::With(home.to_owned())) { icon.border(2.0, look.text) } else { icon };
         let (key, folder) = (format!("project-{home}"), home.to_owned());
         // What is new in the open project stands in its channels, beside it.

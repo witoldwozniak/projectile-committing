@@ -553,6 +553,7 @@ impl Opencode {
             Command::Rename { session, title } => self.update(ticket, session, json!({"title": title})),
             Command::Archive { session, archived } => self.update(ticket, session, json!({"archived": archived})),
             Command::Delete { session } => self.call(Some(ticket), What::Delete { session }),
+            Command::LookAgain => self.call(Some(ticket), What::LookAgain),
             Command::WorkIn { session, directory } => self.call(Some(ticket), What::WorkIn { session, directory }),
             Command::Viewed { session, until } => {
                 self.viewed.insert(session.clone(), until);

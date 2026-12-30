@@ -196,6 +196,22 @@ impl Kept {
         self.removed.insert(home.to_owned(), now);
     }
 
+    /// The project in `old` is in `new` now, with its place, its name and its color. What `new` has already counts.
+    pub fn relocate(&mut self, known: &[String], old: &str, new: &str, now: Time) {
+        self.settle(known);
+        fn goes<T>(all: &mut BTreeMap<String, T>, old: &str, new: &str) {
+            if let Some(what) = all.remove(old) {
+                all.entry(new.to_owned()).or_insert(what);
+            }
+        }
+        goes(&mut self.places, old, new);
+        goes(&mut self.names, old, new);
+        goes(&mut self.colors, old, new);
+        self.added.remove(old);
+        self.removed.remove(new);
+        self.added.entry(new.to_owned()).or_insert(now);
+    }
+
     /// An empty name, and its `own`, give it that again.
     pub fn rename(&mut self, home: &str, own: &str, name: &str) {
         match name.trim() {

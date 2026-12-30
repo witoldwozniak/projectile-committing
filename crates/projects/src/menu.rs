@@ -7,7 +7,7 @@ use rune::{Align, El, HasPopup, Key, ScrollSpec, Side, TextEdit, Tx, col};
 use crate::doing::{is_away, rests};
 use crate::kept::{Dragged, Item, Target};
 use crate::rename::{self, At};
-use crate::{ProjectsHost, bits, channels, keep, list, settings, strip};
+use crate::{OnDisk, ProjectsHost, bits, channels, finder, keep, list, settings, strip};
 
 /// What a menu is about.
 #[derive(Clone, Debug, PartialEq)]
@@ -138,6 +138,18 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             item("rename", "Rename\u{2026}", Box::new(act));
             // The folder and the pictures are on the computer of the harness.
             if s.same_folders() {
+                match s.folder_is(home) {
+                    OnDisk::Gone => {
+                        let folder = home.clone();
+                        let act = move |s: &mut H, tx: &mut Tx| finder::find_again(s, folder.clone(), tx);
+                        item("find-again", "Show where it is now\u{2026}", Box::new(act));
+                    }
+                    OnDisk::There { git: false } => {
+                        let folder = home.clone();
+                        item("start-git", "Start Git", Box::new(move |s: &mut H, _: &mut Tx| s.start_git(&folder)));
+                    }
+                    OnDisk::There { git: true } | OnDisk::Unknown => {}
+                }
                 let folder = home.clone();
                 let act = move |s: &mut H, tx: &mut Tx| list::pick_picture(s, folder.clone(), tx);
                 item("picture", "Choose a picture\u{2026}", Box::new(act));

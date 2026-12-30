@@ -5,7 +5,7 @@ use look::{corner, size, space, text};
 use rune::{El, Tx, col, el, row};
 use types::Waits;
 
-use crate::finder::{self, Mode};
+use crate::finder;
 use crate::{ProjectsHost, Provider, bits};
 
 /// Whether nobody wrote anything yet. Until the harness listed all of it, nobody knows.
@@ -26,7 +26,7 @@ pub fn steps<H: ProjectsHost>(s: &H, provider: Provider) -> Vec<El> {
         let open = look::button(look, "first-folder", "Open a folder")
             .fill(look.selected)
             .press_on_down()
-            .on_press(|s: &mut H, tx: &mut Tx| finder::open(s, Mode::Folder, tx));
+            .on_press(|s: &mut H, tx: &mut Tx| finder::add(s, tx));
         steps.push(("Open a folder as a project", "Agents read and change the files in it.", Some(open.self_start())));
     }
     // A conversation opens without a provider too, and says there what is missing.

@@ -50,6 +50,20 @@ pub fn says_itself(s: &App, update: &Update) -> bool {
     matches!(update, Update::Refused { ticket, why: Refusal::Changed(_) } if s.projects.records.made.contains_key(ticket))
 }
 
+/// The project in `old` is in `new` now. Its tasks, reports and rules belong to its record, so that goes along.
+pub fn moved(s: &mut App, old: &str, new: &str) {
+    let records = &s.store.records;
+    // One that is there already has its own.
+    let Some(record) = records.project_at(old).filter(|_| records.project_at(new).is_none()) else { return };
+    let Content::Project(project) = &record.content else { unreachable!("it was found as one") };
+    let content = Content::Project(Project { directory: new.to_owned(), ..project.clone() });
+    let change = Change::Save { id: record.id.clone(), content, revision: record.revision };
+    // Until the tracker says so, no other one is made for the new folder.
+    let now = (s.store.projects.own_name(new).to_owned(), records.removed(&id_of(new)).unwrap_or(0));
+    s.projects.records.saved.insert(new.to_owned(), now);
+    s.save(change);
+}
+
 /// Makes the records that are missing, and gives a project the name that it has in the harness now.
 pub fn poll(s: &mut App) {
     if !s.projects.records.known {

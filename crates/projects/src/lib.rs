@@ -17,6 +17,7 @@ pub mod kept;
 mod list;
 mod menu;
 mod notes;
+mod paths;
 mod rename;
 mod sample;
 mod scenes;
@@ -47,7 +48,7 @@ pub use icons::{
     all_chosen as chosen_pictures, chose as chose_picture, found as found_icon, icon, show_chosen as show_picture,
 };
 pub use kept::PART;
-pub use list::{add as add_project, undo as bring_back};
+pub use list::{add as add_project, folder_note, git_started, undo as bring_back};
 pub use notes::{
     Choice, Chosen, Note, ask_on_home, asks as asks_in_a_note, choose, chosen as chosen_in_notes, not_passed_on,
     questions, questions_gone, show as show_note, take_back as take_back_note,
@@ -74,6 +75,7 @@ pub struct State {
     menu: Option<menu::Menu>,
     rename: rename::State,
     finder: Option<finder::Finder>,
+    paths: paths::Paths,
     /// The system's window for a folder is open.
     picks: bool,
     timeline: timeline::State,
@@ -96,6 +98,8 @@ pub struct State {
     /// How far the strip and the channels are scrolled.
     strip_at: Option<bits::Scrolled>,
     channels_at: Option<bits::Scrolled>,
+    /// How folders are, in a scene.
+    folders: std::collections::HashMap<String, OnDisk>,
     /// Something has the place of the text box, in a scene.
     no_text_box: bool,
     /// The user of a test is somewhere else.
@@ -123,8 +127,20 @@ impl State {
 
     /// `waker` is called when something is ready that was read beside the window.
     pub fn attach(&mut self, waker: rune::Waker) {
-        self.pictures.attach(waker);
+        self.pictures.attach(waker.clone());
+        self.paths.attach(waker);
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnDisk {
+    /// Nobody looked yet, or nobody can: it may be on another computer.
+    #[default]
+    Unknown,
+    There {
+        git: bool,
+    },
+    Gone,
 }
 
 /// The window, as this part sees it.
@@ -171,6 +187,17 @@ pub trait ProjectsHost: Host {
     /// Gives the project in the folder `home` the picture in `file`, or its own again. The window keeps a copy of it, and
     /// says so when it can't.
     fn take_picture(&mut self, home: &str, file: Option<&std::path::Path>);
+
+    /// How the folder of a project or a conversation is, as far as it was looked at.
+    fn folder_is(&self, _folder: &str) -> OnDisk {
+        OnDisk::Unknown
+    }
+
+    /// Makes a Git repository in `folder`, beside the window.
+    fn start_git(&mut self, _folder: &str) {}
+
+    /// The project in the folder `old` is in `new` from now on: its record and its picture go with it.
+    fn moved(&mut self, old: &str, new: &str);
 
     /// What the text box offers after a `/` in `session` right now, for the palette.
     fn commands(&self, session: &str) -> Vec<Offered>;

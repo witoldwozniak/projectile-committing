@@ -223,3 +223,116 @@ fn two_clones_are_told_apart_and_a_chat_names_a_folder_that_is_not_its_projects(
     drawn.frame(1.0 / 60.0);
     assert!(drawn.presented("works-in").is_none(), "it is the project's own folder");
 }
+
+/// Whoever writes only a name gets the folder with it, and never one that wasn't shown.
+#[test]
+fn a_folder_is_added_by_its_name() {
+    let here = env!("CARGO_MANIFEST_DIR");
+    let mut drawn = drawn(start(Look::dark()));
+    drawn.update(|s, tx| finder::open(s, Mode::Folder, tx));
+    settle(&mut drawn);
+    write(&mut drawn, "sr");
+    let found = format!("{here}/src");
+    drawn.update(|s, _| finder::offers(s, &[], &[&found]));
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("projects/src"), "{}", words(&mut drawn));
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New(found.clone()))));
+    assert!(drawn.state.part.finder.is_none());
+
+    // A name that nothing has is refused, and says where it was looked for.
+    drawn.update(|s, tx| finder::open(s, Mode::Folder, tx));
+    settle(&mut drawn);
+    write(&mut drawn, "nothing-has-this-name");
+    let before = drawn.state.done.len();
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert!(words(&mut drawn).contains("in your home folder or beside your projects"), "{}", words(&mut drawn));
+    assert_eq!(drawn.state.done.len(), before);
+
+    // What the user goes to with the keyboard counts more than what is written, and Tab writes it.
+    drawn.update(|s, tx| finder::open(s, Mode::Folder, tx));
+    settle(&mut drawn);
+    write(&mut drawn, here);
+    let tests = format!("{here}/src/tests");
+    drawn.update(|s, _| finder::offers(s, &[&found], &[&tests]));
+    press(&mut drawn, Key::Down, Mods::NONE);
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New(tests))));
+    drawn.update(|s, tx| finder::open(s, Mode::Folder, tx));
+    settle(&mut drawn);
+    write(&mut drawn, "s");
+    drawn.update(|s, _| finder::offers(s, &[], &[&found]));
+    settle(&mut drawn);
+    press(&mut drawn, Key::Tab, Mods::NONE);
+    assert!(drawn.state.part.finder.as_ref().unwrap().query.text.ends_with("projects/src/"));
+}
+
+#[test]
+fn a_folder_without_git_is_taken_and_git_begins_only_with_a_click() {
+    let folder = std::env::temp_dir().join(format!("projectile-no-git-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.canonicalize().unwrap().to_str().unwrap().to_owned();
+    let mut drawn = drawn(start(Look::dark()));
+    drawn.update(|s, tx| {
+        finder::open(s, Mode::Folder, tx);
+        finder::write(s, &path);
+    });
+    settle(&mut drawn);
+    click(&mut drawn, "finder-field");
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    settle(&mut drawn);
+    assert!(homes_of(&drawn.state).contains(&path));
+    let said = words(&mut drawn);
+    assert!(said.contains("has no Git") && said.contains("can't show you what they change"), "{said}");
+    let begins = Done::Said(format!("Starts Git in {path}"));
+    assert!(!drawn.state.done.contains(&begins));
+    click(&mut drawn, &format!("undo-no-git-{path}"));
+    assert!(drawn.state.done.contains(&begins));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_project_whose_folder_is_gone_says_so_and_goes_on_in_the_new_one() {
+    let (old, new) = (folder("Lighthouse"), env!("CARGO_MANIFEST_DIR").to_owned());
+    let mut stage = crate::scenes::folder_gone(Look::dark());
+    list::rename(&mut stage, &old, "The tower");
+    let at = homes_of(&stage).iter().position(|home| *home == old);
+    let begun: Vec<String> = stage.store.conversations(&old).iter().map(|info| info.id.clone()).collect();
+    assert!(!begun.is_empty());
+    let mut drawn = drawn(stage);
+    let said = words(&mut drawn);
+    assert!(said.contains("can't be found, so agents can't work here"), "{said}");
+    click(&mut drawn, "find-again");
+    settle(&mut drawn);
+    write(&mut drawn, &new);
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    settle(&mut drawn);
+    let stage = &drawn.state;
+    for session in begun {
+        let goes = Done::Sent(Command::WorkIn { session, directory: new.clone() });
+        assert!(stage.done.contains(&goes), "{goes:?}");
+    }
+    assert!(stage.done.contains(&Done::Said(format!("Moved {old} to {new}"))));
+    assert_eq!(stage.done.last(), Some(&Done::Went(Place::Project(new.clone()))));
+    assert_eq!(stage.store.projects.name(&new), "The tower");
+    let kept = stage.part.kept();
+    assert!(!kept.places.contains_key(&old) && kept.places.contains_key(&new) && kept.colors.contains_key(&new));
+    assert_eq!(at, Some(0), "it stands first in the sample");
+    assert_eq!(kept.shown(&[new.clone(), folder("Harbor")])[0], Item::Project(new), "and still does");
+}
+
+/// The folder was renamed, and the user opened it by its new name. What was said before stands there too.
+#[test]
+fn an_old_conversation_can_go_on_in_the_folder_of_its_project() {
+    let home = folder("Lighthouse");
+    let mut stage = project(Look::dark());
+    let mut info = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
+    info.directory = "/work/before".into();
+    stage.hear(Update::Session(Box::new(info)));
+    stage.part.folders.insert("/work/before".into(), OnDisk::Gone);
+    stage.part.folders.insert(home.clone(), OnDisk::There { git: true });
+    let mut drawn = drawn(stage);
+    click(&mut drawn, "work-in-project");
+    let goes = Command::WorkIn { session: LIGHTHOUSE_COORDINATOR.into(), directory: home };
+    assert_eq!(drawn.state.done.last(), Some(&Done::Sent(goes)));
+}

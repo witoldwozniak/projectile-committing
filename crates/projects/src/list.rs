@@ -4,12 +4,13 @@
 use std::path::Path;
 
 use host::Place;
-use look::Mark;
-use rune::{FileDialogOptions, Tx};
+use look::{Mark, corner, size, space, text};
+use rune::{El, FileDialogOptions, Tx, col};
+use types::Command;
 
 use crate::bits::count;
 use crate::notes::Undo;
-use crate::{Note, ProjectsHost, doing, home_open, keep, notes};
+use crate::{Note, OnDisk, ProjectsHost, doing, finder, home_open, keep, menu, notes};
 
 /// The project in `folder` is on the list from now on, with all that it had when it was there before. A clone and a worktree
 /// are projects of their own. A folder in the middle of one stands for all of it.
@@ -92,4 +93,94 @@ pub fn pick_picture<H: ProjectsHost>(s: &mut H, home: String, tx: &mut Tx) {
             Err(why) => s.say(format!("No picture can be chosen here: {why}.")),
         }
     });
+}
+
+/// Says that the folder of a project that was just added has no Git. The project is taken as it is.
+pub fn say_without_git<H: ProjectsHost>(s: &mut H, folder: &str) {
+    let name = s.store().projects.name(folder).to_owned();
+    let note = Note {
+        key: format!("no-git-{folder}"),
+        title: format!("\u{201c}{name}\u{201d} has no Git"),
+        words: "Agents can work there, but the app can't show you what they change.".to_owned(),
+        mark: Mark::Quiet,
+        opens: Place::Project(folder.to_owned()),
+        choices: Vec::new(),
+    };
+    notes::show_with_undo(s, note, Undo::StartGit(folder.to_owned()));
+}
+
+/// Git was started in `folder`. `later`: the harness hears of it once no agent works and nothing waits.
+pub fn git_started<H: ProjectsHost>(s: &mut H, folder: &str, later: bool) {
+    let name = s.store().projects.name(folder).to_owned();
+    let when = if later { " You see changes once no agent works and nothing needs you." } else { "" };
+    let note = Note {
+        key: format!("no-git-{folder}"),
+        title: format!("Git was started in \u{201c}{name}\u{201d}"),
+        words: format!("All files that are there count as new until the first commit.{when}"),
+        mark: Mark::Done,
+        // Whoever is in the project wants to read it too.
+        opens: Place::Home,
+        choices: Vec::new(),
+    };
+    notes::show(s, note);
+}
+
+/// The project in `old`, whose folder is gone, is in `new` from now on, and so are its conversations.
+pub fn relocate<H: ProjectsHost>(s: &mut H, old: &str, new: &str, tx: &mut Tx) {
+    let (now, known) = (s.now(), s.store().projects.order().to_vec());
+    let below = |folder: &str| Path::new(folder).strip_prefix(old).ok().map(|rest| Path::new(new).join(rest));
+    let store = s.store();
+    // The threads of a conversation go along with it.
+    let conversations = store.sessions().filter(|info| store.root(&info.id) == info.id);
+    let moves = conversations.filter_map(|info| {
+        let to = below(&info.directory)?;
+        // One that worked in a folder of it which is no more goes on in the project's own.
+        let to = if to.is_dir() { to.to_str()?.trim_end_matches('/').to_owned() } else { new.to_owned() };
+        Some((info.id.clone(), to))
+    });
+    let moves: Vec<(String, String)> = moves.collect();
+    s.moved(old, new);
+    keep(s, |kept| kept.relocate(&known, old, new, now));
+    if s.settings().muted.contains(old) {
+        menu::mute(s, old, false);
+        menu::mute(s, new, true);
+    }
+    for (session, directory) in moves {
+        s.send(Command::WorkIn { session, directory });
+    }
+    s.go(Place::Project(new.to_owned()), tx);
+}
+
+/// What stands above the text box while the folder that the conversation `session` works in is gone. Every tool of its agent
+/// would fail there.
+pub fn folder_note<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
+    let store = s.store();
+    // A thread's worktree goes with its task.
+    if store.root(session) != session {
+        return None;
+    }
+    let folder = store.session(session).map(|info| &*info.directory).or_else(|| s.folder(session))?;
+    if s.folder_is(folder) != OnDisk::Gone {
+        return None;
+    }
+    let look = s.look();
+    let home = doing::home_of(s, session).unwrap_or(folder).to_owned();
+    let is_there = matches!(s.folder_is(&home), OnDisk::There { .. });
+    let says =
+        format!("The folder {folder} can't be found, so agents can't work here. It may have been moved or renamed.");
+    let button = if is_there && home != folder && store.session(session).is_some() {
+        let (session, name) = (session.to_owned(), store.projects.name(&home).to_owned());
+        look::button(look, "work-in-project", &format!("Continue in \u{201c}{name}\u{201d}")).on_press(
+            move |s: &mut H, _: &mut Tx| {
+                s.send(Command::WorkIn { session: session.clone(), directory: home.clone() });
+            },
+        )
+    } else {
+        look::button(look, "find-again", "Show where it is now\u{2026}")
+            .on_press(move |s: &mut H, tx: &mut Tx| finder::find_again(s, home.clone(), tx))
+    };
+    let words = rune::text(says).font(text::BODY).color(look.text).w_full().wrap_anywhere();
+    let panel = col().key("folder-gone").role("status").w_full().padding(space::M).gap(space::S).items_start();
+    let panel = panel.radius(corner::ROW).border(size::LINE, look.line).fill(look.raised);
+    Some(panel.child(words).child(button.fill(look.selected).shrink_by(0.0)))
 }

@@ -34,7 +34,7 @@ impl TextBoxHost for App {
         (self.page == Page::Talk).then(|| self.talks_in().to_owned())
     }
     fn answers_to(&self, session: &str) -> Option<El> {
-        ::projects::asked_here(self, session)
+        ::projects::folder_note(self, session).or_else(|| ::projects::asked_here(self, session))
     }
     fn only_answers(&self, session: &str) -> bool {
         self.store.family.parent(session).is_some()

@@ -631,7 +631,17 @@ impl App {
                 self.lists.1 = true;
                 self.arrange();
             }
-            Update::Session(_) | Update::Gone(_) => self.arrange(),
+            Update::Session(info) => {
+                // It can be moved to another folder, by the person or by an agent.
+                if let Some(draft) = self.text_box.state.draft_mut(&info.id)
+                    && draft.directory != info.directory
+                {
+                    draft.directory.clone_from(&info.directory);
+                    self.ask(Command::Catalog { directory: info.directory.clone() });
+                }
+                self.arrange();
+            }
+            Update::Gone(_) => self.arrange(),
             _ => {}
         }
         if projects::is_ours(self, update) {

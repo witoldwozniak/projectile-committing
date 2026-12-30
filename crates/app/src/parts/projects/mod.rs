@@ -4,13 +4,14 @@
 use std::collections::HashSet;
 
 use look::space;
-use projects::{Offered, Places, ProjectsHost, Provider, Wanted};
+use projects::{Offered, OnDisk, Places, ProjectsHost, Provider, Wanted};
 use rune::{El, KeyEvent, Tx, Waker, col};
 use text_box::commands::{self, Own, What};
 use types::agents::When;
 use types::{Agents as _, Command, Prompt, State, Update, tracker};
 
 pub mod delivery;
+mod folders;
 mod icons;
 mod pictures;
 mod records;
@@ -31,6 +32,7 @@ pub struct Part {
     /// Whether a window too narrow for both shows the display instead of the chat.
     pub canvas_first: bool,
     icons: icons::Files,
+    folders: folders::Folders,
     pictures: pictures::Pictures,
     pub delivery: delivery::Link,
     records: records::Records,
@@ -46,6 +48,7 @@ impl Part {
     pub fn attach(&mut self, waker: &Waker) {
         self.state.attach(waker.clone());
         self.icons.attach(waker.clone());
+        self.folders.attach(waker.clone());
     }
 }
 
@@ -128,6 +131,16 @@ impl ProjectsHost for App {
     fn arrange(&mut self) {
         App::arrange(self);
     }
+    fn folder_is(&self, folder: &str) -> OnDisk {
+        self.projects.folders.known(folder)
+    }
+    fn start_git(&mut self, folder: &str) {
+        folders::start_git(self, folder.to_owned());
+    }
+    fn moved(&mut self, old: &str, new: &str) {
+        pictures::moved(self, old, new);
+        records::moved(self, old, new);
+    }
     fn take_picture(&mut self, home: &str, file: Option<&std::path::Path>) {
         pictures::take(self, home, file);
     }
@@ -205,7 +218,8 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let ours = ::projects::poll(s, tx);
     // Such as a task that nobody took in time, which can be started again.
     s.projects.look_for_tasks |= ours;
-    changed | ours | swap(s, tx)
+    let looked = folders::poll(s);
+    changed | ours | looked | swap(s, tx)
 }
 
 /// Follows which threads on screen have a text box, which comes with a question and goes with its answer.

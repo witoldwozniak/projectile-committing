@@ -23,6 +23,15 @@ impl ProjectsHost for Window {
         self.store.projects.decide(crate::decided(self));
         self.store.arrange(&open);
     }
+    fn folder_is(&self, folder: &str) -> crate::OnDisk {
+        self.part.folders.get(folder).copied().unwrap_or_default()
+    }
+    fn start_git(&mut self, folder: &str) {
+        self.say(format!("Starts Git in {folder}"));
+    }
+    fn moved(&mut self, old: &str, new: &str) {
+        self.say(format!("Moved {old} to {new}"));
+    }
     fn take_picture(&mut self, home: &str, file: Option<&std::path::Path>) {
         let bytes = file.map(|file| std::fs::read(file).expect("the test wrote it").into());
         crate::chose_picture(self, home, "a picture".into(), bytes);
@@ -152,6 +161,10 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/palette", "The command palette", (1300.0, 800.0), palette, draw),
         Scene::new("projects/waiting", "The palette while a question waits", (1300.0, 600.0), waiting, draw),
         Scene::new("projects/search", "The search", (1300.0, 800.0), search, draw),
+        Scene::new("projects/add", "A folder is looked for by its name", (1300.0, 700.0), adds, draw),
+        Scene::new("projects/without-git", "A folder without Git was added", (1300.0, 700.0), without_git, draw),
+        Scene::new("projects/gone", "The folder of a project was moved", WINDOW, folder_gone, draw),
+        Scene::new("projects/gone-home", "The same on Home", WINDOW, folder_gone_home, draw),
         Scene::new(
             "projects/clones",
             "Two clones of one repository, and a chat in a worktree of one",
@@ -586,6 +599,38 @@ fn unfolded(look: Look) -> Window {
     stage
 }
 
+fn adds(look: Look) -> Window {
+    let mut stage = project(look);
+    finder::open(&mut stage, crate::Mode::Folder, &mut Tx::default());
+    finder::write(&mut stage, "har");
+    finder::offers(
+        &mut stage,
+        &["/home/me/code/harp"],
+        &["/home/me/harbor", "/home/me/code/harvest", "/work/the-harbor"],
+    );
+    stage
+}
+
+fn without_git(look: Look) -> Window {
+    let mut stage = project(look);
+    list::add(&mut stage, "/work/notes");
+    stage.place = Place::Project("/work/notes".into());
+    list::say_without_git(&mut stage, "/work/notes");
+    stage
+}
+
+pub(crate) fn folder_gone(look: Look) -> Window {
+    let mut stage = project(look);
+    stage.part.folders.insert(sample::folder("Lighthouse"), crate::OnDisk::Gone);
+    stage
+}
+
+fn folder_gone_home(look: Look) -> Window {
+    let mut stage = start(look);
+    stage.part.folders.insert(sample::folder("Lighthouse"), crate::OnDisk::Gone);
+    stage
+}
+
 /// The harness has one project for both, in the folder of the first one.
 pub(crate) fn clones(look: Look) -> Window {
     let mut stage = start(look);
@@ -675,7 +720,13 @@ pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
             } else {
                 {
                     let gap = look::space::S;
-                    col().w_full().padding(gap).gap(gap).children(asked_here(s, &session)).child(text_box)
+                    col()
+                        .w_full()
+                        .padding(gap)
+                        .gap(gap)
+                        .children(crate::folder_note(s, &session))
+                        .children(asked_here(s, &session))
+                        .child(text_box)
                 }
             };
             let alone = room < BOTH;

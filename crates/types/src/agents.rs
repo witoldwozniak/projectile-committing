@@ -243,6 +243,9 @@ pub enum Command {
     Delete {
         session: String,
     },
+    /// Has the harness look at all its folders anew, such as after Git was started in one. It takes back every question that
+    /// waits for a person, and an agent that works goes on.
+    LookAgain,
     /// From now on it works in the folder `directory`, and so do its threads that worked beside it. This also gets a
     /// conversation going again whose folder was moved.
     WorkIn {

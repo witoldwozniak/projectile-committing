@@ -60,6 +60,8 @@ pub struct Notes {
 pub enum Undo {
     /// The project in this folder was taken off the list.
     Removed(String),
+    /// Not something to take back, but to do: this folder has no Git.
+    StartGit(String),
 }
 
 /// A note, and when it goes, on the window's clock.
@@ -237,11 +239,13 @@ pub fn home_row<H: ProjectsHost>(s: &H, shown: &Shown) -> El {
 
 fn undo<H: ProjectsHost>(look: &look::Look, what: &Undo, key: &str) -> El {
     let (what, note) = (what.clone(), key.to_owned());
-    let button = look::button(look, &format!("undo-{key}"), "Undo").fill(look.selected);
+    let words = if matches!(what, Undo::StartGit(_)) { "Start Git" } else { "Undo" };
+    let button = look::button(look, &format!("undo-{key}"), words).fill(look.selected);
     let button = button.on_press(move |s: &mut H, _: &mut Tx| {
         take_back(s, &note);
         match &what {
             Undo::Removed(home) => list::undo(s, home),
+            Undo::StartGit(home) => s.start_git(home),
         }
     });
     row().pt(space::XS).child(button)
