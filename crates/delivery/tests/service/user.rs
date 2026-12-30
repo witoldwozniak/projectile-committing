@@ -1042,5 +1042,34 @@ fn a_question_whose_task_waits_only_after_it_is_told_too() {
         assert_eq!(titles(&world.done()), ["Needs you in Lighthouse"], "{name}");
         world.pass(10_000);
         assert_eq!(titles(&world.done()), none, "{name}: once");
+        // The user agreed, and then it couldn't start. The question is answered, whoever writes that down.
+        let mut fell = event(lamp.0 + 9, Happened::Failed, Some("task_1"), world.now);
+        fell.made.at = world.now + 2;
+        world.record(fell);
+        assert_eq!(taken_back(&mut world).is_empty(), state != Failed, "{name}");
+    }
+}
+
+/// Nobody is told of a question from long ago, such as when the computer was off.
+#[test]
+fn a_question_that_waits_only_an_hour_later_is_not_told() {
+    use types::tracker::TaskState::*;
+    for (minutes, told) in [(50, 1), (61, 0)] {
+        let (mut world, mut lamp) = (World::new(Settings::default()), Lamp(1));
+        let (starts, mut waits) =
+            (lamp.task(Author::User, "task_1", Working), lamp.task(Author::Agent("ses_a".into()), "task_1", NeedsUser));
+        world.record(project());
+        world.record(starts);
+        let asked = event(lamp.0 + 1, Happened::Asked, Some("task_1"), world.now);
+        waits.revision = lamp.0 + 2;
+        if let Content::Task(task) = &mut waits.content {
+            task.session = None;
+        }
+        world.record(asked);
+        world.pass(minutes * 60_000);
+        world.done();
+        world.record(waits);
+        world.pass(10_000);
+        assert_eq!(titles(&world.done()).len(), told, "{minutes}");
     }
 }

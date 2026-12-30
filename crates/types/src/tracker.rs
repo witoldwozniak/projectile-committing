@@ -510,6 +510,8 @@ pub struct Records {
     /// The newest word of the user that started or ended a task, by its id: when they said it, its record, and whether it
     /// stopped the task.
     words: BTreeMap<String, (Time, String, bool)>,
+    /// The newest event of each author that says that a task ended, by the task's id: when it was made, and its record.
+    ends: BTreeMap<String, Vec<(Author, Time, String)>>,
 }
 
 impl Records {
@@ -532,7 +534,8 @@ impl Records {
             _ => None,
         };
         let is_old = |(known, (_, task)): (&String, &(Time, String))| *task == id && Some(known) != session;
-        if self.workers.iter().any(is_old) || self.words.values().any(|(_, word, _)| *word == id) {
+        let ends = self.ends.values().flatten().any(|(.., end)| *end == id);
+        if ends || self.workers.iter().any(is_old) || self.words.values().any(|(_, word, _)| *word == id) {
             // What it says no longer holds, and another record may count in its place.
             self.index_all();
         } else if let Some(record) = self.all.get(&id).cloned() {
@@ -543,12 +546,24 @@ impl Records {
     fn index_all(&mut self) {
         self.workers.clear();
         self.words.clear();
+        self.ends.clear();
         let all = std::mem::take(&mut self.all);
         all.values().for_each(|record| self.index(record));
         self.all = all;
     }
 
     fn index(&mut self, record: &Record) {
+        if let Content::Event(Event { task: Some(task), what: Happened::Failed | Happened::Finished, .. }) =
+            &record.content
+        {
+            let (by, at) = (&record.made.by, record.made.at);
+            let ends = self.ends.entry(task.clone()).or_default();
+            match ends.iter_mut().find(|(author, ..)| author == by) {
+                Some((_, last, id)) if *last <= at => (*last, *id) = (at, record.id.clone()),
+                Some(_) => {}
+                None => ends.push((by.clone(), at, record.id.clone())),
+            }
+        }
         match &record.content {
             Content::Task(task) => {
                 if let Some(session) = &task.session {
@@ -594,15 +609,9 @@ impl Records {
             // The user started it again, and it gives something else by now. One that has a Worker counts as failed until they agree.
             TaskState::Failed => {
                 let started = self.words.get(id).filter(|(_, _, stopped)| !stopped);
-                let since = |record: &&Record| record.made.at > made.at;
-                let over = |record: &Record| match &record.content {
-                    Content::Event(other) => {
-                        other.task.as_ref() == Some(id) && matches!(other.what, Happened::Failed | Happened::Finished)
-                    }
-                    _ => false,
-                };
+                let over = self.ends.get(id).is_some_and(|ends| ends.iter().any(|(_, at, _)| *at > made.at));
                 let is_newer = started.is_some_and(|(at, ..)| made.at >= *at);
-                is_newer && !self.all.values().filter(since).any(over)
+                is_newer && !over
             }
             _ => false,
         }
@@ -626,6 +635,22 @@ impl Records {
         let mut asked: Vec<_> = asked.into_values().collect();
         asked.sort_by_key(|(record, ..)| record.revision);
         asked
+    }
+
+    /// When the task `record` ended, for one that did: as its Worker or the user wrote it down. Its last change can be much later,
+    /// such as when its work is merged. Any other agent can write such an event too, so theirs doesn't count.
+    pub fn ended(&self, record: &Record) -> Option<Time> {
+        let Content::Task(task) = &record.content else { return None };
+        if !matches!(task.state, TaskState::Done | TaskState::Failed) {
+            return None;
+        }
+        let counts = |by: &Author| match by {
+            Author::User => true,
+            Author::Agent(session) => task.session.as_ref() == Some(session),
+            Author::Program(_) => false,
+        };
+        let ends = self.ends.get(&record.id).into_iter().flatten().filter(|(by, ..)| counts(by));
+        Some(ends.map(|(_, at, _)| *at).max().unwrap_or(record.changed.at))
     }
 
     /// Whether the last thing that the user did with `task` was to stop it.

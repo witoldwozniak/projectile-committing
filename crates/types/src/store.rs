@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{Terminal, Unanswered, Waiting};
 use crate::session::COORDINATOR;
-use crate::tracker::{Event, Record, TaskState};
+use crate::tracker::{Event, Record, Task, TaskState};
 use crate::{
     Catalog, Context, Family, Halt, Halted, Limit, Message, Model, ModelChoice, Outcome, Part, Plan, Projects, Request,
     Session, Time, Update, UsedUp, Versions, tracker,
@@ -515,25 +515,32 @@ impl Store {
         session.halted.as_ref().is_some_and(|halted| halted.until.is_none()) && !self.is_over(session)
     }
 
-    /// Whether the task of a Worker has ended, so that nothing of it is left to go on with: the user stopped it while a limit was
-    /// used up, for example. A run that began after that is one that the user wanted.
-    fn is_over(&self, session: &Session) -> bool {
-        let task = session.parent.as_ref().and_then(|_| self.records.task_of(&session.id));
-        task.is_some_and(|(record, task)| {
-            matches!(task.state, TaskState::Done | TaskState::Failed)
-                && session.idle.is_none_or(|last| last <= record.changed.at)
-        })
+    /// The task of a Worker that has ended, with its record, and when that was.
+    fn task_ended(&self, session: &Session) -> Option<(&Record, &Task, Time)> {
+        session.parent.as_ref()?;
+        let (record, task) = self.records.task_of(&session.id)?;
+        Some((record, task, self.records.ended(record)?))
     }
 
-    /// How `session` ended. A Worker that says that its task failed ends its turn well, so for the harness it succeeded.
+    /// Whether nothing of a Worker's task is left to go on with: the user stopped it while a limit was used up, for example. A run
+    /// that began after that is one that they wanted.
+    fn is_over(&self, session: &Session) -> bool {
+        self.task_ended(session).is_some_and(|(.., ended)| !ran_after(session, ended))
+    }
+
+    /// How `session` ended. A Worker that says that its task failed ends its turn well, so for the harness it succeeded. When the user
+    /// talks to it again, only what goes wrong then counts more than the task: a task that failed isn't done because its Worker
+    /// answered a question about it.
     pub fn outcome(&self, session: &Session) -> Option<Outcome> {
-        let task = session.parent.as_ref().and_then(|_| self.records.task_of(&session.id));
-        match task.map(|(record, task)| (record, task.state)) {
-            Some((record, TaskState::Failed)) if self.records.was_stopped(&record.id) => Some(Outcome::Stopped),
-            Some((_, TaskState::Failed)) => Some(Outcome::Failed),
-            Some((_, TaskState::Done)) => Some(Outcome::Succeeded),
-            _ => session.outcome,
+        let Some((record, task, ended)) = self.task_ended(session) else { return session.outcome };
+        if ran_after(session, ended) && matches!(session.outcome, Some(Outcome::Failed | Outcome::Stopped)) {
+            return session.outcome;
         }
+        Some(match task.state {
+            TaskState::Done => Outcome::Succeeded,
+            _ if self.records.was_stopped(&record.id) => Outcome::Stopped,
+            _ => Outcome::Failed,
+        })
     }
 
     /// The state of a session that neither works nor waits.
@@ -560,6 +567,11 @@ impl Store {
 /// What a phone's notification about one of [`Store::questions`] is called, so that it can be taken away again.
 pub fn question_name(event: &Record) -> String {
     format!("task/{}", event.id)
+}
+
+/// Whether the last run of `session` began after `ended`.
+fn ran_after(session: &Session, ended: Time) -> bool {
+    session.began.is_some_and(|began| began > ended)
 }
 
 fn is_conversation(session: &Session) -> bool {
@@ -624,51 +636,103 @@ mod tests {
         assert_eq!((store.state("a", None), store.whole_state("a", None)), (State::Later, State::Later));
     }
 
+    /// A store with the thread "a", whose task ended at 9 and was changed at `changed`, and whose last run is `run`. `ended`: who
+    /// wrote the event about the end, and when.
+    fn with_task(state: TaskState, changed: Time, ended: &[(tracker::Author, Time)], run: Session) -> Store {
+        use crate::tracker::{Author, Content, Happened, Mark, Task, sample};
+        let mut store = Store::default();
+        let task = Task {
+            project: "project_1".into(),
+            issue: None,
+            goal: "Light it".into(),
+            agent: None,
+            model: None,
+            permissions: None,
+            place: crate::agents::Place::Folder("/work".into()),
+            check: String::new(),
+            state,
+            session: Some("a".into()),
+            commits: Vec::new(),
+            pull_requests: Vec::new(),
+            position: 1.0,
+        };
+        let mut record = sample("task_1", Author::User, 1, Content::Task(Box::new(task)));
+        record.changed = Mark { by: Author::User, at: changed };
+        let ends = ended.iter().enumerate().map(|(number, (by, at))| {
+            let event = Event {
+                project: "project_1".into(),
+                task: Some("task_1".into()),
+                who: by.clone(),
+                what: if state == TaskState::Done { Happened::Finished } else { Happened::Failed },
+                text: "It ended.".into(),
+                why: None,
+                asks: None,
+                leads_to: None,
+                at: *at,
+            };
+            sample(&format!("event_{number}"), by.clone(), *at, Content::Event(event))
+        });
+        for record in std::iter::once(record).chain(ends) {
+            store.records.apply(tracker::Update::Record(Box::new(record)));
+        }
+        store.apply(Update::Session(Box::new(Session { id: "a".into(), parent: Some("lead".into()), ..run })));
+        store
+    }
+
     #[test]
     fn a_task_that_ended_waits_for_no_limit_and_no_restart() {
-        use crate::tracker::{Author, Content, Task, sample};
+        use crate::tracker::Author;
         let used_up = Halt::UsedUp(UsedUp { provider: "one".into(), limit: None, renews: None });
-        for (state, ran, waits) in [
-            (TaskState::Working, 5, true),
-            (TaskState::NeedsUser, 5, true),
-            (TaskState::Failed, 5, false),
-            (TaskState::Done, 5, false),
+        let worker = || vec![(Author::Agent("a".into()), 9)];
+        for (state, began, changed, ended, waits) in [
+            (TaskState::Working, 5, 9, vec![], true),
+            (TaskState::NeedsUser, 5, 9, vec![], true),
+            (TaskState::Failed, 5, 9, worker(), false),
+            (TaskState::Done, 5, 9, worker(), false),
             // The user had its Worker go on after that.
-            (TaskState::Failed, 50, true),
+            (TaskState::Failed, 50, 9, worker(), true),
+            // Its work was merged since, or something else was changed about it.
+            (TaskState::Done, 50, 60, worker(), true),
+            (TaskState::Done, 5, 60, worker(), false),
+            // Another agent can't make it look as if it ended later.
+            (TaskState::Done, 50, 9, vec![(Author::Agent("a".into()), 9), (Author::Agent("b".into()), 60)], true),
+            // Nobody wrote it down.
+            (TaskState::Failed, 5, 9, vec![], false),
         ] {
             for why in [used_up.clone(), Halt::Restart] {
-                let mut store = Store::default();
-                let task = Task {
-                    project: "project_1".into(),
-                    issue: None,
-                    goal: "Light it".into(),
-                    agent: None,
-                    model: None,
-                    permissions: None,
-                    place: crate::agents::Place::Folder("/work".into()),
-                    check: String::new(),
-                    state,
-                    session: Some("a".into()),
-                    commits: Vec::new(),
-                    pull_requests: Vec::new(),
-                    position: 1.0,
-                };
-                let record = sample("task_1", Author::User, 9, Content::Task(Box::new(task)));
-                store.records.apply(tracker::Update::Record(Box::new(record)));
                 let halted = Some(Halted { why: why.clone(), until: None });
-                let (parent, idle) = (Some("lead".into()), Some(ran));
-                store.apply(Update::Session(Box::new(Session {
-                    id: "a".into(),
-                    parent,
-                    halted,
-                    idle,
-                    ..Session::default()
-                })));
+                // Its last words can end after the task did.
+                let run = Session { halted, began: Some(began), idle: Some(began + 7), ..Session::default() };
+                let store = with_task(state, changed, &ended, run);
+                let name = format!("{state:?} {began} {changed} {ended:?}");
                 let limits = if waits && why != Halt::Restart { 1 } else { 0 };
-                assert_eq!(store.used_up().len(), limits, "{state:?} {ran}");
-                assert_eq!(store.state("a", None) == State::Waits, waits, "{state:?} {ran}");
-                assert_eq!(store.whole_state("a", None) == State::Waits, waits, "{state:?} {ran}");
+                assert_eq!(store.used_up().len(), limits, "{name}");
+                assert_eq!(store.state("a", None) == State::Waits, waits, "{name}");
+                assert_eq!(store.whole_state("a", None) == State::Waits, waits, "{name}");
             }
+        }
+    }
+
+    /// What the user asked of a Worker afterwards can go another way than the task did.
+    #[test]
+    fn what_goes_wrong_after_the_end_of_a_task_is_said_too() {
+        use crate::tracker::Author;
+        let worker = [(Author::Agent("a".into()), 9)];
+        for (state, began, ran, says) in [
+            (TaskState::Done, 5, Outcome::Failed, Outcome::Succeeded),
+            (TaskState::Failed, 5, Outcome::Succeeded, Outcome::Failed),
+            (TaskState::Done, 50, Outcome::Failed, Outcome::Failed),
+            // It answered what the user asked about the failure.
+            (TaskState::Failed, 50, Outcome::Succeeded, Outcome::Failed),
+            (TaskState::Done, 50, Outcome::Stopped, Outcome::Stopped),
+            (TaskState::Working, 5, Outcome::Failed, Outcome::Failed),
+        ] {
+            let run = Session { began: Some(began), idle: Some(began + 7), outcome: Some(ran), ..Session::default() };
+            // Its work is merged much later.
+            let store = with_task(state, 60, &worker, run);
+            let name = format!("{state:?} {began} {ran:?}");
+            assert_eq!(store.outcome(store.session("a").unwrap()), Some(says), "{name}");
+            assert_eq!(store.state("a", None) == State::Failed, says == Outcome::Failed, "{name}");
         }
     }
 
