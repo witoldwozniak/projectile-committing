@@ -71,8 +71,9 @@ What to know about the rest:
   OpenCode tells agents about that command. So can a plugin of OpenCode, and whoever has the server's password.
 - **The list of conversations** comes in pages of 500. The newest are told at once, and `AllSessions` only after the last
   page. When a page fails, `Trouble` says so, and the list is read again.
-- **A conversation that isn't on the server's list**, because it is archived, is read after `LookUp`. `Open` alone can't tell it from a new one. The details of threads are asked for apart from those of
-  conversations, so many threads push no conversation off the list.
+- **A conversation that isn't on the server's list**, because it is archived, is read after `LookUp`. `Open` alone can't
+  tell it from a new one. The details of threads are asked for apart from those of conversations, so many threads push no
+  conversation off the list.
 - **When an agent is done** (`Works` with `false`) is told after the `Session` that says how its run ended, so nobody
   takes the end of the run before for this one. Until the server has said that, the agent counts as working. After a run
   that never ended, `outcome` is `None`.
