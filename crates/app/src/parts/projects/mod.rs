@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use look::space;
-use projects::{MoreSettings, Offered, Places, ProjectsHost, Provider, Wanted};
+use projects::{MoreSettings, Offered, Places, ProjectsHost, Provider, ToDisplay, Wanted};
 use rune::{El, KeyEvent, Tx, Waker, col};
 use text_box::commands::{self, Own, What};
 use types::agents::When;
@@ -30,6 +30,10 @@ pub struct Part {
     state: projects::State,
     /// Whether a window too narrow for both shows the display instead of the chat.
     pub canvas_first: bool,
+    /// Whether the display beside the chat was open when that was known last. What isn't known yet looks as before.
+    open: std::cell::Cell<bool>,
+    /// The conversation that is open, and whether its display was at the last frame.
+    opened: Option<(String, bool)>,
     icons: icons::Files,
     pictures: pictures::Pictures,
     pub delivery: delivery::Link,
@@ -207,6 +211,7 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    follow_display(s, tx);
     let homes = s.store.projects.order().to_vec();
     s.projects.icons.look_in(&homes);
     for (home, bytes) in s.projects.icons.found() {
@@ -298,13 +303,34 @@ pub fn home(s: &App, places: Places) -> El {
     col().key(key).child(page).children(troubles(s, s.trouble()))
 }
 
+/// Whether the display has something to show beside the chat, or the user opened it. An empty one leaves its room to the chat.
+fn is_open(s: &App) -> bool {
+    if let Some(open) = ::display::is_open(s, s.here()) {
+        s.projects.open.set(open);
+    }
+    s.projects.open.get()
+}
+
+/// Lets the display glide in also when an agent opens it, and not only when the user does. Runs before each frame.
+fn follow_display(s: &mut App, tx: &mut Tx) {
+    let now = (s.here().to_owned(), is_open(s));
+    let before = s.projects.opened.replace(now.clone());
+    if before.is_some_and(|before| before.0 == now.0 && before.1 != now.1) {
+        tx.animated();
+    }
+}
+
 /// The chat and the display, or one of them when `room` is too narrow for both. `chat` is told whether it stands alone.
 pub fn columns(s: &App, room: f32, chat: impl Fn(bool) -> El, display: impl Fn() -> El) -> El {
     // In both layouts, or it would lose the keyboard.
     let display =
         |heading: Option<El>| col().key("display-side").children(heading).child(display().grow(1.0).min_h(0.0));
     if room >= ::projects::BOTH {
-        return ::projects::columns(s, room, chat(false), display(None));
+        return if is_open(s) {
+            ::projects::columns(s, room, chat(false), display(None))
+        } else {
+            ::projects::one(s, chat(false), false)
+        };
     }
     if !s.projects.canvas_first {
         return ::projects::one(s, chat(true), false);
@@ -318,6 +344,8 @@ pub fn columns(s: &App, room: f32, chat: impl Fn(bool) -> El, display: impl Fn()
 /// space would open the settings: whoever goes back to the chat writes there.
 fn to_chat(s: &mut App, tx: &mut Tx) {
     s.projects.canvas_first = false;
+    let session = s.here().to_owned();
+    ::display::leave(s, &session);
     s.display.keyboard = None;
     if s.writes() {
         s.writing_mut().edit.focused = true;
@@ -326,15 +354,27 @@ fn to_chat(s: &mut App, tx: &mut Tx) {
     }
 }
 
+fn turn_display(s: &mut App, _: &mut Tx) {
+    let session = s.here().to_owned();
+    if ::display::can_close(s, &session) {
+        ::display::leave(s, &session);
+    } else {
+        ::display::open_empty(s, &session);
+    }
+}
+
 fn to_display(s: &mut App, tx: &mut Tx) {
-    s.projects.canvas_first = true;
+    // It stays when the window gets room for both.
+    let session = s.here().to_owned();
+    ::display::open_empty(s, &session);
     tx.focus_when_shown("show-chat", false);
 }
 
 /// While both columns are there, the one with the keyboard is the one that stays when the window gets too narrow for both.
 /// Otherwise what is typed then would go nowhere.
 pub fn side_in_front(s: &mut App, tx: &Tx) {
-    let both = s.display.window.get().is_some_and(|[width, _]| ::projects::beside(s, width) >= ::projects::BOTH);
+    let has_room = s.display.window.get().is_some_and(|[width, _]| ::projects::beside(s, width) >= ::projects::BOTH);
+    let both = has_room && is_open(s);
     if let Some(display) = ::projects::typing_in_display(tx).filter(|_| both && s.page == Page::Talk) {
         s.projects.canvas_first = display;
     }
@@ -347,12 +387,18 @@ pub fn shows_chat(s: &App, room: f32) -> bool {
 
 /// The same for the display.
 pub fn shows_display(s: &App, room: f32) -> bool {
-    room >= ::projects::BOTH || s.projects.canvas_first
+    if room >= ::projects::BOTH { is_open(s) } else { s.projects.canvas_first }
 }
 
 /// `alone`: the window has no room for the display beside the chat.
 pub fn heading(s: &App, alone: bool) -> El {
-    ::projects::heading(s, s.here(), alone.then_some(to_display as fn(&mut App, &mut Tx)))
+    let turns = !is_open(s) || ::display::can_close(s, s.here());
+    let button = if alone {
+        Some(ToDisplay { does: to_display, closes: false })
+    } else {
+        turns.then_some(ToDisplay { does: turn_display, closes: is_open(s) })
+    };
+    ::projects::heading(s, s.here(), button, alone)
 }
 
 /// What stands under a thread that has no text box: what was written there and not sent, and where its work comes from.

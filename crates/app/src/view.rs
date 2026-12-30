@@ -296,13 +296,24 @@ mod tests {
             let [left, _, width, _] = drawn.presented("chat").expect("it is drawn").0;
             left + width
         };
-        let mut plain = drawn(Page::Talk, Colors::Dark, true);
+        // Something is on the display.
+        let drawn_in = |size: (f32, f32)| {
+            let mut drawn = drawn_in(size, Page::Talk, Colors::Dark, true);
+            drawn.update(|s, _| {
+                let here = s.here().to_owned();
+                ::display::open_empty(s, &here);
+                s.projects.canvas_first = false;
+            });
+            settle(&mut drawn);
+            drawn
+        };
+        let mut plain = drawn_in((1200.0, 700.0));
         assert!(both(&plain));
         plain.set_system_text_scale(1.6);
         settle(&mut plain);
         assert!(!both(&plain) && (within(&plain) - 750.0).abs() < 1.0, "{}", within(&plain));
         // What still fits stays: 1500 points are 1200 of these, as much as before.
-        let mut wide = drawn_in((1500.0, 875.0), Page::Talk, Colors::Dark, true);
+        let mut wide = drawn_in((1500.0, 875.0));
         wide.set_system_text_scale(1.25);
         settle(&mut wide);
         assert!(both(&wide) && wide.find("show-channels").is_none());
