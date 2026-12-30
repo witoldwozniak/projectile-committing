@@ -258,6 +258,15 @@ pub trait TextBoxHost: Host {
     }
 }
 
+/// Whether another conversation in the project of `session` is being begun: its first message is on its way.
+pub fn begins_another<H: TextBoxHost>(s: &H, session: &str) -> bool {
+    let (store, drafts) = (s.store(), &s.text_box().drafts);
+    let Some(here) = drafts.get(session).map(|draft| store.projects.around(&draft.directory)) else { return false };
+    let others = drafts.values().filter(|draft| draft.session != session && store.session(&draft.session).is_none());
+    let mut sending = others.filter(|draft| draft.sending());
+    sending.any(|draft| store.projects.around(&draft.directory) == here)
+}
+
 /// Whether `session` still has a text box. A click or a key can be on its way when its conversation is deleted, and acts on
 /// what was drawn before. Whatever such a click or key calls asks this first, and then does nothing.
 fn is_there<H: TextBoxHost>(s: &H, session: &str) -> bool {

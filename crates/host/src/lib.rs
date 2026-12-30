@@ -92,6 +92,11 @@ pub trait Host: Sized + 'static {
         None
     }
 
+    /// What the conversation `session` will be called, which the harness doesn't have yet. `None`: the harness names it.
+    fn starts_as(&self, _session: &str) -> Option<String> {
+        None
+    }
+
     // Made of the above
 
     /// What the person wrote for `session` and hasn't sent.
@@ -99,11 +104,12 @@ pub trait Host: Sized + 'static {
         self.drafts().into_iter().find(|draft| draft.session == session)
     }
 
-    /// The name of a conversation or a thread: its title, or the first words of one that the harness doesn't have yet.
+    /// The name of a conversation or a thread: its title, or what one that the harness doesn't have yet will be
+    /// called, or its first words.
     fn name(&self, session: &str) -> String {
         let title = match self.store().session(session) {
             Some(session) => Some(session.title.trim().to_owned()).filter(|title| !title.is_empty()),
-            None => self.draft(session).and_then(|draft| draft.words),
+            None => self.starts_as(session).or_else(|| self.draft(session)?.words),
         };
         title.unwrap_or_else(|| "New conversation".to_owned())
     }

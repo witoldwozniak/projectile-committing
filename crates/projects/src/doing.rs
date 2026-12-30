@@ -181,6 +181,11 @@ pub fn unread<H: ProjectsHost>(s: &H, thread: &Session) -> bool {
     thread.idle.is_some_and(|idle| idle > read)
 }
 
+/// Whether the user put `info` away, and nothing happened in it since.
+pub fn was_put_away<H: ProjectsHost>(s: &H, info: &Session) -> bool {
+    settled(s, info) == Some(true)
+}
+
 /// Whether the finished thread or conversation `info` is out of sight: the user put it away, or it has been quiet for a
 /// day. It comes back when something happens in it.
 pub fn is_away<H: ProjectsHost>(s: &H, info: &Session) -> bool {

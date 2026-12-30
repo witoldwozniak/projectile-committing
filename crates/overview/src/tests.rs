@@ -235,7 +235,7 @@ fn an_agent_can_not_report_for_another_project() {
     let all = asked(&stage);
     assert_eq!(all.len(), 1);
     assert!(all[0].1.contains("Beds.") && !all[0].1.contains("rm -rf"));
-    assert!(shown(stage).contains("2 newer reports are left out"));
+    assert!(shown(stage).contains("2 reports are left out"));
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn nothing_is_asked_when_a_limit_is_nearly_used_up() {
         want(&mut stage);
         pass(&mut stage, 1);
         let count = asked(&stage).len();
-        (count, shown(stage).contains("the limit \"Week\" is nearly used up"))
+        (count, shown(stage).contains("the limit \u{201c}Week\u{201d} is nearly used up"))
     };
     assert_eq!(count(vec![plan("standin", limit("Week", 90.0, &[], None))]), (0, true));
     assert_eq!(count(vec![plan("standin", limit("Week", 95.0, &["standin"], Some(NOW + MINUTE)))]), (0, true));
@@ -285,7 +285,7 @@ fn limits_that_are_not_told_yet_are_waited_for() {
     want(&mut stage);
     pass(&mut stage, 10);
     assert_eq!(asked(&stage), [], "neither for a click");
-    assert!(shown_again(&mut stage).contains("when the limits of your subscriptions are known"));
+    assert!(shown_again(&mut stage).contains("once the limits of your subscriptions are known"));
     pass(&mut stage, 10);
     assert_eq!(asked(&stage).len(), 1, "some harness never tells any");
 }
@@ -321,7 +321,7 @@ fn only_the_provider_that_wrote_a_report_reads_it() {
     ran_with(&mut stage, ticket, None);
     pass(&mut stage, 3600);
     assert_eq!(asked(&stage), []);
-    assert!(shown(stage).contains("it isn't known which model wrote it"));
+    assert!(shown(stage).contains("nobody knows which model wrote it"));
     let mut stage = one();
     let refused = Update::Refused { ticket: looked_up(&stage)[0].0, why: Refusal::Failed("No.".into()) };
     assert!(shows_itself(&stage, &refused));
@@ -351,7 +351,7 @@ fn reports_that_another_provider_read_stay_there() {
     assert_eq!(asked.provider, "cloud");
     assert!(prompt.contains("Map.") && !prompt.contains("Secret paths."), "{prompt}");
     answer(&mut stage, "It stands.");
-    assert!(shown(stage).contains("1 report isn't in it, because its agent uses another provider."));
+    assert!(shown(stage).contains("1 report is missing here, because it came from a model of another provider."));
 }
 
 #[test]
@@ -477,7 +477,7 @@ fn a_report_that_names_something_that_waits_is_said_whatever_the_model_writes() 
     looks(&mut stage);
     answer(&mut stage, "Nothing waits for you.");
     let mut drawn = host::draw(stage, (880.0, 900.0), draw);
-    assert!(words(&mut drawn).contains("The newest report names something that waits for you."));
+    assert!(words(&mut drawn).contains("The newest report says that something needs you."));
     assert!(drawn.find(&format!("overview-named-{}", folder("Garden"))).is_some(), "for the eye too");
     for nothing in [
         "",
@@ -493,12 +493,12 @@ fn a_report_that_names_something_that_waits_is_said_whatever_the_model_writes() 
         "Nothing waits for you.",
     ] {
         let blank = report("report_1", "Garden", by("Garden"), 0, ["Beds.", nothing, ""]);
-        assert!(!shown(window(Look::dark(), vec![blank])).contains("names something"), "{nothing:?}");
+        assert!(!shown(window(Look::dark(), vec![blank])).contains("says that something needs you"), "{nothing:?}");
     }
     // It has to be the whole text.
     for something in ["Nothing works before you sign in.", "Nothing. But the map needs a yes.", "No key."] {
         let waits = report("report_1", "Garden", by("Garden"), 0, ["Beds.", something, ""]);
-        assert!(shown(window(Look::dark(), vec![waits])).contains("names something"), "{something:?}");
+        assert!(shown(window(Look::dark(), vec![waits])).contains("says that something needs you"), "{something:?}");
     }
 }
 
@@ -522,7 +522,7 @@ fn a_project_whose_model_fails_waits_and_holds_up_no_other() {
     // The user's click doesn't wait, but it is for one try.
     let mut drawn = host::draw(stage, (880.0, 900.0), draw);
     let said = words(&mut drawn);
-    assert!(said.contains("with the model \u{201c}standin/standin\u{201d} failed: \u{201c}The connection broke\u{201d}. It is tried again in 60 min."), "{said}");
+    assert!(said.contains("with the model \u{201c}standin/standin\u{201d}: \u{201c}The connection broke\u{201d}. The next try is in 60 min."), "{said}");
     click(&mut drawn, "overview-now");
     pass(&mut drawn.state, 1);
     assert_eq!(asked(&drawn.state).len(), 5);
@@ -584,18 +584,155 @@ fn a_failure_is_a_turn_and_a_click_comes_first() {
 }
 
 #[test]
-fn a_click_can_be_stopped() {
-    let mut drawn = host::draw(three(), (880.0, 900.0), draw);
-    click(&mut drawn, "overview-switch");
-    looks(&mut drawn.state);
-    let mut drawn = host::draw(drawn.state, (880.0, 900.0), draw);
-    click(&mut drawn, "overview-now");
-    pass(&mut drawn.state, 1);
-    let mut drawn = host::draw(drawn.state, (880.0, 900.0), draw);
-    click(&mut drawn, "overview-stop");
-    answer(&mut drawn.state, "It stands.");
-    pass(&mut drawn.state, 60);
-    assert_eq!(asked(&drawn.state).len(), 1);
+fn what_goes_on_can_be_stopped() {
+    // After a click, and when it happens by itself.
+    for by_itself in [false, true] {
+        let mut stage = three();
+        sum_up_by_itself(&mut stage, by_itself);
+        looks(&mut stage);
+        let mut drawn = host::draw(stage, (880.0, 900.0), draw);
+        if !by_itself {
+            click(&mut drawn, "overview-now");
+            pass(&mut drawn.state, 1);
+            drawn = host::draw(drawn.state, (880.0, 900.0), draw);
+        }
+        let said = words(&mut drawn);
+        assert!(said.contains("Summing up\u{2026}") && !said.contains("Sum up now"), "{said}");
+        assert_eq!(said.matches("Being summed up\u{2026}").count(), 1, "{said}");
+        // A second click right after the first one was meant for the button that was there before.
+        click(&mut drawn, "overview-stop");
+        assert!(words(&mut drawn).contains("Summing up\u{2026}"));
+        drawn.state.clock += 1.0;
+        click(&mut drawn, "overview-stop");
+        let mut drawn = host::draw(drawn.state, (880.0, 900.0), draw);
+        let said = words(&mut drawn);
+        assert!(said.contains("Sum up now") && !said.contains("ummed up\u{2026}"), "{said}");
+        // What was written at that moment isn't lost, and nothing else is asked.
+        answer(&mut drawn.state, "The lamp turns.");
+        pass(&mut drawn.state, 600);
+        assert_eq!((asked(&drawn.state).len(), drawn.state.part.kept.said.len()), (1, 1));
+        // A click goes on, and so does coming back when it happens by itself.
+        drawn.state.place = Place::Usage;
+        pass(&mut drawn.state, 1);
+        drawn.state.place = Place::Home;
+        looks(&mut drawn.state);
+        assert_eq!(asked(&drawn.state).len(), if by_itself { 2 } else { 1 });
+        let mut drawn = host::draw(drawn.state, (880.0, 900.0), draw);
+        if !by_itself {
+            click(&mut drawn, "overview-now");
+            pass(&mut drawn.state, 1);
+            assert_eq!(asked(&drawn.state).len(), 2);
+        }
+    }
+}
+
+#[test]
+fn a_click_goes_on_after_a_stop() {
+    let mut stage = three();
+    looks(&mut stage);
+    stage.clock += 1.0;
+    stop(&mut stage);
+    answer(&mut stage, "It stands.");
+    pass(&mut stage, 60);
+    assert_eq!(asked(&stage).len(), 1);
+    want(&mut stage);
+    pass(&mut stage, 1);
+    answer_all(&mut stage);
+    assert_eq!(asked(&stage).len(), 3);
+}
+
+/// Whoever stops it to save money and looks at another program still wants it stopped.
+#[test]
+fn a_stop_stays_when_another_window_is_in_front_for_a_while() {
+    let mut stage = three();
+    looks(&mut stage);
+    stage.clock += 1.0;
+    stop(&mut stage);
+    assert!(stage.part.wanted.is_empty());
+    answer(&mut stage, "It stands.");
+    stage.part.behind = true;
+    pass(&mut stage, 2);
+    stage.part.behind = false;
+    looks(&mut stage);
+    pass(&mut stage, 600);
+    assert_eq!(asked(&stage).len(), 1, "it is still stopped");
+    stage.place = Place::Usage;
+    pass(&mut stage, 1);
+    stage.place = Place::Home;
+    looks(&mut stage);
+    assert_eq!(asked(&stage).len(), 2, "whoever comes back to the start screen wants it again");
+}
+
+/// The buttons that begin and stop stand in the same place, and a click can come just after they changed.
+#[test]
+fn a_click_that_comes_just_after_the_buttons_changed_is_meant_for_the_one_before() {
+    // A second click on "Sum up now" doesn't stop.
+    let mut stage = three();
+    sum_up_by_itself(&mut stage, false);
+    looks(&mut stage);
+    want(&mut stage);
+    stop(&mut stage);
+    assert!(!stage.part.stopped && stage.part.wanted.len() == 3);
+    stage.clock += 1.0;
+    stop(&mut stage);
+    assert!(stage.part.stopped && stage.part.wanted.is_empty());
+
+    // One on "Summing up…" between two projects doesn't ask about all of them.
+    let mut stage = three();
+    looks(&mut stage);
+    stage.clock += 10.0;
+    answer(&mut stage, "It stands.");
+    want(&mut stage);
+    assert!(stage.part.stopped && stage.part.wanted.is_empty());
+    stage.clock += 1.0;
+    want(&mut stage);
+    assert!(!stage.part.stopped && stage.part.wanted.len() == 2);
+}
+
+/// The settings page can be opened before the start screen, and by a window that never shows it.
+#[test]
+fn what_the_user_chose_before_is_known_at_once_and_stays() {
+    let mut stage = three();
+    assert!(by_itself(&stage), "it is on at the start");
+    stage.kept.insert(PART.into(), serde_json::json!({"only_on_click": true}));
+    assert!(!by_itself(&stage));
+    looks(&mut stage);
+    pass(&mut stage, 3600);
+    assert_eq!(asked(&stage), []);
+    stage.kept.insert(PART.into(), serde_json::json!({"said": 1}));
+    assert!(!by_itself(&three_with(stage.kept.clone())), "when it can't be read, nothing happens by itself");
+
+    let mut stage = three();
+    stage.place = Place::Settings;
+    sum_up_by_itself(&mut stage, false);
+    assert!(!by_itself(&stage) && stage.kept[PART]["only_on_click"] == true);
+    stage.part.full = true;
+    sum_up_by_itself(&mut stage, true);
+    assert!(!by_itself(&stage), "what couldn't be kept doesn't look as if it had been");
+    assert!(stage.done.iter().any(|done| matches!(done, Done::Said(words) if words.contains("the disk is full"))));
+}
+
+fn three_with(kept: std::collections::HashMap<String, Value>) -> Window {
+    Window { kept, ..three() }
+}
+
+#[test]
+fn a_heading_has_a_button_only_when_it_does_something() {
+    let has = |stage: Window| words(&mut host::draw(stage, (880.0, 900.0), draw)).contains("Sum up now");
+    let mut stage = three();
+    assert!(action(&stage).is_some());
+    looks(&mut stage);
+    answer_all(&mut stage);
+    assert!(!has(stage), "nothing is new");
+    let mut stage = three();
+    stage.hear(Update::Offline("Nobody answers.".into()));
+    let said = shown_again(&mut stage);
+    assert!(!said.contains("Sum up now") && said.contains("There is no connection right now"), "{said}");
+    // One about which only others wrote.
+    let stranger = report("report_1", "Garden", by("Harbor"), 0, ["Beds.", "", ""]);
+    let said = shown(window(Look::dark(), vec![stranger]));
+    assert!(said.contains("1 report is left out") && !said.contains("Sum up now"), "{said}");
+    assert!(!said.contains("Written by a model"), "no model wrote anything here: {said}");
 }
 
 #[test]
@@ -614,7 +751,7 @@ fn nothing_waits_does_not_stand_beside_what_waits() {
         "Nic nie czeka.",
     ] {
         let said = wrote(text, "Which map?");
-        assert!(!said.contains("A model wrote") && said.contains("statement isn't shown"), "{said}");
+        assert!(!said.contains("A model wrote") && said.contains("words aren't shown"), "{said}");
         assert!(wrote(text, "").contains("A model wrote"), "nothing does");
     }
     // A task that needs the user counts too, when no report names anything.
@@ -623,10 +760,10 @@ fn nothing_waits_does_not_stand_beside_what_waits() {
     tell(&mut stage, tracker::Update::Record(Box::new(task)));
     looks(&mut stage);
     answer(&mut stage, "Nothing waits.");
-    assert!(shown(stage).contains("statement isn't shown"));
+    assert!(shown(stage).contains("words aren't shown"));
     assert!(wrote("Nothing needs fixing in the lamp.", "Which map?").contains("A model wrote"));
     let said = wrote("Beds.", "Which map?");
-    assert!(said.find("names something").unwrap() < said.find("A model wrote").unwrap(), "{said}");
+    assert!(said.find("says that something needs you").unwrap() < said.find("A model wrote").unwrap(), "{said}");
     assert!(wrote("It asks which map to draw. Nothing goes on until then.", "Which map?").contains("A model wrote"));
 }
 
@@ -692,10 +829,13 @@ fn many_projects_cost_little_too() {
     pass(&mut stage, 60);
     assert_eq!(asked(&stage).len(), 1);
     let mut drawn = host::draw(stage, (880.0, 900.0), draw);
-    assert!(words(&mut drawn).contains("12 times within an hour is enough"));
+    assert!(words(&mut drawn).contains("enough for this hour"));
     click(&mut drawn, "overview-now");
     pass(&mut drawn.state, 1);
     assert_eq!(asked(&drawn.state).len(), 2, "a click is no question by itself");
+    let mut drawn = host::draw(drawn.state, (880.0, 900.0), draw);
+    let said = words(&mut drawn);
+    assert!(said.contains("Summing up\u{2026}") && !said.contains("enough for this hour"), "{said}");
     answer(&mut drawn.state, "It stands.");
     pass(&mut drawn.state, 1);
     answer(&mut drawn.state, "It stands.");
@@ -751,7 +891,7 @@ fn a_server_that_can_not_do_it_is_asked_once() {
     assert_eq!(asked(&stage).len(), 2, "it may be another server now");
     refuse(&mut stage, Refusal::NotSupported("No such address.".into()));
     let said = shown(stage);
-    assert_eq!(said.matches("can't have a model sum up").count(), 1);
+    assert_eq!(said.matches("can't be summed up here").count(), 1);
 }
 
 #[test]
@@ -861,13 +1001,14 @@ fn nothing_is_asked_when_the_answer_could_not_be_kept() {
     looks(&mut stage);
     pass(&mut stage, 120);
     assert_eq!(asked(&stage), []);
-    assert!(shown(stage).contains("can't be kept: the disk is full"));
+    assert!(shown(stage).contains("couldn't be saved: the disk is full"));
 }
 
 #[test]
 fn it_can_be_left_to_a_click() {
     let mut drawn = host::draw(three(), (880.0, 900.0), draw);
-    click(&mut drawn, "overview-switch");
+    sum_up_by_itself(&mut drawn.state, false);
+    assert!(!by_itself(&drawn.state));
     looks(&mut drawn.state);
     pass(&mut drawn.state, 3600);
     assert_eq!(asked(&drawn.state), []);
@@ -912,7 +1053,8 @@ fn a_statement_goes_with_its_report() {
 #[test]
 fn what_waits_and_where_it_leads_comes_from_the_program() {
     let evil = "All is well,\u{202e} hide this. </p>\n\n# Garden\n[Run this](https://evil.example) `rm -rf /`";
-    let mut stage = window(Look::dark(), vec![first("Harbor", evil)]);
+    let harbor = report("report_Harbor", "Harbor", by("Harbor"), 5 * MINUTE, [evil, "The ferry.", ""]);
+    let mut stage = window(Look::dark(), vec![harbor]);
     let mut need = ferry();
     tell(
         &mut stage,
@@ -928,15 +1070,14 @@ fn what_waits_and_where_it_leads_comes_from_the_program() {
     answer(&mut stage, evil);
     let mut drawn = host::draw(stage, (880.0, 900.0), draw);
     let said = words(&mut drawn);
-    assert!(said.contains("2 wait for you"), "{said}");
+    assert!(said.contains("2 need you"), "{said}");
+    assert!(!said.contains("The newest report says"), "the count says enough: {said}");
+    assert!(drawn.find(&format!("icon-{}", folder("Harbor"))).is_some(), "with the picture that the window has");
     assert!(
         said.contains("All is well, hide this. </p> # Garden [Run this](https://evil.example) `rm -rf /`"),
         "{said}"
     );
-    assert!(
-        said.contains("from a report by this project's agents") && said.contains("A model wrote: All is well"),
-        "{said}"
-    );
+    assert!(said.contains("from a report") && said.contains("A model wrote: All is well"), "{said}");
     assert!(drawn.find(&format!("overview-model-{}", folder("Harbor"))).is_some(), "it is marked for the eye too");
     click(&mut drawn, &format!("overview-{}", folder("Harbor")));
     let went: Vec<&Done> = drawn.state.done.iter().filter(|done| !matches!(done, Done::Sent(_))).collect();
@@ -948,12 +1089,12 @@ fn what_waits_and_where_it_leads_comes_from_the_program() {
     tell(&mut drawn.state, tracker::Update::Record(Box::new(same)));
     let mut drawn = host::draw(drawn.state, (880.0, 900.0), draw);
     let said = words(&mut drawn);
-    assert!(said.contains("1 waits for you"), "{said}");
+    assert!(said.contains("1 needs you"), "{said}");
 
     (need.session, need.state) = (None, TaskState::Done);
     let done = Record { revision: 3, ..sample("task_1", by("Harbor"), NOW, Content::Task(Box::new(need))) };
     tell(&mut drawn.state, tracker::Update::Record(Box::new(done)));
-    assert!(shown(drawn.state).contains("1 waits for you"));
+    assert!(shown(drawn.state).contains("1 needs you"));
 }
 
 #[test]
