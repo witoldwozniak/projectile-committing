@@ -334,6 +334,48 @@ fn what_was_refused_is_no_failure_and_an_answer_stands_there_without_a_click() {
     assert!(shown.contains("Warm white · Pier") && !shown.contains("You rejected this"), "{shown}");
 }
 
+/// The app tells the agent in their place that a file was changed. Only what they wrote themselves stands there as their words.
+#[test]
+fn what_the_app_said_in_a_refusal_is_not_quoted_as_the_users() {
+    for (own, quote) in [("", None), ("\nKeep line 3.", Some("“Keep line 3.”"))] {
+        let said = types::redo("docs/guide.md") + own;
+        let steps = vec![types::Step { said: Some(said), ..step("c1", "edit", "docs/guide.md", StepState::Refused) }];
+        let messages = vec![
+            user("m01", 1, "Go."),
+            reply("m02", 2, 5, steps.into_iter().map(|step| Part::Step(Box::new(step))).collect()),
+        ];
+        let mut s = with(Look::dark(), messages, Vec::new());
+        s.part.room_mut(ROOM).open.insert("turn-m01".to_owned());
+        let shown = words(&mut open(s));
+        assert!(shown.contains("You asked the agent to redo this: docs/guide.md"), "{shown}");
+        assert!(!shown.contains("Read it again") && !shown.contains("You rejected"), "{shown}");
+        assert_eq!(quote.is_some(), shown.contains('“'), "{shown}");
+        assert!(quote.is_none_or(|quote| shown.contains(quote)), "{shown}");
+    }
+}
+
+/// Nobody picks another agent in a thread.
+#[test]
+fn what_is_not_allowed_in_a_thread_gives_no_advice_that_does_not_fit() {
+    let mut s = crate::scenes::refused(Look::dark());
+    let mut session = s.store.session(ROOM).unwrap().clone();
+    let mut reply = s.store.talk(ROOM).unwrap().messages.clone();
+    for message in &mut reply {
+        if let Message::Reply(reply) = message {
+            reply.agent = Some("reviewer".into());
+        }
+    }
+    s.hear(Update::Messages { session: ROOM.into(), messages: reply, older: Default::default() });
+    assert!(
+        words(&mut open(s)).contains("The agent Reviewer may not run this command. In a channel you can pick another")
+    );
+    let mut s = crate::scenes::refused(Look::dark());
+    session.parent = Some("ses_up".into());
+    s.hear(Update::Session(Box::new(session)));
+    let shown = words(&mut open(s));
+    assert!(!shown.contains("In a channel you can"), "{shown}");
+}
+
 /// Another agent answers in this conversation now. What the first one may not do says nothing about it.
 #[test]
 fn what_was_not_allowed_names_the_agent_that_tried_it() {

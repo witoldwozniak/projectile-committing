@@ -84,6 +84,9 @@ pub(crate) fn words(store: &Store, step: &Step, goes: Goes) -> String {
         (Goes::BrokeOff, _) => return format!("Cut off: {named}"),
         (Goes::Stopped, _) => return format!("Stopped: {named}"),
         (Goes::Refused, _) if step.tool == "question" => return format!("You didn't answer: {named}"),
+        (Goes::Refused, _) if step.said.as_deref().is_some_and(|said| types::said_with_redo(said).is_some()) => {
+            return format!("You asked the agent to redo this: {named}");
+        }
         (Goes::Refused, _) => return format!("You rejected this: {named}"),
         (Goes::Denied, _) => return format!("Not allowed: {named}"),
         _ if titled => return about,
@@ -143,9 +146,11 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &Reply, step:
         Goes::Denied => {
             // Another agent may answer here by now.
             let agent = reply.agent.as_deref().unwrap_or(&d.agent);
-            Some(denied(agent, &s.store().agent_name(&d.session, agent), &step.tool))
+            let is_thread = s.store().family.parent(&d.session).is_some();
+            Some(denied(agent, &s.store().agent_name(&d.session, agent), &step.tool, is_thread))
         }
-        Goes::Refused => step.said.as_deref().map(quoted),
+        // What the app said in their place isn't their word.
+        Goes::Refused => own_words(step).map(quoted),
         _ => step.error.as_deref().filter(|_| !open).and_then(|error| error.lines().next()).map(str::to_owned),
     };
     let why = why.or_else(|| ours::falls_short(step).filter(|_| !open));
@@ -161,8 +166,15 @@ fn quoted(words: &str) -> String {
     format!("“{words}”")
 }
 
-/// Why the rules of the agent `role`, which is called `name`, don't allow a step, and what one can do.
-fn denied(role: &str, name: &str, tool: &str) -> String {
+/// What the user said when they refused `step`, without what the app said in their place.
+fn own_words(step: &Step) -> Option<&str> {
+    let said = step.said.as_deref()?;
+    Some(types::said_with_redo(said).unwrap_or(said)).filter(|own| !own.is_empty())
+}
+
+/// Why the rules of the agent `role`, which is called `name`, don't allow a step, and what one can do. In a thread nobody can
+/// pick another agent.
+fn denied(role: &str, name: &str, tool: &str, is_thread: bool) -> String {
     let does = match tool {
         "shell" => "run this command",
         "edit" | "write" | "patch" => "change files",
@@ -173,6 +185,7 @@ fn denied(role: &str, name: &str, tool: &str) -> String {
         "coordinator" => {
             format!("The Coordinator gives work to Workers and may not {does} itself. Ask it to start a task.")
         }
+        _ if is_thread => format!("The agent {name} may not {does}."),
         _ => format!("The agent {name} may not {does}. In a channel you can pick another agent."),
     }
 }

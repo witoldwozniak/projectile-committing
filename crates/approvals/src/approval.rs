@@ -194,8 +194,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     card.children.extend(field);
     let mut buttons = vec![answer("reject", reject, Answer::Reject).help(rejects)];
     if is_outdated {
-        let words = format!("{} changed since you read it. Read it again before you change it.", files);
-        buttons.push(answer("again", "Ask to redo it", Answer::RejectWith(words)));
+        buttons.push(answer("again", "Ask to redo it", Answer::RejectWith(types::redo(&files))));
     }
     if always {
         buttons.push(shows("look-always", "Always allow…", true));

@@ -761,6 +761,8 @@ pub fn give<H: ApprovalsHost>(s: &mut H, session: &str, request: &str, answer: A
     let answer = match (answer, &typed) {
         // As it stands there now, also when the last letter came after the button was drawn.
         (Answer::Reject, Some(typed)) => Answer::RejectWith(typed.words.clone()),
+        // The agent hears why it has to redo it, and what they want.
+        (Answer::RejectWith(why), Some(typed)) => Answer::RejectWith(format!("{why}\n{}", typed.words)),
         (answer, _) => answer,
     };
     if matches!(answer, Answer::Once | Answer::Always | Answer::Anyway)

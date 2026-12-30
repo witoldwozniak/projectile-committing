@@ -1864,6 +1864,18 @@ fn the_agent_can_be_told_to_look_again() {
     }
 }
 
+/// Their own change is at stake, so what they say about it goes along.
+#[test]
+fn what_was_written_goes_along_when_the_agent_has_to_redo_it() {
+    let mut drawn = in_front(outdated(Look::dark()), (760.0, 700.0), draw);
+    let request = first(&drawn.state);
+    write_instead(&mut drawn, "Keep my change in line 3.");
+    host::click(&mut drawn, &format!("again-{request}"));
+    let words =
+        "docs/guide.md changed since you read it. Read it again before you change it.\nKeep my change in line 3.";
+    assert_eq!(answered(&drawn), [(request, Answer::RejectWith(words.into()))]);
+}
+
 #[test]
 fn the_rest_of_a_large_change_can_be_opened() {
     let mut drawn = in_front(cut(Look::dark()), (760.0, 700.0), draw);
