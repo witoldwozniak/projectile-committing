@@ -22,7 +22,7 @@ use types::{Command, Setup, Setups, Ticket, Update, tracker};
 
 pub use file::{Differs, SetupsFile};
 pub use found::{CommandFound, Envrc, EnvrcState, Found, Server, Skill, Source, Trouble};
-pub use known::{Known, reach, start};
+pub use known::{Known, limit, reach, start};
 pub use page::view;
 pub use write::{Block, put, rules as rules_text, setup as setup_text};
 

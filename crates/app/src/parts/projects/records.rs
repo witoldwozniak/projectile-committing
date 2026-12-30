@@ -18,6 +18,15 @@ pub struct Records {
     saved: HashMap<String, (String, u64)>,
     /// The folders of the records that are being made.
     made: HashMap<Ticket, String>,
+    /// Projects whose record goes from one folder to the other, with the question to the tracker while it wasn't answered.
+    /// Until the record and the list say the new folder, neither of the two gets another record.
+    moving: Vec<Moving>,
+}
+
+struct Moving {
+    old: String,
+    new: String,
+    asked: Option<Ticket>,
 }
 
 /// The same for the same folder, so that two windows make the same record.
@@ -28,6 +37,9 @@ pub(super) fn id_of(directory: &str) -> String {
 }
 
 pub fn hear_tracker(s: &mut App, update: &Update) {
+    if let Update::Refused { ticket, .. } = update {
+        s.projects.records.moving.retain(|one| one.asked != Some(*ticket));
+    }
     match update {
         Update::All(_) => s.projects.records.known = true,
         Update::Offline(_) => s.projects.records.known = false,
@@ -58,10 +70,8 @@ pub fn moved(s: &mut App, old: &str, new: &str) {
     let Content::Project(project) = &record.content else { unreachable!("it was found as one") };
     let content = Content::Project(Project { directory: new.to_owned(), ..project.clone() });
     let change = Change::Save { id: record.id.clone(), content, revision: record.revision };
-    // Until the tracker says so, no other one is made for the new folder.
-    let now = (s.store.projects.own_name(new).to_owned(), records.removed(&id_of(new)).unwrap_or(0));
-    s.projects.records.saved.insert(new.to_owned(), now);
-    s.save(change);
+    let asked = Some(s.save(change));
+    s.projects.records.moving.push(Moving { old: old.to_owned(), new: new.to_owned(), asked });
 }
 
 /// Makes the records that are missing, and gives a project the name that it has in the harness now.
@@ -70,6 +80,10 @@ pub fn poll(s: &mut App) {
         return;
     }
     let (projects, records) = (&s.store.projects, &s.store.records);
+    let listed = |home: &String| projects.order().contains(home);
+    s.projects.records.moving.retain(|one| listed(&one.old) || records.project_at(&one.new).is_none());
+    let moving = &s.projects.records.moving;
+    let rests = |home: &&String| !moving.iter().any(|one| one.old == **home || one.new == **home);
     let change = |home: &String| {
         // Not the one that the user gave it in the app: agents wouldn't know who is meant.
         let name = projects.own_name(home).to_owned();
@@ -91,7 +105,7 @@ pub fn poll(s: &mut App) {
             (directory.to_owned(), Project { name, ..project.clone() }, record.id.clone(), record.revision, false)
         })
     };
-    let changes: Vec<_> = projects.order().iter().filter_map(change).collect();
+    let changes: Vec<_> = projects.order().iter().filter(rests).filter_map(change).collect();
     for (home, project, id, revision, new) in changes {
         let now = (project.name.clone(), if new { revision } else { 0 });
         let last = s.projects.records.saved.insert(home.clone(), now.clone());

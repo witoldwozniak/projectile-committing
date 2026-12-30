@@ -159,6 +159,45 @@ impl Setups {
         setup.secrets.retain(|name, _| !own.variables.contains_key(name));
         setup
     }
+
+    /// The setups once the project in the folder `old` is in `new`. `None`: nothing changes. When it `joins` a project that is
+    /// there already, that one keeps its own and gets no secret or variable. Only what is stricter comes along, so that
+    /// no agent may do more after the move than before. `start`: how far agents may go with a tool that nobody set.
+    pub fn moved(&self, old: &str, new: &str, joins: bool, start: impl Fn(&str) -> Reach) -> Option<Setups> {
+        let own = self.projects.get(old)?;
+        let mut all = self.clone();
+        if !joins && !self.projects.contains_key(new) {
+            all.projects.remove(old);
+            all.projects.insert(new.to_owned(), own.clone());
+            return Some(all);
+        }
+        let now = self.of(new);
+        let there = all.projects.entry(new.to_owned()).or_default();
+        for (tool, reach) in &own.tools {
+            let now = now.tools.get(tool).copied().unwrap_or_else(|| start(tool));
+            if reach.strictness() > now.strictness() {
+                there.tools.insert(tool.clone(), *reach);
+            }
+        }
+        for (from, to) in [(&own.servers, &mut there.servers), (&own.skills, &mut there.skills)] {
+            to.extend(from.iter().filter(|(_, on)| !**on).map(|(name, on)| (name.clone(), *on)));
+        }
+        if *there == Setup::default() {
+            all.projects.remove(new);
+        }
+        (all != *self).then_some(all)
+    }
+}
+
+impl Reach {
+    fn strictness(self) -> u8 {
+        match self {
+            Reach::Freely => 0,
+            Reach::LookOnly => 1,
+            Reach::AlwaysAsk => 2,
+            Reach::Never => 3,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -187,6 +226,49 @@ mod tests {
             let read = serde_json::from_str::<Setup>(&setup).unwrap_err().to_string();
             assert!(read.starts_with("a secret has to be a reference: pass://vault/item/field at line"), "{read}");
         }
+    }
+
+    #[test]
+    fn a_project_that_moves_takes_its_setup_along_and_never_loosens_another() {
+        let start = |tool: &str| if tool == "asks" { Reach::AlwaysAsk } else { Reach::Freely };
+        let tools = |all: &[(&str, Reach)]| Setup {
+            tools: all.iter().map(|(name, reach)| ((*name).to_owned(), *reach)).collect(),
+            ..Setup::default()
+        };
+        let old = Setup {
+            secrets: BTreeMap::from([("TOKEN".to_owned(), secret("pass://a/b/c").unwrap())]),
+            servers: BTreeMap::from([("off".to_owned(), false), ("on".to_owned(), true)]),
+            ..tools(&[
+                ("gh", Reach::Never),
+                ("curl", Reach::Freely),
+                ("mine", Reach::AlwaysAsk),
+                ("look", Reach::LookOnly),
+            ])
+        };
+        let general = tools(&[("gh", Reach::Freely), ("curl", Reach::AlwaysAsk)]);
+        let all = |projects: &[(&str, &Setup)]| Setups {
+            agents_token: None,
+            general: general.clone(),
+            projects: projects.iter().map(|(home, setup)| ((*home).to_owned(), (*setup).clone())).collect(),
+        };
+        assert_eq!(all(&[("/old", &old)]).moved("/old", "/new", false, start), Some(all(&[("/new", &old)])));
+        assert_eq!(all(&[]).moved("/old", "/new", false, start), None);
+        // Another project is there: no secret, and nothing that allows more.
+        let strict = Setup {
+            servers: BTreeMap::from([("off".to_owned(), false)]),
+            ..tools(&[("gh", Reach::Never), ("mine", Reach::AlwaysAsk), ("look", Reach::LookOnly)])
+        };
+        let joined = all(&[("/old", &old)]).moved("/old", "/new", true, start);
+        assert_eq!(joined, Some(all(&[("/old", &old), ("/new", &strict)])));
+        let own = tools(&[("gh", Reach::AlwaysAsk), ("mine", Reach::Never)]);
+        let both = Setup {
+            servers: BTreeMap::from([("off".to_owned(), false)]),
+            ..tools(&[("gh", Reach::Never), ("mine", Reach::Never), ("look", Reach::LookOnly)])
+        };
+        let joined = all(&[("/old", &old), ("/new", &own)]).moved("/old", "/new", false, start);
+        assert_eq!(joined, Some(all(&[("/old", &old), ("/new", &both)])));
+        let free = tools(&[("curl", Reach::Freely)]);
+        assert_eq!(all(&[("/old", &free)]).moved("/old", "/new", true, start), None);
     }
 
     #[test]

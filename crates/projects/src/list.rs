@@ -15,8 +15,7 @@ use crate::{Note, OnDisk, ProjectsHost, doing, finder, home_open, keep, menu, no
 /// The project in `folder` is on the list from now on, with all that it had when it was there before. A clone and a worktree
 /// are projects of their own. A folder in the middle of one stands for all of it.
 pub fn add<H: ProjectsHost>(s: &mut H, folder: &str) {
-    let checkout = checkout_of(Path::new(folder)).filter(|_| s.same_folders()).and_then(Path::to_str);
-    let (now, home) = (s.now(), checkout.unwrap_or_else(|| s.store().projects.around(folder)).to_owned());
+    let (now, home) = (s.now(), home_of(s, folder));
     keep(s, |kept| {
         kept.removed.remove(&home);
         kept.added.entry(home).or_insert(now);
@@ -149,6 +148,47 @@ fn git_started<H: ProjectsHost>(s: &mut H, folder: &str) {
     notes::show(s, note);
 }
 
+/// The folder of the project that `folder` is in: its checkout, or the project around it.
+pub fn home_of<H: ProjectsHost>(s: &H, folder: &str) -> String {
+    let checkout = checkout_of(Path::new(folder)).filter(|_| s.same_folders()).and_then(Path::to_str);
+    checkout.unwrap_or_else(|| s.store().projects.around(folder)).to_owned()
+}
+
+/// Whether the project in `old` would come to one that is there already.
+pub fn joins<H: ProjectsHost>(s: &H, new: &str) -> bool {
+    let store = s.store();
+    let projects = &store.projects;
+    projects.order().iter().any(|home| home == new)
+        || projects.at(new).is_some()
+        || store.records.project_at(new).is_some()
+}
+
+/// What the user is asked before the project in `old` goes to `new`: its agents change the files there, and there is no way
+/// back in one step.
+pub fn moving<H: ProjectsHost>(s: &H, old: &str, new: &str) -> String {
+    let projects = &s.store().projects;
+    let (name, there) = (projects.name(old), projects.name(new));
+    if joins(s, new) {
+        return format!(
+            "\u{201c}{there}\u{201d} in {new} is another project already. The channels of \u{201c}{name}\u{201d} would join it for \
+             good, and their agents would change its files. Is that what you want?"
+        );
+    }
+    format!(
+        "The channels of \u{201c}{name}\u{201d} continue in {new}, and their agents change the files there. Is that its folder?"
+    )
+}
+
+/// Moves the project in `old`, whose folder is gone, to `new`, once what its agents may do holds there.
+pub fn show_where<H: ProjectsHost>(s: &mut H, old: &str, new: &str, tx: &mut Tx) {
+    let joins = joins(s, new);
+    match s.permissions_move(old, new, joins) {
+        Ok(true) => relocate(s, old, new, tx),
+        Ok(false) => {}
+        Err(why) => s.say(format!("Nothing was moved. {why}")),
+    }
+}
+
 /// The project in `old`, whose folder is gone, is in `new` from now on, and so are its conversations.
 pub fn relocate<H: ProjectsHost>(s: &mut H, old: &str, new: &str, tx: &mut Tx) {
     let (now, known) = (s.now(), s.store().projects.order().to_vec());
@@ -172,6 +212,12 @@ pub fn relocate<H: ProjectsHost>(s: &mut H, old: &str, new: &str, tx: &mut Tx) {
     let then = here.or_else(latest).map_or_else(|| Place::Project(new.to_owned()), Place::Session);
     s.folder_moved(old, new);
     keep(s, |kept| kept.relocate(&known, old, new, now));
+    if let Some(model) = s.settings().project_models.get(old).cloned() {
+        let mut settings = s.settings().clone();
+        settings.project_models.remove(old);
+        settings.project_models.entry(new.to_owned()).or_insert(model);
+        s.change_settings(settings);
+    }
     if s.settings().muted.contains(old) {
         menu::mute(s, old, false);
         menu::mute(s, new, true);

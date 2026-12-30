@@ -26,6 +26,8 @@ pub struct Part {
     /// What the user set and the plugin hasn't stored yet, and what they set after that.
     saving: Option<(Ticket, Setups)>,
     next: Option<Setups>,
+    /// The project that goes from the one folder to the other once `saving` is stored.
+    moves: Option<(String, String)>,
     /// Waits for the display of this session to say whether it is there: without it, nobody would see the terminal.
     runs: Option<(Ticket, String, Run)>,
 }
@@ -60,6 +62,7 @@ impl Part {
             writings: Vec::new(),
             saving: None,
             next: None,
+            moves: None,
             runs: None,
         }
     }
@@ -158,6 +161,29 @@ fn save(s: &mut App, before: &Setups, setups: Setups) {
     s.tools.saving = Some((ticket, setups));
 }
 
+/// Has the setup of the project in `old` hold in `new`. Its agents must not work there before: they could do what the user
+/// forbade them. See [`projects::ProjectsHost::permissions_move`].
+pub fn project_moves(s: &mut App, old: &str, new: &str, joins: bool) -> Result<bool, String> {
+    s.tools.file.look();
+    if let Some(differs) = s.tools.file.differs() {
+        return Err(format!(
+            "{} Decide about that first, on the page \"What agents have to work with\".",
+            differs.says
+        ));
+    }
+    if s.tools.saving.is_some() {
+        return Err("What agents have to work with is still being saved. Try again in a moment.".into());
+    }
+    let before = s.tools.file.setups().clone();
+    let Some(setups) = before.moved(old, new, joins, tools::limit) else { return Ok(true) };
+    let input = serde_json::json!({ "before": before, "setups": setups });
+    // The old folder is gone, and nothing answers from there.
+    let ticket = s.ask(Command::Setups { directory: new.to_owned(), method: "take_setups".into(), input });
+    s.tools.saving = Some((ticket, setups));
+    s.tools.moves = Some((old.to_owned(), new.to_owned()));
+    Ok(false)
+}
+
 /// The plugin stored it, or says why not.
 fn saved(s: &mut App, stored: Setups, problem: Option<String>) {
     s.tools.file.look();
@@ -198,10 +224,17 @@ pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
             Update::Setups { answer: Err(refusal), .. } => Some(tools::why(refusal)),
             _ => None,
         };
+        let moves = s.tools.moves.take();
+        let is_stored = problem.is_none() && !matches!(update, Update::Refused { .. });
         if matches!(update, Update::Refused { .. }) {
             s.tools.next = None;
         }
-        return saved(s, stored, problem);
+        let problem = problem.map(|why| if moves.is_some() { format!("Nothing was moved. {why}") } else { why });
+        saved(s, stored, problem);
+        if let Some((old, new)) = moves.filter(|_| is_stored) {
+            projects::move_project(s, &old, &new, tx);
+        }
+        return;
     }
     tools::hear(s, update, tx);
     if let Update::Display { ticket: Some(ticket), answer, .. } = update

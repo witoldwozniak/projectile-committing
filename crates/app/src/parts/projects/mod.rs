@@ -28,7 +28,8 @@ pub use ::projects::{is_ours, page as start_page, shows_itself, turn_to};
 
 #[derive(Default)]
 pub struct Part {
-    state: projects::State,
+    /// It is large, and the window is moved as a whole, which takes the stack of a test many times.
+    state: Box<projects::State>,
     /// Whether a window too narrow for both shows the display instead of the chat.
     pub canvas_first: bool,
     /// The user wants only one of the two, also where there is room for both.
@@ -50,6 +51,11 @@ impl Part {
     pub fn attach(&mut self, waker: &Waker) {
         self.state.attach(waker.clone());
         self.icons.attach(waker.clone());
+    }
+
+    /// Looks at the folders of projects from now on. The answers come whenever the disk has them, so a test only does it when
+    /// it is about that.
+    pub fn look_after_folders(&mut self, waker: &Waker) {
         self.folders.attach(waker.clone());
     }
 }
@@ -164,6 +170,9 @@ impl ProjectsHost for App {
     }
     fn folder_is(&self, folder: &str) -> OnDisk {
         self.projects.folders.known(folder)
+    }
+    fn permissions_move(&mut self, old: &str, new: &str, joins: bool) -> Result<bool, String> {
+        super::tools::project_moves(self, old, new, joins)
     }
     fn folder_moved(&mut self, old: &str, new: &str) {
         self.project_moved(old, new);

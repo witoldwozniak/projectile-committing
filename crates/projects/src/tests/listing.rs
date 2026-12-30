@@ -295,7 +295,8 @@ fn a_folder_without_git_is_taken_and_git_begins_only_with_a_click() {
 
 #[test]
 fn a_project_whose_folder_is_gone_says_so_and_goes_on_in_the_new_one() {
-    let (old, new) = (folder("Lighthouse"), env!("CARGO_MANIFEST_DIR").to_owned());
+    let (old, all) = (folder("Lighthouse"), Folders::new("moved", &["pier"]));
+    let new = all.at("pier");
     let mut stage = crate::scenes::folder_gone(Look::dark());
     list::rename(&mut stage, &old, "The tower");
     list::add(&mut stage, &old);
@@ -306,6 +307,13 @@ fn a_project_whose_folder_is_gone_says_so_and_goes_on_in_the_new_one() {
     assert_eq!(stage.store.conversations(&old)[0].id, "ses_later");
     let at = homes_of(&stage).iter().position(|home| *home == old);
     let begun: Vec<String> = stage.store.conversations(&old).iter().map(|info| info.id.clone()).collect();
+    stage.settings.muted.insert(old.clone());
+    let model = types::ModelChoice { provider: "garden".into(), id: "wide".into(), effort: None };
+    stage.settings.project_models.insert(old.clone(), model.clone());
+    // It worked in a folder of the project that isn't in the new place.
+    let mut deeper = stage.store.session("ses_later").unwrap().clone();
+    deeper.directory = format!("{old}/nowhere");
+    stage.hear(Update::Session(Box::new(deeper)));
     assert!(!begun.is_empty());
     let mut drawn = drawn(stage);
     let said = words(&mut drawn);
@@ -314,8 +322,17 @@ fn a_project_whose_folder_is_gone_says_so_and_goes_on_in_the_new_one() {
     settle(&mut drawn);
     write(&mut drawn, &new);
     press(&mut drawn, Key::Enter, Mods::NONE);
+    let moves = |s: &Window| s.done.iter().any(|done| matches!(done, Done::Sent(Command::WorkIn { .. })));
+    let said = words(&mut drawn);
+    assert!(said.contains("Is that its folder?") && !moves(&drawn.state), "{said}");
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert!(!moves(&drawn.state), "that was the same haste");
+    settle(&mut drawn);
+    press(&mut drawn, Key::Enter, Mods::NONE);
     settle(&mut drawn);
     let stage = &drawn.state;
+    assert_eq!(stage.settings.muted, [new.clone()].into());
+    assert_eq!(stage.settings.project_models, [(new.clone(), model)].into());
     for session in begun {
         let goes = Done::Sent(Command::WorkIn { session, directory: new.clone() });
         assert!(stage.done.contains(&goes), "{goes:?}");
@@ -329,6 +346,74 @@ fn a_project_whose_folder_is_gone_says_so_and_goes_on_in_the_new_one() {
     assert!(!kept.added.contains_key(&old) && kept.added.contains_key(&new), "the old one doesn't come back");
     assert_eq!(at, Some(0), "it stands first in the sample");
     assert_eq!(kept.shown(&[new.clone(), folder("Harbor")])[0], Item::Project(new), "and still does");
+}
+
+/// Its agents would change the files of the other one, and nothing brings them back in one step.
+#[test]
+fn a_project_joins_another_one_only_after_a_question() {
+    let all = Folders::new("joins", &["other/.git", "other/src", "pier"]);
+    let mut drawn = drawn(crate::scenes::folder_gone(Look::dark()));
+    drawn.update(|s, _| list::add(s, &all.at("other")));
+    click(&mut drawn, "find-again");
+    settle(&mut drawn);
+    // A folder in it belongs to it too.
+    write(&mut drawn, &all.at("other/src"));
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    let said = words(&mut drawn);
+    assert!(said.contains("is another project already") && said.contains("Move it there"), "{said}");
+    settle(&mut drawn);
+    // Another folder is another question.
+    drawn.update(|s, _| finder::write(s, &all.at("pier")));
+    assert!(!words(&mut drawn).contains("Move it there"));
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    let goes = |s: &Window| {
+        let to = s.done.iter().find_map(|done| match done {
+            Done::Sent(Command::WorkIn { directory, .. }) => Some(directory.clone()),
+            _ => None,
+        });
+        to.filter(|_| s.part.finder.is_none())
+    };
+    assert_eq!(goes(&drawn.state), None);
+    settle(&mut drawn);
+    click(&mut drawn, "move-it");
+    assert_eq!(goes(&drawn.state), Some(all.at("pier")));
+}
+
+/// Folders on the disk for one test, gone with it.
+struct Folders(std::path::PathBuf);
+
+impl Folders {
+    fn new(name: &str, folders: &[&str]) -> Folders {
+        let all = std::env::temp_dir().join(format!("projectile-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&all).ok();
+        folders.iter().for_each(|folder| std::fs::create_dir_all(all.join(folder)).unwrap());
+        Folders(all.canonicalize().unwrap())
+    }
+    fn at(&self, name: &str) -> String {
+        self.0.join(name).to_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for Folders {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+/// Under both names it would be two projects.
+#[cfg(unix)]
+#[test]
+fn a_folder_is_one_project_also_through_a_link() {
+    let all = Folders::new("link", &["lamp"]);
+    std::os::unix::fs::symlink(all.at("lamp"), all.at("link")).unwrap();
+    let mut drawn = drawn(start(Look::dark()));
+    drawn.update(|s, tx| finder::open(s, Mode::Folder, tx));
+    settle(&mut drawn);
+    write(&mut drawn, "li");
+    drawn.update(|s, _| finder::offers(s, &[], &[&all.at("link")]));
+    settle(&mut drawn);
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New(all.at("lamp")))));
 }
 
 /// The folder was renamed, and the user opened it by its new name. What was said before stands there too.

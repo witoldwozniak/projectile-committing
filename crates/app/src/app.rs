@@ -269,6 +269,7 @@ impl App {
             Ok(folder) => self.projects.delivery.connect(folder, projects::delivery::PATIENCE, waker.clone()),
             Err(problem) => self.say(problem),
         }
+        self.projects.look_after_folders(&waker);
         self.attach(waker);
         pointing::connect(self);
     }

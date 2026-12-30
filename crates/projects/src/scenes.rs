@@ -184,6 +184,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/add", "A folder is looked for by its name", (1300.0, 700.0), adds, draw),
         Scene::new("projects/without-git", "A folder without Git was added", (1300.0, 700.0), without_git, draw),
         Scene::new("projects/gone", "The folder of a project was moved", WINDOW, folder_gone, draw),
+        Scene::new("projects/joining", "It would go to the folder of another project", WINDOW, joining, draw),
         Scene::new("projects/gone-home", "The same on Home", WINDOW, folder_gone_home, draw),
         Scene::new(
             "projects/clones",
@@ -726,6 +727,13 @@ fn without_git(look: Look) -> Window {
 pub(crate) fn folder_gone(look: Look) -> Window {
     let mut stage = project(look);
     stage.part.folders.insert(sample::folder("Lighthouse"), crate::OnDisk::Gone);
+    stage
+}
+
+/// The user picked the folder of another project for it.
+fn joining(look: Look) -> Window {
+    let mut stage = folder_gone(look);
+    finder::ask_in_scene(&mut stage, &sample::folder("Lighthouse"), "/work/garden");
     stage
 }
 

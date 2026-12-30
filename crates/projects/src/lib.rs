@@ -53,7 +53,7 @@ pub use icons::{
     all_chosen as chosen_pictures, chose as chose_picture, found as found_icon, icon, show_chosen as show_picture,
 };
 pub use kept::PART;
-pub use list::{add as add_project, folder_note, undo as bring_back};
+pub use list::{add as add_project, folder_note, relocate as move_project, undo as bring_back};
 pub use notes::{
     Choice, Chosen, Note, ask_on_home, asks as asks_in_a_note, choose, chosen as chosen_in_notes, not_passed_on,
     questions, questions_gone, show as show_note, take_back as take_back_note,
@@ -216,6 +216,13 @@ pub trait ProjectsHost: Host {
     /// How the folder of a project or a conversation is, as far as it was looked at.
     fn folder_is(&self, _folder: &str) -> OnDisk {
         OnDisk::Unknown
+    }
+
+    /// Has what agents may do in `old` hold in `new` too, before any of them works there. `joins`: `new` is another project
+    /// already. `Ok(false)`: that is being saved, and [`move_project`] is called afterwards. An error says why nothing may
+    /// move.
+    fn permissions_move(&mut self, _old: &str, _new: &str, _joins: bool) -> Result<bool, String> {
+        Ok(true)
     }
 
     /// The project in the folder `old` is in `new` from now on: its record and its picture go with it.

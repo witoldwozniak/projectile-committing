@@ -49,6 +49,8 @@ pub struct Finder {
     here: Option<String>,
     /// Why the folder can't be opened.
     problem: Option<Problem>,
+    /// Whether the project shall go to this folder was asked at this time, on the window's clock.
+    asked: Option<(String, f64)>,
     /// The project that is looked for: its folder is gone, and it gets the one that is picked.
     moves: Option<String>,
     /// The user went to a row with the keyboard.
@@ -141,6 +143,7 @@ pub fn open<H: ProjectsHost>(s: &mut H, mode: Mode, _: &mut Tx) {
         query: TextEdit::new(""),
         at: 0,
         problem: None,
+        asked: None,
         moves: None,
         went: false,
         no_dialog: false,
@@ -631,6 +634,16 @@ fn too_wide(folder: &str) -> Option<String> {
 
 /// Starts a conversation in `folder`. One that holds everything the user has is named first, and opens the second time.
 fn open_folder<H: ProjectsHost>(s: &mut H, folder: String, tx: &mut Tx) {
+    // A row can name it by a link.
+    let folder = match if s.same_folders() { whole(Path::new(&folder)) } else { Ok(folder) } {
+        Ok(folder) => folder,
+        Err(why) => return s.projects_mut().finder.iter_mut().for_each(|finder| finder.fails(why.clone())),
+    };
+    if let Some(old) = s.projects().finder.as_ref().and_then(|finder| finder.moves.clone()) {
+        // Its conversations belong to the project that the folder is in, and the user is asked about that one.
+        let folder = list::home_of(s, &folder);
+        return ask_to_move(s, &old, folder, tx);
+    }
     if s.same_folders()
         && let Some(why) = too_wide(&folder)
         && let Some(finder) = &mut s.projects_mut().finder
@@ -640,16 +653,54 @@ fn open_folder<H: ProjectsHost>(s: &mut H, folder: String, tx: &mut Tx) {
         finder.fails(why);
         return tx.focus("finder-field", false);
     }
-    let moves = s.projects_mut().finder.take().and_then(|finder| finder.moves);
-    if let Some(old) = moves {
-        return list::relocate(s, &old, &folder, tx);
-    }
+    s.projects_mut().finder = None;
     list::add(s, &folder);
     s.go(Place::New(folder.clone()), tx);
     if s.same_folders() && !Path::new(&folder).ancestors().any(|above| above.join(".git").exists()) {
         list::say_without_git(s, &folder);
     }
 }
+
+/// Moves the project in `old` to `folder` when it is chosen a second time. In a wrong folder its agents would change files that
+/// have nothing to do with it.
+fn ask_to_move<H: ProjectsHost>(s: &mut H, old: &str, folder: String, tx: &mut Tx) {
+    let wide = host::holds_home(Path::new(&folder));
+    let why = match wide {
+        true => {
+            "Your home folder is in there, and agents could change everything in it. Choose the folder of the project."
+                .to_owned()
+        }
+        false => list::moving(s, old, &folder),
+    };
+    let clock = s.clock();
+    let finder = s.projects_mut().finder.as_mut().expect("it asks for the folder");
+    let asked = finder.asked.as_ref().filter(|(about, _)| *about == folder && !wide).map(|(_, at)| *at);
+    match asked {
+        Some(at) if clock - at >= READS_IT => {
+            s.projects_mut().finder = None;
+            list::show_where(s, old, &folder, tx);
+        }
+        // The second press of the same haste.
+        Some(_) => {}
+        None => {
+            finder.query = TextEdit::new(&folder);
+            finder.fails(why);
+            finder.asked = (!wide).then_some((folder, clock));
+            tx.focus("finder-field", false);
+        }
+    }
+}
+
+/// The question whether the project in `old` goes to `folder`, for a scene.
+pub(crate) fn ask_in_scene<H: ProjectsHost>(s: &mut H, old: &str, folder: &str) {
+    let tx = &mut Tx::default();
+    open(s, Mode::Folder, tx);
+    s.projects_mut().finder.as_mut().expect("it was just opened").moves = Some(old.to_owned());
+    ask_to_move(s, old, folder.to_owned(), tx);
+}
+
+/// So many seconds pass before an answer to a question counts.
+const READS_IT: f64 = 0.5;
 
 /// The one name of a folder on this computer. Through a link, or by another way there, it would become a second project.
 fn whole(folder: &std::path::Path) -> Result<String, String> {
@@ -836,6 +887,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         }));
     }
     let problem = finder.problem.as_ref().filter(|problem| problem.typed == *query).map(|problem| &*problem.why);
+    let sure =
+        finder.asked.as_ref().map(|(folder, _)| folder.clone()).filter(|folder| problem.is_some() && folder == query);
     let hint = match (finder.mode, problem) {
         (_, Some(problem)) => Some(problem),
         (Mode::Folder, None) if finder.no_dialog => {
@@ -849,7 +902,11 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     let hint = hint.map(|words| {
         let words = bits::note(look, words).wrap().shrink().min_w(0.0);
         let words = if problem.is_some() { words.color(look.failed).role("alert") } else { words };
-        row().w_full().px(space::S).py(space::S).child(words)
+        col().w_full().px(space::S).py(space::S).gap(space::S).items_start().child(words).children(sure.map(|folder| {
+            look::button(look, "move-it", "Move it there")
+                .fill(look.selected)
+                .on_press(move |s: &mut H, tx: &mut Tx| open_folder(s, folder.clone(), tx))
+        }))
     });
     let list = col()
         .key("finder-list")
