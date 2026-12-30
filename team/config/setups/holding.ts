@@ -65,7 +65,7 @@ export async function holding(ctx: Plugin.Context, home: string, tracker: Tracke
 			const label = `The automation "${held.name}" is held back`
 			// The conversation first: it doesn't need the tracker.
 			if (channel) await found.tell(channel.id, `msg_held_${held.id}_${held.time}`, notice(held), label)
-			if (project) await tracker.asked(held.session, ["held", held.id, String(held.time)], { project, text: `${label}. Let it go on or delete it on the page "What agents have to work with"`, why: `${held.why} It would run ${held.when}: ${held.runs.slice(0, 500)}`, at: held.at })
+			if (project) await tracker.asked(held.session, ["held", held.id, String(held.time)], { project, text: `${label}. Let it go on or delete it on the page "Environment"`, why: `${held.why} It would run ${held.when}: ${held.runs.slice(0, 500)}`, at: held.at })
 			return project !== undefined || channel !== undefined
 		},
 	})
@@ -164,5 +164,5 @@ const KINDS = { shell: "This command", code: "This script", prompt: "This prompt
 
 function notice({ name, runs, kind, when, why, goal, to }: Held): string {
 	const comes = kind !== "prompt" ? "" : to ? "\n\nAt each run OpenCode still wakes that conversation, and it is stopped at once." : "\n\nAt each run OpenCode still makes a new conversation, in which nothing happens. Deleting the automation ends that."
-	return `The automation "${name}" is held back. The Worker of ${goal === undefined ? "a task that was removed" : `the task "${goal}"`} made it. ${why}\n\n${KINDS[kind]} would run ${when}:\n\n${runs.replace(/^/gm, "    ")}${comes}\n\nIf it was running just now, it runs to its end. Only you can let it go on or delete it: on the page "What agents have to work with" of this project.`
+	return `The automation "${name}" is held back. The Worker of ${goal === undefined ? "a task that was removed" : `the task "${goal}"`} made it. ${why}\n\n${KINDS[kind]} would run ${when}:\n\n${runs.replace(/^/gm, "    ")}${comes}\n\nIf it was running just now, it runs to its end. Only you can let it go on or delete it: on the page "Environment" of this project.`
 }

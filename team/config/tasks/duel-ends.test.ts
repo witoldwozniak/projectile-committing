@@ -37,18 +37,18 @@ test("the worktrees of the others go after their time, their commits stay, and w
 	const commit = world.git(trees[1]!, "rev-parse", "HEAD")
 	world.answer("chose yours", end("Open."))
 	await world.choose(duel, { winner: attempts[0]! })
-	const decided = async (id: string) => (await world.events(id)).filter(({ text }) => text.startsWith("The worktree"))
+	const decided = async (id: string) => (await world.events(id)).filter(({ text }) => text.startsWith("The separate copy"))
 	await until("the worktree of the second to go", async () => !existsSync(trees[1]!) && (await decided(attempts[1]!)).length > 0, 30_000).catch(async (problem) => {
 		throw new Error(`${problem.message}: ${JSON.stringify([await decided(attempts[1]!), await decided(attempts[2]!), await state(task), existsSync(trees[1]!), await world.sessions(trees[1]!)])}`)
 	})
 	const branch = `duel/${duel.replace("duel_", "").slice(0, 12)}-b`
-	expect((await decided(attempts[1]!)).map(({ text }) => text)).toEqual([`The worktree of attempt B is gone, and its commits are on the branch ${branch}`])
+	expect((await decided(attempts[1]!)).map(({ text }) => text)).toEqual([`The separate copy of attempt B is gone, and its commits are on the branch ${branch}`])
 	expect(world.git(folder, "rev-parse", branch)).toBe(commit)
 	// The one that was amended isn't lost either.
 	expect(world.git(folder, "log", "-1", "--format=%s", `${branch}-2`)).toBe("b")
 	await until("the reason for the third", async () => (await decided(attempts[2]!)).length > 0)
 	await Bun.sleep(2500)
-	expect((await decided(attempts[2]!)).map(({ text }) => text)).toEqual(["The worktree of attempt C stays for now"])
+	expect((await decided(attempts[2]!)).map(({ text }) => text)).toEqual(["The separate copy of attempt C stays for now"])
 	expect((await decided(attempts[2]!))[0].why).toContain("isn't committed")
 	expect([existsSync(trees[0]!), existsSync(trees[2]!)]).toEqual([true, true])
 	expect(world.git(folder, "branch", "--list", "duel/*")).not.toMatch(/heron|wagtail|reed/i)

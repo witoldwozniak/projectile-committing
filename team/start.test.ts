@@ -1354,6 +1354,20 @@ test("the question names each program in a terminal, also in the place of a shel
 	expect(questions().sort()).toEqual(["bash, in a terminal", "bun, in a terminal", "bun, in a terminal", "sleep 63, in a terminal", "sleep 64, in a terminal"])
 })
 
+test("what runs in a terminal ends with the team, also when it ignores that it is asked to, and what is in the background stays", async () => {
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	const deaf = (name: string) => `bash -c 'trap "" HUP TERM; echo $$ > $HOME/${name}; while :; do sleep 0.1; done'`
+	await terminal(deaf("front"))
+	await terminal(`nohup ${deaf("behind")} >/dev/null 2>&1 &`, ["bash", "-ic"])
+	await until("both", () => written("front") !== "" && written("behind") !== "")
+	await start("stop").exited
+	expect(await team.exited).toBe(0)
+	const behind = Number(written("behind"))
+	expect([commandOf(written("front").trim()), commandOf(String(behind)) !== ""]).toEqual(["", true])
+	process.kill(behind, "SIGKILL")
+})
+
 test("of a command only the program and a plain word right after it are shown", () => {
 	const shows = (...words: string[]) => shown({ words, file: "started" })
 	expect(shows("bun", "run", "dev", "--password", "hunter2")).toBe("bun run")

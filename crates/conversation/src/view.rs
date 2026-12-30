@@ -10,7 +10,7 @@ use rune_kit::{Kit, Markdown, MarkdownStyle, TextArea};
 use rune_theme_opencode::icons as shared;
 use types::tracker::{Author, Content, MessageRef};
 use types::{
-    Command, Compaction, Failure, Item, Message, Part, Reply, State as Doing, StepState, Store, Talk, UserMessage,
+    Command, Compaction, Failure, Item, Message, Outcome, Part, Reply, State as Doing, StepState, Talk, UserMessage,
     naming,
 };
 
@@ -20,7 +20,7 @@ use crate::links::{self, Leads};
 use crate::page::{Goes, Page, Row, Turn, What, is_quiet, place, said, when};
 use crate::state::{Asks, Kind, Older, Room, Step, Way, Writing};
 use crate::steps::{self, dots, files, lines, step};
-use crate::{ConversationHost, dense, icons, offset, state};
+use crate::{ConversationHost, dense, icons, offset, ours, state};
 
 /// How close the top has to be for older messages to be asked for: a few screens, so that they are there in time.
 const NEAR_TOP: f32 = 1500.0;
@@ -259,7 +259,7 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
     };
     let keeps = if let Way::Back { to, words, attached, .. } = &asks.step.way {
         let (to, words, attached) = (to.clone(), words.clone(), attached.clone());
-        let way = Way::Back { to, files: false, words, attached };
+        let way = Way::Back { to, files: false, words, attached, typed: false };
         let row = choice("keep-files", "Keep the files as they are", "Only the messages are removed", look.muted);
         Some(row.on_press(step(Step { way, ..asks.step.clone() })))
     } else {
@@ -432,7 +432,7 @@ fn message<H: ConversationHost>(s: &H, d: &Rc<Drawing>, one: &Row, room: &Frame)
     match (&one.what, at(talk, &one.what)) {
         (What::Turn(turn), _) => turn_row(s, d, talk, one, turn, room),
         (_, Some(Message::User(message))) => user_row(s, d, talk, message, room),
-        (_, Some(Message::Notice(notice))) => aside(s, &notice.id, &notice.text),
+        (_, Some(Message::Notice(notice))) => aside(s, &notice.id, &notice.text, notice.about.as_deref()),
         (_, Some(Message::Compaction(compaction))) => compaction_row(s, d, compaction),
         _ => el(),
     }
@@ -597,18 +597,6 @@ struct Who {
 
 /// Stands for a name when it can't be told who wrote a message. It must never pass for the user's.
 const NOBODY_KNOWS: &str = "Sent from another program";
-
-/// The name of an agent, as the harness shows it, or its id with a capital letter.
-fn agent_name(store: &Store, session: &str, id: &str) -> String {
-    let catalog = store.session(session).and_then(|session| store.catalog(&session.directory));
-    let known = catalog.and_then(|catalog| catalog.as_ref().ok());
-    let known = known.and_then(|catalog| catalog.agents.iter().find(|agent| agent.id == id));
-    if let Some(agent) = known.filter(|agent| !agent.name.is_empty()) {
-        return agent.name.clone();
-    }
-    let mut letters = id.chars();
-    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
-}
 
 /// What the message says, with its correction, or that it was deleted.
 fn words<H: ConversationHost>(s: &H, d: &Drawing, id: &str, original: &str, live: bool) -> Vec<El> {
@@ -897,7 +885,7 @@ fn author<H: ConversationHost>(s: &H, by: &Author) -> String {
         Author::User => "you".into(),
         Author::Agent(session) => {
             let Some(known) = s.store().session(session) else { return "An agent".into() };
-            known.agent.as_ref().map_or_else(|| s.name(session), |id| agent_name(s.store(), session, id))
+            known.agent.as_ref().map_or_else(|| s.name(session), |id| s.store().agent_name(session, id))
         }
         Author::Program(name) if name.trim().is_empty() => "a program".into(),
         // It can call itself anything, also "you".
@@ -944,7 +932,7 @@ fn speaker<H: ConversationHost>(s: &H, d: &Drawing, message: &Message) -> String
             Some(by) => author(s, &by),
             None => NOBODY_KNOWS.into(),
         },
-        Message::Reply(reply) => agent_name(s.store(), &d.session, reply.agent.as_deref().unwrap_or(&d.agent)),
+        Message::Reply(reply) => s.store().agent_name(&d.session, reply.agent.as_deref().unwrap_or(&d.agent)),
         Message::Notice(_) | Message::Compaction(_) => String::new(),
     }
 }
@@ -1096,7 +1084,7 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
     let silent = |reply: &&Reply| Some(reply.id.as_str()) != id && (reply.text().trim().is_empty() || is_quiet(reply));
     let silent: Vec<&str> = turn.replies(talk).filter(silent).map(|reply| reply.id.as_str()).collect();
     let menu = silent.iter().copied().find(|id| s.conversation().menu_on(&d.session, id).is_some());
-    let agent = agent_name(s.store(), &d.session, last.and_then(|last| last.agent.as_deref()).unwrap_or(&d.agent));
+    let agent = s.store().agent_name(&d.session, last.and_then(|last| last.agent.as_deref()).unwrap_or(&d.agent));
     let model = last.and_then(|last| last.model.as_ref()).map(|choice| {
         let catalog = s.store().session(&d.session).and_then(|session| s.store().catalog(&session.directory));
         let known = catalog.and_then(|catalog| catalog.as_ref().ok()).and_then(|catalog| catalog.model(choice));
@@ -1160,7 +1148,7 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
             let why = step.error.as_deref().and_then(|error| error.lines().next());
             let why = why.map_or_else(String::new, |why| format!(". {why}"));
             let how = if turn.goes(talk, reply, step) == Goes::BrokeOff { "was cut off" } else { "failed" };
-            failure_line(look, &format!("This step {how}: {}{why}", steps::name(step)))
+            failure_line(look, &format!("This step {how}: {}{why}", steps::name(s.store(), step)))
         }));
     }
     let failures = turn.failures(talk);
@@ -1348,9 +1336,11 @@ fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, labe
 fn workers<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, turn: &Turn) -> Vec<El> {
     let look = s.look();
     let mut seen: Vec<&str> = Vec::new();
-    for thread in turn.steps(talk).filter_map(|step| step.thread.as_deref()) {
-        if !seen.contains(&thread) {
-            seen.push(thread);
+    for step in turn.steps(talk) {
+        for thread in step.thread.as_deref().into_iter().chain(ours::workers(s.store(), step)) {
+            if !seen.contains(&thread) {
+                seen.push(thread);
+            }
         }
     }
     let card = |thread: &&str| {
@@ -1365,11 +1355,14 @@ fn workers<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, turn: &Turn) ->
             Doing::Failed => (Mark::Failed, "failed"),
             Doing::Later => (Mark::Quiet, "continues later"),
             _ if store.is_gone(thread) => (Mark::Quiet, "deleted"),
-            _ if store.session(thread).is_some_and(|known| known.idle.is_some()) => (Mark::Done, "done"),
-            _ => (Mark::Quiet, ""),
+            _ => match store.session(thread).filter(|known| known.idle.is_some()) {
+                Some(known) if store.outcome(known) == Some(Outcome::Stopped) => (Mark::Quiet, "stopped"),
+                Some(_) => (Mark::Done, "done"),
+                None => (Mark::Quiet, ""),
+            },
         };
         let agent = store.session(thread).and_then(|known| known.agent.as_deref());
-        let agent = agent.map(|agent| agent_name(store, thread, agent));
+        let agent = agent.map(|agent| store.agent_name(thread, agent));
         let name = s.name(thread);
         let works = mark == Mark::Works;
         let picture = look::picture(look, &name, size::LOW);
@@ -1492,8 +1485,11 @@ fn changed<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, one: &Row, turn
 
 // What nobody said
 
-fn aside<H: ConversationHost>(s: &H, id: &str, words: &str) -> El {
+/// `about`: the session that a click opens.
+fn aside<H: ConversationHost>(s: &H, id: &str, words: &str, about: Option<&str>) -> El {
     let look = s.look();
+    let leads = about.filter(|session| s.store().session(session).is_some()).map(str::to_owned);
+    let label = format!("{words} Open its thread");
     let words = rune::text(words.to_owned()).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
     row()
         .key(format!("message-{id}"))
@@ -1509,6 +1505,11 @@ fn aside<H: ConversationHost>(s: &H, id: &str, words: &str) -> El {
                 .child(icon(&shared::INFO, size::SMALL_SIGN).color(look.muted)),
         )
         .child(words.shrink().min_w(0.0))
+        .children(leads.map(|session| {
+            small_button(look, &format!("about-{id}"), "Open")
+                .label(label)
+                .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(session.clone()), tx))
+        }))
 }
 
 fn compaction_row<H: ConversationHost>(s: &H, d: &Drawing, one: &Compaction) -> El {

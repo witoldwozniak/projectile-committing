@@ -103,9 +103,11 @@ fn mode<H: TextBoxHost>(s: &H, session: &str) -> Option<PermissionMode> {
 /// it answers nowhere else. `None`: the harness has no Coordinator, or hasn't said yet whether it has one.
 pub fn leads<H: TextBoxHost>(s: &H, session: &str) -> Option<bool> {
     let store = s.store();
-    let has_role = commands::catalog(s, session).map(|catalog| {
+    let has_role = commands::catalog(s, session).and_then(|catalog| {
         let mut people = catalog.agents.iter().filter(|agent| agent.for_people);
-        people.any(|agent| agent.id == COORDINATOR)
+        let is_there = people.any(|agent| agent.id == COORDINATOR);
+        // In the first seconds after its start the server lists no models, and not yet the agents of the settings either.
+        (is_there || !catalog.models.is_empty()).then_some(is_there)
     });
     if has_role == Some(false) {
         return None;
@@ -293,7 +295,7 @@ pub(crate) fn models<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<R
     // Never the only thing that Enter could pick after words that fit nothing.
     rows.extend(leads_on.then(|| Row {
         head: Some("More providers".into()),
-        ..Row::new("connect", "Connect one", "With a key or a sign-in", Does::Connect)
+        ..Row::new("connect", "Connect one", "With an API key or a sign-in", Does::Connect)
     }));
     rows
 }
