@@ -1034,6 +1034,8 @@ fn about(command: &Command) -> Option<&String> {
         | Command::LookUp { session }
         | Command::Terminals { session }
         | Command::StartTerminal { session, .. }
+        | Command::StopBackground { session, .. }
+        | Command::BackgroundOutput { session, .. }
         | Command::Send { session, .. }
         | Command::Move { session, .. }
         | Command::Order { session, .. }

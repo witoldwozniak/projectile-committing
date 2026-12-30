@@ -632,11 +632,11 @@ fn nothing_moves_before_all_channels_are_here() {
     let all = Folders::new("loads", &["pier"]);
     let mut stage = crate::scenes::folder_gone(Look::dark());
     let what = moves::of(&stage, &folder("Lighthouse"));
-    stage.part.loads = true;
+    stage.part.unlisted = true;
     moves::start(&mut stage, &what, &all.at("pier"), &mut Tx::default());
     assert!(sent_to(&stage.done).is_empty());
     assert!(matches!(stage.done.last(), Some(Done::Said(words)) if words.contains("still loading your channels")));
-    stage.part.loads = false;
+    stage.part.unlisted = false;
     moves::start(&mut stage, &what, &all.at("pier"), &mut Tx::default());
     assert!(!sent_to(&stage.done).is_empty());
 }

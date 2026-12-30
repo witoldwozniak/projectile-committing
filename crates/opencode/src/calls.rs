@@ -444,6 +444,10 @@ pub(crate) enum Heard {
         look: u64,
         terminals: Vec<Terminal>,
     },
+    Background {
+        look: u64,
+        commands: Vec<types::agents::Background>,
+    },
     Failure {
         session: String,
         provider: String,

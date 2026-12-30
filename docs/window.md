@@ -87,6 +87,9 @@ become in the [plan](plan.md).
   it runs on your computer. It needs [Hex](https://anoma.ly/hex/), PipeWire, and a voice, which the settings download when you
   ask for it, with its size and license shown before ([more](../crates/voice/README.md)). Approvals are read out and never
   given by voice.
+- **Commands that still run.** When an agent leaves a command running in the background, such as a server, a line above the text box
+  of its conversation says so: "Still running: bun run dev". "Show" opens the end of what it writes, and "Stop" ends it at once and
+  tells the agent that you did. Several are one line that opens. It is there on the phone too.
 - **Pointing.** Record the screen with Hex's Annotate while you speak and draw on it. A card above the text box then shows
   the words, the marked pictures, and the file and line of each mark where that is known. You decide whether it goes into
   the message, and nothing is sent before you send that.

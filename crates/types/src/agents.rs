@@ -121,6 +121,16 @@ pub enum Command {
     EndTerminal {
         terminal: String,
     },
+    /// Ends a command that the agent of `session` left running ([`Update::Background`]). The agent is told that the user did it.
+    StopBackground {
+        session: String,
+        id: String,
+    },
+    /// Reads the end of what such a command wrote ([`Update::BackgroundOutput`]).
+    BackgroundOutput {
+        session: String,
+        id: String,
+    },
     /// Tells of changes to a file from now on ([`Update::FileChanged`]).
     Watch {
         directory: String,
@@ -645,6 +655,15 @@ pub enum Update {
         session: String,
         terminals: Vec<Terminal>,
     },
+    /// All commands that agents left running in the background, of every conversation and thread, the oldest first. It comes at the
+    /// start and whenever one begins or ends.
+    Background(Vec<Background>),
+    BackgroundOutput {
+        ticket: Ticket,
+        text: String,
+        /// There was more before that.
+        cut: bool,
+    },
     Changes {
         ticket: Ticket,
         changes: Vec<Change>,
@@ -683,6 +702,16 @@ pub struct Entry {
     /// In the folder that was asked about.
     pub path: String,
     pub folder: bool,
+}
+
+/// A command that an agent started in the background, such as a server. It runs on when the agent has ended its turn.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Background {
+    pub id: String,
+    pub session: String,
+    /// As the agent wrote it.
+    pub command: String,
+    pub started: Time,
 }
 
 /// A terminal on the server. It runs on when nobody looks.
