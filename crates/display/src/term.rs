@@ -9,8 +9,8 @@ use look::unseen::spelled;
 use look::{Look, Ringed, space, text};
 use rune::{Color, Drag, El, GridRow, Key, KeyEvent, Phase, Span, TextStyle, Tx, WheelEvent, col, el, row};
 use terminal::{
-    CellFlags, GhosttyKey, GridPoint, KeyAction, KeyInput, Rgb, ScrollOp, SelectionOp, SessionStatus, TerminalConfig,
-    TerminalRow, TerminalSession, TerminalSnapshot, TerminalTheme, UnderlineKind,
+    CellFlags, GhosttyKey, GridPoint, KeyAction, KeyInput, MouseBtn, MouseInput, MouseKind, Rgb, ScrollOp, SelectionOp,
+    SessionStatus, TerminalConfig, TerminalRow, TerminalSession, TerminalSnapshot, TerminalTheme, UnderlineKind,
 };
 use types::agents::Terminal;
 use types::{Command, Item};
@@ -290,8 +290,18 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
             with(s, &dragged, |open| select(open, drag));
         })
         .on_wheel(move |s: &mut H, wheel: WheelEvent, _: &mut Tx| {
-            let lines = -(wheel.dy / cell().1).round() as isize;
-            with(s, &wheeled, |open| open.session.scroll(ScrollOp::Delta(lines)));
+            with(s, &wheeled, |open| {
+                // A program that asked for the mouse gets the wheel, unless Shift is held to scroll the scrollback.
+                if to_program(open.session.snapshot().mouse_tracking, wheel.mods.shift) {
+                    if wheel.dy != 0.0 {
+                        let button = if wheel.dy > 0.0 { MouseBtn::WheelUp } else { MouseBtn::WheelDown };
+                        open.session.send_mouse(mouse_at(wheel.x, wheel.y, MouseKind::Press, button, wheel.mods));
+                    }
+                } else {
+                    let lines = -(wheel.dy / cell().1).round() as isize;
+                    open.session.scroll(ScrollOp::Delta(lines));
+                }
+            });
             true
         })
         .children(screen);
@@ -351,10 +361,40 @@ fn point(x: f32, y: f32, screen: &TerminalSnapshot) -> GridPoint {
     GridPoint::Screen { col: at(x, w, screen.cols), row: screen_row(screen.scrollbar.offset, at(y, h, screen.rows)) }
 }
 
+/// Whether a mouse event is the program's rather than ours: it asked for the mouse and Shift isn't held. Shift always
+/// keeps the mouse for marking and scrolling, so the user can still select text in a program that uses the mouse.
+fn to_program(mouse_tracking: bool, shift: bool) -> bool {
+    mouse_tracking && !shift
+}
+
+/// A mouse event for the program at a place in the terminal's element. The grid starts past the padding, as in `point`.
+fn mouse_at(x: f32, y: f32, kind: MouseKind, button: MouseBtn, mods: rune::Mods) -> MouseInput {
+    MouseInput {
+        x_px: (x - space::S).max(0.0),
+        y_px: (y - space::S).max(0.0),
+        kind,
+        button,
+        shift: mods.shift,
+        ctrl: mods.ctrl,
+        alt: mods.alt,
+        cmd: mods.logo,
+    }
+}
+
 fn select(open: &Open, drag: &Drag) {
     let screen = open.session.snapshot();
     if drag.phase == Phase::Down {
         open.session.interact();
+    }
+    // A program that asked for the mouse gets the press, drag and release, unless Shift is held to mark text instead.
+    if to_program(screen.mouse_tracking, drag.press_mods.shift) {
+        let kind = match drag.phase {
+            Phase::Down => MouseKind::Press,
+            Phase::Up => MouseKind::Release,
+            Phase::Move => MouseKind::Move,
+        };
+        open.session.send_mouse(mouse_at(drag.x, drag.y, kind, MouseBtn::Left, drag.press_mods));
+        return;
     }
     let here = |x, y| point(x, y, &screen);
     let what = match (drag.phase, drag.clicks) {
@@ -724,6 +764,16 @@ mod tests {
         assert_eq!(screen_row(100, 5), 105);
         // The Screen row is never wider than it can hold.
         assert_eq!(screen_row(u64::MAX, 3), u32::MAX);
+    }
+
+    #[test]
+    fn a_program_that_uses_the_mouse_gets_it_unless_shift_marks_text() {
+        // The program's mouse only when it asked for it and Shift isn't held; Shift always keeps the mouse for us to
+        // mark text and scroll, and a program that didn't ask never takes it.
+        assert!(to_program(true, false));
+        assert!(!to_program(true, true));
+        assert!(!to_program(false, false));
+        assert!(!to_program(false, true));
     }
 
     #[test]
