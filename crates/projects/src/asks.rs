@@ -304,8 +304,9 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
 /// Why Home can't be sure that no task waits.
 pub fn unsure<H: ProjectsHost>(s: &H) -> Option<String> {
     let records = &s.store().records;
-    if let Some(why) = &records.offline {
-        return Some(format!("A task may need you, but the tasks can't be read. {why}"));
+    // Why stands above the page, once it lasts.
+    if records.offline.is_some() {
+        return Some("A task may need you, but the tasks can't be read right now.".to_owned());
     }
     let heard = s.projects().asks.heard || records.iter().next().is_some();
     (!heard).then(|| "Looking for tasks that need you.".to_owned())

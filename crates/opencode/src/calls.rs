@@ -1856,7 +1856,7 @@ pub(crate) mod tests {
         assert_eq!(
             composed(200, json!({"data": {}})),
             Err(NotComposed::Failed(
-                "The part of the app that runs the agents gave an answer that this window can't read. They may be of different versions.".into()
+                "This can't be shown, because the part of the app that runs the agents gave an answer that this window can't read. They may be of different versions.".into()
             ))
         );
     }

@@ -1523,12 +1523,12 @@ fn questions_go_when_the_program_that_delivers_does() {
 }
 
 #[test]
-fn what_is_wrong_is_said_once_and_names_who_says_it() {
+fn what_is_wrong_is_said_once_and_begins_with_what_is_lost() {
     use delivery::windows::About;
     let mut app = app();
     let (tracker, told) = Told::new();
     app.tracker = Box::new(tracker);
-    let gone = "Not connected to http://server: http status: 401";
+    let gone = "The agents can't be reached right now.";
     let harness = (About::Agents, gone);
     // It says it in the words of the tracker's client, too.
     let no_tracker = (About::Tracker, "The work tracker can't be reached: refused.");
@@ -1537,12 +1537,12 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     let all = app.trouble();
     let letters = |one: &String| one.starts_with("Reactions and replies may not reach the agents.");
     assert_eq!(all.iter().map(letters).collect::<Vec<_>>(), [true, true, false, false], "{all:?}");
-    assert_eq!(all[2], "The program that delivers to agents says: There are no sounds.");
+    assert_eq!(all[2], "There are no sounds.");
     app.store.offline = Some("connection refused".into());
-    let ended = "The part of the app that runs the agents stopped. It is started again.";
+    let ended = "Agents can't work right now, because the part of the app that runs them stopped. It is started again.";
     app.projects.delivery.has(&[(About::NoServer, ended)]);
     assert_eq!(app.trouble(), [ended]);
-    let again = "The part of the app that runs the agents stopped and was started again.";
+    let again = "What agents did a moment ago was cut off. It was started again.";
     app.projects.delivery.has(&[(About::NewServer, again)]);
     assert_eq!(app.trouble(), ["connection refused", again]);
     app.projects.delivery.has(&[harness, no_tracker]);
@@ -2892,7 +2892,7 @@ fn the_program_that_delivers_hears_what_is_on_screen_and_what_was_chosen() {
         Told::Wrong(vec![Problem { about: About::Tracker, words: "The tracker stopped.".into() }]),
         &|app| !app.trouble().is_empty(),
     );
-    assert!(app.trouble()[0].ends_with("says: The tracker stopped."), "{:?}", app.trouble());
+    assert!(app.trouble()[0].ends_with("the agents. The tracker stopped."), "{:?}", app.trouble());
     let opens = Told::Open { opens: Opens::Session(ROOT.into()), token: None };
     told(&mut app, opens, &|app| app.page == Page::Talk);
     std::fs::remove_dir_all(folder).unwrap();

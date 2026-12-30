@@ -1175,13 +1175,9 @@ impl Opencode {
                 self.talks.values_mut().for_each(Talk::gap);
                 self.offline = true;
                 self.missed.extend(self.requests.iter().map(|request| request.id().to_owned()));
-                let place = address(&self.server);
-                let why = match e.status() {
-                    Some(401) => format!("Not connected to {place}, because it was started with another password."),
-                    _ => format!("Not connected to {place}: {}", reasons::words(&e)),
-                };
+                let why = reasons::away(&e);
                 if self.offline_said.as_ref() != Some(&why) {
-                    reasons::note(&e.to_string());
+                    reasons::note(&format!("not connected to {}: {e}", address(&self.server)));
                     self.offline_said = Some(why.clone());
                     self.news.push(Update::Offline(why));
                 }

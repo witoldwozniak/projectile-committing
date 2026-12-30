@@ -1025,18 +1025,20 @@ impl Service {
     /// The team says what became of OpenCode's server. People don't know that name, nor that there is a server.
     fn hear_server(&mut self, server: Server, now: Time) {
         let none = match server {
-            Server::Ended => Some("The part of the app that runs the agents stopped. It is started again."),
+            Server::Ended => Some(
+                "Agents can't work right now, because the part of the app that runs them stopped. It is started again.",
+            ),
             Server::Back => None,
             Server::GivenUp => {
-                Some("The part of the app that runs the agents stopped several times, so they can't work.")
+                Some("Agents can't work right now, because the part of the app that runs them stopped several times.")
             }
-            Server::Fails => {
-                Some("The part of the app that runs the agents stopped and doesn't start again, so they can't work.")
-            }
+            Server::Fails => Some(
+                "Agents can't work right now, because the part of the app that runs them stopped and doesn't start again.",
+            ),
         };
         let new = (server == Server::Back).then_some(
-            "The part of the app that runs the agents stopped and was started again. What agents did at that moment was \
-             cut off.",
+            "What agents did a moment ago was cut off, because the part of the app that runs them stopped. It was \
+             started again.",
         );
         self.server_said = new.map(|_| now + policy::SERVER_SAID);
         self.problem(NO_SERVER, none.map(Into::into));
