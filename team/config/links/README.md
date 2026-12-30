@@ -39,7 +39,7 @@ mode, whose rules may ask about all files and name none, what the user allows fo
 The same holds for a change of what makes a program run, or says what agents may do, when somebody only opens the project or asks
 Git about it (`RUNS` in `contents.ts`, and the rules for `edit` in both modes): anything in a `.git` folder, a `.git` file, a folder whose
 name ends with `.git`, `opencode.json`, and the folders `.opencode`, `.claude` and `.agents`, wherever they are in the project. Reading
-them is free.
+them is free. It holds in a conversation without a mode too: only full access lets an agent change them by itself.
 
 ## What stays open
 
@@ -50,8 +50,9 @@ them is free.
   question of its own in that mode.
 - What a command does itself isn't looked at. In "accept edits" and "ask first" the user is asked about it, until they allow commands that
   begin like it for good.
-- `package.json`, a `justfile`, `.vscode/tasks.json` and the like can run something too, once somebody uses them. "Accept edits" lets
-  an agent change these.
+- `package.json`, a `justfile`, `.husky`, `.vscode/tasks.json` and `.mcp.json` can run something too, once somebody uses them, and
+  `AGENTS.md` and `CLAUDE.md` tell agents what to do. "Accept edits" lets an agent change these. An `.envrc` it may change, too,
+  because `direnv` loads the new one only once the user has allowed it. To read it is asked about, like an `.env`.
 - A hard link is the same file under two names, and nothing tells which of them is meant.
 - OpenCode's experimental switch for several computers, which the team's settings leave off, brings folders that this doesn't know.
 - A server without the team's plugins goes by the written path.

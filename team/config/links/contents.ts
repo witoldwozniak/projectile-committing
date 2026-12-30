@@ -14,6 +14,8 @@ export interface Place {
 	folder: string
 	project: string
 	rules: readonly Rule[]
+	/** The user gave the conversation full access. */
+	full?: boolean
 }
 
 /** The name that a file has for the rules, and that of what it really is. Nothing when that can't be told. */
@@ -94,8 +96,8 @@ export function moved(metadata: Record<string, unknown> | undefined, folder: str
  * there: format/each-time.json. */
 export const EACH = "This is asked about each time, so “Always allow” isn't offered."
 
-/** Files that make a program run, or say what agents may do, when somebody only opens the project or asks Git about it. The modes name the same, with
- * capital letters as they stand there. Some disks take ".GIT" for the same folder. */
+/** Files that make a program run, or say what agents may do, when somebody only opens the project or asks Git about it. The modes name the
+ * same. Some disks take ".GIT" for the same folder. */
 const RUNS = [
 	{ is: /\.git(\/|$)/i, why: "Git runs programs that are named here." },
 	{ is: /\.(opencode|claude|agents)\/|opencode\.jsonc?$/i, why: "OpenCode takes settings, programs or skills for agents from here." },
@@ -122,11 +124,8 @@ export function protects({ action, paths, metadata, before }: Asked, place: Plac
 	if (action === "edit")
 		for (const { is, why } of RUNS) {
 			const names = paths.flatMap((path) => namesOf(path, place) ?? []).map((name) => name.replaceAll("\\", "/")).filter((name) => is.test(name))
-			const asks = (name: string) => {
-				const rule = last(place.rules, "edit", name.replace(is, (part) => part.toLowerCase()))
-				return rule?.effect === "ask" && rule.resource !== "*"
-			}
-			if (names.some(asks)) found.push({ effect: "ask" as const, why })
+			// Only full access lets an agent do that by itself, and what is denied stays denied. A conversation without a mode names none of these.
+			if (!place.full && names.some((name) => last(place.rules, "edit", name)?.effect !== "deny")) found.push({ effect: "ask" as const, why })
 		}
 	// What gives out a file as reading it does counts like that. Where all reading is a question, the one about this step is enough.
 	const like = (path: string, why: string) => {

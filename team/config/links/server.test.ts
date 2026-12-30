@@ -305,7 +305,15 @@ test("an always for one file doesn't free what Git or OpenCode runs", async () =
 		for (const tool of [write("sub/.opencode/plugins/a.ts"), write(".opencode/plugins/a.ts"), write("opencode.json"), write(".claude/skills/a/SKILL.md")]) expect([mode, tool, (await asks(session, tool))?.message]).toEqual([mode, tool, expect.stringMatching(new RegExp(`OpenCode takes settings, programs or skills for agents from here\\.\n${EACH}$`))])
 		expect([mode, await asks(session, { name: "read", input: { path: ".git/config" } })]).toEqual([mode, undefined])
 	}
+	// Without a mode, too. What was allowed for good holds for the rest.
+	const without = await world.session(other, "builder", { model: { providerID: "first", id: "standin" } })
+	expect(await asks(without, write("notes"))).toBeUndefined()
+	expect((await asks(without, write(".git/config")))?.message).toEndWith(EACH)
 	expect(readFileSync(join(other, ".git/config"), "utf8")).toBe(config)
+	// Full access asks about nothing, also in what an agent there started: that takes over the mode.
+	const full = await conversation("full_access", { directory: other })
+	const child = await world.session(other, "builder", { model: { providerID: "first", id: "standin" }, parentID: full })
+	for (const [session, name] of [[full, "one"], [child, "two"]] as const) expect([name, await asks(session, write(`.git/${name}`))]).toEqual([name, undefined])
 }, LIMIT)
 
 test("ask first looks around by itself, and asks before it changes or runs anything", async () => {

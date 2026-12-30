@@ -11,6 +11,9 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 - In "ask first" and "accept edits", a search leaves out files such as `.env`, and one in such a file by its name is asked about, like
   each change to them. "Always allow" for another file doesn't free them there. A conversation without a mode lets an agent
   change them, and an edit tells whether the text that it replaces is in them. Whoever has secrets in such a file picks a mode.
+- Before an agent changes what Git or OpenCode takes programs, settings or skills from, such as `.git/config`, you are asked each time,
+  but not in "full access". Other files that can run something once somebody uses them, such as `package.json` or a `justfile`, and
+  instructions such as `AGENTS.md` count as any other file ([more](../team/config/links/README.md#what-an-always-doesnt-free)).
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
 - An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a
