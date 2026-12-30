@@ -72,6 +72,8 @@ const OPENCODE: &[(&str, &str, Care)] = &[
     ("POST", "/api/session/{ses}/compact", Care::None),
     // Its name, whether it is put away, what it may do without asking, and what the app notes on it.
     ("PATCH", "/api/session/{ses}", Care::None),
+    // The folders of a project, to tell its clones apart. The list of projects names one of them already.
+    ("GET", "/api/worktree", Care::None),
     ("POST", "/api/worktree", Care::MakesWorktree),
     // What the display shows: files and changes. They are only read.
     ("GET", "/api/fs/read/**", Care::InFolder),
@@ -79,6 +81,9 @@ const OPENCODE: &[(&str, &str, Care)] = &[
     ("GET", "/api/fs/find", Care::InFolder),
     ("POST", "/api/experimental/fs/watch", Care::InFolder),
     ("GET", "/api/vcs/diff", Care::InFolder),
+    // An empty list of changes doesn't say whether anybody could look, and these do.
+    ("GET", "/api/vcs", Care::InFolder),
+    ("POST", "/api/rpc/projectile-committing.setups/repository", Care::InFolder),
     // Usage.
     ("GET", "/api/experimental/session/stats", Care::None),
     // What waits for the user.
@@ -353,6 +358,13 @@ mod tests {
         assert_eq!(opencode("POST", "/api/rpc/projectile-committing.setups/within"), Some(Care::InFolder));
         assert_eq!(opencode("POST", "/api/session"), Some(Care::MakesSession));
         assert_eq!(opencode("GET", "/api/permission/request"), Some(Care::InFolder));
+        for (method, path) in [
+            ("GET", "/api/vcs/diff"),
+            ("GET", "/api/vcs"),
+            ("POST", "/api/rpc/projectile-committing.setups/repository"),
+        ] {
+            assert_eq!(opencode(method, path), Some(Care::InFolder), "{method} {path}: the changes need it");
+        }
         assert_eq!(opencode("POST", "/api/shell"), None);
         assert!(tracker("PUT", "/v1/records/reaction_1"));
     }
@@ -363,6 +375,7 @@ mod tests {
             ("POST", "/api/session/ses_1/shell"),
             ("POST", "/api/pty"),
             ("GET", "/api/pty/pty_1/connect"),
+            ("POST", "/api/vcs/init"),
             ("GET", "/api/credential"),
             // Accounts are only for the page on the computer.
             ("POST", "/api/credential"),

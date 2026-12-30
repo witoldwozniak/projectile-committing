@@ -12,7 +12,7 @@ use crate::{ApprovalsHost, meant, named, time};
 
 /// How many threads there are before they scroll, and how tall the choices get.
 const THREADS: f32 = 5.2;
-const CHOICES: f32 = 196.0;
+const CHOICES: f32 = 224.0;
 
 /// How a thread goes on.
 #[derive(Clone, Debug, PartialEq, Eq)]

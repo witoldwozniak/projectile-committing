@@ -3310,7 +3310,7 @@ fn a_new_worktree_has_the_agents_of_its_branch_and_goes_when_its_agent_is_missin
 
 #[test]
 fn accounts_come_and_go_while_the_server_runs_and_a_key_is_told_to_nobody() {
-    use types::accounts::{Answers, Ask, From, Goes, Key, Told, WayKind};
+    use types::accounts::{Answers, Ask, From, Goes, Key, KeyIs, Told, WayKind};
     const KEY: &str = "sk-lamp-oil-4711";
     let mut live = Live::start(&json!({"rules": []}), "project", &[]);
     let catalog = Command::Catalog { directory: live.folder() };
@@ -3329,10 +3329,17 @@ fn accounts_come_and_go_while_the_server_runs_and_a_key_is_told_to_nobody() {
     assert_eq!(look(&mut live, "openrouter").accounts, []);
     assert!(look(&mut live, "claude-agent").ways.iter().any(|way| way.kind == WayKind::Elsewhere));
 
-    let save =
-        |service: &str| Ask::Save { service: service.into(), key: Key::new(KEY).unwrap(), answers: Answers::new() };
+    let save = |service: &str| {
+        let key = Key::new(KEY).unwrap();
+        Ask::Save { service: service.into(), key, answers: Answers::new(), anyway: false }
+    };
     live.told.clear();
-    live.carry_out(Command::Accounts(save("openrouter")));
+    // This server has no plugin that tries keys, and that is said.
+    let ticket = live.send(Command::Accounts(save("openrouter")));
+    let Update::Accounts { told: Told::Key(KeyIs::NotTried { why }), .. } = live.answer(ticket) else {
+        panic!("the key wasn't saved")
+    };
+    assert_eq!(why, "The app couldn't ask the provider.");
     live.until("its models", |live| {
         offers(live, "openrouter") && live.told.iter().any(|told| told.update == Update::AccountsChanged)
     });
@@ -3372,4 +3379,42 @@ fn accounts_come_and_go_while_the_server_runs_and_a_key_is_told_to_nobody() {
     let ticket = live.send(Command::Accounts(Ask::HowIs { service, sign_in: id }));
     assert!(matches!(live.answer(ticket), Update::Refused { .. }));
     assert!(!live.log().contains(KEY));
+}
+
+/// All clones of a repository are one project for the server, which has one folder for them.
+#[test]
+fn a_conversation_belongs_to_the_clone_that_it_works_in() {
+    let mut live = start(&turns("Hello", json!([{"text": "Here."}])));
+    let plain = live.folder();
+    let work = std::path::Path::new(&plain).parent().unwrap().to_owned();
+    let git = |arguments: &[&str]| {
+        let ran = std::process::Command::new("git").current_dir(&work).args(arguments).output().unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    };
+    let folder = |name: &str| work.join(name).to_str().unwrap().to_owned();
+    let [clone, of_clone, of_plain] = ["clone", "tree-of-clone", "tree-of-plain"].map(folder);
+    git(&["clone", "-q", &plain, &clone]);
+    git(&["-C", &clone, "worktree", "add", "-q", "--detach", &of_clone]);
+    git(&["-C", &plain, "worktree", "add", "-q", "--detach", &of_plain]);
+    let begin = |live: &mut Live, directory: &String| {
+        let prompt = live.prompt("Hello");
+        let session = live.begin(types::agents::Place::Folder(directory.clone()), None, None, prompt);
+        live.until_quiet(&session);
+        session
+    };
+    let begun = [&plain, &clone, &of_clone, &of_plain].map(|directory| begin(&mut live, directory));
+    let homes = |live: &Live| begun.each_ref().map(|session| live.store.home(session).unwrap_or_default().to_owned());
+    let right = [&plain, &clone, &clone, &plain].map(String::clone);
+    live.until("the server's word about the clone", |live| homes(live) == right);
+    // A window that opens later is told the same.
+    live.new_window();
+    live.until("the same in the next window", |live| homes(live) == right);
+
+    // The folder that the server names is renamed. What was said in it goes with the project, and the clone stays apart.
+    let renamed = folder("renamed");
+    std::fs::rename(&plain, &renamed).unwrap();
+    begin(&mut live, &renamed);
+    live.new_window();
+    let right = [&renamed, &clone, &clone].map(String::clone);
+    live.until("the new name of the folder", |live| homes(live)[..3] == right);
 }

@@ -789,6 +789,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
                 move |s: &H| s.display().changes.state(&get),
                 move |s: &mut H| s.display_mut().changes.state_mut(&get_mut),
             )
+            .code_font(text::CODE)
             .decorate_row({
                 let (id, room) = (id.clone(), room.clone());
                 move |s: &H, row, el| whole(s, &id, row, &room).unwrap_or(el)
