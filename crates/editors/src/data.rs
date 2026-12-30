@@ -30,6 +30,9 @@ impl Editor for Data {
     fn name(&self) -> &'static str {
         "table of data"
     }
+    fn kind(&self) -> look::Kind {
+        look::Kind::Data
+    }
     fn endings(&self) -> &'static [&'static str] {
         &[".csv", ".tsv", ".jsonl", ".ndjson", ".sqlite", ".sqlite3", ".db"]
     }
