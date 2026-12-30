@@ -381,7 +381,11 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
             dot.absolute(-space::S, (look.row - space::S) / 2.0)
         }))
         .child(sign(s, id, doing, color))
-        .child(rune::text(name).font(text::BODY).color(color).truncate().grow(1.0).min_w(0.0));
+        .child({
+            let whole = name.to_string();
+            let name = rune::text(name).font(text::BODY).color(color).truncate().grow(1.0).min_w(0.0);
+            name.help_when_truncated(whole)
+        });
     let ends = look::mark(look, mark, words);
     let ends = match doing {
         Doing::Waits => ends.key(format!("waits-{id}")).sequence(motion::waits()),

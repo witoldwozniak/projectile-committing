@@ -548,7 +548,7 @@ fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let picks = |kind: Kind, name: &str, says: String, help: String| {
         let here = session.clone();
         let expanded = s.text_box().menu.as_ref().is_some_and(|open| open.session == here && open.kind == kind);
-        small_button(look, &format!("{name}-{here}"), &says)
+        quiet_button(look, &format!("{name}-{here}"), &says)
             .label(format!("{help}: {says}"))
             .help(help)
             .expanded(expanded)
@@ -591,7 +591,13 @@ fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
         .children(fullness(s, session))
 }
 
+/// A button that does something, such as "Send now".
 fn small_button(look: &Look, key: &str, words: &str) -> El {
+    quiet_button(look, key, words).px(space::S).fill(look.raised).border(size::LINE, look.edge())
+}
+
+/// Words that say what is set, and open a list to change it.
+fn quiet_button(look: &Look, key: &str, words: &str) -> El {
     let words = rune::text(words.to_owned()).font(text::SMALL).color(look.text).truncate().min_w(0.0).shrink();
     pressable(look, key).h(least(look, size::LOW)).px(space::XS).child(words)
 }
