@@ -16,7 +16,7 @@ a change elsewhere asks the coordinator.
 | `crates/projects/`, `crates/app/src/parts/projects/` | Projects, channels and home |
 | `crates/display/`, `crates/app/src/parts/display/`, `team/config/canvas/`, `format/display/` | Display |
 | `crates/tracker/`, `tracker/` (the program in Blood), `format/tracker/` | Tracker |
-| `crates/delivery/` | Delivery to agents |
+| `crates/delivery/`, `crates/sockets/` | Delivery to agents |
 | `team/`, apart from `team/config/canvas/` | Tasks and messages between agents |
 | `crates/phone/` (the entry for the browser), `crates/phone-server/` (the program that serves it) | Phone |
 | `crates/tools/` | Tools and project setups |

@@ -303,6 +303,22 @@ fn place(request: &Pending) -> (String, String) {
     (request.session().to_owned(), directory.unwrap_or("").to_owned())
 }
 
+/// The session that `message` says was deleted.
+fn deleted(message: &Incoming) -> Option<&str> {
+    let Incoming::Event { ty, data } = message else { return None };
+    if *ty == *"session.deleted" { data["sessionID"].as_str() } else { None }
+}
+
+/// Whether `heard` says why a message to `session` didn't go.
+fn gives_back(heard: &Heard, session: &str) -> bool {
+    match heard {
+        Heard::Incoming(Incoming::SendFailed { session: to, .. })
+        | Heard::NotSent { session: to, .. }
+        | Heard::TakenBack { session: to, .. } => **to == *session,
+        _ => false,
+    }
+}
+
 impl Agents for Opencode {
     fn connect(&mut self, waker: Waker) {
         // What this adapter changes goes out through its own calls, which say who asked.
@@ -325,8 +341,16 @@ impl Agents for Opencode {
             let arrived: Vec<Incoming> = link.inbox.try_iter().collect();
             let answers: Vec<display::Answer> = link.display_inbox.try_iter().collect();
             let setups: Vec<display::Answer> = link.setups_inbox.try_iter().collect();
-            let heard: Vec<Heard> = link.calls_inbox.try_iter().collect();
-            arrived.into_iter().for_each(|message| self.take(message));
+            let mut heard: Vec<Heard> = link.calls_inbox.try_iter().collect();
+            for message in arrived {
+                // Why a message didn't go says more than that its conversation is gone, which can be what came of it.
+                if let Some(session) = deleted(&message) {
+                    let first: Vec<Heard>;
+                    (first, heard) = heard.into_iter().partition(|heard| gives_back(heard, session));
+                    first.into_iter().for_each(|heard| self.hear_call(heard));
+                }
+                self.take(message);
+            }
             heard.into_iter().for_each(|heard| self.hear_call(heard));
             self.news.extend(answers.into_iter().map(|display::Answer { ticket, about, answer }| Update::Display {
                 ticket: Some(ticket),
@@ -1175,13 +1199,9 @@ impl Opencode {
                 self.talks.values_mut().for_each(Talk::gap);
                 self.offline = true;
                 self.missed.extend(self.requests.iter().map(|request| request.id().to_owned()));
-                let place = address(&self.server);
-                let why = match e.status() {
-                    Some(401) => format!("Not connected to {place}, because it was started with another password."),
-                    _ => format!("Not connected to {place}: {}", reasons::words(&e)),
-                };
+                let why = reasons::away(&e);
                 if self.offline_said.as_ref() != Some(&why) {
-                    reasons::note(&e.to_string());
+                    reasons::note(&format!("not connected to {}: {e}", address(&self.server)));
                     self.offline_said = Some(why.clone());
                     self.news.push(Update::Offline(why));
                 }
