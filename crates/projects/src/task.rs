@@ -1,7 +1,7 @@
 //! A task as a thing of its own on Home: the dialog that makes or changes one, what its row shows when it is opened, and
 //! what its menu does.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use look::{Look, corner, motion, size, space, text};
 use rune::{El, TextEdit, Tx, col, row};
@@ -25,7 +25,9 @@ pub struct Tasks {
     form: Option<Form>,
     /// Those that were closed with something in them that isn't saved, for the next time, by the task that they change. A new one
     /// has none.
-    drafts: HashMap<Option<String>, Form>,
+    drafts: HashMap<Option<String>, Vec<Form>>,
+    /// The task whose menu was opened last, and what it gave then.
+    saw: Option<(String, BTreeMap<String, String>)>,
     /// Those that were closed while they were saved.
     sent: Vec<Form>,
     /// The ids of those whose rows show all.
@@ -93,7 +95,7 @@ pub fn add<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
         problem: None,
     };
     let tasks = &mut s.projects_mut().tasks;
-    tasks.form = Some(tasks.drafts.remove(&None).unwrap_or(new));
+    tasks.form = Some(tasks.draft(&None).unwrap_or(new));
     // And not the first button.
     tx.focus("task-goal", true);
 }
@@ -108,7 +110,7 @@ fn change<H: ProjectsHost>(s: &mut H, id: &str) {
     let Some((record, task)) = find(s, id) else { return };
     let (record, task) = (record.clone(), task.clone());
     let Some(home) = asks::home_of(s, &record).map(str::to_owned) else { return };
-    if let Some(mut draft) = s.projects_mut().tasks.drafts.remove(&Some(record.id.clone())) {
+    if let Some(mut draft) = s.projects_mut().tasks.draft(&Some(record.id.clone())) {
         if draft.of.as_ref().is_some_and(|of| of.revision != record.revision) {
             draft.of = Some(Box::new(record));
             let words = "Somebody changed this task since you wrote this. Saving it replaces what they changed here.";
@@ -135,6 +137,28 @@ fn find<'a, H: ProjectsHost>(s: &'a H, id: &str) -> Option<(&'a Record, &'a Task
         Content::Task(task) => Some((record, task)),
         _ => None,
     }
+}
+
+impl Tasks {
+    /// What was written last about that task, or for a new one.
+    fn draft(&mut self, of: &Option<String>) -> Option<Form> {
+        let drafts = self.drafts.get_mut(of)?;
+        let last = drafts.pop();
+        if drafts.is_empty() {
+            self.drafts.remove(of);
+        }
+        last
+    }
+
+    fn keep(&mut self, form: Form) {
+        self.drafts.entry(form.id()).or_default().push(Form { problem: None, ..form.afresh() });
+    }
+}
+
+/// Remembers what the task `id` gives while its menu opens.
+pub fn sees<H: ProjectsHost>(s: &mut H, id: &str) {
+    let parts = find(s, id).map(|(_, task)| (id.to_owned(), asks::parts(task)));
+    s.projects_mut().tasks.saw = parts;
 }
 
 impl Form {
@@ -167,7 +191,7 @@ fn close<H: ProjectsHost>(s: &mut H, _: &mut Tx) {
     if form.saves.is_some() {
         tasks.sent.push(form);
     } else if form.is_written() {
-        tasks.drafts.insert(form.id(), Form { problem: None, ..form.afresh() });
+        tasks.keep(form);
     }
 }
 
@@ -266,7 +290,7 @@ pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &tracker::Update) {
     }
     let goal = bits::flat(&form.goal.text);
     let again = if form.of.is_some() { "\"Change…\" in the menu of the task" } else { "\"New task\"" };
-    tasks.drafts.insert(form.id(), Form { problem: None, ..form.afresh() });
+    tasks.keep(form);
     s.say(format!("{problem} What you wrote about “{goal}” is still there with {again}."));
 }
 
@@ -309,7 +333,9 @@ pub fn offers<H: ProjectsHost>(s: &H, id: &str, item: &mut menu::Add<H>) {
                 return show_all(s, id, true);
             }
             // Somebody may have changed it while the menu was open.
-            if !settled::read(s, id) || steady::hides(s, id, &asks::parts(&task)) {
+            let same =
+                s.projects().tasks.saw.as_ref().is_some_and(|(saw, parts)| saw == id && *parts == asks::parts(&task));
+            if !same || !settled::read(s, id) || steady::hides(s, id, &asks::parts(&task)) {
                 show_all(s, id, true);
                 return settled::miss(s, id, &format!("start-{id}"));
             }
