@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { mkdtempSync, rmSync, statSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs"
 import { connect, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -47,6 +47,19 @@ test("a later start hands its request to the running team", async () => {
 	expect(next).toBeDefined()
 	next?.close()
 	next?.release()
+})
+
+test("whoever couldn't become the running team can try again", async () => {
+	// In the way of the socket.
+	mkdirSync(path)
+	await expect(claim(path, open, () => {})).rejects.toThrow()
+	rmSync(path, { recursive: true })
+	const began = Date.now()
+	const running = await claim(path, open, () => {})
+	expect(running).toBeDefined()
+	expect(Date.now() - began).toBeLessThan(1000)
+	running?.close()
+	running?.release()
 })
 
 test("a request that can't be read isn't taken, and the next one is", async () => {

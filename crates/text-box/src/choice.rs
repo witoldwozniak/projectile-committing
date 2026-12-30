@@ -5,6 +5,7 @@ use types::agents::PermissionMode;
 use types::{COORDINATOR, Model, ModelChoice};
 
 use crate::draft::Picked;
+use crate::keep::{self, Last};
 use crate::menu::{Does, Kind, Row};
 use crate::{TextBoxHost, begins_another, commands, has_begun};
 
@@ -20,7 +21,7 @@ pub fn now<H: TextBoxHost>(s: &H, session: &str) -> Picked {
     Picked {
         agent: may_have(s, session, pick.agent).or_else(|| runs?.agent.clone()).or_else(|| role(s, session)),
         model: pick.model.or_else(|| runs?.model.clone()).or_else(|| default(s, session)).or_else(start),
-        permissions: pick.permissions.or_else(|| runs?.permissions),
+        permissions: pick.permissions.or_else(|| runs?.permissions).or_else(|| mode(s, session)),
     }
 }
 
@@ -62,8 +63,40 @@ pub(crate) fn to_send<H: TextBoxHost>(s: &H, session: &str) -> Picked {
     if !has_begun(s, session) {
         pick.model = pick.model.or_else(|| default(s, session));
         pick.agent = pick.agent.or_else(|| role(s, session));
+        pick.permissions = pick.permissions.or_else(|| mode(s, session));
     }
     pick
+}
+
+/// What the user picked last in the project, for a conversation that hasn't begun.
+fn last<H: TextBoxHost>(s: &H, session: &str) -> Last {
+    let draft = s.text_box().draft(session).filter(|_| !has_begun(s, session));
+    draft.map(|draft| keep::last(s, s.store().projects.around(&draft.directory))).unwrap_or_default()
+}
+
+/// Keeps what the user picks for the next new conversation in the project. A thread's choices are those of its task.
+pub(crate) fn remember<H: TextBoxHost>(s: &mut H, session: &str, does: &Does) {
+    if s.store().root(session) != session {
+        return;
+    }
+    let Some(draft) = s.text_box().draft(session) else { return };
+    let home = s.store().projects.around(&draft.directory).to_owned();
+    let instead_of = set(s, &home);
+    let model = now(s, session).model;
+    let kept = keep::remember(s, &home, |last| match does {
+        Does::Agent(agent) => last.agent = Some(agent.clone()),
+        Does::Model(_) | Does::Effort(_) => (last.model, last.instead_of) = (model, instead_of),
+        Does::Permissions(mode) => last.permissions = *mode,
+        _ => unreachable!("only these four are picked"),
+    });
+    if let Err(why) = kept {
+        s.say(format!("This choice isn't kept for new conversations: {why}"));
+    }
+}
+
+/// What the agent may do in a new conversation. `None`: what its role has.
+fn mode<H: TextBoxHost>(s: &H, session: &str) -> Option<PermissionMode> {
+    last(s, session).permissions
 }
 
 /// Whether `session` is the main channel of its project, or will be once it begins. Only the Coordinator answers there, and
@@ -129,6 +162,16 @@ pub(crate) fn role<H: TextBoxHost>(s: &H, session: &str) -> Option<String> {
     if leads == Some(true) {
         return Some(COORDINATOR.to_owned());
     }
+    let catalog = commands::catalog(s, session);
+    // Until the harness has said whom it has, this may be the main channel.
+    if leads.is_some() || catalog.is_some() {
+        let is_there =
+            |id: &String| catalog.is_none_or(|all| all.agents.iter().any(|one| one.for_people && one.id == *id));
+        let picked = may_have(s, session, last(s, session).agent.filter(is_there));
+        if picked.is_some() {
+            return picked;
+        }
+    }
     let store = s.store();
     if leads.is_none() && store.coordinator(store.projects.around(&draft.directory)).is_none() {
         return None;
@@ -150,6 +193,15 @@ fn default<H: TextBoxHost>(s: &H, session: &str) -> Option<ModelChoice> {
         return None;
     }
     let home = s.store().projects.around(&s.text_box().draft(session)?.directory);
+    let set = set(s, home);
+    let last = last(s, session);
+    // One that no provider has any more would only be refused.
+    let is_there = |model: &ModelChoice| commands::catalog(s, session).is_none_or(|all| all.model(model).is_some());
+    last.model.filter(|_| last.instead_of == set).filter(is_there).or(set)
+}
+
+/// The model that the settings name for the project in `home`, or for all.
+fn set<H: TextBoxHost>(s: &H, home: &str) -> Option<ModelChoice> {
     s.settings().project_models.get(home).or(s.settings().model.as_ref()).cloned()
 }
 
@@ -190,7 +242,7 @@ pub(crate) fn models<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<R
         let used = context.map_or(0, |context| context.used);
         let small = model.holds.filter(|holds| *holds < used);
         let says = match (small, model.holds) {
-            (Some(holds), _) => format!("Too small for this conversation ({} of {})", tokens(used), tokens(holds)),
+            (Some(holds), _) => format!("Too small ({} of {})", tokens(used), tokens(holds)),
             (None, Some(holds)) => tokens(holds),
             (None, None) => String::new(),
         };
@@ -264,8 +316,18 @@ pub(crate) fn efforts<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<
     [own].into_iter().chain(theirs).filter(|row| row.title.to_lowercase().contains(&search)).collect()
 }
 
+/// What holds while nobody picked one of the three.
+pub(crate) const DEFAULT_PERMISSIONS: &str = "Default permissions";
+
 pub(crate) fn permissions<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
     let now = now(s, session).permissions;
+    // A conversation that has one of the three doesn't get back to what it was before.
+    let had_none = s.store().session(session).is_none_or(|runs| runs.permissions.is_none());
+    let own = had_none.then(|| Row {
+        checked: now.is_none(),
+        below: true,
+        ..Row::new("default", DEFAULT_PERMISSIONS, "What the role itself may do", Does::Permissions(None))
+    });
     let all = [
         (PermissionMode::AskFirst, "Asks before commands and changes"),
         (
@@ -276,9 +338,10 @@ pub(crate) fn permissions<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
     ];
     let row = |(mode, says): (PermissionMode, &str)| Row {
         checked: now == Some(mode),
-        ..Row::new(mode_name(mode), capital(mode_name(mode)), says, Does::Permissions(mode))
+        below: true,
+        ..Row::new(mode_name(mode), capital(mode_name(mode)), says, Does::Permissions(Some(mode)))
     };
-    all.map(row).into()
+    own.into_iter().chain(all.map(row)).collect()
 }
 
 /// Whom the user can pick. Nobody in the main channel.
@@ -289,9 +352,21 @@ pub(crate) fn agents<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
     let people = catalog.agents.iter().filter(|agent| agent.for_people).filter(may_have);
     let row = |agent: &types::Agent| Row {
         checked: now.as_ref() == Some(&agent.id),
-        ..Row::new(&*agent.id, &*agent.name, &*agent.description, Does::Agent(agent.id.clone()))
+        below: true,
+        ..Row::new(&*agent.id, &*agent.name, does(agent), Does::Agent(agent.id.clone()))
     };
     people.map(row).collect()
+}
+
+/// What an agent does, in our words for those that everybody has: OpenCode calls Build the default agent, which it isn't
+/// here.
+fn does(agent: &types::Agent) -> &str {
+    match &*agent.id {
+        COORDINATOR => "Plans, gives work to Workers and reports to you",
+        BESIDE => "Does the work itself, in this conversation",
+        "plan" => "Works out a plan with you, and doesn't edit files",
+        _ => &agent.description,
+    }
 }
 
 /// Why a list is empty.

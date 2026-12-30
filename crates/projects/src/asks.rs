@@ -10,7 +10,7 @@ use types::tracker::{
 };
 use types::{Command, Refusal, ShortcutKind, Ticket, Time, Update};
 
-use crate::{ProjectsHost, bits, home, keep, settled, steady, waits};
+use crate::{ProjectsHost, bits, home, keep, settled, steady, task, waits};
 
 /// How long a report is waited for. An agent has to write it, after what it does now.
 const WAITS: Time = 10 * bits::MINUTE;
@@ -625,8 +625,32 @@ pub fn stopping<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     stops(s, record, task) == Some(Stops::Soon)
 }
 
-/// What came out of a task that is done, as its Worker said it.
+/// What came out of a task that is done, as its Worker said it, in one line.
 pub fn result<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
+    let last = last_word(s, record, task, Happened::Finished)?;
+    Some(without_goal(&last.text, &task.goal))
+}
+
+/// Why a task failed, in the same way.
+pub fn reason<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
+    let last = last_word(s, record, task, Happened::Failed)?;
+    let words = [Some(without_goal(&last.text, &task.goal)), last.why.as_deref().map(bits::flat)];
+    Some(words.into_iter().flatten().filter(|words| !words.is_empty()).collect::<Vec<_>>().join(" "))
+}
+
+/// The whole result, or the whole reason, as it was written.
+pub fn came_out<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
+    let what = match task.state {
+        TaskState::Done => Happened::Finished,
+        TaskState::Failed => Happened::Failed,
+        _ => return None,
+    };
+    let last = last_word(s, record, task, what)?;
+    Some([Some(last.text.as_str()), last.why.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n\n"))
+}
+
+/// The last event with which the task ended like that.
+fn last_word<'a, H: ProjectsHost>(s: &'a H, record: &Record, task: &Task, what: Happened) -> Option<&'a Event> {
     let events = s.store().records.iter().filter_map(|other| match &other.content {
         // Any other agent can write that it is done, too.
         Content::Event(event) if event.task.as_ref() == Some(&record.id) => match &other.made.by {
@@ -635,8 +659,7 @@ pub fn result<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<St
         },
         _ => None,
     });
-    let last = events.filter(|event| event.what == Happened::Finished).last()?;
-    Some(without_goal(&last.text, &task.goal))
+    events.filter(|event| event.what == what).last()
 }
 
 /// `text` without the goal of its task at its beginning, where the plugin for tasks writes it, cut when it is long.
@@ -673,7 +696,13 @@ pub fn gives_line<H: ProjectsHost>(s: &H, task: &Task) -> El {
         .w_full()
         .flex_wrap()
         .gap(space::S)
-        .child(bits::note(look, told(name, &mode)).color(if free { look.waits } else { look.muted }))
+        .child(
+            bits::note(look, told(name, &mode))
+                .color(if free { look.waits } else { look.muted })
+                .wrap()
+                .shrink()
+                .min_w(0.0),
+        )
         .child(bits::note(look, others.join("  ")).wrap_anywhere().shrink().min_w(0.0))
 }
 
@@ -709,7 +738,7 @@ pub fn can_stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
 
 /// The button that stops the task `record`.
 pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
-    let (record, task) = (record.clone(), task.clone());
+    let (record, task, of) = (record.clone(), task.clone(), record.id.clone());
     let key = format!("stop-{}", record.id);
     let button = small(s.look(), &key, "Stop").label(format!("Stop this task: {}", task.goal));
     let pressed = key.clone();
@@ -721,21 +750,29 @@ pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
         if !settled::settled(s, &pressed) {
             return settled::miss(s, &record.id, &pressed);
         }
-        // Its agent would go on, and the task stand there as stopped.
-        if s.store().offline.is_some() {
-            return s.say("The server can't be reached, so nobody can stop the task.".into());
-        }
-        // Without the plugin the window ends its run, as the button in its conversation does. "stopping…" stands
-        // there until it has ended.
-        if nobody_for(s, &record, "stop tasks").is_some()
-            && let Some(session) = task.session.clone()
-        {
-            s.send(Command::Stop { session });
-        }
-        let word = word(s, &record.id, &task, Happened::Failed, "Stopped it.");
-        save_stopped(s, &record, &task, word);
+        stop_now(s, &record, &task);
     });
-    settled::follow::<H>(button, key)
+    settled::follow_as::<H>(button, key, &of)
+}
+
+/// Stops the task `record`.
+pub fn stop_now<H: ProjectsHost>(s: &mut H, record: &Record, task: &Task) {
+    if stopping(s, record, task) {
+        return;
+    }
+    // Its agent would go on, and the task stand there as stopped.
+    if s.store().offline.is_some() {
+        return s.say("The server can't be reached, so nobody can stop the task.".into());
+    }
+    // Without the plugin the window ends its run, as the button in its conversation does. "stopping…" stands
+    // there until it has ended.
+    if nobody_for(s, record, "stop tasks").is_some()
+        && let Some(session) = task.session.clone()
+    {
+        s.send(Command::Stop { session });
+    }
+    let word = word(s, &record.id, task, Happened::Failed, "Stopped it.");
+    save_stopped(s, record, task, word);
 }
 
 /// What is kept of what the user agreed to has these words. [`told`] says them so that they are understood.
@@ -1285,35 +1322,66 @@ const UNKNOWN: &str =
 
 /// The button that starts the task `record`.
 pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
-    let look = s.look();
-    let name = match task.state {
-        TaskState::Failed => "Start again",
-        TaskState::NeedsUser if task.session.is_some() => "Continue",
-        _ => "Start",
-    };
-    // The plugin for tasks gives it to an agent, and puts the session in. One that ended goes on where it was.
-    let session = task.session.clone().filter(|_| matches!(task.state, TaskState::Failed | TaskState::NeedsUser));
-    let content = Content::Task(Box::new(Task { state: TaskState::Working, session, ..task.clone() }));
-    let (id, revision, this) = (record.id.clone(), record.revision, record.clone());
+    let name = starts_as(task);
+    let (this, task, id) = (record.clone(), task.clone(), record.id.clone());
     let key = format!("start-{id}");
     let pressed = key.clone();
-    let button = small(look, &key, name).label(format!("{name}: {}", task.goal));
+    let button = small(s.look(), &key, name).label(format!("{name}: {}", task.goal));
     let button = button.help("Gives this task to an agent").on_press(move |s: &mut H, _: &mut Tx| {
         // The second of two clicks can come before the button is gone.
         if starting(s, &this) {
             return;
         }
-        let Content::Task(task) = &content else { unreachable!("it was made of one") };
-        if !settled::settled(s, &pressed) || !settled::read(s, &id) || steady::hides(s, &id, &parts(task)) {
-            return settled::miss(s, &id, &pressed);
+        let id = &this.id;
+        if !settled::settled(s, &pressed) || !settled::read(s, id) || steady::hides(s, id, &parts(&task)) {
+            return settled::miss(s, id, &pressed);
         }
-        // Without anybody to start it, it would stand there as one that is worked on.
-        if let Some(why) = nobody_for(s, &this, "start tasks") {
-            return s.say(why);
-        }
-        let word = word(s, &id, task, Happened::Started, "Started it.");
-        let ticket = s.save(Change::Save { id: id.clone(), content: content.clone(), revision });
-        s.projects_mut().asks.starting.insert(ticket, Starting { task: id.clone(), word });
+        start_now(s, &this, &task);
     });
-    settled::follow::<H>(button, key)
+    settled::follow_as::<H>(button, key, &id)
+}
+
+/// What the button that starts the task says.
+pub fn starts_as(task: &Task) -> &'static str {
+    match task.state {
+        TaskState::Failed => "Start again",
+        TaskState::NeedsUser if task.session.is_some() => "Continue",
+        _ => "Start",
+    }
+}
+
+/// Whether the user has seen all that the task gives now: they made it or agreed to it, and nobody changed it since.
+pub fn knows<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
+    s.projects().kept().agreed.get(&record.id) == Some(&parts(task))
+}
+
+/// Shows what the task gives, in place of the button that starts it.
+pub fn look_first<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
+    let name = starts_as(task);
+    let id = record.id.clone();
+    let key = format!("look-{id}");
+    let button = small(s.look(), &key, &format!("{name}…")).label(format!("{name}…: {}", task.goal));
+    let (of, pressed) = (id.clone(), key.clone());
+    let button = button.help("Shows what it gives the agent first").on_press(move |s: &mut H, _: &mut Tx| {
+        if settled::settled(s, &pressed) { task::show_all(s, &of, true) } else { settled::miss(s, &of, &pressed) }
+    });
+    settled::follow_as::<H>(button, key, &id)
+}
+
+/// Gives the task to an agent, in the user's name.
+pub fn start_now<H: ProjectsHost>(s: &mut H, record: &Record, task: &Task) {
+    if starting(s, record) {
+        return;
+    }
+    // Without anybody to start it, it would stand there as one that is worked on.
+    if let Some(why) = nobody_for(s, record, "start tasks") {
+        return s.say(why);
+    }
+    // The plugin for tasks gives it to an agent, and puts the session in. One that ended goes on where it was.
+    let session = task.session.clone().filter(|_| matches!(task.state, TaskState::Failed | TaskState::NeedsUser));
+    let task = Task { state: TaskState::Working, session, ..task.clone() };
+    let word = word(s, &record.id, &task, Happened::Started, "Started it.");
+    let content = Content::Task(Box::new(task));
+    let ticket = s.save(Change::Save { id: record.id.clone(), content, revision: record.revision });
+    s.projects_mut().asks.starting.insert(ticket, Starting { task: record.id.clone(), word });
 }
