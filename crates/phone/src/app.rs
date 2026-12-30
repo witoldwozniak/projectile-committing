@@ -989,6 +989,7 @@ fn never(command: &Command) -> Option<&'static str> {
         Command::Rewind { .. } | Command::UndoRewind { .. } => {
             Some("Going back in a conversation can change files. Do it on the computer.")
         }
+        Command::StartGit { .. } => Some("Git can't be started from the phone. Do it on the computer."),
         Command::Write { .. } => Some("Files can't be changed from the phone. Do it on the computer."),
         Command::StartTerminal { .. } | Command::EndTerminal { .. } | Command::Running => Some(NO_TERMINALS),
         Command::Display { method, input, .. } if method == "show" => match input["item"]["kind"].as_str() {
