@@ -107,6 +107,11 @@ pub fn show_with_undo<H: ProjectsHost>(s: &mut H, note: Note, undo: Undo) {
     (shown.until, shown.undo) = (until, Some(undo));
 }
 
+/// Takes away the notes about projects that were moved before. What they would undo isn't where they left it any more.
+pub fn forget_moves<H: ProjectsHost>(s: &mut H) {
+    s.projects_mut().notes.all.retain(|shown| !matches!(shown.undo, Some(Undo::Moved(_))));
+}
+
 /// Shows a note with a button for each of `ways`: its words, and where it leads. It stays as long.
 pub fn show_with_ways<H: ProjectsHost>(s: &mut H, note: Note, ways: Vec<(String, Place)>) {
     show(s, note);

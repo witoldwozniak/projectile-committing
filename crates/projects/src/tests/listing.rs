@@ -365,6 +365,7 @@ fn a_project_joins_another_one_only_after_a_question() {
     settle(&mut drawn);
     // Another folder is another question.
     drawn.update(|s, _| finder::write(s, &all.at("pier")));
+    drawn.frame(1.0 / 60.0);
     assert!(!words(&mut drawn).contains("Move it there"));
     press(&mut drawn, Key::Enter, Mods::NONE);
     let goes = |s: &Window| {
@@ -443,6 +444,17 @@ fn a_move_is_undone_at_once_when_the_first_folder_is_back() {
     list::undo_move(&mut stage, &list::Move { home: all.at("second"), again }, &mut Tx::default());
     let goes = Command::WorkIn { session: LIGHTHOUSE_COORDINATOR.into(), directory: all.at("first") };
     assert!(stage.done.contains(&Done::Sent(goes)), "{:?}", stage.done);
+    // Only the last move can be undone: an earlier one would begin where the project isn't any more.
+    list::show_where(
+        &mut stage,
+        &list::Move { home: all.at("first"), again: None },
+        &all.at("second"),
+        &mut Tx::default(),
+    );
+    let mut drawn = drawn(stage);
+    drawn.frame(1.0 / 60.0);
+    let undoes = |folder: &str| drawn.presented(&format!("undo-moved-{}", all.at(folder))).is_some();
+    assert_eq!((undoes("first"), undoes("second")), (false, true));
 }
 
 /// Folders on the disk for one test, gone with it.

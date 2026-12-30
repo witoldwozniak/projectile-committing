@@ -1773,6 +1773,34 @@ fn a_moved_project_leaves_nothing_in_the_old_folder() {
     assert_eq!(sent.len(), 1, "{sent:?}");
 }
 
+/// The user opened the renamed folder first, and showed the project the way afterwards. Two records for one folder would hide
+/// the tasks of one of them.
+#[test]
+fn a_project_that_moves_into_an_opened_folder_brings_its_record() {
+    use ::projects::ProjectsHost as _;
+    let (mut app, _) = asking_in("/a", false);
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    let record = |id: &str, directory: &str, revision| {
+        let content = types::tracker::Content::Project(types::tracker::Project {
+            name: "a".into(),
+            directory: directory.into(),
+            state: types::tracker::ProjectState::Active,
+        });
+        types::tracker::sample(id, types::tracker::Author::User, revision, content)
+    };
+    told.borrow_mut()
+        .news
+        .push(types::tracker::Update::All(vec![record("project_1", "/a", 1), record("project_2", "/b", 1)]));
+    app.poll(0.0, &mut Tx::default());
+    told.borrow_mut().sent.clear();
+    app.folder_moved("/a", "/b", false);
+    let sent = std::mem::take(&mut told.borrow_mut().sent);
+    let removes = types::tracker::Change::Remove { id: "project_2".into(), revision: 1 };
+    assert!(sent[0] == removes && sent.len() == 2, "{sent:?}");
+    assert!(matches!(&sent[1], types::tracker::Change::Save { id, .. } if id == "project_1"));
+}
+
 /// What was saved for the first folder isn't in the way later, so only the second move would show it.
 #[test]
 fn a_project_that_moves_twice_keeps_its_one_record() {

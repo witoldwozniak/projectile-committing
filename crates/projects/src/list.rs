@@ -276,6 +276,7 @@ pub fn relocate<H: ProjectsHost>(s: &mut H, what: &Move, new: &str, joins: bool,
         opens: Place::Project(new.to_owned()),
         choices: Vec::new(),
     };
+    notes::forget_moves(s);
     notes::show_with_undo(s, note, Undo::Moved(back));
     s.go(then, tx);
 }

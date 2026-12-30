@@ -908,7 +908,11 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     };
     let hint = hint.map(|words| {
         let words = bits::note(look, words).wrap().shrink().min_w(0.0);
-        let words = if problem.is_some() { words.color(look.failed).role("alert") } else { words };
+        let words = match problem {
+            Some(_) if sure.is_some() => words.color(look.text).role("alert"),
+            Some(_) => words.color(look.failed).role("alert"),
+            None => words,
+        };
         col().w_full().px(space::S).py(space::S).gap(space::S).items_start().child(words).children(sure.map(|folder| {
             look::button(look, "move-it", "Move it there")
                 .fill(look.selected)
