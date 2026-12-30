@@ -778,23 +778,52 @@ test("the user's stop holds on a Worker whose task is done, and going on at a us
 	await until("the rest", async () => existsSync(join(folder, "behind-it")))
 }, LIMIT)
 
+/** What a Worker still says once it has ended its task: some seconds of it. */
+const lastWords = { text: "One two three four five six seven eight nine ten.", pace: 250 }
+/** More than the time that a Worker has for its last words. */
+const longWork = (file: string) => ({ tools: [{ name: "shell", input: { command: `sleep 9 && touch ${file}`, description: "Work" } }] })
+
 test("a Worker that has to go on right after the end of its task has all the time it needs", async () => {
 	const { folder } = await world.project("again-at-once")
 	const coordinator = await world.session(folder)
 	const ways = {
-		brighter: async (id: string) => expect(await world.use(coordinator, "task_go_on", { task: id, text: "Make it brighter" })).toContain("goes on with the task"),
-		again: (id: string) => starts(id),
+		brighter: { hears: "Make it brighter", goes: async (id: string) => expect(await world.use(coordinator, "task_go_on", { task: id, text: "Make it brighter" })).toContain("goes on with the task") },
+		again: {
+			hears: "The user has you go on with your task",
+			goes: async (id: string, worker: string) => {
+				// While it still talks, their start can cross the end of its run.
+				await until("the end of its last words", async () => !(await runs(worker)))
+				await Bun.sleep(600)
+				await starts(id)
+			},
+		},
 	}
-	const words = { brighter: "Make it brighter", again: "The user has you go on with your task" }
-	for (const [name, goes] of Object.entries(ways)) {
+	for (const [name, { hears, goes }] of Object.entries(ways)) {
 		const goal = `Light the lamp, ${name}`
-		world.work(goal, done, { text: "Through." })
+		world.work(goal, done, lastWords)
 		await world.use(coordinator, "task_start", { goal, why: "x", where: "folder" })
 		const { id, fields } = (await world.records<any>("task")).find(({ fields }) => fields.goal === goal)!
-		// Longer than the time for its last words.
-		world.answer(words[name as keyof typeof words], { tools: [{ name: "shell", input: { command: `sleep 9 && touch ${name}`, description: "Work" } }] }, done, { text: "There." })
+		world.answer(hears, longWork(name), done, { text: "There." })
 		await until("the end of its task", async () => (await state(id)) === "done")
-		await goes(id)
+		// A look of the plugin sees the end, while the Worker still talks.
+		await Bun.sleep(1000)
+		expect(await runs(fields.session)).toBe(true)
+		await goes(id, fields.session)
 		await until(`the end of its work, ${name}`, async () => existsSync(join(folder, name)) && (await state(id)) === "done" && !(await runs(fields.session)), 30_000)
 	}
+}, 90_000)
+
+test("the winner of a duel has all the time it needs, also when it is chosen while it still talks", async () => {
+	const { id: project, folder } = await world.project("chosen-at-once")
+	const goal = "Light the pier"
+	const commit = { tools: [{ name: "shell", input: { command: `echo lamp > pier && git add -A && git commit -qm "Light it" --trailer "Role: builder" --trailer "Session: $OPENCODE_SESSION_ID"` } }] }
+	for (const model of ["heron-2", "wagtail-3"]) world.answers.unshift({ model, said: `What to do:\n> ${goal}`, turns: [commit, done, lastWords] } as any)
+	const { duel, attempts } = await world.duel(project, folder, goal, [{ provider: "first", id: "heron-2" }, { provider: "first", id: "wagtail-3" }])
+	await until("both attempts", async () => (await Promise.all(attempts.map(state))).every((one) => one === "done"))
+	world.answer("chose yours", longWork("brighter-pier"), done, { text: "There." })
+	const winner = attempts[0]!
+	await world.choose(duel, { winner })
+	const { session } = (await world.task(winner)).fields
+	const { directory } = (await world.info(session!)).location
+	await until("the end of its work", async () => existsSync(join(directory, "brighter-pier")) && (await state(winner)) === "done" && !(await runs(session!)), 40_000)
 }, 90_000)

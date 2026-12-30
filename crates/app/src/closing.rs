@@ -18,6 +18,7 @@ use types::{Command, Ticket, Update};
 use crate::app::App;
 use crate::crash;
 use crate::parts::{display, voice};
+use crate::updating;
 
 /// Until then it only looks as if the window took a moment.
 const SAYS: Duration = Duration::from_secs(1);
@@ -34,6 +35,8 @@ pub enum Leaves {
     Asked(Ticket, Instant),
     /// The person decides. `None`: the server didn't say.
     Runs(Option<Vec<Running>>),
+    /// A new version of the app is being built, and the person decides whether that stops.
+    Builds,
     /// The person decides, because what they wrote or set can't be kept, and why.
     Unkept(String),
 }
@@ -55,17 +58,50 @@ pub fn asked(s: &mut App, tx: &mut Tx) -> CloseResponse {
     match s.leaves {
         // Nothing was said yet, so a second time can't mean that it may end.
         Some(Leaves::Asked(_, since)) if since.elapsed() < SAYS => return CloseResponse::Defer,
-        Some(_) => return CloseResponse::Close,
+        Some(_) => {
+            // They close the window, and don't answer whether the app may start anew.
+            s.restarting = false;
+            return CloseResponse::Close;
+        }
         None if s.closing.is_some() => return CloseResponse::Close,
         None => {}
     }
-    if s.ends_the_team() {
-        let ticket = s.ask(Command::Running);
-        s.leaves = Some(Leaves::Asked(ticket, Instant::now()));
+    if updating::builds(s) {
+        s.leaves = Some(Leaves::Builds);
         tx.wake_after(Duration::ZERO);
         return CloseResponse::Defer;
     }
+    ends_with_the_team(s, tx)
+}
+
+fn ends_with_the_team(s: &mut App, tx: &mut Tx) -> CloseResponse {
+    if s.ends_the_team() {
+        looks_what_runs(s, tx);
+        return CloseResponse::Defer;
+    }
     saves(s, tx)
+}
+
+fn looks_what_runs(s: &mut App, tx: &mut Tx) {
+    let ticket = s.ask(Command::Running);
+    s.leaves = Some(Leaves::Asked(ticket, Instant::now()));
+    tx.wake_after(Duration::ZERO);
+}
+
+/// The person wants the app to start anew. That ends the whole team, also when other windows are open.
+pub fn restarts(s: &mut App, tx: &mut Tx) {
+    if s.closing.is_none() && s.leaves.is_none() {
+        s.restarting = true;
+        looks_what_runs(s, tx);
+    }
+}
+
+/// The build may stop.
+fn stops_building(s: &mut App, tx: &mut Tx) {
+    s.leaves = None;
+    if ends_with_the_team(s, tx) == CloseResponse::Close {
+        tx.close_window();
+    }
 }
 
 /// Whether `update` answers what only the dialog shows.
@@ -162,10 +198,10 @@ fn look_after(s: &mut App, tx: &mut Tx) -> bool {
             s.leaves = Some(Leaves::Runs(None));
             return true;
         }
-        Some(Leaves::Runs(Some(programs))) if programs.is_empty() => {
+        Some(Leaves::Runs(Some(programs))) if programs.is_empty() && at_work(s).is_empty() => {
             goes_on(s, tx);
         }
-        Some(Leaves::Runs(_) | Leaves::Unkept(_)) => return false,
+        Some(Leaves::Runs(_) | Leaves::Builds | Leaves::Unkept(_)) => return false,
         None => {}
     }
     let Some(since) = s.closing else { return false };
@@ -183,11 +219,17 @@ fn look_after(s: &mut App, tx: &mut Tx) -> bool {
 pub fn layer(s: &App) -> Option<El> {
     match &s.leaves {
         Some(Leaves::Asked(_, since)) if since.elapsed() >= SAYS => {
-            let words = "It ends when the app closes.";
+            let words = if s.restarting { RESTART } else { "It ends when the app closes." };
             return Some(dialog(s, "Checking what runs in your terminals", Vec::new(), words, goes_on));
         }
         Some(Leaves::Asked(..)) => return None,
+        Some(Leaves::Runs(programs)) if s.restarting => return ends_with_a_restart(s, programs.as_deref()),
         Some(Leaves::Runs(programs)) => return ends_in_terminals(s, programs.as_deref()),
+        Some(Leaves::Builds) => {
+            let words =
+                "Closing the window stops that. What was built so far is kept, and the next time goes on from there.";
+            return Some(dialog(s, "A new version of the app is being built", Vec::new(), words, stops_building));
+        }
         Some(Leaves::Unkept(why)) => {
             let words = format!(
                 "{why}. Send what you wrote or copy it before you close the app, or put that right and try again."
@@ -207,22 +249,48 @@ pub fn layer(s: &App) -> Option<El> {
     Some(dialog(s, "Still saving", waits_for(s), words, anyway))
 }
 
+const RESTART: &str = "It stops when the app restarts.";
+
+/// The agents that a restart would cut off, by the names of their conversations and threads. Closing the window doesn't: the
+/// team goes on until they are done.
+fn at_work(s: &App) -> Vec<String> {
+    if !s.restarting {
+        return Vec::new();
+    }
+    let mut all: Vec<String> =
+        s.store.working().map(|session| format!("An agent, in #{}", host::Host::name(s, session))).collect();
+    all.sort();
+    all
+}
+
+/// Asks before a restart cuts something off.
+fn ends_with_a_restart(s: &App, programs: Option<&[Running]>) -> Option<El> {
+    let mut lines = at_work(s);
+    lines.extend(programs.unwrap_or_default().iter().map(|one| in_terminal(s, one)));
+    if programs.is_none() {
+        lines.push("A terminal may still be running something".into());
+    }
+    // The window closes with the next frame.
+    (!lines.is_empty()).then(|| dialog(s, "This is still working", lines, RESTART, goes_on))
+}
+
+fn in_terminal(s: &App, one: &Running) -> String {
+    let place = format!("{} in #{}", one.terminal, host::Host::name(s, &one.session));
+    let line = match &one.program {
+        Some(program) => format!("{program}, {place}"),
+        None => format!("{place} may still be running something"),
+    };
+    look::unseen::spelled(&line)
+}
+
 /// Asks before what runs in terminals ends.
 fn ends_in_terminals(s: &App, programs: Option<&[Running]>) -> Option<El> {
     let (title, lines, words) = match programs {
         // The window closes with the next frame.
         Some([]) => return None,
         Some(programs) => {
-            let line = |one: &Running| {
-                let place = format!("{} in #{}", one.terminal, host::Host::name(s, &one.session));
-                let line = match &one.program {
-                    Some(program) => format!("{program}, {place}"),
-                    None => format!("{place} may still be running something"),
-                };
-                look::unseen::spelled(&line)
-            };
             let title = "This still runs in a terminal";
-            (title, programs.iter().map(line).collect(), "It ends when the app closes.")
+            (title, programs.iter().map(|one| in_terminal(s, one)).collect(), "It ends when the app closes.")
         }
         None => {
             let words = "It isn't known what runs in your terminals. It ends when the app closes.";
@@ -233,7 +301,7 @@ fn ends_in_terminals(s: &App, programs: Option<&[Running]>) -> Option<El> {
 }
 
 fn stays(s: &mut App, _: &mut Tx) {
-    (s.closing, s.leaves) = (None, None);
+    (s.closing, s.leaves, s.restarting) = (None, None, false);
 }
 
 fn dialog(s: &App, title: &str, lines: Vec<String>, words: &str, anyway: fn(&mut App, &mut Tx)) -> El {
@@ -245,7 +313,8 @@ fn dialog(s: &App, title: &str, lines: Vec<String>, words: &str, anyway: fn(&mut
     let lines = (!shown.is_empty()).then(|| col().w_full().gap(space::XS).children(shown));
     // It has the keyboard first, so that Enter, which somebody may have meant for the text box, loses nothing.
     let stay = look::button(look, "closing-stay", "Keep the window open").autofocus().on_press(stays);
-    let close = look::button(look, "closing-anyway", "Close anyway").fill(look.selected).on_press(anyway);
+    let anyways = if s.restarting { "Restart anyway" } else { "Close anyway" };
+    let close = look::button(look, "closing-anyway", anyways).fill(look.selected).on_press(anyway);
     let buttons = row().w_full().gap(space::S).child(rune::spacer()).child(stay).child(close);
     let card = col()
         .key("closing")

@@ -16,6 +16,7 @@ const APP = [
 	".local/share/projectile-committing/app/bin/projectile-committing",
 	".local/share/projectile-committing/app.next/built.json",
 	".local/share/projectile-committing/app.old/built.json",
+	".local/share/projectile-committing/update/home/.cargo/bin/cargo",
 	".local/share/applications/dev.witoldwozniak.projectile-committing.desktop",
 	".local/share/icons/hicolor/scalable/apps/dev.witoldwozniak.projectile-committing.svg",
 ]
@@ -92,7 +93,7 @@ test("no link is followed, whatever the user answers", async () => {
 	renameSync(join(home, ".config"), join(home, "disk/config"))
 	symlinkSync(join(home, "disk/config"), join(home, ".config"))
 	const { code, out } = await uninstall(all)
-	expect([code, readdirSync(disk).sort(), existsSync(join(home, "disk/config/projectile-committing/settings.json"))]).toEqual([0, ["app", "app.next", "app.old", "tracker.sqlite"], true])
+	expect([code, readdirSync(disk).sort(), existsSync(join(home, "disk/config/projectile-committing/settings.json"))]).toEqual([0, ["app", "app.next", "app.old", "tracker.sqlite", "update"], true])
 	expect(out).toContain(`This command leaves the app itself alone, because ${data()} is a link to another place. Remove it yourself if it is yours:\n  ${join(data(), "app")}\n`)
 	expect(out).toContain(`${join(home, ".config/projectile-committing")} stays, because ${join(home, ".config")} is a link to another place.`)
 })

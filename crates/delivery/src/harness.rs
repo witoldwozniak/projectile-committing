@@ -72,7 +72,7 @@ impl Agents for Harness {
     }
 
     fn poll(&mut self) -> Vec<Update> {
-        let why = || Refusal::Unsure("OpenCode isn't there yet.".into());
+        let why = || Refusal::Unsure("The agents aren't there yet.".into());
         let refused = self.refused.drain(..).map(|ticket| Update::Refused { ticket, why: why() });
         let mut updates: Vec<Update> = refused.collect();
         if let Some((news, waker)) = &self.looks {

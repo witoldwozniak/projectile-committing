@@ -34,6 +34,12 @@ test("a value holds as long as all that it is calculated from is the same", () =
   expect(all(lost({ A1: 12.5 }))).toEqual([12.5, 37.5, 38.5, "there", 15.5])
 })
 
+test("a larger range is another input, also when only empty cells came to it", () => {
+  const blanks = (range: string, v: unknown) => book({ Main: { A1: 1, C9: [`=BLANKS(${range})`, v] } })
+  const kept = (range: string) => value(new Stored(blanks("A1:B5", 9)).fill(blanks(range, N)), "main", 8, 2)
+  expect([kept("A1:B5"), kept("A1:B6"), kept("A1:C5"), kept("B5:A1")]).toEqual([9, N, N, 9])
+})
+
 test("a value goes with its cell, and a sheet that comes is another one", () => {
   const stored = new Stored(book(file))
   const moved = stored.fill(book({ Main: { A2: ['=FINANCE("X")', N], B2: 3, C2: ["=A2*B2", N], A3: ["=Gone!A1", N] } }))

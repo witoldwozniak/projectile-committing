@@ -5,6 +5,7 @@ import { expect, test } from "@playwright/test";
 
 import { browser, open, stop } from "../slides/stage.js";
 import { ticks } from "./chart.js";
+import { cellsOf, copied } from "./pasted.js";
 import example from "./example.json" with { type: "json" };
 
 test.afterAll(stop);
@@ -46,6 +47,30 @@ test("a cell is changed, a row removed, and the file has it", async () => {
   expect(file.text).toBe(example.states[2].file);
   expect(await calls("say")).toEqual([]);
   await shut();
+});
+
+test("copied cells are read as spreadsheets write them", () => {
+  for (const [text, cells] of [
+    ["word", [["word"]]],
+    ['"word"', [['"word"']]],
+    ["a\tb\r\nc\td\r\n", [["a", "b"], ["c", "d"]]],
+    ['"two\nlines"\t"say ""hi"""\n', [["two\nlines", 'say "hi"']]],
+    ['"odd" word\tb', [['"odd" word', "b"]]],
+    ["a\t\n\tb", [["a", ""], ["", "b"]]],
+    ["a\n\nb\0", [["a"], [""], ["b"]]],
+    ["a\t", [["a", ""]]],
+    ['"\t', [['"', ""]]],
+  ])
+    expect(cellsOf(text), JSON.stringify(text)).toEqual(cells);
+});
+
+test("a cell that is copied is one cell where it is pasted, whatever is in it", () => {
+  const signs = ["a", "\t", "\n", '"', " ", ",", '""'];
+  for (let seed = 0; seed < signs.length ** 4; seed++) {
+    const text = [0, 1, 2, 3].map((at) => signs[Math.floor(seed / signs.length ** at) % signs.length]).join("");
+    expect(cellsOf(copied(text)), JSON.stringify(text)).toEqual([[text]]);
+  }
+  expect([copied('say "hi"'), copied("")]).toEqual(['say "hi"', ""]);
 });
 
 test("undoing and redoing go through the reader, one after the other", async () => {

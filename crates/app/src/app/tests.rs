@@ -724,6 +724,34 @@ fn the_first_conversation_of_a_project_is_the_coordinators_whoever_was_picked_la
     }
 }
 
+/// Who clicks into the text box just then would hit a button below it.
+#[test]
+fn the_text_box_of_a_new_project_stands_still_when_its_models_are_known() {
+    for size in [(700.0, 700.0), (1300.0, 900.0), (1400.0, 900.0)] {
+        let mut app = app();
+        arrive(&mut app, vec![]);
+        app.go(Place::New("/new".into()), &mut Tx::default());
+        // It stands above the text box as long as the folder loads.
+        let starts = "The agents are still starting in /new. What you send there waits until they are ready.";
+        app.store.apply(Update::Trouble(vec![starts.into()]));
+        let here = app.here().to_owned();
+        let mut drawn = in_window(app, size);
+        let mut places = Vec::new();
+        for frame in 0..180 {
+            if frame == 60 {
+                drawn.update(|app, _| {
+                    app.store.apply(Update::Trouble(Vec::new()));
+                    offers_in(app, "/new", &["build", "coordinator", "plan"]);
+                });
+            }
+            drawn.frame(1.0 / 60.0);
+            places.push(drawn.presented(&format!("text-box-{here}")).map(|place| place.0));
+        }
+        places.dedup();
+        assert_eq!(places.len(), 1, "{size:?}: {places:?}\n{}", host::words(&mut drawn));
+    }
+}
+
 /// On a new connection the server is asked once more, because it may have been another one, or away.
 #[test]
 fn each_connection_asks_for_the_conversations_whose_words_are_here() {
@@ -1523,12 +1551,12 @@ fn questions_go_when_the_program_that_delivers_does() {
 }
 
 #[test]
-fn what_is_wrong_is_said_once_and_names_who_says_it() {
+fn what_is_wrong_is_said_once_and_begins_with_what_is_lost() {
     use delivery::windows::About;
     let mut app = app();
     let (tracker, told) = Told::new();
     app.tracker = Box::new(tracker);
-    let gone = "Not connected to http://server: http status: 401";
+    let gone = "The agents can't be reached right now.";
     let harness = (About::Agents, gone);
     // It says it in the words of the tracker's client, too.
     let no_tracker = (About::Tracker, "The work tracker can't be reached: refused.");
@@ -1537,12 +1565,12 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     let all = app.trouble();
     let letters = |one: &String| one.starts_with("Reactions and replies may not reach the agents.");
     assert_eq!(all.iter().map(letters).collect::<Vec<_>>(), [true, true, false, false], "{all:?}");
-    assert_eq!(all[2], "The program that delivers to agents says: There are no sounds.");
+    assert_eq!(all[2], "There are no sounds.");
     app.store.offline = Some("connection refused".into());
-    let ended = "The part of the app that runs the agents stopped. It is started again.";
+    let ended = "Agents can't work right now, because the part of the app that runs them stopped. It is started again.";
     app.projects.delivery.has(&[(About::NoServer, ended)]);
     assert_eq!(app.trouble(), [ended]);
-    let again = "The part of the app that runs the agents stopped and was started again.";
+    let again = "What agents did a moment ago was cut off. It was started again.";
     app.projects.delivery.has(&[(About::NewServer, again)]);
     assert_eq!(app.trouble(), ["connection refused", again]);
     app.projects.delivery.has(&[harness, no_tracker]);
@@ -1834,7 +1862,7 @@ fn a_chosen_picture_is_copied_and_there_in_the_next_window() {
     std::fs::remove_dir_all(&folder).unwrap();
     app.problem = None;
     // As in the next window: it has only what was kept.
-    app.projects = Default::default();
+    *app.projects = Default::default();
     ::projects::poll(&mut app, &mut Tx::default());
     crate::parts::projects::poll(&mut app, &mut Tx::default());
     assert_eq!((::projects::chosen_pictures(&app).len(), &app.problem), (1, &None));
@@ -2896,7 +2924,7 @@ fn the_program_that_delivers_hears_what_is_on_screen_and_what_was_chosen() {
         Told::Wrong(vec![Problem { about: About::Tracker, words: "The tracker stopped.".into() }]),
         &|app| !app.trouble().is_empty(),
     );
-    assert!(app.trouble()[0].ends_with("says: The tracker stopped."), "{:?}", app.trouble());
+    assert!(app.trouble()[0].ends_with("the agents. The tracker stopped."), "{:?}", app.trouble());
     let opens = Told::Open { opens: Opens::Session(ROOT.into()), token: None };
     told(&mut app, opens, &|app| app.page == Page::Talk);
     std::fs::remove_dir_all(folder).unwrap();
@@ -5259,11 +5287,15 @@ fn only_the_first_conversation_of_a_project_begins_as_general() {
 
 /// The settings that name these agents for the user to talk to.
 fn offers(app: &mut App, agents: &[&str]) {
+    offers_in(app, "/work", agents);
+}
+
+fn offers_in(app: &mut App, folder: &str, agents: &[&str]) {
     let agent =
         |id: &&str| types::Agent { id: (*id).into(), name: (*id).into(), for_people: true, ..Default::default() };
     let models = vec![types::Model { provider: "p".into(), id: "m".into(), name: "M".into(), ..Default::default() }];
     let catalog = types::Catalog { agents: agents.iter().map(agent).collect(), models, ..Default::default() };
-    app.store.apply(Update::Catalog { directory: "/work".into(), catalog: Ok(catalog) });
+    app.store.apply(Update::Catalog { directory: folder.into(), catalog: Ok(catalog) });
 }
 
 fn talk(id: &str, title: &str, agent: &str, created: i64) -> SessionInfo {

@@ -55,6 +55,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let page = match s.page {
         Page::Start => {
             let places = ::projects::Places {
+                update: updates::card(s),
                 overview: overview::view(s),
                 overview_action: overview::action(s),
                 duels: ::duel::list(s),
@@ -185,7 +186,7 @@ fn foot(s: &App, session: &str) -> El {
     let go_on = if writes { None } else { ::projects::go_on(s, session) };
     // The bar under a thread leads to its conversation.
     let has_bar = voice.is_none() && request.is_none();
-    let foot_of = voice.or_else(|| request.is_none().then(write));
+    let foot_of = voice.or_else(|| request.is_none().then(write)).map(|foot| approvals::after(s, session, foot));
     let beside = approvals::waits_beside(s, session).map(|words| {
         let words = text(words).font(::look::text::SMALL).color(s.look().waits).truncate().min_w(0.0).shrink();
         row().key("waits-beside").role("status").w_full().shrink_by(0.0).px(24.0).py(4.0).child(words)
@@ -195,6 +196,7 @@ fn foot(s: &App, session: &str) -> El {
     let next =
         if request.is_none() && threads.is_none() && !is_written() { ::projects::next_line(s, session) } else { None };
     let foot = rune::col().key(foot_key(session)).w_full().min_h(0.0).shrink().children(beside);
+    let foot = if approvals::holds_still(s, session) { foot.instant_changes() } else { foot };
     // Only a text box has the button that asks for voice.
     let no_voice = if writes { voice::card(s, session) } else { None };
     let foot = foot.children(go_on).children(threads).children(notes(s, session, has_bar));
