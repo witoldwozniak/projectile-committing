@@ -156,6 +156,9 @@ impl SetupHost for App {
     fn look(&self) -> &Look {
         host::Host::look(self)
     }
+    fn pages(&self) -> &look::Pages {
+        host::Host::pages(self)
+    }
     fn setup(&self) -> &State {
         &self.setting_up.state
     }
@@ -214,6 +217,7 @@ pub fn setting(s: &App) -> El {
 
 struct Window {
     look: Look,
+    pages: look::Pages,
     size: Small,
     part: Part,
     waker: Option<Waker>,
@@ -224,6 +228,9 @@ struct Window {
 impl SetupHost for Window {
     fn look(&self) -> &Look {
         &self.look
+    }
+    fn pages(&self) -> &look::Pages {
+        &self.pages
     }
     fn setup(&self) -> &State {
         &self.part.state
@@ -275,7 +282,14 @@ fn window() -> AppSpec<Window> {
 
 pub fn open() {
     let start = || std::process::exit(STARTS);
-    let state = Window { look: Look::dark(), size: Small::as_chosen(SIZE), part: Part::default(), waker: None, start };
+    let state = Window {
+        look: Look::dark(),
+        pages: look::Pages::default(),
+        size: Small::as_chosen(SIZE),
+        part: Part::default(),
+        waker: None,
+        start,
+    };
     window()
         .with_state(state)
         .color_scheme(ColorScheme::Dark)
