@@ -30,14 +30,15 @@ mod task;
 #[cfg(test)]
 mod tests;
 mod timeline;
+mod travel;
 mod usage;
 mod waits;
 mod work;
 
 use host::keys::{self, Shortcut};
 use host::{Host, Place, Scene};
-use look::size;
-use rune::{El, Key, KeyEvent, Tx, row};
+use look::{motion, size};
+use rune::{El, Key, KeyEvent, Tx, col, row};
 use types::{Command, Update, tracker};
 
 pub use asks::{
@@ -87,6 +88,7 @@ pub struct State {
     usage: usage::State,
     versions: settings::Versions,
     settings: settings::Page,
+    travel: travel::Travel,
     notes: notes::Notes,
     asks: asks::Asks,
     settled: settled::Settled,
@@ -341,6 +343,22 @@ impl Places {
     }
 }
 
+/// The window shows something else now: see [`comes`]. It has to call this each time, once [`Host::place`] says where.
+pub use travel::went;
+
+/// Lets `page` come into sight from the side where its button lies on the strip.
+pub fn comes<H: ProjectsHost>(s: &H, page: El) -> El {
+    motion::comes(page, travel::now(s).and_then(|travel| travel.from))
+}
+
+/// The same for the messages of a conversation, when another one of the same project was there before.
+pub fn messages_come<H: ProjectsHost>(s: &H, messages: El) -> El {
+    match travel::now(s) {
+        Some(travel) if travel.within => motion::comes(messages, travel.from),
+        _ => messages,
+    }
+}
+
 /// The page that is open when no session is: home, or the ones for usage and settings.
 pub fn page<H: ProjectsHost>(s: &H) -> Place {
     match s.projects().page {
@@ -428,7 +446,11 @@ pub fn side<H: ProjectsHost>(s: &H) -> El {
     let look = s.look();
     let mut side = row().h_full().shrink_by(0.0).child(strip::view(s)).child(look::line_down(look));
     if open(s).is_some() && !s.projects().narrow.get() {
-        side = side.child(channels::view(s)).child(look::line_down(look));
+        // Its ground is there at once, or it would lie over the strip while it glides.
+        let list =
+            motion::comes(col().key("channels-come").h_full().child(channels::view(s)), Some(motion::From::Left));
+        let ground = col().key("channels-side").h_full().shrink_by(0.0).fill(look.side).clip_x();
+        side = side.child(ground.child(list)).child(look::line_down(look));
     }
     with_layers(s, side)
 }
@@ -547,6 +569,7 @@ pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &tracker::Update, _: &mu
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
+    travel::poll(s);
     let mut changed = false;
     if s.projects().read.is_none() {
         changed = true;

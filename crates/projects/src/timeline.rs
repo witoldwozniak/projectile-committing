@@ -188,13 +188,17 @@ pub fn summary<H: ProjectsHost>(s: &H, entries: &[Entry], line: Time) -> String 
         entries.iter().filter(|entry| entry.at() > line && entry.ends().map(word) == Some(wanted)).count()
     };
     let waits = crate::waiting(s);
+    // One that waits for the user is counted there.
+    let needs = |entry: &&Entry| entry.task.is_some_and(|task| task.state == TaskState::NeedsUser);
+    let going = entries.iter().filter(|entry| entry.at() > line && entry.ends().map(word) == Some("started"));
+    let going = going.filter(|entry| !needs(entry)).count();
     let said = [
         (how("merged"), "merged"),
         (how("finished"), "finished"),
         (how("failed"), "failed"),
         (how("stopped"), "stopped"),
         (how("undone"), "undone"),
-        (how("started"), "still going"),
+        (going, "still going"),
         (waits, if waits == 1 { "needs you" } else { "need you" }),
     ];
     let said: Vec<String> = said.iter().filter(|(n, _)| *n > 0).map(|(n, words)| format!("{n} {words}")).collect();
