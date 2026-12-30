@@ -407,7 +407,7 @@ pub(crate) fn long(time: Time) -> String {
 /// What `/open` with `words` can show, with the name of each.
 pub(crate) fn openable<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<(String, &'static str, Item)> {
     let always = [
-        ("terminal", "A terminal in this folder", Item::Terminal { name: "terminal".into() }),
+        ("terminal", "A terminal in this folder", Item::Terminal { name: "terminal".into(), id: None }),
         ("changes", "What changed since the last commit", Item::Changes { since: Since::LastCommit }),
         ("files", "The files of this folder", Item::Folder { path: String::new() }),
     ];

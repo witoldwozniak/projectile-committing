@@ -4,7 +4,7 @@ use look::{Kind, Look, Ringed, space, text};
 use rune::{El, Icon, Tx, col, icon, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
-use types::agents::Since;
+use types::agents::{Since, Terminal};
 use types::{Command, Item};
 
 use crate::{DisplayHost, changes, terminals, web};
@@ -178,17 +178,16 @@ fn line_icon(look: &Look, glyph: &'static Icon) -> El {
 fn shells<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Vec<El> {
     let look: &Look = s.look();
     let all = s.store().talk(session).map(|talk| talk.terminals.as_slice()).unwrap_or_default();
-    let next = (1..).map(|at| format!("Terminal {at}")).find(|name| all.iter().all(|one| one.name != *name));
-    let (of, name) = (session.to_owned(), next.expect("there is always a next number"));
+    let (of, name) = (session.to_owned(), Terminal::free_name(all));
     let new = look::entry(look, "open-terminal", "New terminal", &icons::TERMINAL, "New terminal", roomy);
     let new = new.on_press(move |s: &mut H, tx: &mut Tx| {
         s.send(Command::StartTerminal { session: of.clone(), name: name.clone(), command: None });
-        crate::show(s, &of, Item::Terminal { name: name.clone() }, host::Beside::Tab, tx);
+        crate::show(s, &of, Item::Terminal { name: name.clone(), id: None }, host::Beside::Tab, tx);
     });
     // What ended, such as a sign-in, stays on its tab.
     let running = terminals::called(s, session).into_iter().filter(|(one, _)| one.runs).map(|(one, name)| {
         let entry = look::quiet_entry(look, &format!("open-terminal-{}", one.id), &format!("Terminal {name}"), &name);
-        opens::<H>(entry, session, Item::Terminal { name: one.name.clone() })
+        opens::<H>(entry, session, Item::Terminal { name: one.name.clone(), id: Some(one.id.clone()) })
     });
     std::iter::once(new).chain(running).collect()
 }

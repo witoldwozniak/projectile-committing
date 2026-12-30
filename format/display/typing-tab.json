@@ -1,5 +1,5 @@
 {
-  "about": "The user types in something that is no file, such as a chat: here the tab is named. Until that time, in milliseconds since 1970, agents can't cover that tab or close it. A tab with a file is held by its file.",
+  "about": "The user is in a tab: the keyboard is there. Until that time, in milliseconds since 1970, agents can't cover that tab or close it.",
   "request": {
     "method": "POST",
     "path": "/api/rpc/command-center.canvas/typing?location%5Bdirectory%5D=%2Fwork%2Flighthouse",

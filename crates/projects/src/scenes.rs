@@ -17,6 +17,16 @@ impl ProjectsHost for Window {
     fn sum_up(&mut self, on: bool) {
         self.kept.insert("overview".into(), serde_json::json!({ "only_on_click": !on }));
     }
+    fn arrange(&mut self) {
+        // What a scene opened without a conversation stays, unless it was taken off the list.
+        let open = self.store.projects.order().to_vec();
+        self.store.projects.decide(crate::decided(self));
+        self.store.arrange(&open);
+    }
+    fn take_picture(&mut self, home: &str, file: Option<&std::path::Path>) {
+        let bytes = file.map(|file| std::fs::read(file).expect("the test wrote it").into());
+        crate::chose_picture(self, home, "a picture".into(), bytes);
+    }
     fn projects(&self) -> &State {
         &self.part
     }
@@ -146,6 +156,41 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/palette", "The command palette", (1300.0, 800.0), palette, draw),
         Scene::new("projects/waiting", "The palette while a question waits", (1300.0, 600.0), waiting, draw),
         Scene::new("projects/search", "The search", (1300.0, 800.0), search, draw),
+        Scene::new(
+            "projects/clones",
+            "Two clones of one repository, and a chat in a worktree of one",
+            WINDOW,
+            clones,
+            draw,
+        ),
+        Scene::new("projects/loading", "It isn't known yet in which clone some agents work", WINDOW, loading, draw),
+        Scene::new(
+            "projects/removed",
+            "A project was taken off the list while agents work there",
+            WINDOW,
+            taken_off,
+            draw,
+        ),
+        Scene::new("projects/project-menu", "What can be done with a project", (1300.0, 700.0), project_menu, draw),
+        Scene::new("projects/rename", "A project gets another name", (1300.0, 500.0), renames, draw),
+        Scene::new(
+            "projects/first-provider",
+            "The first steps, and no provider is connected",
+            (900.0, 620.0),
+            one_folder,
+            |s, _| {
+                view_page(s, Places { provider: Provider::Missing, ..Places::default() })
+                    .w_full()
+                    .h_full()
+                    .fill(s.look.chat)
+            },
+        ),
+        Scene::new("projects/first-ready", "The same, and one is connected", (900.0, 620.0), one_folder, |s, _| {
+            view_page(s, Places { provider: Provider::Connected, ..Places::default() })
+                .w_full()
+                .h_full()
+                .fill(s.look.chat)
+        }),
         Scene::new("projects/notes", "Notes in the window, and a menu", (1300.0, 700.0), notes, draw),
     ]
 }
@@ -575,6 +620,71 @@ fn unfolded(look: Look) -> Window {
     let mut stage = project(look);
     beside(&stage, 700.0);
     stage.part.channels_over = Some(stage.place());
+    stage
+}
+
+/// The harness has one project for both, in the folder of the first one.
+pub(crate) fn clones(look: Look) -> Window {
+    let mut stage = start(look);
+    let of = stage.store.sessions().find(|info| info.directory == "/work/garden").expect("it is in the sample").clone();
+    let at = |id: &str, title: &str, directory: &str| types::Session {
+        id: id.into(),
+        title: title.into(),
+        directory: directory.into(),
+        checkout: types::Checkout::In("/copies/garden".into()),
+        ..of.clone()
+    };
+    stage.hear(Update::Session(Box::new(at("ses_copy", "coordinator", "/copies/garden"))));
+    stage.hear(Update::Session(Box::new(at("ses_tree", "paths", "/trees/garden-paths"))));
+    stage.arrange();
+    stage.place = Place::Session("ses_tree".into());
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// The server started anew, and hasn't said yet where the conversations in worktrees belong.
+pub(crate) fn loading(look: Look) -> Window {
+    let mut stage = clones(look);
+    let mut tree = stage.store.session("ses_tree").expect("it was just told").clone();
+    tree.checkout = types::Checkout::Unknown;
+    stage.hear(Update::Session(Box::new(tree)));
+    stage.place = Place::Session("ses_copy".into());
+    stage.arrange();
+    stage
+}
+
+fn taken_off(look: Look) -> Window {
+    let mut stage = start(look);
+    list::remove(&mut stage, &sample::folder("Lighthouse"), &mut Tx::default());
+    stage
+}
+
+/// The menu of a project with a name and a picture that the user chose.
+fn project_menu(look: Look) -> Window {
+    let mut stage = project(look);
+    let garden = sample::folder("Garden");
+    list::rename(&mut stage, &garden, "Orchid house");
+    keep(&mut stage, |kept| _ = kept.pictures.insert(garden.clone(), "a picture".into()));
+    menu::open(
+        &mut stage,
+        menu::Of::Project(garden),
+        "project-/work/garden".into(),
+        rune::Side::Right,
+        &mut Tx::default(),
+    );
+    stage
+}
+
+fn renames(look: Look) -> Window {
+    let mut stage = project_menu(look);
+    let garden = menu::Of::Name(sample::folder("Garden"));
+    menu::open(&mut stage, garden, "project-/work/garden".into(), rune::Side::Right, &mut Tx::default());
+    stage
+}
+
+fn one_folder(look: Look) -> Window {
+    let mut stage = first(look);
+    list::add(&mut stage, "/work/lamp");
     stage
 }
 

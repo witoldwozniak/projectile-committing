@@ -192,6 +192,13 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
         .child(bits::glyph(look, &bits::SEARCH, size::SMALL_SIGN))
         .children((!alone).then(|| bits::note(look, "Search")))
         .on_press(|s: &mut H, tx: &mut Tx| finder::open(s, Mode::Search, tx));
+    // An agent changes the files of this folder, whatever the project beside it is called.
+    let works_in = s.store().session(session).map(|info| &*info.directory).or_else(|| s.folder(session));
+    let elsewhere = works_in.filter(|folder| s.store().home(session).is_some_and(|home| home != *folder));
+    let elsewhere = elsewhere.map(|folder| {
+        let short = folder.trim_end_matches('/').rsplit('/').next().unwrap_or(folder);
+        bits::note(look, format!("in {short}")).truncate().help(folder.to_owned()).key("works-in")
+    });
     let renamed = session.to_owned();
     let name = rename::field(s, session, At::Heading).unwrap_or_else(|| {
         let name = rune::text(rename::name(s, session)).font(text::HEADING).color(look.text).truncate();
@@ -211,6 +218,7 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
         .child(rune::text("#").font(text::HEADING).color(look.muted))
         .child(name)
         .children(from)
+        .children(elsewhere)
         .child(spacer())
         .children(to_display)
         .children(swap)

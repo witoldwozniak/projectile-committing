@@ -24,6 +24,9 @@ pub struct Tab {
     pub by: By,
     /// Grows when it is shown again.
     pub shown: u64,
+    /// The agent closed it while the user was in it, so it is still there.
+    #[serde(default)]
+    pub closed: bool,
 }
 
 /// Who opened something.
@@ -113,7 +116,12 @@ pub enum Ask {
         path: String,
         until: Time,
     },
-    /// The user types in this tab, which shows no file: agents don't cover or close it until then.
+    /// The terminal on this tab, which had only a name, is this one.
+    Terminal {
+        tab: String,
+        id: String,
+    },
+    /// The user is in this tab: agents don't cover or close it until then.
     TypingIn {
         tab: String,
         until: Time,
@@ -138,6 +146,7 @@ impl Question {
             Ask::Close { tab } => ("close", json!({"session": session, "tab": tab})),
             Ask::Resize { ratio } => ("resize", json!({"session": session, "ratio": ratio})),
             Ask::Typing { path, until } => ("typing", json!({"session": session, "path": path, "until": until})),
+            Ask::Terminal { tab, id } => ("terminal", json!({"session": session, "tab": tab, "id": id})),
             Ask::TypingIn { tab, until } => ("typing", json!({"session": session, "tab": tab, "until": until})),
         };
         let (session, directory, method) = (session.clone(), self.directory.clone(), method.to_owned());
@@ -258,7 +267,7 @@ impl Canvases {
             Err(DisplayRefusal::NoPlugin) => {
                 self.missing.insert(session, Missing::NoPlugin);
                 let words = "The canvas didn't change: this OpenCode server doesn't have its plugin.";
-                return (ask != Ask::Read).then(|| words.to_owned());
+                return (!matches!(ask, Ask::Read | Ask::Terminal { .. })).then(|| words.to_owned());
             }
             Err(DisplayRefusal::Refused(words) | DisplayRefusal::Failed(words)) => words.clone(),
             Ok(Err(odd)) => odd,
@@ -267,7 +276,8 @@ impl Canvases {
             self.missing.insert(session, Missing::Failed(words));
             return None;
         }
-        Some(words)
+        // This window knows which one it is all the same, and nobody asked for that.
+        (!matches!(ask, Ask::Terminal { .. })).then_some(words)
     }
 
     fn arrived(&mut self, session: &str, canvas: Canvas) {
@@ -288,6 +298,11 @@ impl Canvases {
         unseen.retain(|id| canvas.tabs().any(|tab| tab.id == *id));
         let before = |tab: &Tab| known.tabs().any(|known| known.id == tab.id && known.shown >= tab.shown);
         unseen.extend(canvas.tabs().filter(|tab| !before(tab)).map(|tab| tab.id.clone()));
+    }
+
+    /// Whether the agent is done with this tab, and it only stays for the user.
+    pub fn is_closed(&self, session: &str, tab: &str) -> bool {
+        self.get(session).is_some_and(|canvas| canvas.tabs().any(|one| one.id == tab && one.closed))
     }
 
     /// Whether nobody has seen what an agent showed in this tab.
@@ -402,6 +417,8 @@ mod tests {
             ("typing", Ask::Typing { path: "docs/guide.md".into(), until: 4_102_444_800_000 }, vec!["1", "3"]),
             ("typing-tab", Ask::TypingIn { tab: "3".into(), until: 4_102_444_800_000 }, vec!["1", "3"]),
             ("close", Ask::Close { tab: "3".into() }, vec!["1"]),
+            ("show-terminal", show(Item::Terminal { name: "Terminal 1".into(), id: None }, false), vec!["4"]),
+            ("terminal", Ask::Terminal { tab: "4".into(), id: "pty_lamps".into() }, vec!["4"]),
         ];
         for (name, ask, front) in asks {
             let path = format!("{}/../../format/display/{name}.json", env!("CARGO_MANIFEST_DIR"));

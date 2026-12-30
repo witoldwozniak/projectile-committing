@@ -14,6 +14,7 @@ mod first;
 mod home;
 mod icons;
 pub mod kept;
+mod list;
 mod menu;
 mod notes;
 mod rename;
@@ -43,8 +44,11 @@ pub use channels::view as channels;
 pub use columns::{BOTH, COLUMNS, alone, heading, is_in_display, one, swap, typing_in_display, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, Offered, open as open_finder};
-pub use icons::{found as found_icon, icon};
+pub use icons::{
+    all_chosen as chosen_pictures, chose as chose_picture, found as found_icon, icon, show_chosen as show_picture,
+};
 pub use kept::PART;
+pub use list::{add as add_project, undo as bring_back};
 pub use notes::{
     Choice, Chosen, Note, ask_on_home, asks as asks_in_a_note, choose, chosen as chosen_in_notes, not_passed_on,
     questions, questions_gone, show as show_note, take_back as take_back_note,
@@ -167,6 +171,13 @@ pub trait ProjectsHost: Host {
     /// Reads again what this part kept ([`kept::PART`]), with what another window kept since. `None`: there is nothing.
     fn again(&mut self) -> Option<serde_json::Value>;
 
+    /// Lists the projects anew, after what the user decided about them changed: [`decided`] has it now.
+    fn arrange(&mut self);
+
+    /// Gives the project in the folder `home` the picture in `file`, or its own again. The window keeps a copy of it, and
+    /// says so when it can't.
+    fn take_picture(&mut self, home: &str, file: Option<&std::path::Path>);
+
     /// What the text box offers after a `/` in `session` right now, for the palette.
     fn commands(&self, session: &str) -> Vec<Offered>;
 
@@ -234,8 +245,21 @@ pub fn conversations<H: ProjectsHost>(s: &H, home: &str) -> (Option<String>, Vec
     (found.main, found.others)
 }
 
+/// What the user decided about the list of projects, for [`types::Projects::decide`].
+pub fn decided<H: ProjectsHost>(s: &H) -> types::Decided {
+    s.projects().kept().decided()
+}
+
 /// Changes what is kept for the next window.
 fn keep<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Kept)) {
+    let before = decided(s);
+    write(s, change);
+    if decided(s) != before {
+        s.arrange();
+    }
+}
+
+fn write<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Kept)) {
     if s.projects().read == Some(Err(())) {
         return change(&mut s.projects_mut().kept);
     }
@@ -263,13 +287,23 @@ pub fn refresh<H: ProjectsHost>(s: &mut H) {
     keep(s, |_| {});
 }
 
+/// Whether a model provider is connected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Provider {
+    /// The harness hasn't said it yet.
+    #[default]
+    Unknown,
+    Missing,
+    Connected,
+}
+
 /// What other parts draw on the start screen, below what waits. What is going on stands above the projects, and what
 /// was below them. What the tracker knows this part draws itself where a place is `None`. One that has nothing has no
 /// heading either.
 #[derive(Default)]
 pub struct Places {
-    /// What to do while no model provider is connected. It is one of the first steps, and has no heading of its own.
-    pub provider: Option<El>,
+    /// Whether a model can answer. It is one of the first steps, and has no heading of its own.
+    pub provider: Provider,
     /// The summary of all projects. The "Overview assistant" part fills it.
     pub overview: Option<El>,
     /// The button beside its heading.
@@ -534,6 +568,7 @@ fn read<H: ProjectsHost>(s: &mut H) {
             (kept.timeline.last, kept.timeline.line) = (now, now);
         });
     }
+    s.arrange();
     // Until it hears this, the harness leaves the work alone that a restart cut off.
     let go_on = s.settings().go_on;
     s.send(Command::GoOnAfterRestart(go_on));

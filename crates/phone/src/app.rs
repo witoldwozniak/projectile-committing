@@ -1222,6 +1222,13 @@ impl projects::ProjectsHost for App {
     fn open_duel(&mut self, _: &str, _: &mut Tx) {
         self.say("A duel is compared and decided on the computer.".into());
     }
+    fn arrange(&mut self) {
+        self.heard.projects.decide(projects::decided(self));
+        self.heard.arrange(&[]);
+    }
+    fn take_picture(&mut self, _: &str, _: Option<&std::path::Path>) {
+        unreachable!("the menu offers it only beside the harness");
+    }
     fn written_in(&self, home: &str) -> Vec<&str> {
         let new = |draft: &&Draft| self.store().session(&draft.session).is_none() && draft.summary().words.is_some();
         let here = |draft: &&Draft| self.store().projects.around(&draft.directory) == home;

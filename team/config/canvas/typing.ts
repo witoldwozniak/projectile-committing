@@ -1,5 +1,5 @@
-// Which files and tabs the user types in. Agents wait: they can't change such a file, cover its tab or close it. The window says so
-// again while it goes on, with the time until which it holds, so a window that crashed locks nothing for long.
+// Which files the user types in, and in which tab they are. Agents wait: they can't change such a file, cover the tab or close it. The
+// window says so again while it goes on, with the time until which it holds, so a window that crashed locks nothing for long.
 
 import { realpath } from "node:fs/promises"
 import { resolve } from "node:path"
@@ -11,7 +11,7 @@ const LONGEST = 10 * 60_000
 export class Typing {
 	/** Until when, by the file's full path. All sessions of the folder share it. */
 	readonly #until = new Map<string, number>()
-	/** The same for what is no file, by its session and tab. */
+	/** Until when the user is in a tab, by its session and number. */
 	readonly #tabs = new Map<string, number>()
 
 	/** The user types in `path` until `until`. A time that has passed ends it. */
@@ -20,7 +20,7 @@ export class Typing {
 		hold(this.#until, file, until, now)
 	}
 
-	/** The same for the tab `tab` of `session`. */
+	/** The user is in the tab `tab` of `session` until `until`. */
 	setTab(session: string, tab: string, until: number, now = Date.now()) {
 		hold(this.#tabs, name(session, tab), until, now)
 	}

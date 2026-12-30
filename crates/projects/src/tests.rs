@@ -11,6 +11,8 @@ use crate::kept::{Dragged, Item, Target};
 use crate::sample::{self, folder};
 use crate::scenes::{Window, draw, project, start, usage};
 
+mod listing;
+
 const SIZE: (f32, f32) = (1600.0, 900.0);
 
 fn drawn(stage: Window) -> Runtime<Window> {
@@ -138,7 +140,7 @@ fn a_letter_that_comes_too_late_goes_nowhere() {
     let mut stage = project(Look::dark());
     stage.place = Place::Session("ses_garden".into());
     let mut names = drawn(stage);
-    for key in ["project-menu", "menu-folder", "folder-name"] {
+    for key in ["project-menu", "menu-folder", "menu-name"] {
         click(&mut names, key);
         settle(&mut names);
     }
@@ -153,7 +155,7 @@ fn a_letter_that_comes_too_late_goes_nowhere() {
     let mut stage = project(Look::dark());
     stage.place = Place::Session("ses_garden".into());
     let mut names = drawn(stage);
-    for key in ["project-menu", "menu-folder", "folder-name"] {
+    for key in ["project-menu", "menu-folder", "menu-name"] {
         click(&mut names, key);
         settle(&mut names);
     }
@@ -172,7 +174,7 @@ fn a_folder_is_named_and_taken_apart_without_the_other_mouse_button() {
         settle(drawn);
     };
     to_folder(&mut drawn);
-    click(&mut drawn, "folder-name");
+    click(&mut drawn, "menu-name");
     write(&mut drawn, " and water");
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert!(words(&mut drawn).contains("and water"), "{}", words(&mut drawn));
@@ -400,8 +402,7 @@ fn with_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
 }
 
 fn without_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
-    let connects = rune::el().key("connects").w_full().h(120.0);
-    view_page(s, Places { provider: Some(connects), ..Places::default() }).w_full().h_full()
+    view_page(s, Places { provider: Provider::Missing, ..Places::default() }).w_full().h_full()
 }
 
 #[test]
@@ -435,9 +436,9 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
         stage.store.arrange(&["/work/lamp".into()]);
         stage.store.records.offline = offline.then(|| "It isn't running.".into());
         let mut drawn = host::draw(stage, (1300.0, 900.0), if provider { without_provider } else { with_provider });
-        assert_eq!(drawn.presented("connects").is_some(), provider);
+        assert_eq!(drawn.presented("first-provider").is_some(), provider);
         let place = drawn.presented("first-conversation").unwrap().0;
-        let card = drawn.presented("open-/work/lamp").is_some();
+        let card = drawn.presented("open-/work/lamp").unwrap().0;
         let [x, y, w, h] = place;
         drawn.pointer_down(x + w / 2.0, y + h / 2.0);
         drawn.frame(1.0 / 60.0);
