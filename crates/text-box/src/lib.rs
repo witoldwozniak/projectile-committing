@@ -258,6 +258,15 @@ pub trait TextBoxHost: Host {
     }
 }
 
+/// Whether another conversation in the project of `session` is being begun: its first message is on its way.
+pub fn begins_another<H: TextBoxHost>(s: &H, session: &str) -> bool {
+    let (store, drafts) = (s.store(), &s.text_box().drafts);
+    let Some(here) = drafts.get(session).map(|draft| store.projects.around(&draft.directory)) else { return false };
+    let others = drafts.values().filter(|draft| draft.session != session && store.session(&draft.session).is_none());
+    let mut sending = others.filter(|draft| draft.sending());
+    sending.any(|draft| store.projects.around(&draft.directory) == here)
+}
+
 /// Whether `session` still has a text box. A click or a key can be on its way when its conversation is deleted, and acts on
 /// what was drawn before. Whatever such a click or key calls asks this first, and then does nothing.
 fn is_there<H: TextBoxHost>(s: &H, session: &str) -> bool {
@@ -543,7 +552,10 @@ fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let model = picks(Kind::Model, "model", choice::model_name(s, session), help);
     let efforts = !choice::efforts(s, session, "").is_empty();
     let effort = efforts.then(|| {
-        let effort = now.model.and_then(|model| model.effort).unwrap_or_else(|| "default effort".into());
+        let effort = now.model.and_then(|model| model.effort).unwrap_or_else(|| {
+            // On a phone the word would push the microphone onto a line of its own.
+            if for_touch(look) { "default".into() } else { "default effort".into() }
+        });
         picks(Kind::Effort, "effort", effort, format!("Effort ({})", keyboard::EFFORT.shown()))
     });
     let mode = now.permissions.map_or("as set up", choice::mode_name).to_owned();

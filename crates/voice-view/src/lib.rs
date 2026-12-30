@@ -401,12 +401,14 @@ fn start<H: VoiceHost>(s: &mut H, session: &str, text: String) {
     let voice = s.voice_mut();
     voice.agent_knows = true;
     voice.starting.insert(session.to_owned(), Vec::new());
+    let title = s.starts_as(session);
     let prompt = s.message(session, format!("{LISTENED_TO}\n\n{text}"));
     remember(s, session, &prompt);
     s.send(Command::Start(Box::new(Start {
         session: session.to_owned(),
         place: types::agents::Place::Folder(draft.directory),
         parent: None,
+        title,
         permissions: prompt.permissions,
         prompt,
     })));

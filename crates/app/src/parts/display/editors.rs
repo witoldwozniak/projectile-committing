@@ -24,6 +24,8 @@ pub struct Part {
     asked_for: BTreeSet<Id>,
     /// The new file on each tab, by the session and the tab. `None`: what an earlier window kept of it wasn't read yet.
     new: Option<New>,
+    /// The session whose list of what can be opened is on screen.
+    offers: Option<String>,
 }
 
 type New = BTreeMap<String, BTreeMap<String, Id>>;
@@ -120,7 +122,7 @@ pub fn presenting(s: &mut App, pressed: &rune::KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn shows_itself(s: &App, update: &Update) -> bool {
-    editors::shows_itself(&s.display.editors.state, update)
+    editors::shows_itself(&s.display.editors.state, update) || display::shows_itself(&s.display.state, update)
 }
 
 pub fn edits(s: &App, file: &Id) -> bool {
@@ -186,9 +188,10 @@ pub fn pages(s: &App) -> Vec<OwnPage> {
     state.open().into_iter().filter_map(page).collect()
 }
 
-pub fn buttons(s: &App, session: &str) -> Vec<El> {
-    let directory = display::DisplayHost::directory(s, session);
-    directory.map_or_else(Vec::new, |directory| editors::buttons(s, session, &directory))
+pub fn more(s: &App, session: &str, roomy: bool) -> display::More {
+    let Some(directory) = display::DisplayHost::directory(s, session) else { return display::More::default() };
+    let (makes, ends) = (editors::tiles(s, session, &directory, roomy), editors::trash(s, session, &directory));
+    display::More { makes, ends, ..Default::default() }
 }
 
 pub fn notice(s: &App, session: &str) -> Option<El> {
@@ -208,6 +211,13 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     follow(s);
     close(s, tx);
+    let offers = display::offers(s);
+    if offers != s.display.editors.offers {
+        if offers.is_some() {
+            editors::look_again(&mut s.display.editors.state);
+        }
+        s.display.editors.offers = offers;
+    }
     let changed = editors::poll(s, tx);
     for file in editors::typed(&mut s.display.editors.state) {
         display::typing(s, &file);

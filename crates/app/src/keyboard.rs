@@ -88,6 +88,7 @@ pub fn heard(window: El) -> El {
     window
         .on_any_press(|s: &mut App, _, _, tx: &mut Tx| {
             s.keyboard.acts.set(true);
+            ::display::let_go(s);
             let in_foot = s.chats().iter().any(|chat| tx.is_hovered(&foot_key(chat)));
             (s.keyboard.clicked, s.keyboard.presses, s.keyboard.looks) = (Some(in_foot), None, None);
             // What had the keyboard before says nothing about where they are now. A quick click is over before the next look.
@@ -99,6 +100,9 @@ pub fn heard(window: El) -> El {
         })
         .on_key_preview(|s: &mut App, pressed, tx: &mut Tx| {
             s.keyboard.acts.set(true);
+            if !covered(s) && ::display::press(s, pressed, tx) {
+                return true;
+            }
             (s.keyboard.clicked, s.keyboard.looks) = (None, None);
             if hits_enter_again(s, pressed, tx) || hits_enter_unaware(s, pressed, tx) {
                 return true;
@@ -310,6 +314,10 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     notice_menu(s, tx);
     follow(s, tx);
     hold(s, tx);
+    if ::display::is_opening(s) && !covered(s) {
+        // What they opened gets it, and until then nothing else does.
+        return false;
+    }
     let lost = std::mem::take(&mut s.keyboard.lost) && tx.focused_path().is_none();
     s.keyboard.on_its_way = lost;
     let last = s.keyboard.last.clone();
@@ -380,6 +388,9 @@ fn wakes(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if covered(s) {
         return false;
+    }
+    if ::display::press(s, ev, tx) {
+        return true;
     }
     if tx.focused_path().is_none() {
         // The window doesn't hear of it otherwise.

@@ -314,7 +314,7 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
             |settings, links| settings.file_links = links,
         )
         .also("dialog tab attachments pictures"),
-        Line::new("model", "Model for new channels", "Each project can have its own, below.", model(s, &models, None))
+        Line::new("model", "Model for new channels", "Each project can have its own.", model(s, &models, None))
             .also("llm default effort provider"),
     ];
     let mut told = vec![
@@ -360,7 +360,7 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
         let switch = if is.sounds { switch } else { switch.disabled(true).opacity(0.4) };
         Line { inset: true, ..Line::new(key, *words, "", switch).also("sound sounds") }
     }));
-    let works = vec![
+    let mut works = vec![
         leads(
             s,
             (
@@ -407,6 +407,13 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
         )
         .also("lock idle sleep power battery"),
     ];
+    works.extend(s.sums_up().map(|on| {
+        let words = "Sum up projects by itself";
+        let switch = bits::switch(look, "sums-up", words, on).on_press(move |s: &mut H, _: &mut Tx| s.sum_up(!on));
+        let note =
+            "A model reads the agents' new reports while Home is open. When off, it does so only when you click.";
+        Line::new("sums-up", words, note, switch).also("overview summary summaries automatic automatically")
+    }));
     let projects = s.store().projects.order().iter().map(|home| project(s, &models, home)).collect();
     let mut all = vec![
         section("look", "Look and motion", "", looks),

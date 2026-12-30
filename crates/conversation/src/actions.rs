@@ -428,9 +428,9 @@ pub(crate) fn menu<H: ConversationHost>(s: &H, session: &str, kit: &Arc<Kit>) ->
     };
     let place = col().key(format!("menu-{session}")).role("menu");
     let place = match menu.at {
-        Some([x, y]) => place.anchored_rect([x, y, 0.0, 0.0], Side::Bottom, Align::Start, 0.0),
+        Some([x, y]) => place.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, Align::Start, 0.0),
         None => place
-            .anchored(on.key("bar"), Side::Bottom, Align::End, space::XS)
+            .anchored_fit(on.key("bar"), Side::Bottom, Align::End, space::XS)
             .matched(menu_id(&on, menu.kind))
             .matched_motion(motion::TURN),
     };

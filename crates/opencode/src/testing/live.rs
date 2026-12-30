@@ -240,7 +240,14 @@ impl Live {
     ) -> String {
         let session = self.opencode.session_id();
         self.send(Command::Open { session: session.clone(), directory: self.folder() });
-        self.send(Command::Start(Box::new(Start { session: session.clone(), place, parent, permissions, prompt })));
+        self.send(Command::Start(Box::new(Start {
+            session: session.clone(),
+            place,
+            parent,
+            title: None,
+            permissions,
+            prompt,
+        })));
         session
     }
 

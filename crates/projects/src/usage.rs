@@ -271,7 +271,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         s.projects_mut().usage.period = period;
         ask(s);
     });
-    let head = row().w_full().items_center().child(bits::title(look, "Tokens and cost")).child(spacer()).child(period);
+    let head = row().w_full().flex_wrap().items_center().justify_between().gap(space::S);
+    let head = head.child(bits::title(look, "Tokens and cost")).child(period.max_w_full());
     let all =
         col().w_full().gap(space::XS).child(bits::note(look, "By model")).child(by_model(s, &name_of(&UsageOf::All)));
     let projects = &s.store().projects;

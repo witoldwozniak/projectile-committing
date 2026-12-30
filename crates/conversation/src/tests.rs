@@ -1367,6 +1367,27 @@ fn a_menu_opened_at_the_edge_stays_in_the_chat() {
     assert!(w > 200.0 && h > 100.0, "all of it: {w}, {h}");
 }
 
+/// What stands below the chat would hide its last entries, which nobody could press then.
+#[test]
+fn a_menu_with_little_room_scrolls_to_its_last_entry() {
+    let mut drawn = all_of_m08();
+    for height in [340.0, 240.0] {
+        drawn.set_viewport((SIZE.0, height), 1.0);
+        run(&mut drawn, 60);
+        for y in [20.0, height / 2.0, height - 20.0] {
+            drawn.update(move |s, _| crate::actions::open_all(s, &On::new(ROOM, "m08"), Some([200.0, y])));
+            run(&mut drawn, 60);
+            let ([_, top, _, high], _) = drawn.presented(&format!("menu-{ROOM}")).expect("it is open");
+            assert!(top >= 0.0 && top + high <= height, "{height}, {y}: {top}, {high}");
+            assert!(high > 90.0, "{height}, {y}: {high}");
+            drawn.wheel(220.0, top + high / 2.0, -2000.0);
+            run(&mut drawn, 60);
+            let ([_, last, _, h], _) = drawn.presented("do-rewind-m08").expect("the last entry");
+            assert!(last >= top && last + h <= top + high + 1.0, "{height}, {y}: {last} in {top}, {high}");
+        }
+    }
+}
+
 fn touch(drawn: &mut Runtime<Window>, x: f32, y: f32, held: usize) {
     drawn.touch(7, TouchPhase::Started, x, y, 0.0);
     run(drawn, held);

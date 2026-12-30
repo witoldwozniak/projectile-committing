@@ -566,13 +566,16 @@ impl App {
     }
 
     /// Asks the server for each conversation with words of the user that it didn't list: it may have been deleted while no
-    /// window was open. Until it answers, nothing moves.
+    /// window was open. Until it answers, nothing moves. It never heard of a new one before its first message, so the open
+    /// one isn't asked for. When somebody leaves that one, only a comment in it wouldn't be listed anywhere, and the answer
+    /// moves the comment into a message that is.
     fn look_up(&mut self) {
         if !self.lists.1 || self.store.offline.is_some() {
             return;
         }
         let begun = self.text_box.state.drafts().filter(|draft| draft.has_begun() && !draft.is_empty());
-        let commented = ::display::commented(self).into_iter().map(|(session, _)| session);
+        let new = |id: &String| *id == self.open && self.is_new(self.writing());
+        let commented = ::display::commented(self).into_iter().map(|(session, _)| session).filter(|id| !new(id));
         let unknown = |id: &String| self.store.session(id).is_none() && !self.store.is_gone(id);
         let asks = begun.map(|draft| draft.session.clone()).chain(commented).filter(unknown);
         let asks: BTreeSet<String> = asks.filter(|session| !self.looked_up.contains(session)).collect();
@@ -895,6 +898,8 @@ impl App {
     fn deleted(&mut self, Gone { session, known }: Gone, tx: &mut Tx) {
         let session = &*session;
         let folder = known.as_ref().map(|known| known.folder.clone()).unwrap_or_else(|| self.folder_for(session));
+        // It was never on the server, so nobody deleted it.
+        let new = known.is_none() && self.text_box.state.draft(session).is_some_and(|draft| self.is_new(draft));
         let comments = display::forget(self, session);
         // Comments that another window left are here before their conversation is opened.
         if !comments.is_empty() && self.text_box.state.draft(session).is_none() {
@@ -911,7 +916,7 @@ impl App {
         let was = Deleted { name: known.and_then(|known| known.name) };
         let Some(draft) = self.text_box.state.draft(session) else { return };
         // One whose first message was refused never began for the user. Why it was refused is told, and nothing else.
-        let began = !draft.never_began();
+        let began = !new && !draft.never_began();
         let was = began.then_some(was);
         let (mut moved, open) = (draft.moved_to(self.agents.session_id(), folder, was), self.open == session);
         let empty = moved.is_empty();
@@ -1150,6 +1155,9 @@ impl Host for App {
     }
     fn pages(&self) -> &look::Pages {
         &self.pages
+    }
+    fn starts_as(&self, session: &str) -> Option<String> {
+        ::projects::starts_as(self, session).filter(|_| !::text_box::begins_another(self, session))
     }
     fn store(&self) -> &Store {
         &self.store

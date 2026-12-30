@@ -53,8 +53,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     s.display.alone.set(s.page == Page::Talk && !projects::shows_chat(s, room));
     let page = match s.page {
         Page::Start => {
-            let places =
-                ::projects::Places { overview: overview::view(s), duels: ::duel::list(s), ..Default::default() };
+            let places = ::projects::Places {
+                overview: overview::view(s),
+                overview_action: overview::action(s),
+                duels: ::duel::list(s),
+                ..Default::default()
+            };
             projects::home(s, places)
         }
         Page::Setup => {

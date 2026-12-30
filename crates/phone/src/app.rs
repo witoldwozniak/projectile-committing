@@ -688,7 +688,7 @@ impl App {
     /// Runs the command that lets the Coordinator write a report, after what it does now.
     fn ask_for_a_report(&mut self, Wanted { home, session }: Wanted) {
         self.ask_for(&session);
-        let shortcut = Some(format!("command:{}", projects::UPDATE_NOW));
+        let shortcut = Some(format!("command:{}", projects::REPORT));
         let prompt = Prompt { id: self.agents.message_id(), shortcut, ..Prompt::default() };
         projects::report_asked(self, &home, prompt.id.clone());
         self.send(Command::Send { session, prompt, when: When::Queued });
@@ -1006,6 +1006,9 @@ impl Host for App {
     }
     fn pages(&self) -> &look::Pages {
         &self.pages
+    }
+    fn starts_as(&self, session: &str) -> Option<String> {
+        ::projects::starts_as(self, session).filter(|_| !::text_box::begins_another(self, session))
     }
     fn store(&self) -> &Store {
         self.before.as_ref().unwrap_or(&self.heard)
