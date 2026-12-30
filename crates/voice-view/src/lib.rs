@@ -26,7 +26,7 @@ pub use bar::{button, sign, view};
 pub use follow::Followed;
 pub use missing::card;
 pub use scenes::scenes;
-pub use settings::settings;
+pub use settings::{settings, words};
 
 /// The key that is held to talk, when the user chose that.
 pub const HOLD: Key = Key::Function(9);
