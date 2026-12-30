@@ -515,8 +515,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
             }
         })
     };
-    let counts = changes.filter(|changes| changes.here.is_some()).map(|changes| changes.counts);
-    let counts = counts.map(|(more, less)| {
+    let counts = s.display().changes.counts(id).map(|(more, less)| {
         let count = |words: String, color| rune::text(words).font(text::SMALL).color(color);
         row().gap(space::S).child(count(format!("+{more}"), look.done)).child(count(format!("−{less}"), look.failed))
     });
