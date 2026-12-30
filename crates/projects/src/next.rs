@@ -55,6 +55,11 @@ fn about<H: ProjectsHost>(s: &H, waiting: &Waiting) -> (String, Option<String>, 
             let words = if session.is_some() { "Continue anyway?" } else { goal };
             (record.id.clone(), session.clone(), words.to_owned(), leads)
         }
+        // They are agreed to on Home, all in one row.
+        Waiting::Proposals(agent, tasks) => {
+            let words = format!("#{} proposes {} tasks", s.name(agent), tasks.len());
+            (format!("proposals-{agent}-{}", tasks[0].1.project), None, words, home)
+        }
         Waiting::Talk(record, task, session) => {
             let words = asks::question(s, record).unwrap_or_else(|| task.goal.clone());
             (record.id.clone(), own(session), words, talk(session))

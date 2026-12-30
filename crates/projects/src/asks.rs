@@ -413,7 +413,9 @@ pub fn ask_for_a_report<H: ProjectsHost>(s: &H, home: &str) -> El {
 }
 
 fn small(look: &Look, key: &str, words: &str) -> El {
-    look::button(look, key, words).h(bits::low(look, size::LOW)).fill(look.selected).shrink_by(0.0)
+    let button = look::button(look, key, words).h(bits::low(look, size::LOW)).fill(look.selected).shrink_by(0.0);
+    // A click that came too soon does nothing, and the next space mustn't press it either.
+    button.preserve_focus_on_press(true)
 }
 
 /// Whether the user started the task `record` and the tracker hasn't answered yet.
@@ -435,9 +437,9 @@ pub fn need_catalogs<H: ProjectsHost>(s: &H) -> BTreeSet<String> {
 
 /// Why nobody would do now what is asked of the project in the folder `home`: `what`, such as "start tasks".
 fn nobody_would<H: ProjectsHost>(s: &H, home: &str, what: &str) -> Option<String> {
-    let unknown = || Some(format!("The window doesn't know yet whether the server can {what}. Try again in a moment."));
+    let unknown = || Some(format!("The app is still finding out whether it can {what}. Try again in a moment."));
     if s.store().offline.is_some() {
-        return Some(format!("The server can't be reached, so nobody would {what}."));
+        return Some(format!("The agents can't be reached, so the app can't {what} right now."));
     }
     // It may be another server, or the same one without the plugin.
     if s.projects().asks.read_again.as_ref().is_some_and(|read| !read.contains(home)) {
@@ -445,7 +447,7 @@ fn nobody_would<H: ProjectsHost>(s: &H, home: &str, what: &str) -> Option<String
     }
     match s.store().catalog(home) {
         None => unknown(),
-        Some(Err(why)) => Some(format!("Whether the server can {what} couldn't be read: {why}")),
+        Some(Err(why)) => Some(format!("The app couldn't find out whether it can {what}: {why}")),
         Some(Ok(catalog)) => {
             let has = |one: &types::Shortcut| one.kind == ShortcutKind::Command && one.name == REPORT;
             let words = format!("The app can't {what}, because a part of it is missing.");
@@ -722,7 +724,7 @@ pub fn stop_now<H: ProjectsHost>(s: &mut H, record: &Record, task: &Task) {
     }
     // Its agent would go on, and the task stand there as stopped.
     if s.store().offline.is_some() {
-        return s.say("The server can't be reached, so nobody can stop the task.".into());
+        return s.say("The agents can't be reached, so the task can't be stopped right now.".into());
     }
     // Without the plugin the window ends its run, as the button in its conversation does. "stopping…" stands
     // there until it has ended.
@@ -1020,6 +1022,11 @@ pub fn goes_on<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     })
 }
 
+/// The goals that stand in the row of many proposals.
+const GOALS: usize = 3;
+/// The width that its words need beside the buttons.
+const ROOM: f32 = 260.0;
+
 /// How the words of an approval begin that is only asked for because of the hold: `format/held.json`.
 pub const MISSED: &str = "A change of this task was missed, so it isn't known whether you took something away from it.";
 
@@ -1144,6 +1151,88 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
         )
         .children(missed)
         .child(all)
+}
+
+/// Many tasks that `agent` proposes, in one row. It opens to a card for each.
+pub fn proposals<H: ProjectsHost>(s: &H, agent: &str, tasks: &[(&Record, &Task)]) -> El {
+    let look = s.look();
+    let key = format!("proposals-{agent}-{}", tasks[0].1.project);
+    let open = s.projects().asks.unfolded.contains(&key);
+    let title = format!("#{} proposes {} tasks", s.name(agent), tasks.len());
+    let goals: Vec<String> = tasks.iter().take(GOALS).map(|(_, task)| bits::flat(&task.goal)).collect();
+    let goals = goals.join(" · ");
+    let turns = key.clone();
+    let head = bits::pressable(look, key.clone(), format!("{title}: {goals}"))
+        .expanded(open)
+        .grow(1.0)
+        .flex_basis(ROOM)
+        .min_w(0.0)
+        .min_h(look.row)
+        .gap(space::S)
+        .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, 14.0))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(rune::text(title.clone()).font(text::NAME).color(look.text).max_lines(2).wrap_anywhere())
+                .child(bits::note(look, goals).truncate()),
+        )
+        .on_press(move |s: &mut H, _: &mut Tx| {
+            let unfolded = &mut s.projects_mut().asks.unfolded;
+            if !unfolded.remove(&turns) {
+                unfolded.insert(turns.clone());
+            }
+        });
+    let missed = settled::missed(s, &key).map(|words| bits::note(look, words).color(look.waits).wrap_anywhere());
+    let cards = open.then(|| tasks.iter().map(|(record, task)| card(s, record, task, false)));
+    col()
+        .key(format!("waits-{key}"))
+        .role("group")
+        .label(title)
+        .w_full()
+        .padding(space::M)
+        .gap(space::S)
+        .radius(corner::ROW)
+        .fill(look.raised)
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .gap(space::S)
+                .child(head)
+                .child(look::badge(look, home::project_of(s, tasks[0].0)))
+                .child(reject_all(s, key, tasks)),
+        )
+        .children(missed)
+        .children(cards.into_iter().flatten())
+}
+
+/// Rejects all of them but those that have just come or changed: they stay, and it is said. For a day the others are among
+/// the tasks, with "Start again".
+fn reject_all<H: ProjectsHost>(s: &H, of: String, tasks: &[(&Record, &Task)]) -> El {
+    let shown: Vec<(Record, Task)> = tasks.iter().map(|(record, task)| ((*record).clone(), (*task).clone())).collect();
+    let key = format!("reject-{of}");
+    let pressed = key.clone();
+    let button = small(s.look(), &key, "Reject all").on_press(move |s: &mut H, _: &mut Tx| {
+        if !settled::settled(s, &pressed) {
+            return settled::miss(s, &of, &pressed);
+        }
+        // One that has just come or changed is in `shown` too, and nobody has read it yet.
+        let (read, new): (Vec<_>, Vec<_>) = shown.iter().partition(|(record, _)| settled::read(s, &record.id));
+        if !new.is_empty() {
+            settled::miss(s, &of, &pressed);
+        }
+        for (record, task) in read {
+            // Somebody may have been faster with this one, and deleted it.
+            let same = s.store().records.get(&record.id).is_some_and(|now| now.revision == record.revision);
+            if same && can_stop(s, record, task) {
+                let word = word(s, &record.id, task, Happened::Failed, "Rejected it.");
+                save_stopped(s, record, task, word);
+            }
+        }
+    });
+    settled::follow::<H>(button, key)
 }
 
 /// What an agent says about it, folded to one line: most of it says again what the rows above say for sure.

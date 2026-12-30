@@ -261,6 +261,8 @@ async function run() {
 		if ((await window.all({ text: "The question is gone" })).length > 0) throw new Error("the window says that the question is gone, but it was answered")
 	})
 	await step("The same approval again, because it was allowed once", async () => {
+		// The thread asks, so here it is a line above the text box, and a click opens its card.
+		await window.click({ text: "Look" })
 		await window.answer({ label: "Allow once" })
 		// The text box is back, and the answer isn't in it to be sent again.
 		await window.see({ key: "prompt" })

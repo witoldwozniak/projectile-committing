@@ -102,9 +102,9 @@ impl Stopped {
                 };
                 Refusal::Failed(format!("Nobody would answer: the agent \"{agent}\" {why}. {how}."))
             }
-            Stopped::Model(model) => Refusal::Failed(format!("OpenCode doesn't have {model} at the moment.")),
+            Stopped::Model(model) => Refusal::Failed(format!("The model {model} isn't available right now.")),
             Stopped::Starting => {
-                Refusal::Failed("OpenCode is still starting after half a minute. Try again in a moment.".into())
+                Refusal::Failed("The agents are still starting after half a minute. Try again in a moment.".into())
             }
         }
     }
@@ -601,8 +601,8 @@ pub fn is_no_file(error: &WireError) -> bool {
 fn is_ready(plugins: &Value, agents: &Value, settings: &Value) -> Result<(), String> {
     let plugin = plugins.as_array().into_iter().flatten().find(|plugin| plugin["id"] == SETTINGS);
     match plugin.map(|plugin| &plugin["state"]["status"]) {
-        None => return Err("the server hasn't read its settings yet".into()),
-        Some(state) if state != "active" => return Err("the server couldn't put its settings into its agents".into()),
+        None => return Err("the settings aren't read yet".into()),
+        Some(state) if state != "active" => return Err("the settings couldn't be given to the agents".into()),
         Some(_) => {}
     }
     // The settings can be newer than the agents for a moment.
@@ -626,7 +626,7 @@ fn is_ready(plugins: &Value, agents: &Value, settings: &Value) -> Result<(), Str
         None => rows().any(|row| has(row, rule)),
         Some(id) => rows().any(|row| row["id"] == *id && has(row, rule)),
     };
-    if denied.iter().all(there) { Ok(()) } else { Err("the server hasn't put its settings into its agents yet".into()) }
+    if denied.iter().all(there) { Ok(()) } else { Err("the agents don't have the settings yet".into()) }
 }
 
 /// Without those about the home folder, which the server writes out.

@@ -151,6 +151,7 @@ pub fn scenes() -> Vec<Scene> {
             afresh,
             draw,
         ),
+        Scene::new("projects/proposals", "Many tasks that one agent proposes", (1300.0, 620.0), proposals, draw),
         Scene::new("projects/moved", "Words of a conversation that was deleted", (1300.0, 700.0), moved, draw),
         Scene::new("projects/happened", "What happened in a night", (1000.0, 620.0), morning, happened),
         Scene::new("projects/earlier", "What happened in a night, and before", (1000.0, 620.0), earlier, happened),
@@ -247,7 +248,7 @@ pub(crate) fn project(look: Look) -> Window {
 /// So low that a project and a channel that wait are below the edge.
 pub(crate) fn edges(look: Look) -> Window {
     let mut stage = project(look);
-    for session in ["ses_museum", "ses_stairs"] {
+    for session in ["ses_museum", "ses_land", "ses_night_sky", "ses_player_guide", "ses_stairs"] {
         let request =
             types::Request { id: format!("per_{session}"), session: Some(session.into()), ..recordings::approval() };
         stage.hear(Update::Asked(request));
@@ -301,6 +302,47 @@ fn afresh(look: Look) -> Window {
     assert!(!general::may_begin_afresh(&mut stage, &sample::folder("Lighthouse"), tx));
     let from = format!("channel-{LIGHTHOUSE_COORDINATOR}");
     menu::open(&mut stage, menu::Of::Channel(LIGHTHOUSE_COORDINATOR.into()), from, rune::Side::Bottom, tx);
+    stage
+}
+
+/// A Worker proposes `count` tasks for the project "Lighthouse".
+pub(crate) fn proposes(stage: &mut Window, count: usize) {
+    let records = &stage.store.records;
+    let is_ours = |record: &&tracker::Record| matches!(&record.content, tracker::Content::Project(project) if project.directory == sample::folder("Lighthouse"));
+    let project = records.iter().find(is_ours).expect("the tracker knows it").id.clone();
+    let goals = ["Paint the door", "Count the gulls", "Oil the lamp", "Sweep the stairs", "Draw the map again"];
+    for at in 0..count {
+        let task = tracker::Task {
+            project: project.clone(),
+            issue: None,
+            goal: format!("{}, part {}", goals[at % goals.len()], at / goals.len() + 1),
+            agent: Some("builder".into()),
+            model: None,
+            permissions: Some(PermissionMode::AskFirst),
+            place: types::agents::Place::Folder(sample::folder("Lighthouse")),
+            check: "It is done".into(),
+            state: tracker::TaskState::NeedsUser,
+            session: None,
+            commits: Vec::new(),
+            pull_requests: Vec::new(),
+            position: 100.0 + at as f64,
+        };
+        let made = tracker::Mark { at: stage.now, by: tracker::Author::Agent("ses_land".into()) };
+        let record = tracker::Record {
+            id: format!("task_proposed_{at:03}"),
+            revision: 1,
+            changed_from: Some(0),
+            content: tracker::Content::Task(Box::new(task)),
+            changed: made.clone(),
+            made,
+        };
+        stage.hear_tracker(tracker::Update::Record(record.into()));
+    }
+}
+
+fn proposals(look: Look) -> Window {
+    let mut stage = start(look);
+    proposes(&mut stage, 12);
     stage
 }
 
@@ -388,7 +430,7 @@ fn old_limits(look: Look) -> Window {
     stage.now += 12 * bits::MINUTE;
     poll(&mut stage, tx);
     let ticket = types::Ticket(stage.done.len() as u64);
-    let why = types::Refusal::Failed("The server is busy.".into());
+    let why = types::Refusal::Failed("The agents are busy.".into());
     hear(&mut stage, &Update::Refused { ticket, why }, tx);
     stage
 }
@@ -451,8 +493,8 @@ pub(crate) fn question() -> Note {
 }
 
 /// As the plugin for tasks words it.
-const GIVES: &str = "This task gives everything without asking, in a new worktree, and an agent wrote that or may have \
-    changed it. When it was last known to be your own word, it gave edits without asking, in a new worktree. Start it \
+const GIVES: &str = "This task gives everything without asking, in a separate copy (Git worktree), and an agent wrote that or may have \
+    changed it. When it was last known to be your own word, it gave edits without asking, in a separate copy (Git worktree). Start it \
     again if you want it like that.";
 
 /// A morning with a task that is done, one that failed, and a duel that was decided.

@@ -33,48 +33,45 @@ pub fn of_system(error: &std::io::Error) -> String {
 /// Without a period, because some of them stand behind what they are the reason for.
 pub fn words(error: &WireError) -> String {
     let ours = match &error.kind {
-        WireKind::TimedOut => "OpenCode didn't answer in time",
+        WireKind::TimedOut => "The part of the app that runs the agents didn't answer in time",
         WireKind::Unreachable(why) => match why.to_lowercase() {
             why if ["host not found", "lookup", "dns", "no route", "unreachable"]
                 .iter()
                 .any(|word| why.contains(word)) =>
             {
-                "The computer where OpenCode runs can't be reached. Check the address and the network"
+                "The computer where the agents work can't be reached. Check the address and the network"
             }
-            _ => "OpenCode isn't running",
+            _ => "The part of the app that runs the agents isn't running",
         },
-        WireKind::Dropped(_) => "OpenCode dropped the connection",
-        WireKind::Tls(_) => "The secure connection to OpenCode couldn't be made. Check its certificate",
+        WireKind::Dropped(_) => "The connection to the agents was lost",
+        WireKind::Tls(_) => "The secure connection to the agents couldn't be made. Check its certificate",
         WireKind::Redirected { .. } | WireKind::NotOpenCode { .. } => {
-            "Something else than OpenCode answered. Check the address, and whether the network wants you to sign in first"
+            "Something else answered. Check the address, and whether the network wants you to sign in first"
         }
         // The server's own sentence says it best.
         WireKind::Status { message: Some(message), .. } if !message.trim().is_empty() => {
             return of_server(message);
         }
         WireKind::Status { status, .. } => match status {
-            401 => "OpenCode runs with another password",
-            403 => "OpenCode doesn't allow this",
-            404 => "OpenCode doesn't have this. It may be gone, or another version of OpenCode is needed",
-            413 => "This is too large for OpenCode",
-            429 => "OpenCode has too much to do. Try again in a moment",
-            502..=504 => "OpenCode can't answer right now. Try again in a moment",
-            500.. => "Something went wrong in OpenCode. Its log says more",
-            _ => "OpenCode couldn't do this",
+            401 => "The part of the app that runs the agents has another password. Close the app and open it again",
+            403 => "This isn't allowed",
+            404 => "This isn't there. It may be gone, or a part of the app is of another version",
+            413 => "This is too large",
+            429 => "The part of the app that runs the agents has too much to do. Try again in a moment",
+            502..=504 => "The part of the app that runs the agents can't answer right now. Try again in a moment",
+            500.. => "Something went wrong in the part of the app that runs the agents",
+            _ => "This couldn't be done",
         },
         WireKind::Shape(_) => {
-            "OpenCode's answer isn't what this app expects. Another version of OpenCode may be needed"
+            "The part of the app that runs the agents gave an answer that this window can't read. They may be of different versions"
         }
         WireKind::TooLarge { limit, .. } => {
-            return format!(
-                "OpenCode's answer is larger than the {} MB that this app reads at once",
-                limit / 1_000_000
-            );
+            return format!("This is larger than the {} MB that the app reads at once", limit / 1_000_000);
         }
         WireKind::PartialOutput { .. } => "Only the beginning of what a tool said arrived",
         // Without a call these are the words of a step that wasn't done.
         WireKind::Other(why) if error.method.is_empty() => why,
-        WireKind::Other(_) => "The connection to OpenCode failed. Try again in a moment",
+        WireKind::Other(_) => "The connection to the agents failed. Try again in a moment",
     };
     ours.to_owned()
 }
@@ -90,9 +87,9 @@ const OUT_OF_QUEUE: &str = "Pending input cannot change";
 /// OpenCode's words that say nothing to a person, by how they begin, and ours for them.
 const OURS: [(&str, &str); 4] = [
     (OUT_OF_QUEUE, "The agent has read this message already, or it was taken back"),
-    ("Session not found", "OpenCode doesn't have this conversation"),
+    ("Session not found", "The app doesn't have this conversation"),
     ("PTY session not found", "This terminal isn't there any more"),
-    ("Unknown RPC method", "The app's plugin in OpenCode can't do this. It may be of another version than the app"),
+    ("Unknown RPC method", "A part of the app can't do this. It may be of another version than the window"),
 ];
 
 /// The sentence of the server as a person can read it: without the id at its end, and without the names of its parts.
@@ -146,7 +143,10 @@ pub mod tests {
             WireKind::TooLarge { limit: 32_000_000, length: Some(65_000_000) },
             WireKind::PartialOutput { head: "a".into(), at_least: 12 },
             WireKind::Other("Invalid argument (os error 22)".into()),
-            status(403, Some("OpenCode has no project in this folder. Write the first message in it on the computer.")),
+            status(
+                403,
+                Some("The app knows no project in this folder. Write the first message in it on the computer."),
+            ),
             status(500, Some(" ")),
             status(404, Some("Session not found: ses_d3ffa2342ffeOawFLfWTiQyQ0z")),
             status(409, Some("Pending input cannot change to steer: msg_2c04fdb2f001hPaYEZ7IxcOSSn")),
@@ -179,10 +179,10 @@ pub mod tests {
         let refused = &all()[11];
         assert_eq!(
             words(refused),
-            "OpenCode has no project in this folder. Write the first message in it on the computer."
+            "The app knows no project in this folder. Write the first message in it on the computer."
         );
         assert_eq!(plain_text(&refused.to_string()), words(refused));
-        assert_eq!(words(&all()[13]), "OpenCode doesn't have this conversation");
+        assert_eq!(words(&all()[13]), "The app doesn't have this conversation");
         assert_eq!(words(&all()[14]), "The agent has read this message already, or it was taken back");
         assert_eq!(words(&all()[15]), "Permission request not found");
         for (theirs, ours) in [
@@ -197,9 +197,7 @@ pub mod tests {
         ] {
             assert_eq!(of_server(theirs), ours);
         }
-        assert!(
-            of_server("Unknown RPC method: canvas.nope").starts_with("The app's plugin in OpenCode can't do this.")
-        );
+        assert!(of_server("Unknown RPC method: canvas.nope").starts_with("A part of the app can't do this."));
         assert_eq!(words(&WireError::from("One step wasn't done")), "One step wasn't done");
         assert_eq!(plain_text("One step wasn't done"), "One step wasn't done");
         let missing = std::io::Error::from_raw_os_error(2);

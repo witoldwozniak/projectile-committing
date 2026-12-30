@@ -236,8 +236,8 @@ pub fn of_agent(agents: &Value, agent: Option<&str>) -> Result<Vec<Value>, Strin
         Some(id) => agents.iter().find(|row| row["id"] == *id),
         None => agents.first(),
     };
-    let found = found.ok_or_else(|| format!("the server names no agent {}", agent.unwrap_or("at all")))?;
-    Ok(found["permissions"].as_array().ok_or("the server doesn't say what the agent may do")?.clone())
+    let found = found.ok_or_else(|| format!("there is no agent {}", agent.unwrap_or("at all")))?;
+    Ok(found["permissions"].as_array().ok_or("it isn't known what the agent may do")?.clone())
 }
 
 /// The agent that OpenCode takes in a folder when nobody picks one: the first of its list of `agents`, unless it has none
