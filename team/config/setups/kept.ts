@@ -6,7 +6,8 @@
 // - `setups.last.json`: what the user set last. It is another one only while a change from before the start waits for an answer.
 // - `setups.outside.json`: what something else wrote. Only while it waits for an answer.
 //
-// A program that runs as the user can write into the storage too while the server is off. Only a sandbox would prevent that.
+// The storage is put back too while the server runs. A program that runs as the user can still change both once the server is off,
+// and then nobody notices. Only a sandbox would prevent that.
 
 import { createHash } from "node:crypto"
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs"
@@ -40,6 +41,8 @@ interface State {
 const STRICT: Reach[] = ["never", "always_ask", "look_only", "freely"]
 /** When something writes the file again and again, such as another server with this plugin, it isn't put back more often than this. */
 const [OFTEN, WHILE] = [5, 60_000]
+/** The storage is looked at so often. */
+const OFTEN_STORED = 900
 
 export const markOf = (content: string | Buffer) => createHash("sha256").update(content).digest("hex")
 
@@ -52,6 +55,8 @@ export class Kept {
 	/** The files as they were written last. */
 	#stamps: string | undefined
 	#put: number[] = []
+	/** When the storage was looked at last. */
+	#stored = 0
 	/** One change after the other. */
 	#turn: Promise<unknown> = Promise.resolve()
 
@@ -96,9 +101,15 @@ export class Kept {
 		return holds(this.setups(), home)
 	}
 
-	/** Looks whether something else changed the files, and puts them back. */
+	/** Looks whether something else changed the files or the storage, and puts them back. */
 	look(storage: Storage) {
 		return this.#next(async () => {
+			// Each project asks. Once in a while is enough, and at the end.
+			if (this.#state && Date.now() - this.#stored >= OFTEN_STORED) {
+				this.#stored = Date.now()
+				const wanted = json(this.#state)
+				if (!isDeepStrictEqual(await storage.get(KEY), wanted)) await storage.set(KEY, wanted)
+			}
 			if (this.#broken) {
 				const now = read(this.path)
 				if (now && !now.setups) return
@@ -154,7 +165,7 @@ export class Kept {
 
 	/** Into the storage first: when the server ends in between, the user is asked, and nothing is lost. */
 	async #set(storage: Storage, state: State) {
-		await storage.set(KEY, JSON.parse(JSON.stringify(state)))
+		await storage.set(KEY, json(state))
 		this.#state = state
 		this.version++
 		this.#write()
@@ -188,6 +199,7 @@ export class Kept {
 /** One for the whole server. */
 export const kept = () => shared("kept", () => new Kept())
 
+const json = (state: State): unknown => JSON.parse(JSON.stringify(state))
 const empties = (): Setups => clean(understood({}, ""))
 const text = (setups: Setups) => `${JSON.stringify(setups, null, 2)}\n`
 

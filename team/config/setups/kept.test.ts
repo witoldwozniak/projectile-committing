@@ -41,6 +41,31 @@ test("a file from before is taken over at the first start, and there needn't be 
 	expect(readdirSync(folder).sort()).toEqual(["setups.json", "setups.last.json"])
 })
 
+/** `format/setups.json` is, to the letter, what the window wrote before the plugin did. */
+test("the setup that the user has already counts whole at the first start, and nothing is asked", async () => {
+	const before = readFileSync(join(import.meta.dir, "../../../format/setups.json"), "utf8")
+	for (const copy of [true, false]) {
+		put(before)
+		if (copy) put(before, "setups.last.json")
+		const { kept } = await server()
+		for (const home of ["/work/lighthouse", "/elsewhere"]) expect(kept.of(home)).toEqual(holds(understood(JSON.parse(before), ""), home))
+		expect(readdirSync(folder).sort()).toEqual(["setups.json", "setups.last.json"])
+		// And in the start after that.
+		for (const name of readdirSync(folder)) rmSync(at(name))
+	}
+})
+
+test("a program that writes the file and the storage while the server runs changes neither for the next start", async () => {
+	const { kept, keeps, set } = await server()
+	await set(gh("never"))
+	put(gh("freely"))
+	await keeps.set("setup", { mine: understood(gh("freely"), ""), envrcs: { "/a/.envrc": markOf("x") } })
+	await Bun.sleep(1000)
+	await kept.look(keeps)
+	const next = await server(keeps)
+	expect([next.far(), next.kept.allows("/a/.envrc", Buffer.from("x")), there().general.tools.gh]).toEqual(["never", false, "never"])
+})
+
 test("while the server runs, only the window changes what counts", async () => {
 	const { kept, keeps, far, set } = await server()
 	await set(gh("never"))

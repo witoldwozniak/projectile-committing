@@ -73,10 +73,12 @@ Only the plugin writes `setups.json`, once the window told it what the user set 
   there in `setups.outside.json`. The window says so on every page, and asks: take it over, or leave it. So you can edit the file by hand.
 - **At the start**, the file is compared with what OpenCode's storage has. When they differ, the stricter of both counts, line by line,
   until the user answers: how far agents may go with a tool, which secrets they get, which servers and skills are on. All
-  else stays as the user set it. `setups.last.json` has that.
+  else stays as the user set it, so no command, variable or line for new worktrees that something else wrote runs before the answer. `setups.last.json` has that.
 - **An `.envrc`** counts while its content is the one that was allowed. That is remembered in the same place.
 
-What this doesn't do: a program can write into OpenCode's storage (`opencode.db`) too while no server runs, and then nobody notices. While
+OpenCode's storage (`opencode.db`) is looked at each second too, and at the end of the server, so a program that changes both while the
+app runs changes nothing. What this doesn't do: one that waits until the server ended, or runs when it crashed, can change both, and
+then nobody notices. While
 two servers with this plugin run, each has a setup of its own in memory. They stop putting the file back after five times in
 a minute.
 
