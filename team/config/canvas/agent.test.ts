@@ -126,7 +126,8 @@ test("an agent leaves a chat alone that the user types in", async () => {
 	expect((await window("read", {})).sides[0]!.open).toBe("1")
 	expect(await tools.get("canvas_close")!({ tab: "1" })).toContain("the user was in it, so it stays")
 	await window("typing", { tab: "1", until: 0 })
-	await show({ file: "docs/guide.md" })
+	expect(await show({ file: "docs/guide.md" })).toContain("(in front), tab 2 \"docs/guide.md\".")
+	await show({ file: "docs/guide.md", front: true })
 	expect((await window("read", {})).sides[0]!.open).toBe("2")
 	for (const input of [{ until: 0 }, { tab: "1", path: "docs/guide.md", until: 0 }])
 		await expect(window("typing", input)).rejects.toThrow("either a file or a tab")
@@ -155,7 +156,7 @@ test("an agent leaves alone what the user types in, until they are done", async 
 	await show({ file: "docs/rooms.md" })
 	expect((await window("read", {})).sides[0]!.open).toBe("1")
 	await window("typing", { tab: "1", until: 0 })
-	await show({ file: "docs/rooms.md" })
+	await show({ file: "docs/rooms.md", front: true })
 	expect((await window("read", {})).sides[0]!.open).toBe("3")
 })
 

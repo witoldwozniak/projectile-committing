@@ -330,6 +330,31 @@ fn a_button_does_only_what_was_read() {
     assert!(id == "programs" && shown.as_ref().unwrap().contains("something-else"));
 }
 
+/// They click just as the button gets other words, and go on writing the name.
+#[test]
+fn a_click_that_came_too_soon_leaves_the_keyboard_in_the_field() {
+    let mut drawn = open(first(Look::dark()));
+    typed(&mut drawn, "setup-git-name", "Ada");
+    let Tell::Rows { mut rows } = tell("rows") else { panic!("not the rows") };
+    rows.iter_mut().find(|row| row.id == "git").unwrap().shows = Some("Something else.".into());
+    drawn.update(|s, _| hear(s, Tell::Rows { rows }));
+    drawn.frame(0.1);
+    click(&mut drawn, "setup-do-git");
+    std::thread::sleep(look::motion::TOO_SOON + std::time::Duration::from_millis(100));
+    for letter in " Lamp".chars() {
+        let key = KeyEvent { key: Key::Text(letter.to_string()), mods: Mods::NONE };
+        drawn.key(key.clone());
+        drawn.frame(0.1);
+        drawn.key_up(key);
+        drawn.frame(0.1);
+    }
+    assert_eq!(drawn.state.asked, []);
+    assert_eq!(drawn.state.state.edits[&("git".into(), "name".into())].text, "Ada Lamp");
+    click(&mut drawn, "setup-do-git");
+    let [Ask::Do { given, .. }] = &drawn.state.asked[..] else { panic!("{:?}", drawn.state.asked) };
+    assert_eq!(given["name"].0, "Ada Lamp");
+}
+
 #[test]
 fn what_is_there_can_still_be_made_newer() {
     let mut drawn = open(first(Look::dark()));

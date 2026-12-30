@@ -666,7 +666,7 @@ fn words_of_a_deleted_conversation_begin_a_coordinator_only_where_none_is_left()
     delete(&mut app, "ses_docs");
     assert_eq!((&*app.writing().directory, on_top(&app).as_deref()), ("/work/docs", Some("ses_chat")));
 
-    // Whoever picks somebody gets them, also a second Coordinator.
+    // Whoever picks somebody gets them, but no second Coordinator.
     let mut app = self::app();
     arrive(&mut app, vec![leads(ROOT, 1), leads("ses_other", 2)]);
     app.open("ses_other", &mut Tx::default());
@@ -687,7 +687,7 @@ fn words_of_a_deleted_conversation_begin_a_coordinator_only_where_none_is_left()
         assert_eq!(starts_as(&app, &place).as_deref(), Some(wanted), "{offers:?}");
     }
     app.writing_mut().pick.agent = Some("coordinator".into());
-    assert_eq!(starts_as(&app, &place).as_deref(), Some("coordinator"));
+    assert_eq!(starts_as(&app, &place).as_deref(), Some("build"), "a project has one Coordinator");
     // The next window knows it too.
     app.writing_mut().pick.agent = None;
     text_box::save(&mut app);
@@ -1455,6 +1455,13 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     let letters = |one: &String| one.starts_with("Reactions and replies may not reach the agents.");
     assert_eq!(all.iter().map(letters).collect::<Vec<_>>(), [true, true, false, false], "{all:?}");
     assert_eq!(all[2], "The program that delivers to agents says: There are no sounds.");
+    app.store.offline = Some("connection refused".into());
+    let ended = "The part of the app that runs the agents stopped. It is started again.";
+    app.projects.delivery.has(&[(About::NoServer, ended)]);
+    assert_eq!(app.trouble(), [ended]);
+    let again = "The part of the app that runs the agents stopped and was started again.";
+    app.projects.delivery.has(&[(About::NewServer, again)]);
+    assert_eq!(app.trouble(), ["connection refused", again]);
     app.projects.delivery.has(&[harness, no_tracker]);
     app.store.offline = Some(gone.into());
     told.borrow_mut().news.push(types::tracker::Update::Offline("The work tracker stopped.".into()));
@@ -4995,7 +5002,7 @@ fn the_title_says_how_much_waits_for_the_user() {
 #[test]
 fn only_the_first_conversation_of_a_project_begins_as_general() {
     let mut app = app();
-    assert_eq!(app.name(app.here()), "New conversation", "until the server lists them, there may be others");
+    assert_eq!(app.name(app.here()), "New channel", "until the server lists them, there may be others");
     arrive(&mut app, vec![]);
     let begun_as = |app: &App| match &app.asked.last().unwrap().1 {
         Command::Start(start) => start.title.clone(),
@@ -5008,7 +5015,7 @@ fn only_the_first_conversation_of_a_project_begins_as_general() {
     app.open_new("/work".into(), &mut Tx::default());
     let next = app.here().to_owned();
     assert_ne!(first, next);
-    assert_eq!(app.name(&next), "New conversation");
+    assert_eq!(app.name(&next), "New channel");
     say(&mut app, "And the pier.");
     assert_eq!(begun_as(&app), None);
     // Two that hold words which nobody sent.
@@ -5026,6 +5033,329 @@ fn only_the_first_conversation_of_a_project_begins_as_general() {
     app.text_box.state.draft_mut(&written).unwrap().edit = TextEdit::new("A boat");
     say(&mut app, "Something else.");
     assert_eq!(begun_as(&app).as_deref(), Some("general"));
+}
+
+/// The settings that name these agents for the user to talk to.
+fn offers(app: &mut App, agents: &[&str]) {
+    let agent =
+        |id: &&str| types::Agent { id: (*id).into(), name: (*id).into(), for_people: true, ..Default::default() };
+    let models = vec![types::Model { provider: "p".into(), id: "m".into(), name: "M".into(), ..Default::default() }];
+    let catalog = types::Catalog { agents: agents.iter().map(agent).collect(), models, ..Default::default() };
+    app.store.apply(Update::Catalog { directory: "/work".into(), catalog: Ok(catalog) });
+}
+
+fn talk(id: &str, title: &str, agent: &str, created: i64) -> SessionInfo {
+    opencode::testing::parse_session(&json!({
+        "id": id, "title": title, "projectID": "p", "agent": agent, "location": {"directory": "/work"},
+        "time": {"created": created, "updated": created},
+    }))
+}
+
+/// The last message that went out: whether it began a conversation and how that is called, and who answers.
+fn went(app: &App) -> (Option<String>, Option<String>) {
+    let commands = app.asked.iter().rev().map(|(_, command)| command);
+    let mut found = commands.filter_map(|command| match command {
+        Command::Start(start) => Some((start.title.clone(), start.prompt.agent.clone())),
+        Command::Send { prompt, .. } => Some((None, prompt.agent.clone())),
+        _ => None,
+    });
+    found.next().expect("something was sent")
+}
+
+/// Whom the user can pick beside the text box, by a click on the button for it.
+fn can_pick(app: App, session: &str) -> (Vec<String>, App) {
+    let mut drawn = in_window(app, (1300.0, 900.0));
+    (0..6).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let words = match drawn.find(&format!("agent-{session}")) {
+        None => String::new(),
+        Some((x, y)) => {
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+            (0..20).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+            host::words(&mut drawn)
+        }
+    };
+    let rows = ["coordinator", "build", "plan"].into_iter().filter(|id| words.lines().any(|line| line == *id));
+    let rows = rows.map(str::to_owned).collect();
+    drawn.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+    (0..6).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    (rows, drawn.state)
+}
+
+fn some(words: &str) -> Option<String> {
+    Some(words.to_owned())
+}
+
+#[test]
+fn only_the_coordinator_answers_in_the_main_channel_and_nowhere_else() {
+    let mut app = app();
+    arrive(&mut app, vec![]);
+    offers(&mut app, &["build", "coordinator", "plan"]);
+    let main = app.here().to_owned();
+    // It was picked before this was known.
+    app.writing_mut().pick.agent = some("build");
+    assert_eq!((&*app.name(&main), text_box::choice(&app, &main).agent), ("general", some("coordinator")));
+    let (rows, mut app) = can_pick(app, &main);
+    assert_eq!(rows, [""; 0]);
+    say(&mut app, "Light the harbor.");
+    assert_eq!(went(&app), (some("general"), some("coordinator")));
+    let now = app.now();
+    knows(&mut app, talk(&main, "general", "coordinator", now));
+    app.writing_mut().pick.agent = some("plan");
+    let (rows, mut app) = can_pick(app, &main);
+    assert_eq!((rows, text_box::choice(&app, &main).agent), (vec![], some("coordinator")));
+    say(&mut app, "And the pier.");
+    assert_eq!(went(&app), (None, None), "it stays as it is");
+
+    // Every other one begins with "build", and the Coordinator can't come there.
+    app.go(Place::New("/work".into()), &mut Tx::default());
+    let other = app.here().to_owned();
+    assert!(other != main && app.name(&other) == "New channel");
+    app.writing_mut().pick.agent = some("coordinator");
+    assert_eq!(text_box::choice(&app, &other).agent, some("build"));
+    let (rows, mut app) = can_pick(app, &other);
+    assert_eq!(rows, ["build", "plan"]);
+    say(&mut app, "Read the plan.");
+    assert_eq!(went(&app), (None, some("build")));
+    knows(&mut app, talk(&other, "Plan", "build", now + 1));
+    app.writing_mut().pick.agent = some("plan");
+    say(&mut app, "Go on.");
+    assert_eq!(went(&app), (None, some("plan")));
+
+    // Once the main one is gone, the next new one is it, and one that is there can become it.
+    delete(&mut app, &main);
+    app.open(&other, &mut Tx::default());
+    let (rows, mut app) = can_pick(app, &other);
+    assert_eq!(rows, ["coordinator", "build", "plan"]);
+    // The messages that nobody read moved into a new one, and that is it. The next is one of the others.
+    let next = ::projects::conversations(&app, "/work").0.expect("the words are there");
+    assert!(next != other && next != main);
+    assert_eq!((&*app.name(&next), text_box::choice(&app, &next).agent), ("general", some("coordinator")));
+    app.go(Place::New("/work".into()), &mut Tx::default());
+    let here = app.here().to_owned();
+    assert_eq!((&*app.name(&here), text_box::choice(&app, &here).agent), ("New channel", some("build")));
+}
+
+#[test]
+fn nothing_is_locked_without_the_role_and_an_older_coordinator_keeps_it() {
+    let mut app = app();
+    arrive(&mut app, vec![talk(ROOT, "Lamps", "build", 1)]);
+    offers(&mut app, &["build", "plan"]);
+    app.go(Place::New("/work".into()), &mut Tx::default());
+    let new = app.here().to_owned();
+    assert_eq!((text_box::choice(&app, &new).agent, &*app.name(&new)), (None, "New channel"));
+    app.writing_mut().pick.agent = some("plan");
+    say(&mut app, "Read it.");
+    assert_eq!(went(&app), (None, some("plan")));
+
+    let mut app = self::app();
+    let now = app.now();
+    let old = |agent: &str| talk("ses_old", "Before", agent, now - 1);
+    arrive(&mut app, vec![talk(ROOT, "The harbor", "coordinator", now), old("coordinator")]);
+    offers(&mut app, &["build", "coordinator", "plan"]);
+    app.open(ROOT, &mut Tx::default());
+    let (rows, mut app) = can_pick(app, ROOT);
+    assert_eq!(rows, [""; 0], "whatever it is called");
+    app.open("ses_old", &mut Tx::default());
+    let (rows, mut app) = can_pick(app, "ses_old");
+    assert_eq!(rows, ["coordinator", "build", "plan"]);
+    knows(&mut app, old("plan"));
+    let (rows, _) = can_pick(app, "ses_old");
+    assert_eq!(rows, ["build", "plan"]);
+}
+
+/// The Coordinator of a project is looked for in the project's own folder.
+#[test]
+fn a_conversation_in_a_folder_of_the_project_never_becomes_its_main_channel() {
+    let mut app = app();
+    arrive(&mut app, vec![]);
+    app.store.apply(Update::Projects(vec![types::Project { directory: "/work".into(), ..Default::default() }]));
+    let agents =
+        ["build", "coordinator"].map(|id| types::Agent { id: id.into(), for_people: true, ..Default::default() });
+    let catalog = types::Catalog { agents: agents.into(), ..Default::default() };
+    app.store.apply(Update::Catalog { directory: "/work/docs".into(), catalog: Ok(catalog) });
+    let docs = app.start_draft("/work/docs".into());
+    assert_eq!((app.starts_as(&docs), text_box::choice(&app, &docs).agent), (None, some("build")));
+}
+
+#[test]
+fn before_the_list_is_here_no_new_conversation_takes_over_from_the_coordinator() {
+    let mut app = app();
+    offers(&mut app, &["build", "coordinator"]);
+    let here = app.here().to_owned();
+    assert_eq!(text_box::choice(&app, &here).agent, some("build"));
+    arrive(&mut app, vec![]);
+    assert_eq!(text_box::choice(&app, &here).agent, some("coordinator"));
+}
+
+#[test]
+fn a_command_of_the_settings_does_not_give_the_main_channel_to_its_own_agent() {
+    let mut app = app();
+    arrive(&mut app, vec![talk(ROOT, "general", "coordinator", 1), talk("ses_other", "Lamps", "build", 2)]);
+    let shortcut = types::Shortcut {
+        id: "command:ship".into(),
+        name: "ship".into(),
+        description: String::new(),
+        kind: types::ShortcutKind::Command,
+        from: types::ShortcutFrom::User,
+    };
+    let agent = |id: &str| types::Agent { id: id.into(), for_people: true, ..Default::default() };
+    let agents = vec![agent("build"), agent("coordinator")];
+    let model = types::Model { provider: "p".into(), id: "m".into(), name: "M".into(), ..Default::default() };
+    let catalog = types::Catalog { agents, models: vec![model], shortcuts: vec![shortcut], ..Default::default() };
+    app.store.apply(Update::Catalog { directory: "/work".into(), catalog: Ok(catalog) });
+    for (session, wanted) in [(ROOT, some("coordinator")), ("ses_other", None)] {
+        app.open(session, &mut Tx::default());
+        app.writing_mut().edit = TextEdit::new("/ship the lamps");
+        let mut drawn = in_window(app, (1300.0, 900.0));
+        (0..6).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        host::click(&mut drawn, &format!("send-{session}"));
+        app = drawn.state;
+        assert_eq!(went(&app), (None, wanted), "{session}");
+    }
+}
+
+#[test]
+fn the_main_channel_begins_afresh_once_nothing_needs_it() {
+    let mut app = app();
+    let now = app.now();
+    let thread = session(THREAD, Some(ROOT), "/work", now);
+    // One from before that has the same name stays as it is.
+    let early = talk("ses_early", "harbor", "coordinator", now - 5);
+    arrive(&mut app, vec![talk(ROOT, "harbor", "coordinator", now), thread, early]);
+    offers(&mut app, &["build", "coordinator"]);
+    app.store.apply(Update::Threads { session: ROOT.into(), note: None });
+    app.open(ROOT, &mut Tx::default());
+    let clear = |app: &mut App| {
+        let here = app.here().to_owned();
+        ::projects::ProjectsHost::run_command(app, &here, "own clear", &mut Tx::default());
+    };
+    event(&mut app, "session.execution.started", json!({"sessionID": THREAD}));
+    clear(&mut app);
+    assert_eq!(app.here(), ROOT);
+    let mut drawn = in_window(app, (1300.0, 900.0));
+    (0..20).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let words = host::words(&mut drawn);
+    let thread_is = format!("#{THREAD}: working");
+    assert!(words.contains("#harbor can't start afresh yet") && words.contains(&thread_is), "{words}");
+    host::click(&mut drawn, &format!("way-0-afresh-{ROOT}"));
+    let mut app = drawn.state;
+    assert_eq!(app.here(), THREAD);
+
+    app.store.apply(Update::Works { session: THREAD.into(), works: false });
+    app.open(ROOT, &mut Tx::default());
+    // One that isn't listed yet may still be working.
+    app.store.apply(Update::Threads { session: ROOT.into(), note: Some(types::ThreadsNote::Loading) });
+    clear(&mut app);
+    assert!(app.here() == ROOT && app.problem.take().unwrap().contains("still loading"));
+    app.store.apply(Update::Threads { session: ROOT.into(), note: None });
+    clear(&mut app);
+    let new = app.here().to_owned();
+    assert_ne!(new, ROOT);
+    let drawn_as = |app: App| {
+        let mut drawn = in_window(app, (1300.0, 900.0));
+        (0..20).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        (host::words(&mut drawn), drawn)
+    };
+    assert_eq!((&*app.name(&new), text_box::choice(&app, &new).agent), ("harbor", some("coordinator")));
+    let (words, drawn) = drawn_as(app);
+    assert!(words.lines().any(|line| line.starts_with("harbor, until ")), "{words}");
+    let mut app = drawn.state;
+    assert_eq!(
+        ::projects::conversations(&app, "/work"),
+        (Some(new.clone()), [ROOT, THREAD, "ses_early"].map(str::to_owned).into())
+    );
+
+    // Whoever thinks better of it still has the old one, and the other new ones aren't it.
+    app.open(ROOT, &mut Tx::default());
+    assert_eq!(::projects::conversations(&app, "/work").0.as_deref(), Some(ROOT));
+    let (words, drawn) = drawn_as(app);
+    assert!(!words.contains(", until "), "{words}");
+    let mut app = drawn.state;
+    app.go(Place::New("/work".into()), &mut Tx::default());
+    let other = app.here().to_owned();
+    assert!(other != new && text_box::choice(&app, &other).agent == some("build"));
+
+    app.go(Place::Afresh("/work".into()), &mut Tx::default());
+    assert_eq!(app.here(), new, "the one that nothing was sent from");
+    // The old one was given work meanwhile. What was written stays until that is done.
+    app.store.apply(Update::Works { session: ROOT.into(), works: true });
+    app.writing_mut().edit = TextEdit::new("Something else now.");
+    app.asked.clear();
+    let mut drawn = drawn_as(app).1;
+    host::click(&mut drawn, &format!("send-{new}"));
+    (0..20).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let words = host::words(&mut drawn);
+    let mut app = drawn.state;
+    assert!(words.contains("#harbor can't start afresh yet") && words.contains("#harbor: working"), "{words}");
+    assert!(text_box::send(&mut app, &new, When::Now, &mut Tx::default()).is_none());
+    assert!(!app.asked.iter().any(|(_, command)| matches!(command, Command::Start(_))));
+    assert_eq!((app.here(), &*app.writing().edit.text), (&*new, "Something else now."));
+    app.store.apply(Update::Works { session: ROOT.into(), works: false });
+    say(&mut app, "Something else now.");
+    assert_eq!(went(&app), (some("harbor"), some("coordinator")));
+    app.asked.clear();
+    let begun = talk(&new, "harbor", "coordinator", now + 1);
+    knows(&mut app, begun.clone());
+    app.poll(0.0, &mut Tx::default());
+    let renamed = |app: &App| {
+        let renamed = app.asked.iter().filter_map(|(_, command)| match command {
+            Command::Rename { session, title } => Some((session.clone(), title.starts_with("harbor, until "))),
+            _ => None,
+        });
+        renamed.collect::<Vec<_>>()
+    };
+    assert_eq!(renamed(&app), [(ROOT.to_owned(), true)]);
+    assert_eq!(
+        ::projects::conversations(&app, "/work"),
+        (Some(new.clone()), vec!["ses_early".to_owned()]),
+        "the old one is in the archive"
+    );
+    assert_eq!(app.store.root(THREAD), ROOT, "with its threads");
+    // Whoever restores it isn't overruled by the next thing that is heard.
+    let (_, mut drawn) = drawn_as(app);
+    host::click(&mut drawn, "section-away");
+    (0..20).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    host::click(&mut drawn, &format!("put-{ROOT}"));
+    let mut app = drawn.state;
+    knows(&mut app, talk(ROOT, "harbor, until May 1", "coordinator", now));
+    knows(&mut app, begun);
+    assert_eq!(renamed(&app).len(), 1);
+    assert_eq!(
+        ::projects::conversations(&app, "/work"),
+        (Some(new), [ROOT, THREAD, "ses_early"].map(str::to_owned).into())
+    );
+}
+
+/// The server hears of the first message, and nobody hears of its answer.
+#[test]
+fn the_next_window_archives_the_old_main_channel_when_the_one_that_began_the_new_one_closed() {
+    let mut app = app();
+    let now = app.now();
+    arrive(&mut app, vec![talk(ROOT, "general", "coordinator", now)]);
+    offers(&mut app, &["build", "coordinator"]);
+    app.poll(0.0, &mut Tx::default());
+    app.store.apply(Update::Threads { session: ROOT.into(), note: None });
+    app.go(Place::Afresh("/work".into()), &mut Tx::default());
+    let new = app.here().to_owned();
+    assert_ne!(new, ROOT);
+    say(&mut app, "Something else now.");
+    text_box::save(&mut app);
+    let mut next = window_with(Conversation::New("ses_next".into()), as_if_it_crashed(app));
+    arrive(&mut next, vec![talk(ROOT, "general", "coordinator", now), talk(&new, "general", "coordinator", now + 1)]);
+    let renamed = |app: &App| {
+        let renamed = app
+            .asked
+            .iter()
+            .filter(|(_, command)| matches!(command, Command::Rename { session, .. } if session == ROOT));
+        renamed.count()
+    };
+    for _ in 0..3 {
+        next.poll(0.0, &mut Tx::default());
+        assert_eq!(renamed(&next), 1);
+    }
+    // What is open in the next window stands there too.
+    assert_eq!(::projects::conversations(&next, "/work"), (Some(new), vec!["ses_next".to_owned()]));
 }
 
 #[test]
@@ -5147,4 +5477,17 @@ fn a_new_name_is_written_in_its_field_and_nowhere_else() {
     let here = drawn.state.writing().edit.text.clone();
     assert!(here.starts_with("the other one") && here.ends_with('q') && !here.contains('Z'), "{here}");
     assert!(!drawn.state.problem.as_ref().is_some_and(|problem| problem.contains("rename")));
+}
+
+/// Whoever looks for a service on the settings page finds the page that connects it.
+#[test]
+fn the_settings_find_what_is_on_the_pages_behind_them() {
+    use ::projects::ProjectsHost;
+    let app = app();
+    let on = |place: Place| app.stands_on(&place).to_lowercase();
+    assert!(on(Place::Accounts(None)).contains("openrouter"));
+    assert!(on(Place::Setup(None)).contains("secrets"));
+    let more = app.more_settings();
+    let computer = more.iter().find(|more| more.key == "computer").expect("it has a section");
+    assert!(computer.words.contains("email"), "{}", computer.words);
 }
