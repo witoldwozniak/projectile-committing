@@ -654,6 +654,27 @@ fn a_message_waits_for_the_files_that_are_read() {
     assert!(matches!(last(&drawn), Done::Said(why) if why.contains("still being read")));
 }
 
+/// Rune leaves the picture out, and only says that there was one.
+#[test]
+fn a_picture_that_is_too_large_to_paste_is_said_to_be() {
+    for (text, offered, says) in [
+        ("", "image/png", Some("This picture is too large to paste. Save it as a file and add that.")),
+        ("", "image/avif", Some("This kind of picture can't be pasted. Save it as a file and add that.")),
+        ("A table", "image/png", None),
+        ("", "application/x-lamp", None),
+    ] {
+        let mut drawn = on(window(Look::dark(), HARBOR));
+        drawn.paste_content(ClipboardContent::new(text).with_offered_types(vec![offered.into()]));
+        drawn.frame(FRAME);
+        let said = drawn.state.done.iter().find_map(|done| match done {
+            Done::Said(why) => Some(why.as_str()),
+            _ => None,
+        });
+        assert_eq!(said, says, "{offered}");
+        assert_eq!(self::text(&drawn), text, "{offered}");
+    }
+}
+
 #[test]
 fn a_change_takes_no_files_and_says_so() {
     let mut drawn = on(window(Look::dark(), HARBOR));
