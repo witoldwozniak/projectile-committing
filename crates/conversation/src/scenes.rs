@@ -24,6 +24,9 @@ impl ConversationHost for Window {
     fn conversation_mut(&mut self) -> &mut State {
         &mut self.part
     }
+    fn waker(&self) -> rune::Waker {
+        std::sync::Arc::new(|| {})
+    }
     fn tab_name(&self, item: &Item) -> String {
         format!("{item:?}")
     }

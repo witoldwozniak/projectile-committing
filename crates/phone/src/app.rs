@@ -1157,6 +1157,9 @@ impl conversation::ConversationHost for App {
     fn conversation_mut(&mut self) -> &mut conversation::State {
         &mut self.conversation
     }
+    fn waker(&self) -> Waker {
+        text_box::TextBoxHost::waker(self)
+    }
     fn tab_name(&self, item: &Item) -> String {
         display::name_of(item)
     }
