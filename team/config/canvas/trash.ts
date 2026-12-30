@@ -202,6 +202,42 @@ export class Trash {
 		})
 	}
 
+	/** Gives the file or folder `path` another name, in the same folder. Returns its new path. */
+	rename(path: string, name: string): Promise<string> {
+		return this.#inTurn(async () => {
+			const from = await this.#own(path)
+			const to = await this.#free(join(dirname(from), named(name)), join(this.directory, from))
+			try {
+				await rename(join(this.directory, from), join(this.directory, to))
+			} catch (problem) {
+				if ((problem as NodeJS.ErrnoException).code === "ENOENT") throw new Refusal(`There is no ${JSON.stringify(path)} any more.`)
+				throw problem
+			}
+			return to.split(sep).join("/")
+		})
+	}
+
+	/** Makes the folder `name` in the folder `path`. Returns its path. */
+	makeFolder(path: string, name: string): Promise<string> {
+		return this.#inTurn(async () => {
+			const above = path === "" ? "" : await this.#own(path)
+			const to = await this.#free(join(above, named(name)))
+			await mkdir(join(this.directory, to)).catch((problem: NodeJS.ErrnoException) => {
+				if (problem.code === "ENOENT" || problem.code === "ENOTDIR") throw new Refusal(`There is no folder ${JSON.stringify(path)} any more.`)
+				throw problem
+			})
+			return to.split(sep).join("/")
+		})
+	}
+
+	/** `path`, when nothing has that name. Where capitals make no difference, `except` can get other ones. */
+	async #free(path: string, except?: string): Promise<string> {
+		const file = join(this.directory, await this.#own(path))
+		const [there, old] = [await identity(file), except && (await identity(except))]
+		if (there && there !== old) throw taken(basename(path))
+		return path
+	}
+
 	/** The user takes back what changed in the file `path` since the last commit. What was there goes to the trash. Returns its name
 	 * there, or nothing when the file was gone. The path begins in the repository, as Git tells it. */
 	discard(path: string): Promise<string | undefined> {
@@ -447,6 +483,25 @@ export class Trash {
 /** The first of `written` that has the path of a new file in it, as it is or as a link has it. */
 function leads(written: { name: string; text: string }[], path: string) {
 	return written.find(({ text }) => [path, encodeURI(path)].some((one) => text.includes(one)))
+}
+
+/** The name of a file or folder as the user typed it. */
+function named(name: string): string {
+	const given = name.trim()
+	if (given === "" || given === "." || given === "..") throw new Refusal("It needs a name.")
+	if (/[/\\]|\p{Cc}/u.test(given)) throw new Refusal(`${JSON.stringify(given)} can't be a name: it has a slash or a character that can't be read.`)
+	return given
+}
+
+/** Which file a path leads to, a link itself and not what is behind it. */
+async function identity(path: string): Promise<string | undefined> {
+	try {
+		const { dev, ino } = await lstat(path, { bigint: true })
+		return `${dev} ${ino}`
+	} catch (problem) {
+		if (["ENOENT", "ENOTDIR"].includes((problem as NodeJS.ErrnoException).code ?? "")) return undefined
+		throw problem
+	}
 }
 
 /** Whether a repository lies between `root` and `file`. */

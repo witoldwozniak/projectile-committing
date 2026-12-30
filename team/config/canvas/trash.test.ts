@@ -471,6 +471,28 @@ test("a file that a program writes stays as it is", async () => {
 	expect([read(home, "a.secret"), await thrown()]).toEqual(["two\n", []])
 })
 
+test("a file or a folder gets another name, and never that of something else", async () => {
+	write(home, "docs/a.md", "a")
+	write(home, "docs/b.md", "b")
+	mkdirSync(join(home, "empty"))
+	expect(await trash().rename("docs/a.md", " c.md ")).toBe("docs/c.md")
+	expect(await trash().rename("docs", "words")).toBe("words")
+	expect(await trash().rename("words", "words")).toBe("words")
+	for (const [path, name] of [["words/c.md", "b.md"], ["words", "empty"], ["words/c.md", "../c.md"], ["words/c.md", "x/y"], ["words/c.md", ".."], ["words/c.md", " "], ["gone.md", "d.md"], ["../worktree", "x"], [".git", "x"]] as const)
+		expect([path, name, await trash().rename(path, name).then(() => "done", () => "refused")]).toEqual([path, name, "refused"])
+	expect([read(home, "words/b.md"), read(home, "words/c.md")]).toEqual(["b", "a"])
+})
+
+test("a folder is made where there is none", async () => {
+	write(home, "docs/a.md", "a")
+	expect(await trash().makeFolder("", "new")).toBe("new")
+	expect(await trash().makeFolder("docs", "new")).toBe("docs/new")
+	symlinkSync(tree, join(home, "way"))
+	for (const [path, name] of [["", "docs"], ["docs", "a.md"], ["gone", "x"], ["docs/a.md", "x"], ["way", "x"], ["", ".."], ["", "a/b"]] as const)
+		expect([path, name, await trash().makeFolder(path, name).then(() => "done", () => "refused")]).toEqual([path, name, "refused"])
+	expect(readdirSync(tree)).toEqual([])
+})
+
 /** This server has no front in its `PATH`. */
 test("nothing that the repository names starts when a change is taken back", async () => {
 	committed({ "a.md": "one\n" })

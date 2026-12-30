@@ -41,6 +41,9 @@ const RPC = {
 		keep: { input: object({ session: text, path: text }), output: object({ path: text }), errors: refused },
 		trash: { input: object({}), output: object({ folder: text, days: { type: "number" }, files: { type: "array" }, new: { type: "array" } }) },
 		told: { input: object({ ids: { type: "array", items: text } }), output: object({ folder: text, days: { type: "number" }, files: { type: "array" }, new: { type: "array" } }) },
+		delete: { input: object({ path: text }), output: object({ id: text }), errors: refused },
+		rename: { input: object({ session: text, path: text, name: text }), output: object({ path: text }), errors: refused },
+		folder: { input: object({ path: { type: "string" }, name: text }), output: object({ path: text }), errors: refused },
 		discard: { input: object({ path: text }), output: object({ id: { anyOf: [text, { type: "null" }] } }), errors: refused },
 		back: { input: object({ session: text, id: text }), output: object({ path: text }), errors: refused },
 	},
@@ -172,6 +175,23 @@ const plugin: Plugin.Plugin = {
 				await trash.told((input as { ids: string[] }).ids)
 				return trash.list()
 			},
+			delete: (input, failures) => {
+				const { path } = input as { path: string }
+				return told(trash.throwAway(path).then((id) => ({ id })), failures)
+			},
+			rename: (input, failures) => {
+				const { session, path, name } = input as { session: string; path: string; name: string }
+				const rename = async () => {
+					const to = await trash.rename(path, name)
+					await follow(session, path, to)
+					return { path: to }
+				}
+				return told(rename(), failures)
+			},
+			folder: (input, failures) => {
+				const { path, name } = input as { path: string; name: string }
+				return told(trash.makeFolder(path, name).then((path) => ({ path })), failures)
+			},
 			discard: (input, failures) => {
 				const { path } = input as { path: string }
 				return told(trash.discard(path).then((id) => ({ id: id ?? null })), failures)
@@ -230,8 +250,12 @@ const plugin: Plugin.Plugin = {
 		const keep = async (by: string, path: string, as?: string) => {
 			const from = await inside(directory, path)
 			const to = await trash.keep(from, as)
-			for (const id of await store.showing(from)) if (id === by || (await session(id))?.location.directory === directory) await store.rename(id, from, to)
+			await follow(by, from, to)
 			return to
+		}
+		/** `from` is `to` now, on every display that has it or something in it. */
+		const follow = async (by: string, from: string, to: string) => {
+			for (const id of await store.showingIn(from)) if (id === by || (await session(id))?.location.directory === directory) await store.rename(id, from, to)
 		}
 
 		/** The item with nothing in it that isn't so, or the reason why it can't be shown. */
