@@ -64,7 +64,7 @@ impl Open {
 
 fn style() -> TextStyle {
     // A pair of letters that is drawn as one would leave its cells.
-    let mut style = text::CODE.lh(18.0);
+    let mut style = text::CODE;
     style.features = "'calt' 0, 'liga' 0";
     style
 }

@@ -119,8 +119,8 @@ test("when OpenCode was ended", async () => {
 }, LIMIT)
 
 test("when its folder is still prepared", async () => {
-	const [begun, go, setups] = [join(world.home, "prepared"), join(world.home, "go"), join(world.home, ".config/projectile-committing/setups.json")]
-	writeFileSync(setups, JSON.stringify({ projects: { [folder]: { worktree_made: [`echo x >> ${begun}; until [ -e ${go} ]; do sleep 0.1; done`] } } }))
+	const [begun, go] = [join(world.home, "prepared"), join(world.home, "go")]
+	await world.setups({ projects: { [folder]: { worktree_made: [`echo x >> ${begun}; until [ -e ${go} ]; do sleep 0.1; done`] } } })
 	const cells = Object.entries(CHANGES).map(([name, { runs, does }]) => ({ id: `task_way${++count}`, name, runs, does }))
 	for (const { id, name } of cells) {
 		world.work(`Prepared, ${name}`, failed)
@@ -133,7 +133,7 @@ test("when its folder is still prepared", async () => {
 		await seen()
 	} finally {
 		writeFileSync(go, "")
-		rmSync(setups)
+		await world.setups({})
 	}
 	await Bun.sleep(5000)
 	for (const { id, name, runs } of cells) {
@@ -172,12 +172,12 @@ const post = (session: string, text: string) => {
 const wake = (session: string, text: string) => world.call("POST", `session/${session}/synthetic`, { text })
 
 /** How it is woken from elsewhere. */
-const ELSEWHERE: Record<string, { restarts?: boolean; wakes: (worker: string, words: string) => Promise<unknown> | unknown }> = {
-	"an agent saves a post with the tracker's own tool": { wakes: post },
+const ELSEWHERE: Record<string, { restarts?: boolean; ended?: boolean; wakes: (worker: string, words: string) => Promise<unknown> | unknown }> = {
+	"an agent saves a post with the tracker's own tool": { ended: true, wakes: post },
 	"the window has it go on after a restart": { restarts: true, wakes: wake },
 	"the user writes in its conversation": { wakes: (worker, text) => world.call("POST", `session/${worker}/prompt`, { text, metadata: { "projectile-committing-by": "user" } }) },
 }
-for (const [way, { restarts, wakes }] of Object.entries(ELSEWHERE))
+for (const [way, { restarts, ended, wakes }] of Object.entries(ELSEWHERE))
 	test(`when ${way}`, async () => {
 		const cells = await Promise.all(
 			Object.entries(CHANGES).map(async ([name, { runs, does }]) => {
@@ -197,6 +197,14 @@ for (const [way, { restarts, wakes }] of Object.entries(ELSEWHERE))
 			await world.serve()
 		}
 		await Promise.all(cells.map(({ id, session }) => wakes(session, `Words for ${id}.`)))
+		if (ended) {
+			// It has ended its task, so it does nothing for whoever isn't the user or the Coordinator, and nobody is asked.
+			for (const { name, file, session } of cells) {
+				await until(`${name}: the refusal`, async () => JSON.stringify(await world.steps(session)).includes("You ended your task with"), 30_000)
+				expect([name, existsSync(file), (await pending(session)).length]).toEqual([name, false, 0])
+			}
+			return
+		}
 		for (const { name, file, runs, session } of cells) {
 			await until(`${name}: a step or a question`, async () => existsSync(file) || (await pending(session)).length > 0, 30_000)
 			expect([name, existsSync(file)]).toEqual([name, runs])
