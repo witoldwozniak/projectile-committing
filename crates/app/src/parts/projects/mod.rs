@@ -267,7 +267,13 @@ pub fn home(s: &App, places: Places) -> El {
     let places = Places { provider: ::text_box::without_provider(s, s.here()), ..places };
     let page = ::projects::view_page(s, places).grow(1.0).min_h(0.0);
     // Below the page: what goes wrong is said in the first seconds too, and would push away what the user is about to click.
-    col().key("start").child(page).children(troubles(s, s.trouble()))
+    // Each is a page of its own, though they stand in the same place.
+    let key = match s.place() {
+        host::Place::Usage => "start-usage",
+        host::Place::Settings => "start-settings",
+        _ => "start",
+    };
+    col().key(key).child(page).children(troubles(s, s.trouble()))
 }
 
 /// The chat and the display, or one of them when `room` is too narrow for both. `chat` is told whether it stands alone.

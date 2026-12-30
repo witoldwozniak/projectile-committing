@@ -1002,6 +1002,7 @@ impl App {
             tx.blur();
         }
         tx.instant();
+        ::projects::went(self);
         tx.set_title(self.title());
     }
 
