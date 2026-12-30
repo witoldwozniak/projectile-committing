@@ -3194,3 +3194,36 @@ fn a_conversation_belongs_to_the_clone_that_it_works_in() {
     let right = [&renamed, &clone, &clone].map(String::clone);
     live.until("the new name of the folder", |live| homes(live)[..3] == right);
 }
+
+/// Its folder was renamed, so every tool would fail there.
+#[test]
+fn a_conversation_goes_on_in_the_folder_that_it_is_moved_to() {
+    let read = |said: &str| {
+        let input = json!({"path": "notes.md"});
+        json!({"said": said, "turns": [{"tools": [{"name": "read", "input": input}]}, {"text": "Done."}]})
+    };
+    let mut live = start(&json!({"title": "A chat", "rules": [read("Read it"), read("And now"), read("Once more")]}));
+    let before = live.folder();
+    let session = live.say_first("Read it");
+    live.until_quiet(&session);
+    let worked = |live: &Live| {
+        let steps = replies(live, &session).into_iter().flat_map(|reply| reply.steps());
+        steps.map(|step| step.state == StepState::Done).collect::<Vec<_>>()
+    };
+    let after = format!("{before}-renamed");
+    std::fs::rename(&before, &after).unwrap();
+    live.say(&session, "And now", When::Now);
+    live.until("the tool that fails", |live| worked(live).len() == 2);
+    live.until_quiet(&session);
+    live.carry_out(Command::WorkIn { session: session.clone(), directory: after.clone() });
+    live.until("the new folder", |live| live.store.session(&session).unwrap().directory == after);
+    live.say(&session, "Once more", When::Now);
+    live.until("the tool that works again", |live| worked(live).len() == 3);
+    live.until_quiet(&session);
+    assert_eq!(worked(&live), [true, false, true]);
+    assert!(!std::path::Path::new(&before).exists(), "nothing brings the old folder back");
+    // A folder that isn't there is refused, and the conversation stays where it is.
+    let ticket = live.send(Command::WorkIn { session: session.clone(), directory: before });
+    assert!(matches!(live.answer(ticket), Update::Refused { .. }));
+    assert_eq!(live.store.session(&session).unwrap().directory, after);
+}

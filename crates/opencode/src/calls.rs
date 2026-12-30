@@ -251,6 +251,10 @@ pub(crate) enum What {
         session: String,
         change: Value,
     },
+    WorkIn {
+        session: String,
+        directory: String,
+    },
     Delete {
         session: String,
     },
@@ -452,7 +456,8 @@ impl What {
             | What::Guard { session, .. }
             | What::Compact { session, .. }
             | What::Update { session, .. }
-            | What::Delete { session } => Some(session),
+            | What::Delete { session }
+            | What::WorkIn { session, .. } => Some(session),
             // One that takes back a message has to come after it. Any other stop doesn't wait.
             What::Stop { session, on_way, going, .. } if !(on_way.is_empty() && going.is_empty()) => Some(session),
             _ => None,
@@ -821,6 +826,10 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         What::Compact { session, id } => done(ticket, server.compact(&session, &id, None).await),
         What::Update { session, change } => done(ticket, server.write("PATCH", &at(&session, ""), Some(change)).await),
         What::Delete { session } => done(ticket, server.delete_session(&session).await),
+        What::WorkIn { session, directory } => {
+            let body = json!({"directory": directory});
+            done(ticket, server.write("POST", &at(&session, "/move"), Some(body)).await)
+        }
     }
 }
 
