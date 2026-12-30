@@ -13,8 +13,10 @@ use crate::{DisplayHost, changes, shortcuts, terminals, web};
 /// The key of the field for the address of a web page.
 pub const ADDRESS: &str = "display-address";
 
-/// Says that what was entered as an address leads to no page.
-pub fn wrong_address(look: &Look, typed: &str) -> El {
+/// Says that what was entered as an address leads to no page, as long as it stands in the field. That is asked for also when
+/// nobody types, so that says nothing.
+pub fn wrong_address(look: &Look, refused: Option<&str>, typed: &str) -> Option<El> {
+    refused.filter(|refused| *refused == typed)?;
     let words = if names_somebody(typed) {
         "This address can't be opened here, because a name or a password stands before the site. Take out what is before the \
          \u{201c}@\u{201d}. It wasn't sent anywhere."
@@ -23,7 +25,7 @@ pub fn wrong_address(look: &Look, typed: &str) -> El {
     };
     let words = rune::text(words.to_owned());
     let line = row().key("address-wrong").role("alert").w_full().shrink_by(0.0).px(space::M).py(space::XS);
-    line.child(words.font(text::SMALL).color(look.waits).wrap().grow(1.0).min_w(0.0))
+    Some(line.child(words.font(text::SMALL).color(look.waits).wrap().grow(1.0).min_w(0.0)))
 }
 
 /// Whether something stands before the site, such as in "name:password@site". What stands there can let somebody in, and can have
@@ -90,7 +92,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, is_empty: bool) -> El {
     };
     let open = [
         vec![changed(s, session, is_empty), files(s, session, is_empty), browser(s, session, is_empty)],
-        s.display().is_wrong.then(|| wrong_address(look, &s.display().address.text)).into_iter().collect(),
+        wrong_address(look, s.display().refused.as_deref(), &s.display().address.text).into_iter().collect(),
         shells(s, session, is_empty),
         more.opens,
     ];
@@ -164,14 +166,11 @@ fn browser<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> El {
         .placeholder("Address")
         .plain()
         .width(None)
-        .on_edit(|s: &mut H| {
-            s.display_mut().is_wrong = false;
-            &mut s.display_mut().address
-        })
+        .on_edit(|s: &mut H| &mut s.display_mut().address)
         .on_submit(move |s: &mut H, tx: &mut Tx| {
             let state = s.display_mut();
             let Some(address) = web::address(&state.address.text) else {
-                state.is_wrong = !state.address.text.trim().is_empty();
+                state.refused = Some(state.address.text.clone()).filter(|typed| !typed.trim().is_empty());
                 return;
             };
             state.address = rune::TextEdit::default();

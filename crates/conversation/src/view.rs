@@ -10,7 +10,8 @@ use rune_kit::{Kit, Markdown, MarkdownStyle, TextArea};
 use rune_theme_opencode::icons as shared;
 use types::tracker::{Author, Content, MessageRef};
 use types::{
-    Command, Compaction, Failure, Item, Message, Part, Reply, State as Doing, StepState, Talk, UserMessage, naming,
+    Command, Compaction, Failure, Item, Message, Outcome, Part, Reply, State as Doing, StepState, Talk, UserMessage,
+    naming,
 };
 
 use crate::actions::{self, On};
@@ -19,7 +20,7 @@ use crate::links::{self, Leads};
 use crate::page::{Goes, Page, Row, Turn, What, is_quiet, place, said, when};
 use crate::state::{Asks, Kind, Older, Room, Step, Way, Writing};
 use crate::steps::{self, dots, files, lines, step};
-use crate::{ConversationHost, dense, icons, offset, state};
+use crate::{ConversationHost, dense, icons, offset, ours, state};
 
 /// How close the top has to be for older messages to be asked for: a few screens, so that they are there in time.
 const NEAR_TOP: f32 = 1500.0;
@@ -431,7 +432,7 @@ fn message<H: ConversationHost>(s: &H, d: &Rc<Drawing>, one: &Row, room: &Frame)
     match (&one.what, at(talk, &one.what)) {
         (What::Turn(turn), _) => turn_row(s, d, talk, one, turn, room),
         (_, Some(Message::User(message))) => user_row(s, d, talk, message, room),
-        (_, Some(Message::Notice(notice))) => aside(s, &notice.id, &notice.text),
+        (_, Some(Message::Notice(notice))) => aside(s, &notice.id, &notice.text, notice.about.as_deref()),
         (_, Some(Message::Compaction(compaction))) => compaction_row(s, d, compaction),
         _ => el(),
     }
@@ -1147,7 +1148,7 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
             let why = step.error.as_deref().and_then(|error| error.lines().next());
             let why = why.map_or_else(String::new, |why| format!(". {why}"));
             let how = if turn.goes(talk, reply, step) == Goes::BrokeOff { "was cut off" } else { "failed" };
-            failure_line(look, &format!("This step {how}: {}{why}", steps::name(step)))
+            failure_line(look, &format!("This step {how}: {}{why}", steps::name(s.store(), step)))
         }));
     }
     let failures = turn.failures(talk);
@@ -1335,9 +1336,11 @@ fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, labe
 fn workers<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, turn: &Turn) -> Vec<El> {
     let look = s.look();
     let mut seen: Vec<&str> = Vec::new();
-    for thread in turn.steps(talk).filter_map(|step| step.thread.as_deref()) {
-        if !seen.contains(&thread) {
-            seen.push(thread);
+    for step in turn.steps(talk) {
+        for thread in step.thread.as_deref().into_iter().chain(ours::workers(s.store(), step)) {
+            if !seen.contains(&thread) {
+                seen.push(thread);
+            }
         }
     }
     let card = |thread: &&str| {
@@ -1352,8 +1355,11 @@ fn workers<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, turn: &Turn) ->
             Doing::Failed => (Mark::Failed, "failed"),
             Doing::Later => (Mark::Quiet, "continues later"),
             _ if store.is_gone(thread) => (Mark::Quiet, "deleted"),
-            _ if store.session(thread).is_some_and(|known| known.idle.is_some()) => (Mark::Done, "done"),
-            _ => (Mark::Quiet, ""),
+            _ => match store.session(thread).filter(|known| known.idle.is_some()) {
+                Some(known) if store.outcome(known) == Some(Outcome::Stopped) => (Mark::Quiet, "stopped"),
+                Some(_) => (Mark::Done, "done"),
+                None => (Mark::Quiet, ""),
+            },
         };
         let agent = store.session(thread).and_then(|known| known.agent.as_deref());
         let agent = agent.map(|agent| store.agent_name(thread, agent));
@@ -1479,8 +1485,11 @@ fn changed<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, one: &Row, turn
 
 // What nobody said
 
-fn aside<H: ConversationHost>(s: &H, id: &str, words: &str) -> El {
+/// `about`: the session that a click opens.
+fn aside<H: ConversationHost>(s: &H, id: &str, words: &str, about: Option<&str>) -> El {
     let look = s.look();
+    let leads = about.filter(|session| s.store().session(session).is_some()).map(str::to_owned);
+    let label = format!("{words} Open its thread");
     let words = rune::text(words.to_owned()).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
     row()
         .key(format!("message-{id}"))
@@ -1496,6 +1505,11 @@ fn aside<H: ConversationHost>(s: &H, id: &str, words: &str) -> El {
                 .child(icon(&shared::INFO, size::SMALL_SIGN).color(look.muted)),
         )
         .child(words.shrink().min_w(0.0))
+        .children(leads.map(|session| {
+            small_button(look, &format!("about-{id}"), "Open")
+                .label(label)
+                .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(session.clone()), tx))
+        }))
 }
 
 fn compaction_row<H: ConversationHost>(s: &H, d: &Drawing, one: &Compaction) -> El {
