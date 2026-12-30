@@ -422,14 +422,15 @@ pub fn starting<H: ProjectsHost>(s: &H, record: &Record) -> bool {
 }
 
 /// The folders of the projects that something can be asked of here. The window reads their catalogs, because only they tell
-/// whether the server has the plugin that does it.
+/// whether the server has the plugin that does it. The page "Usage" needs one too, for the names of the models.
 pub fn need_catalogs<H: ProjectsHost>(s: &H) -> BTreeSet<String> {
     let starts = s.store().records.iter().filter_map(|record| match &record.content {
         Content::Task(task) if runs(task) || can_start(s, record, task) => home_of(s, record),
         _ => None,
     });
     let waiting = waiting(s).into_iter().filter_map(|(record, ..)| home_of(s, record));
-    starts.chain(waiting).chain(can_report(s)).map(str::to_owned).collect()
+    let names = s.store().projects.order().first().filter(|_| s.place() == host::Place::Usage).map(String::as_str);
+    starts.chain(waiting).chain(can_report(s)).chain(names).map(str::to_owned).collect()
 }
 
 /// Why nobody would do now what is asked of the project in the folder `home`: `what`, such as "start tasks".
