@@ -1244,6 +1244,46 @@ fn the_next_window_shows_pages_where_they_were_last() {
     assert_eq!(kept_as(&next, PART)["moved"].as_array().unwrap().len(), 1);
 }
 
+/// It never came to its end, where a window keeps what is left.
+#[test]
+fn the_pages_of_a_window_that_was_killed_are_there_in_the_next() {
+    let page = |address: &str| Item::Web { address: address.into(), profile: Profile::User };
+    let tabs: &[&[(Item, bool)]] = &[&[(page("page-1"), true), (page("page-2"), false)]];
+    let mut stage = shows(Look::dark(), tabs);
+    let typed = json!({"unsaved": [], "comments": [], "pages": {}, "of a newer version": 1});
+    stage.keep(PART, typed);
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    let opened = |address: &str, passing| Mine { session: ROOT.into(), address: address.into(), passing };
+    stage.part.mine.0.insert("page-1".into(), opened("https://example.org/mine", false));
+    stage.part.mine.0.insert("page-2".into(), opened("https://example.org/pop-up?code=4711", true));
+    // Typed or pasted by the user, on the display of a conversation that isn't read yet.
+    let long = format!("https://example.org/a?state=4711{}&room=2", "a".repeat(40));
+    let user_pass = "https://example.org/a?user_pass=4711";
+    let secret = ["https://example.org/a?token=4711", user_pass, "https://me:4711@example.org/", &long];
+    for (name, address) in ["page-3", "page-4", "page-5", "page-6"].into_iter().zip(secret) {
+        stage.part.mine.0.insert(name.into(), Mine { session: "ses_other".into(), ..opened(address, false) });
+    }
+    let mut stage = drawn(stage, LONE);
+    stage.update(|s, tx| _ = poll(s, tx));
+    stage.update(|s, _| s.part.went(ROOT, "0", "page-1", "https://example.org/mine/2"));
+    stage.update(|s, tx| _ = poll(s, tx));
+    let kept = stage.state.kept(PART).unwrap().clone();
+    assert!(!kept.to_string().contains("4711"), "{kept}");
+    assert_eq!(kept["of a newer version"], 1);
+    // Without the part that lets somebody in, it is still a page to go back to.
+    assert_eq!(kept["pages"]["page-5"]["address"], "https://example.org/");
+    assert_eq!(kept["pages"]["page-6"]["address"], "https://example.org/a?room=2");
+    let mut next = shows(Look::dark(), tabs);
+    next.keep(PART, kept);
+    hear(&mut next, &Update::Connected, &mut Tx::default());
+    assert_eq!(next.part.stands_at(ROOT, "0", "page-1"), Some("https://example.org/mine/2"));
+    // Closed, nobody finds it in the file any more.
+    stage.update(|s, _| s.part.canvases = shows(Look::dark(), &[&[(page("page-2"), true)]]).part.canvases);
+    stage.update(|s, tx| _ = poll(s, tx));
+    let kept = stage.state.kept(PART).unwrap().to_string();
+    assert!(!kept.contains("example.org/mine"), "{kept}");
+}
+
 #[test]
 fn what_was_typed_in_a_deleted_file_is_found_and_decided() {
     let writes = |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Write { .. }))).count();
@@ -4001,6 +4041,24 @@ fn new_tabs_that_are_out_of_sight_are_counted_and_lead_there() {
     drawn.set_viewport((3000.0, 860.0), 1.0);
     settle(&mut drawn);
     assert_eq!(says(&mut drawn), None);
+}
+
+/// What stands before a site can be a password, and nobody else gets it.
+#[test]
+fn an_address_with_a_password_stays_in_its_field_and_says_why() {
+    let mut stage = guide(Look::dark());
+    empties(&mut stage);
+    let mut page = drawn(stage, LONE);
+    click(&mut page, "display-address");
+    for letter in "ada:4711@example.org".chars() {
+        page.key(KeyEvent { key: rune::Key::Text(letter.to_string()), mods: rune::Mods::NONE });
+    }
+    page.state.done.clear();
+    page.key(KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE });
+    (0..4).for_each(|_| _ = page.frame(1.0 / 60.0));
+    assert!(words(&mut page).contains("a name or a password stands before the site"), "{}", words(&mut page));
+    assert_eq!(page.state.done, [], "nothing opens");
+    assert_eq!(page.state.part.address.text, "ada:4711@example.org");
 }
 
 /// Enter on an address that leads to no page says so and leaves the field as it is: what is typed next is for it, too.

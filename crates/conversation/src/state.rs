@@ -140,6 +140,8 @@ pub(crate) enum Way {
         words: Option<String>,
         /// Shared, because a question about the step has it in each of its buttons.
         attached: Arc<[Attachment]>,
+        /// `/rewind` in the text box asked for it. The text box also asks the user what `/rewind` can't do without them.
+        typed: bool,
     },
     Forth,
 }
@@ -542,7 +544,9 @@ fn watch<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
 /// Takes the question about files away without an answer. What was refused is said then, so that it isn't lost.
 fn give_up<H: ConversationHost>(s: &mut H, session: &str) {
     if let Some(asks) = s.conversation_mut().room_mut(session).asks.take() {
-        s.say(asks.why);
+        // Elsewhere nobody would know what it is about.
+        let there = s.on_screen(session);
+        s.say(if there { asks.why } else { format!("In #{}: {}", s.name(session), asks.why) });
     }
 }
 
@@ -610,6 +614,7 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             }
             if let Some((step, Refusal::Overwrites { why, files, unclear, stays, nothing })) = step.zip(Some(why))
                 && s.on_screen(&step.session)
+                && !matches!(step.way, Way::Back { typed: true, .. })
             {
                 let session = step.session.clone();
                 let asks = Asks {

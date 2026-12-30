@@ -1850,6 +1850,26 @@ fn what_a_rewind_gave_back_stays_when_its_message_went_for_good() {
     }
 }
 
+/// The text box asks about the files of `/rewind`, so the chat doesn't ask too.
+#[test]
+fn the_text_box_alone_asks_about_its_own_step_back() {
+    for typed in [true, false] {
+        let mut drawn = all_of_m08();
+        if typed {
+            drawn.update(|s, _| {
+                s.done.push(back(true, false));
+                crate::went_back(s, ROOM, "m08", true, Ticket(1));
+            });
+        } else {
+            click(&mut drawn, "do-rewind-m08");
+            run(&mut drawn, 60);
+            click(&mut drawn, "rewind-files");
+        }
+        overwrites(&mut drawn, &["src/lamp.rs"], &[]);
+        assert_eq!(words(&mut drawn).contains("src/lamp.rs"), !typed);
+    }
+}
+
 /// Refuses the last command, because it would overwrite files.
 fn overwrites(drawn: &mut Runtime<Window>, files: &[&str], unclear: &[&str]) {
     let own = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
@@ -1987,7 +2007,8 @@ fn files_are_overwritten_only_after_a_yes() {
 
 #[test]
 fn a_question_about_files_that_goes_unanswered_is_said() {
-    let said = |drawn: &Runtime<Window>| drawn.state.done.last() == Some(&Done::Said("Files.".into()));
+    let says = |drawn: &Runtime<Window>, wanted: &str| matches!(drawn.state.done.last(), Some(Done::Said(says)) if says == wanted);
+    let said = |drawn: &Runtime<Window>| says(drawn, "Files.");
     let refused = |ticket| {
         let why = Refusal::Overwrites {
             why: "Files.".into(),
@@ -2010,7 +2031,8 @@ fn a_question_about_files_that_goes_unanswered_is_said() {
         s.place = Place::Home;
         poll(s, tx);
     });
-    assert!(said(&drawn));
+    let name = drawn.state.name(ROOM);
+    assert!(says(&drawn, &format!("In #{name}: Files.")), "nobody there would know what it is about");
 
     // They were elsewhere before the answer came. Then the window has to say it, and there is no question.
     let mut drawn = all_of_m08();

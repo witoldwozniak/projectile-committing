@@ -1243,6 +1243,61 @@ fn a_question_about_files_is_not_said_twice() {
     assert_eq!(asks(true).as_deref(), Some("Files."));
 }
 
+/// As "Rewind to here" at the message does, and "Bring them back" takes it out again.
+#[test]
+fn rewind_in_the_text_box_gives_the_message_back() {
+    let mut app = app();
+    exists(&mut app);
+    let session = app.open.clone();
+    let picture = types::Attachment { name: "map.png".into(), mime: "image/png".into(), data: Some("TWFw".into()) };
+    let said = types::UserMessage {
+        id: "msg_1".into(),
+        created: Some(1),
+        text: "Paint the lamp.".into(),
+        files: vec![picture.clone()],
+        ..Default::default()
+    };
+    let messages = vec![types::Message::User(said)];
+    app.store.apply(Update::Messages { session: session.clone(), messages, older: false });
+    let mut drawn = host::draw(app, (1400.0, 900.0), crate::view::view);
+    let press = |drawn: &mut rune::Runtime<App>, key: rune::Key| {
+        let key = rune::KeyEvent { key, mods: rune::Mods::NONE };
+        drawn.key(key.clone());
+        drawn.key_up(key);
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    drawn.update(|app, tx| {
+        app.page = Page::Talk;
+        text_box::insert(app, ROOT, host::Insert::Text("Mine".into()), tx);
+        app.text_box.state.draft_mut(ROOT).unwrap().edit = TextEdit::new("/rewind");
+        app.text_box.state.draft_mut(ROOT).unwrap().edit.focused = true;
+    });
+    drawn.frame(1.0);
+    (0..3).for_each(|_| press(&mut drawn, rune::Key::Enter));
+    let draft = |drawn: &rune::Runtime<App>| {
+        let draft = drawn.state.text_box.state.draft(ROOT).unwrap();
+        (draft.edit.text.clone(), draft.files.len())
+    };
+    assert_eq!(draft(&drawn), (String::new(), 0), "it may still be refused");
+    let hear = |drawn: &mut rune::Runtime<App>| {
+        // The ticket of the step isn't known here, and there aren't many.
+        drawn.update(|app, tx| (0..1000).for_each(|ticket| app.hear(&Update::Done(types::Ticket(ticket)), tx)));
+        drawn.frame(1.0);
+    };
+    hear(&mut drawn);
+    assert_eq!(draft(&drawn), ("Paint the lamp.".to_owned(), 1));
+    drawn.update(|app, tx| {
+        let known = app.store.session(ROOT).unwrap().clone();
+        let hidden = Update::Session(Box::new(types::Session { rewound_to: Some("msg_1".into()), ..known }));
+        app.store.apply(hidden.clone());
+        app.hear(&hidden, tx);
+    });
+    (0..3).for_each(|_| _ = drawn.frame(1.0));
+    host::click(&mut drawn, "undo-rewind-ses_root");
+    hear(&mut drawn);
+    assert_eq!(draft(&drawn), (String::new(), 0));
+}
+
 #[test]
 fn messages_that_could_not_be_read_again_are_said_to_be_missing() {
     let (mut app, asked) = asking();
@@ -1278,6 +1333,65 @@ fn an_error_the_person_has_seen_makes_room_for_news() {
     );
     let all = [("ses_error", State::Failed), ("ses_reply", State::NewReply), ("ses_seen", State::Idle)];
     assert_eq!(going_on(&app, "/a"), all);
+}
+
+/// Two things can go wrong at once, and a line that stood there for a moment wasn't read.
+#[test]
+fn a_new_message_leaves_the_one_before_it_until_somebody_closes_that() {
+    use host::Host as _;
+    use text_box::TextBoxHost as _;
+    let mut app = app();
+    exists(&mut app);
+    ["one", "two", "one", "three"].iter().for_each(|said| app.say((*said).into()));
+    let all = |app: &App| app.problem.iter().chain(&app.earlier).cloned().collect::<Vec<_>>().join(" ");
+    assert_eq!(all(&app), "three one two", "the same twice is one");
+    app.page = Page::Talk;
+    let mut drawn = host::draw(app, (1400.0, 900.0), crate::view::view);
+    let at = |drawn: &rune::Runtime<App>, key: &str| drawn.presented(key).map(|(rect, _)| rect[1]);
+    assert!(at(&drawn, "problem-2") < at(&drawn, "problem-1") && at(&drawn, "problem-1") < at(&drawn, "problem"));
+    let pass = |drawn: &mut rune::Runtime<App>, seconds: f64| {
+        drawn.update(|app, tx| _ = app.poll(app.clock() + seconds, tx));
+        drawn.frame(0.1);
+    };
+    host::click(&mut drawn, "close-problem-1");
+    pass(&mut drawn, 1.0);
+    assert_eq!(all(&drawn.state), "three two");
+    // A double click closes one: the next one moved under the pointer.
+    host::click(&mut drawn, "close-problem");
+    host::click(&mut drawn, "close-problem");
+    assert_eq!(all(&drawn.state), "two");
+    pass(&mut drawn, 1.0);
+    host::click(&mut drawn, "close-problem");
+    assert_eq!(all(&drawn.state), "");
+    // Whoever sends a message has seen them.
+    drawn.update(|app, _| {
+        (0..9).for_each(|at| app.say(at.to_string()));
+        assert_eq!(all(app), "8 7 6 5 4");
+        (0..5).for_each(|at| app.say(format!("{at} {}", "long ".repeat(300))));
+    });
+    drawn.frame(0.1);
+    let (rect, _) = drawn.presented("earlier-problems").unwrap();
+    assert!(rect[3] <= 240.0, "there is room to write: {rect:?}");
+    drawn.update(|app, tx| {
+        app.sent(ROOT, "msg_1", true, tx);
+        assert_eq!(all(app), "");
+    });
+}
+
+/// What isn't so any more goes, also when something else was said since.
+#[test]
+fn an_earlier_message_that_is_over_goes() {
+    let mut app = app();
+    app.says(format!("The chat was deleted.{GOES_HERE}"));
+    app.says(format!("{} The disk is full.", text_box::UNKEPT));
+    app.says("Something else.".into());
+    app.write_again(&mut Tx::default());
+    assert_eq!(app.earlier, [format!("The chat was deleted.{GOES_HERE}")]);
+    app.moved(&mut Tx::default());
+    assert_eq!(
+        (app.problem.as_deref(), &*app.earlier),
+        (Some("Something else."), &["The chat was deleted.".to_owned()][..])
+    );
 }
 
 /// It can be one of another conversation, and nobody may have read the error yet.
@@ -4348,7 +4462,11 @@ fn a_window_whose_team_ended_says_so_and_whether_there_is_another_one() {
     let control = folder.join("control.sock");
     app.problem = Some("Kept.".into());
     app.opened_by(Some(crate::team::Team::gone(control.clone())), Some("No secrets.".into()));
-    assert_eq!(app.problem.as_deref(), Some("Kept. No secrets."), "neither hides the other");
+    assert_eq!(
+        (app.problem.as_deref(), &*app.earlier),
+        (Some("No secrets."), &["Kept.".to_owned()][..]),
+        "neither hides the other"
+    );
     let tx = &mut Tx::default();
     app.poll(10.0, tx);
     assert!(app.trouble().is_empty(), "nobody looks while its server is there");
@@ -4677,6 +4795,23 @@ fn a_window_asks_before_it_closes_with_a_field_that_has_no_copy() {
     within(&mut app, 0.0, |app| crate::crash::unkept(app).is_some());
     assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Defer);
     assert!(matches!(app.leaves, Some(closing::Leaves::Unkept(_))));
+}
+
+#[test]
+fn a_window_that_somebody_comes_to_has_what_they_changed_in_another_one() {
+    let mut app = app();
+    let folder = app.kept.folder().to_owned();
+    host::Host::keep(&mut app, "projects", json!({"order": [["/a"], ["/b"]]}));
+    let mut other = next_window(&folder);
+    let settings = Settings { go_on: false, colors: types::Colors::Lighter, ..Settings::default() };
+    host::Host::change_settings(&mut other, settings.clone());
+    host::Host::keep(&mut other, "projects", json!({"swapped": true}));
+    app.looks(false);
+    assert_ne!(app.kept.settings(), &settings);
+    app.looks(true);
+    assert_eq!(app.kept.settings(), &settings);
+    assert_eq!(app.kept.part("projects").unwrap()["swapped"], true);
+    assert_eq!(app.agents.goes_on(), Some(false), "the adapter of this window hears it too");
 }
 
 /// The text box writes only the drafts that changed since the last time.
