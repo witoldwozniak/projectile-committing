@@ -450,7 +450,7 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
     }
     let host = web.host.get_or_insert_with(|| {
         // Without this it would share its folder, and so the sign-ins, with OpenCode's own app.
-        if let Some(home) = rune::dirs::AppDirs::new(HOME) {
+        if let Some(home) = crate::engine::home() {
             browser_pane::installer::set_home(home);
         }
         let mut host = BrowserHost::new();
@@ -954,8 +954,9 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
             .key(format!("address-{tab}"))
     };
     let whose = match profile {
-        Profile::User => "Your sign-ins",
-        Profile::Agents => "Without your sign-ins",
+        Profile::User if crate::engine::window() > 1 => format!("Sign-ins of window {}", crate::engine::window()),
+        Profile::User => "Your sign-ins".to_owned(),
+        Profile::Agents => "Without your sign-ins".to_owned(),
     };
     let outside = {
         let address = shown.map_or(address, |tab| &tab.url).to_owned();

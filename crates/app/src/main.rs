@@ -67,6 +67,10 @@ fn main() -> ExitCode {
         setting_up::open();
         return ExitCode::SUCCESS;
     }
+    // SAFETY: only the threads of a window use the variables, and it isn't there yet.
+    if let Err(problem) = unsafe { display::count_window() } {
+        eprintln!("If another window is open, the built-in browser works in one of them only: {problem}");
+    }
     let launch = match launch::parse(args).and_then(|options| launch::launch(&options)) {
         Ok(launch) => launch,
         Err(problem) => {

@@ -17,6 +17,8 @@ mod canvas;
 mod changes;
 mod comment;
 pub mod copies;
+#[cfg(not(target_arch = "wasm32"))]
+mod engine;
 mod files;
 mod folder;
 mod frame;
@@ -45,6 +47,8 @@ mod term;
 mod web;
 
 pub use canvas::{Ask, By, Canvas, Canvases, Missing, Question, Side, Tab};
+#[cfg(not(target_arch = "wasm32"))]
+pub use engine::count_window;
 pub use files::{Drawn, Id, Raw, typing};
 pub use frame::{layer, name_of, parts, view};
 pub use held::{poll as hold, sent, unfocus};
