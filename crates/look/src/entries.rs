@@ -118,9 +118,9 @@ pub fn quiet_entry(look: &Look, key: &str, says: &str, name: &str) -> El {
         .child(rune::text(name.to_owned()).font(text::BODY).color(look.muted).truncate().min_w(0.0))
 }
 
-/// What is quietly said behind a name.
+/// What is quietly said behind a name. Where there is no room for both, it is cut first.
 pub fn detail(words: impl Into<String>, color: Color) -> El {
-    rune::text(words.into()).font(text::SMALL).color(color).truncate().min_w(0.0)
+    rune::text(words.into()).font(text::SMALL).color(color).truncate().min_w(0.0).shrink_by(1000.0)
 }
 
 /// The small heading above a group of them.
@@ -146,6 +146,7 @@ pub fn tile(look: &Look, key: &str, says: &str, kind: Kind, name: &str, roomy: b
 mod tests {
     use super::*;
 
+    /// 3 to 1 is what WCAG wants for a picture. The name beside it is plain text.
     #[test]
     fn the_icon_of_each_kind_can_be_seen_on_its_tile() {
         for look in [Look::dark(), Look::lighter()] {
@@ -153,7 +154,7 @@ mod tests {
                 let color = look.kind(kind);
                 for ground in [look.chat, look.side] {
                     let seen = crate::tests::contrast(color, ground.mix(color, SHADE));
-                    assert!(seen >= 4.5, "{kind:?}: {seen:.1}");
+                    assert!(seen >= 3.0, "{kind:?}: {seen:.1}");
                 }
             }
         }

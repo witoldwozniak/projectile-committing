@@ -237,15 +237,118 @@ fn the_open_tab_and_plus_stay_in_view_when_tabs_need_more_room() {
 }
 
 #[test]
-fn what_plus_opens_wraps_in_a_narrow_display() {
+fn what_can_be_opened_has_one_column_in_a_narrow_display() {
     let stage = shows(Look::dark(), &[]);
     let Item::Chat { session } = thread(&stage) else { unreachable!() };
     let thread = format!("open-chat-{session}");
-    let mut drawn = drawn(stage, (320.0, 700.0));
-    let at = |key: &str| drawn.find(key).expect("it is drawn");
-    assert!(at(&thread).0 < 320.0 && at(&thread).1 > at("open-files").1, "it is on a line below");
-    click(&mut drawn, &thread);
-    assert_eq!(asked(&drawn.state).last().unwrap().1["item"]["session"], session);
+    for (width, columns) in [(320.0, 1), (900.0, 2)] {
+        let mut drawn = drawn(shows(Look::dark(), &[]), (width, 1000.0));
+        let elements = drawn.elements();
+        let rect = |key: &str| elements.iter().find(|one| one.path.ends_with(key)).expect("it is drawn").rect;
+        let names = ["Document", "Presentation", "Design", "Sheet", "Table of data", "Whiteboard", "3D build"];
+        let tiles = names.map(|name| rect(&format!("new-{name}")));
+        let mut lefts: Vec<i32> = tiles.iter().map(|[x, ..]| *x as i32).collect();
+        // All rows begin at one edge.
+        let rows = ["open-changes", "open-files", "open-browser", "open-terminal", "open-duel", "trash", &thread];
+        assert!(rows.iter().all(|row| rect(row)[0] as i32 == lefts[0]), "{width}");
+        lefts.sort_unstable();
+        lefts.dedup();
+        assert_eq!(lefts.len(), columns, "{width}");
+        assert!(tiles.iter().all(|[x, _, wide, _]| *x >= 0.0 && x + wide <= width), "{width}: {tiles:?}");
+        click(&mut drawn, &thread);
+        assert_eq!(asked(&drawn.state).last().unwrap().1["item"]["session"], session);
+    }
+}
+
+/// In the middle of an empty display, whatever its size.
+#[test]
+fn what_can_be_opened_stands_in_the_middle_of_an_empty_display() {
+    for size in [(900.0, 1100.0), (1300.0, 1400.0)] {
+        let drawn = drawn(shows(Look::dark(), &[]), size);
+        let lists = drawn.elements().into_iter().filter(|one| one.path.contains("/within/"));
+        let all: Vec<[f32; 4]> =
+            lists.map(|one| one.rect).filter(|[_, _, wide, high]| *wide > 0.0 && *high > 0.0).collect();
+        let edge = |at: usize, end: bool| {
+            let ends = all.iter().map(|rect| if end { rect[at] + rect[at + 2] } else { rect[at] });
+            ends.reduce(if end { f32::max } else { f32::min }).unwrap()
+        };
+        let (left, right) = (edge(0, false), size.0 - edge(0, true));
+        let (top, bottom) = (edge(1, false) - 41.0, size.1 - edge(1, true));
+        assert!((left - right).abs() < 2.0 && (top - bottom).abs() < 2.0, "{left} {right}, {top} {bottom}");
+    }
+}
+
+/// Each says what it does to a screen reader, and Tab gets there.
+#[test]
+fn all_that_can_be_opened_works_with_the_keyboard() {
+    let mut drawn = drawn(busy(Look::dark()), (900.0, 1200.0));
+    let mut reached = Vec::new();
+    for _ in 0..40 {
+        drawn.key(KeyEvent { key: rune::Key::Tab, mods: rune::Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+        let focused = drawn.elements().into_iter().find(|one| one.focused).map(|one| one.path.to_string());
+        reached.extend(focused);
+    }
+    let rows = ["night.md", "open-changes", "open-files", "display-address", "open-terminal"];
+    let rows = rows.into_iter().chain(["open-terminal-pty_0", "open-duel", "new-Document", "new-Whiteboard", "trash"]);
+    for row in rows {
+        assert!(reached.iter().any(|path| path.contains(row)), "{row}: {reached:?}");
+    }
+    let says = words(&mut drawn);
+    for name in ["Changes, 5 lines added, 1 removed", "New terminal", "Terminal lighthouse", "docs/night.md, not saved"]
+    {
+        assert!(says.contains(name), "{name}: {says}");
+    }
+}
+
+#[test]
+fn a_click_beside_the_address_is_enough_to_type_one() {
+    let mut drawn = drawn(shows(Look::dark(), &[]), (900.0, 1000.0));
+    click(&mut drawn, "open-browser");
+    let key = |key| KeyEvent { key, mods: rune::Mods::NONE };
+    drawn.key(key(rune::Key::Text("example.org".into())));
+    drawn.key(key(rune::Key::Enter));
+    drawn.frame(1.0 / 60.0);
+    let page = asked(&drawn.state).last().unwrap().1["item"]["address"].as_str().unwrap().to_owned();
+    assert_eq!(drawn.state.part.mine.0[&page].address, "https://example.org");
+}
+
+#[test]
+fn only_terminals_that_run_are_offered_by_a_short_name() {
+    let mut drawn = drawn(busy(Look::dark()), (900.0, 1200.0));
+    let says = words(&mut drawn);
+    assert!(says.contains("Terminal lighthouse") && !says.contains("keeper@tower"), "{says}");
+    assert!(!says.contains("Sign-in"), "it has ended");
+    click(&mut drawn, "open-terminal-pty_0");
+    assert_eq!(
+        asked(&drawn.state).last().unwrap().1["item"]["name"],
+        "keeper@tower:~/Work/lighthouse",
+        "its real name"
+    );
+}
+
+/// Nobody asked for it, so nobody hears that it didn't work.
+#[test]
+fn what_the_rows_say_is_asked_once_and_quietly() {
+    let mut stage = shows(Look::dark(), &[]);
+    let count = |s: &Window| {
+        let is = |done: &&Done| matches!(done, Done::Sent(Command::Changes { .. } | Command::Terminals { .. }));
+        s.done.iter().filter(is).count()
+    };
+    assert_eq!(count(&stage), 2);
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(count(&stage), 2);
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    let from = stage.done.len();
+    poll(&mut stage, &mut Tx::default());
+    let asked: Vec<u64> = (from as u64 + 1..=stage.done.len() as u64).collect();
+    assert_eq!(count(&stage), 4);
+    let refused = |ticket| Update::Refused { ticket: Ticket(ticket), why: Refusal::Failed("no Git here".into()) };
+    let quiet = asked.iter().filter(|ticket| shows_itself(&stage.part, &refused(**ticket)));
+    assert_eq!(quiet.count(), 2);
+    // With something open and "+" closed, nobody sees the rows.
+    let closed = shows(Look::dark(), &[&[(a("docs/guide.md"), true)]]);
+    assert_eq!(count(&closed), 0);
 }
 
 #[test]
@@ -452,7 +555,8 @@ fn what_can_be_opened_scrolls_and_begins_with_what_is_not_saved() {
     assert!(height(&page, &last) < 220.0, "{}", height(&page, &last));
     // With room, it leaves some to what is shown.
     let page = drawn(deleted(Look::dark()), LONE);
-    assert!(height(&page, "open-left-docs/night.md") > LONE.1 / 2.0);
+    let sheet = page.elements().into_iter().find(|one| one.path.ends_with("display-sheet")).expect("it is open").rect;
+    assert!(sheet[1] + sheet[3] < LONE.1 / 2.0, "{sheet:?}");
 }
 
 #[test]

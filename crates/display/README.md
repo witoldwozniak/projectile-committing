@@ -9,7 +9,8 @@ it, asks for the content through `host::Host`, and says when the user types.
 | `lib.rs` | `State`, `DisplayHost`, and what the window calls: `hear`, `poll`, `key`, `show`, `read`, `forget` |
 | `canvas.rs` | What is on the display, as the plugin says ([format](../../format/README.md), "The display") |
 | `copies.rs` | What changed of what was typed and isn't saved, for the copies that survive a crash |
-| `frame.rs` | Tabs, the two sides, the sheet behind "+", and the dialog |
+| `frame.rs` | Tabs, the two sides, and the dialog |
+| `offers.rs` | What can be opened and made: the page of an empty display, and what "+" shows above what is there |
 | `kind.rs`, `files.rs` | Which view shows a file, and those views |
 | `shared.rs`, `merge.rs` | The user and an agent change the same file |
 | `folder.rs`, `changes.rs`, `comment.rs` | The tree of files, changes in the code, and comments on lines |
@@ -28,8 +29,9 @@ A PDF and an editor's file are files, so nothing changes in the format or the pl
 - `draw(file)` makes the view. `file.content` is the text or the bytes of what isn't text.
   `file.version` grows with every content that came from the disk, for a view that keeps something made from it.
   `file.key` is for the view's keys, and `file.from` is the harness's version, for `Command::Write`.
-- `more(session)` gives buttons for the sheet behind "+", such as a new document. To make a file, send `Command::Write`
-  with `from: None`, and `host.show` it after the answer.
+- `more(session, roomy)` adds rows and tiles to what can be opened and made, such as a new document. `look` draws them
+  (`entry`, `tile` and `quiet_entry`), so all look the same. To make a file, send `Command::Write` with
+  `from: None`, and `host.show` it after the answer.
 
 A view that only reads is done with that. One that changes the file:
 
@@ -238,7 +240,7 @@ internet and takes 10 to 30 minutes (9 minutes for a debug build with 4 processo
 **Projectile Committing** from the app menu, open the project, and write "Hello" to have a conversation. The display is
 the large area on the left. If it says "Nothing can show here", the server runs without the plugin of the team.
 
-1. **A web page.** Press "+", write `https://en.wikipedia.org` under "Address of a web page", press Enter. The first time it
+1. **A web page.** Press "+", write `https://en.wikipedia.org` behind "Browser", press Enter. The first time it
    says "Getting the browser…" for 139 MB. Then the page is there, sharp, and scrolls smoothly.
 2. **Typing and the clipboard in it.** Type `żółw` and an emoji from the desktop's picker into its search field: each
    letter comes once. Copy a sentence of the page with Ctrl+C and paste it into the text box of the chat, then copy
@@ -246,7 +248,7 @@ the large area on the left. If it says "Nothing can show here", the server runs 
 3. **Another size.** Drag the edge of the window, then press the button at the right end of the tabs ("Show beside the
    others") with two tabs open, and drag the line between the sides. The page follows, its text is never stretched for
    longer than a moment, and it is sharp when you stop.
-4. **The terminal.** Press "+", "New terminal", and run `ls --color`, then `top`. There are colors, and `top` fills the
+4. **The terminal.** Press "+", "Terminal", and run `ls --color`, then `top`. There are colors, and `top` fills the
    space also after you change the size of the window. Ctrl+C ends it. Copy two lines from somewhere, and paste them with
    Ctrl+Shift+V: the lines arrive, and a program that can't tell a paste from typing makes the window ask first. Select a
    word with a double click, copy it with Ctrl+Shift+C, and paste it into the chat.

@@ -60,7 +60,7 @@ pub fn scenes() -> Vec<Scene> {
             gone,
             told,
         ),
-        Scene::new("editors/trash", "What \"+\" offers, with the temporary files open", (740.0, 300.0), thrown, plus),
+        Scene::new("editors/trash", "What \"+\" offers, with the temporary files open", (368.0, 860.0), thrown, plus),
     ]
 }
 
@@ -132,7 +132,10 @@ fn thrown(look: Look) -> Window {
     let files =
         [("a", "Lamps.sheet.json", Some(7)), ("b", "Document 2.md", Some(3)), ("c", "Whiteboard.excalidraw", Some(1))];
     let answer = trash_of(&files, stage.now);
-    let mut drawn = host::draw(stage, (740.0, 300.0), plus);
+    let mut stage = stage;
+    poll(&mut stage, &mut Tx::default());
+    answers(&mut stage, Ok(answer.clone()));
+    let mut drawn = host::draw(stage, (740.0, 860.0), plus);
     host::click(&mut drawn, "trash");
     let mut stage = drawn.state;
     answers(&mut stage, Ok(answer));
@@ -930,10 +933,15 @@ mod tests {
         let mut stage = thrown(Look::dark());
         assert_eq!(asked(&stage).last(), Some(&("trash", &trash["request"]["body"]["input"])));
         stage.part.temporary = Default::default();
-        let mut drawn = host::draw(stage, (740.0, 300.0), plus);
+        // Nobody knows of any yet, and then nobody knows whether there are some.
+        let mut drawn = host::draw(stage, (740.0, 1200.0), plus);
+        assert!(drawn.find("trash").is_none());
+        poll(&mut drawn.state, &mut Tx::default());
+        answers(&mut drawn.state, Err(types::agents::DisplayRefusal::Failed("no answer".into())));
+        let mut drawn = host::draw(drawn.state, (740.0, 1200.0), plus);
         host::click(&mut drawn, "trash");
         answers(&mut drawn.state, Ok(trash["response"]["body"]["output"].clone()));
-        let mut drawn = host::draw(drawn.state, (740.0, 300.0), plus);
+        let mut drawn = host::draw(drawn.state, (740.0, 1200.0), plus);
         assert!(host::words(&mut drawn).contains("Lamps.md"));
         host::click(&mut drawn, "open-.projectile/new/Lamps 2.md");
         let item = types::Item::File { path: ".projectile/new/Lamps 2.md".into(), lines: None };
@@ -945,10 +953,16 @@ mod tests {
         answers(&mut drawn.state, Ok(back["response"]["body"]["output"].clone()));
         let item = types::Item::File { path: ".projectile/new/Lamps.md".into(), lines: None };
         assert_eq!(drawn.state.done.last(), Some(&host::Done::Showed(item, host::Beside::Tab)));
-        let mut drawn = host::draw(drawn.state, (740.0, 300.0), plus);
+        let mut drawn = host::draw(drawn.state, (740.0, 1200.0), plus);
         assert!(host::words(&mut drawn).contains("The trash is empty"));
         host::click(&mut drawn, "trash");
         assert!(!host::words(&mut drawn).contains("The trash is empty"));
+        // It stays as long as there are new files, and goes with the last one.
+        assert!(drawn.find("trash").is_some());
+        look_again(&mut drawn.state.part);
+        poll(&mut drawn.state, &mut Tx::default());
+        answers(&mut drawn.state, Ok(json!({"folder": "/work", "days": 7, "files": [], "new": []})));
+        assert!(host::draw(drawn.state, (740.0, 1200.0), plus).find("trash").is_none());
     }
 
     #[test]
