@@ -12,6 +12,7 @@ use types::agents::{Entry, Refusal, Since, Terminal, Update};
 use types::{Attachment, Change, ChangeKind, Ticket};
 
 use crate::calls::{Heard, refusal, refused};
+use crate::display;
 use crate::guard::{Shared, is_no_file};
 use crate::reasons::{note, plain};
 use crate::server::encode;
@@ -122,7 +123,7 @@ pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Tick
         }
         what => {
             let ticket = ticket.expect("only a command asks for this");
-            read(server, ticket, what).await.map(Some)
+            read(server, shared, ticket, what).await.map(Some)
         }
     };
     match result {
@@ -131,7 +132,7 @@ pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Tick
     }
 }
 
-async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Refusal> {
+async fn read(server: &Server, shared: &Shared, ticket: Ticket, what: What) -> Result<Update, Refusal> {
     let get = async |path: String| server.get(&path).await.map(|mut answer| answer["data"].take());
     let failed = |error: WireError| refusal(&error);
     Ok(match what {
@@ -189,16 +190,7 @@ async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Ref
             Update::Written { ticket, version: version(text.as_bytes()) }
         }
         What::Changes { directory, since } => {
-            let mode = match since {
-                Since::LastCommit => "working",
-                Since::MainBranch => "branch",
-            };
-            let query = format!("&mode={mode}&context={AROUND}");
-            let rows =
-                get(format!("/api/vcs/diff{}{query}", location_query(Some(&directory)))).await.map_err(failed)?;
-            let rows =
-                rows.as_array().ok_or_else(|| Refusal::Failed("OpenCode's list of changes isn't one.".into()))?;
-            Update::Changes { ticket, changes: rows.iter().filter_map(change).collect() }
+            Update::Changes { ticket, changes: changes(server, shared, &directory, since).await? }
         }
         #[cfg(not(target_arch = "wasm32"))]
         What::Running { sessions } => {
@@ -208,6 +200,77 @@ async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Ref
         #[cfg(target_arch = "wasm32")]
         What::Running { .. } => return Err(Refusal::NotSupported("Terminals run on the computer.".into())),
         _ => unreachable!("answered before"),
+    })
+}
+
+/// What changed in `directory`. The server gives an empty list too when it can't look, and right after it loaded the folder.
+async fn changes(server: &Server, shared: &Shared, directory: &str, since: Since) -> Result<Vec<Change>, Refusal> {
+    let mode = match since {
+        Since::LastCommit => "working",
+        Since::MainBranch => "branch",
+    };
+    let here = location_query(Some(directory));
+    let get = async |path: String| {
+        let answer = server.get(&path).await.map_err(|error| refusal(&error));
+        answer.map(|mut answer| answer["data"].take())
+    };
+    let found = async || {
+        let rows = get(format!("/api/vcs/diff{here}&mode={mode}&context={AROUND}")).await?;
+        let rows = rows.as_array().ok_or_else(|| Refusal::Failed("OpenCode's list of changes isn't one.".into()))?;
+        Ok::<Vec<Change>, Refusal>(rows.iter().filter_map(change).collect())
+    };
+    let known = || shared.repositories.lock().expect("nobody panics while holding it");
+    let rows = found().await?;
+    if !rows.is_empty() {
+        known().insert(directory.to_owned());
+        return Ok(rows);
+    }
+    let mut patience = display::Patience::default();
+    loop {
+        let asked = display::ask(display::SETUPS, server, directory, "repository", &json!({})).await.ok();
+        if let Some(why) = asked.as_ref().and_then(|answer| unseen(directory, answer)) {
+            known().remove(directory);
+            return Err(Refusal::Failed(why));
+        }
+        if known().contains(directory) {
+            return Ok(rows);
+        }
+        if !get(format!("/api/vcs{here}")).await?["provider"].is_null() {
+            break;
+        }
+        if !patience.wait(server, directory).await {
+            return Err(Refusal::Failed(if asked.is_some() { UNNOTICED.into() } else { unknown(directory) }));
+        }
+    }
+    known().insert(directory.to_owned());
+    found().await
+}
+
+/// Git can read the repository now, and the server looked before that.
+const UNNOTICED: &str = "Changes can't be shown yet: OpenCode began in this folder before Git could read it. Start the \
+                         team again.";
+
+/// The same without our plugin, which knows the reason.
+fn unknown(directory: &str) -> String {
+    format!(
+        "OpenCode finds no repository in {directory} that it can read, so nobody knows what changed. `git status` in a \
+         terminal there says why."
+    )
+}
+
+/// Why nobody could look, from the plugin's `answer` (`format/setups/repository.json`). `None`: Git can.
+fn unseen(directory: &str, answer: &Value) -> Option<String> {
+    let says = answer["says"].as_str().unwrap_or_default();
+    Some(match answer["state"].as_str()? {
+        "works" => return None,
+        "no_folder" => format!("The folder {directory} isn't there any more."),
+        "no_git" => "Git isn't installed, and only Git knows what changed.".into(),
+        "none" => format!("The folder {directory} has no Git, so changes can't be shown."),
+        "bare" => format!("{directory} is a repository without files of its own, so there is nothing to compare."),
+        "not_yours" => {
+            format!("{directory} belongs to another user of this computer, so Git doesn't read it. It says:\n{says}")
+        }
+        _ => format!("Git can't read the repository in {directory}. It says:\n{says}"),
     })
 }
 

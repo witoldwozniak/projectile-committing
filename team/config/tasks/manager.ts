@@ -14,7 +14,7 @@ import type { Merge } from "../pull-requests/rules.ts"
 import { match } from "../setups/denied.ts"
 import { branchOf, brief as briefForAttempt, Duels, LIMIT, ownBranch, SESSION as DUEL } from "./duels.ts"
 import { type Choice, DEFAULT, type Failure, Harness, Pass, type Session } from "./harness.ts"
-import { granted, type Mode, MODE, modeOf, MODES, rules } from "./modes.ts"
+import { granted, loosens, type Mode, MODE, modeOf, MODES, rules } from "./modes.ts"
 import type { Policy } from "./policy.ts"
 import { gitHub } from "../setups/ours.ts"
 import { configFolder } from "../setups/setup.ts"
@@ -407,7 +407,7 @@ export class Manager {
 		const project = await this.tracker.project(home)
 		const role = wish.agent ?? "builder"
 		await this.harness.agent(home, role)
-		const mode = await this.mode(starter, wish.permissions ?? this.#policy.ready[role]?.permissions)
+		const mode = await this.mode(starter, wish.permissions ?? this.#policy.ready[role]?.permissions, home, role)
 		const known = await this.harness.models(home)
 		for (const model of models) mustExist(model, known)
 		const place = await this.#place({ ...wish, where: wish.where ?? "worktree" }, await this.harness.project(home), models.length)
@@ -452,7 +452,7 @@ export class Manager {
 			if (typeof pass === "string") throw new NotTheirs(pass)
 		}
 		if (theirs && (record.fields.permissions && !wish.permissions || !parent)) mode = asked
-		else mode = await this.mode(parent?.id, asked)
+		else mode = await this.mode(parent?.id, asked, home, role)
 
 		const inherited = parent?.model && { provider: parent.model.providerID, id: parent.model.id, ...(parent.model.variant && parent.model.variant !== DEFAULT && { effort: parent.model.variant }) }
 		const chosen = record?.fields.model ? [record.fields.model] : wish.models?.length ? wish.models : [ready?.model ?? inherited]
@@ -575,11 +575,15 @@ export class Manager {
 		return permissions.findLast((rule) => match("task_start", rule.action) && match(role, rule.resource))?.effect === "allow"
 	}
 
-	/** The mode that the agent of `session` can give a task when it wants `asked`. Nobody can give what an agent without a
-	 * mode couldn't. */
-	async mode(session: string | undefined, asked: Mode | undefined): Promise<Mode | undefined> {
-		const grant = granted(asked, session === undefined ? undefined : await this.harness.mode(session))
-		if ("refused" in grant) throw new Refused(grant.refused, `The project's Coordinator may not give "${asked}".`)
+	/** The mode that the agent of `session` can give a task of `role` when it wants `asked`. Nobody can give what an agent
+	 * without a mode couldn't. */
+	async mode(session: string | undefined, asked: Mode | undefined, home: string, role: string): Promise<Mode | undefined> {
+		const own = session === undefined ? undefined : await this.harness.mode(session)
+		const grant = granted(asked, own)
+		const user = `The project's Coordinator may not give "${asked}".`
+		if ("refused" in grant) throw new Refused(grant.refused, user)
+		if (own === undefined && grant.mode && loosens((await this.harness.agent(home, role)).permissions))
+			throw new Refused(`The user's settings ask about more than "${grant.mode}" does, such as about reading a file, and this conversation has no permission mode that says otherwise. Leave \`permissions\` out, and the settings hold for the Worker too.`, user)
 		return grant.mode
 	}
 
@@ -1584,7 +1588,8 @@ export class Manager {
 	// Messages, decisions and reports
 
 	/** Whether `other` may do more than `session`, by their modes. Without a mode the settings hold, and how much that is isn't
-	 * known, so it counts as more than any mode but full access, and as the same as another one without. */
+	 * known, so it counts as more than any mode but full access, and as the same as another one without. The first mode is
+	 * more than that only where the settings ask about reading. */
 	async outranks(session: string, other: string | undefined): Promise<boolean> {
 		const [mine, theirs] = await Promise.all([session, other].map((id) => (id === undefined ? undefined : this.harness.session(id))))
 		const own = modeOf(mine?.metadata)
@@ -1592,7 +1597,8 @@ export class Manager {
 		const kept = theirs?.metadata?.[MODE]
 		if (!theirs || (kept !== undefined && !MODES.includes(kept as Mode))) return true
 		const more = modeOf(theirs.metadata)
-		if (own === undefined || more === undefined) return own !== more && more !== "ask_first"
+		if (own === undefined && more === "ask_first") return !theirs.agent || loosens((await this.harness.agent(theirs.location.directory, theirs.agent)).permissions)
+		if (own === undefined || more === undefined) return own !== more
 		return MODES.indexOf(more) > MODES.indexOf(own)
 	}
 
@@ -2159,7 +2165,7 @@ export class Manager {
 		const role = fields.agent ?? "builder"
 		if (!(await this.#mayStart(home, parent, role))) return `The project's Coordinator may not give a task to "${role}".`
 		try {
-			await this.mode(parent?.id, fields.permissions)
+			await this.mode(parent?.id, fields.permissions, home, role)
 			return undefined
 		} catch (problem) {
 			if (!(problem instanceof Refused)) throw problem

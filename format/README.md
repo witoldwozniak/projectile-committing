@@ -118,7 +118,7 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 | `report` | How a project stands. The newest one counts |
 | `reaction` | An emoji on a message |
 | `reply` | Says that one message answers another. All that answer the same one are its reply thread |
-| `bookmark`, `reminder` | On a message. A reminder is `done` when it was due and delivered |
+| `bookmark`, `reminder` | On a message. A reminder is `done` when the user ticked it off. That it came doesn't change it |
 | `edit` | What a message says now, or that it was deleted. The newest one counts |
 | `forward` | A message passed on to another session |
 | `post` | What an agent wrote to another agent, or to a project's main channel |
@@ -353,8 +353,11 @@ differ, and they win over the general ones. What it does without is in `without_
 anything else. `agents_token` is where the agents' own token for Proton Pass is, and without it that is
 `pass://Agents/projectile-committing-agents/token`. `crates/types/src/setup.rs` explains the fields.
 
-`setups.last.json` is the window's own copy of what it wrote there last. When the two differ, something else changed the
-file, and the user is asked what counts.
+Only the plugin that holds agents to the setup writes that file (`team/config/setups/kept.ts`). The window tells it each
+change with the method `take_setups` (`setups/take_setups.json`): the whole setup as the user wants it, and the one that they saw
+when they changed it. When another one counts by now, it refuses. `setups.last.json` is what the user set last, and is another one only while an answer
+is waited for. `setups.outside.json` is what something else wrote into the file, and is there only until the user answers: `take_setups` with
+it takes it over, and `leave_setups` with an empty `input` drops it.
 
 `window.json` holds what the parts of the window keep for themselves, also what the user typed and didn't send. One other
 program reads it, the one that serves the phone, and only the colors of the projects: `window.json`. Each stands under the
@@ -363,14 +366,15 @@ of the old one, so nobody reads half of it.
 
 What agents really find on the computer is told by the plugin that holds them to the setup (`team/config/setups`). The
 window calls `POST /api/rpc/projectile-committing.setups/look?location[directory]={folder}` with an empty `input`
-(`setups/look.json`). `held` are the automations that are held back, and `mark` names the end or limit of the task that
+(`setups/look.json`). `envrc` has the `text` of an `.envrc` that isn't allowed yet and a `mark` of just that, and neither when it is too long or no
+text. The method `allow_envrc` takes the `file` and the `mark` back (`setups/allow_envrc.json`). `held` are the automations that are held back, and `mark` names the end or limit of the task that
 they are held back for. The method `let_go` takes the `id` of one back with its `runs`, `to`, `when`, `why` and `mark`
 as they were shown, and refuses when one is another by now. `pass` is the agents' sign-in at Proton Pass: `state` is
 `works`, `no_program`, `missing`, `refused` or `ended`, `soon` says that its token ends within a week, and `opens` are the items that it opens, or `null` when it wasn't made on the
 page "Set up". The method
 `check_sign_in` takes the token that the user has saved by now, and answers like `pass`, or refuses with what is wrong.
 `problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is refused with its
-reason. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
+reason. `repository` (`setups/repository.json`) says why Git can't look at the folder. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
 answered with `rpc.unavailable` while the plugin starts there.
 
 ## Setting up

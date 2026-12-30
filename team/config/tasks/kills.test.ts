@@ -55,7 +55,7 @@ describe("a kill while a task starts", () => {
 		const goal = "Start in a worktree"
 		const { folder } = await world.project("prepared")
 		const [begun, go] = [join(world.home, "begun"), join(world.home, "go")]
-		writeFileSync(join(world.home, ".config/projectile-committing/setups.json"), JSON.stringify({ projects: { [folder]: { worktree_made: [`touch ${begun}; until [ -e ${go} ]; do sleep 0.1; done; touch ready`] } } }))
+		await world.setups({ projects: { [folder]: { worktree_made: [`touch ${begun}; until [ -e ${go} ]; do sleep 0.1; done; touch ready`] } } })
 		const coordinator = await world.session(folder)
 		world.work(goal, done)
 		await world.say(coordinator, { tools: [{ name: "task_start", input: { goal, why: "x" } }] })
@@ -66,7 +66,7 @@ describe("a kill while a task starts", () => {
 		await once(folder, coordinator, goal)
 		const [task] = await found(goal)
 		expect(existsSync(join((await world.info(task!.fields.session)).location.directory, "ready"))).toBe(true)
-		rmSync(join(world.home, ".config/projectile-committing/setups.json"))
+		await world.setups({})
 	}, LIMIT)
 })
 
@@ -154,7 +154,7 @@ test("what the user changes while a task starts is looked at again, and not fail
 test("a task that is stopped while its worktree is prepared starts nobody", async () => {
 	const { id: project, folder } = await world.project("halted")
 	const [begun, go] = [join(world.home, "begun2"), join(world.home, "go2")]
-	writeFileSync(join(world.home, ".config/projectile-committing/setups.json"), JSON.stringify({ projects: { [folder]: { worktree_made: [`touch ${begun}; until [ -e ${go} ]; do sleep 0.1; done`] } } }))
+	await world.setups({ projects: { [folder]: { worktree_made: [`touch ${begun}; until [ -e ${go} ]; do sleep 0.1; done`] } } })
 	const coordinator = await world.session(folder)
 	await world.save("task_halted", { project, goal: "Halt", place: { new_worktree: { of: folder } }, agent: "builder", check: "", state: "working", position: 1 })
 	await until("the commands to run", () => existsSync(begun))
@@ -165,7 +165,7 @@ test("a task that is stopped while its worktree is prepared starts nobody", asyn
 	await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes("task_halted") && text.includes("was stopped by the user")))
 	const { status } = await world.call("GET", `session/${fields.session}`)
 	expect([status, (await world.task("task_halted")).fields.state]).toEqual([404, "failed"])
-	rmSync(join(world.home, ".config/projectile-committing/setups.json"))
+	await world.setups({})
 }, LIMIT)
 
 test("after a backup took the place of the records, an old revision is nobody's word", async () => {

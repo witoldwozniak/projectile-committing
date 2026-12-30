@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{Terminal, Unanswered, Waiting};
 use crate::session::COORDINATOR;
+use crate::tracker::{Author, Content, Event, Record};
 use crate::{
-    Catalog, Context, Family, Halt, Halted, Message, Outcome, Part, Plan, Projects, Request, Session, Update, UsedUp,
-    Versions, tracker,
+    Catalog, Context, Family, Halt, Halted, Limit, Message, Model, ModelChoice, Outcome, Part, Plan, Projects, Request,
+    Session, Time, Update, UsedUp, Versions, tracker,
 };
 
 /// Everything the harness and the tracker said, as it is now. The window draws from this and nothing else.
@@ -161,7 +162,11 @@ impl Store {
             Update::Session(session) => {
                 self.family.learn(&session.id, session.parent.as_deref());
                 self.gone.remove(&session.id);
+                let stopped = matches!(&session.halted, Some(Halted { why: Halt::UsedUp(_), .. }));
                 self.sessions.insert(session.id.clone(), *session);
+                if stopped {
+                    self.learn_renewals();
+                }
             }
             Update::Gone(session) => {
                 self.sessions.remove(&session);
@@ -221,7 +226,10 @@ impl Store {
             Update::Queue { session, waiting } => self.talks.entry(session).or_default().waiting = waiting,
             Update::Context { session, context } => self.talks.entry(session).or_default().context = Some(context),
             Update::Terminals { session, terminals } => self.talks.entry(session).or_default().terminals = terminals,
-            Update::Limits(plans) => self.plans = Some(plans),
+            Update::Limits(plans) => {
+                self.plans = Some(plans);
+                self.learn_renewals();
+            }
             Update::Versions(versions) => self.versions = versions,
             // One that is known may have changed: the call that asks can be known only later.
             Update::Asked(request) => match self.requests.iter_mut().find(|known| known.id == request.id) {
@@ -401,6 +409,29 @@ impl Store {
         self.catalogs.get(directory)
     }
 
+    /// What a model is called, when any folder's catalog that has arrived knows it.
+    pub fn model(&self, choice: &ModelChoice) -> Option<&Model> {
+        self.catalogs.values().flatten().find_map(|catalog| catalog.model(choice))
+    }
+
+    /// When the limit that stopped a session renews is told by the provider's refusal or by its list of limits. Whoever shows
+    /// one finds it in the session, wherever it came from.
+    fn learn_renewals(&mut self) {
+        let plans = self.plans.as_deref().unwrap_or_default();
+        for session in self.sessions.values_mut() {
+            let Some(Halted { why: Halt::UsedUp(used_up), .. }) = &mut session.halted else { continue };
+            if used_up.renews.is_some() {
+                continue;
+            }
+            let limits = plans.iter().filter(|plan| plan.provider == used_up.provider).flat_map(|plan| &plan.limits);
+            // One with room again has renewed since, and its next renewal is another.
+            let is_it = |limit: &&Limit| limit.used_up && used_up.limit.as_ref().is_none_or(|name| *name == limit.name);
+            // Without a name it can be any of them, and all have to renew.
+            let renews: Option<Vec<Time>> = limits.filter(is_it).map(|limit| limit.renews).collect();
+            used_up.renews = renews.and_then(|all| all.into_iter().max());
+        }
+    }
+
     /// The limits that are used up, with the sessions that wait for the person to say how to go on, the first by name.
     pub fn used_up(&self) -> Vec<UsedUpBy<'_>> {
         let mut found: Vec<UsedUpBy> = Vec::new();
@@ -418,6 +449,28 @@ impl Store {
         }
         found.sort_by_key(|found| (&found.used_up.provider, &found.used_up.limit));
         found
+    }
+
+    /// The newest question about each task that waits for a word of the user, as the event that asks, and the conversation that the
+    /// answer goes to. Requests, limits and duels aren't among them.
+    pub fn questions(&self) -> Vec<(&Record, &Event, Option<&str>)> {
+        let duels = crate::blind::parts(&self.records);
+        let mut asked: HashMap<&str, (&Record, &Event, Option<&str>)> = HashMap::new();
+        // They come in the order they were made. The user knows what they wrote down themselves.
+        for record in self.records.iter().filter(|record| record.made.by != Author::User) {
+            if let Content::Event(event) = &record.content
+                && let Some(id) = event.task.as_deref().filter(|id| !duels.contains_key(id))
+                && let Some(Content::Task(task)) = self.records.get(id).map(|record| &record.content)
+                && event.asks_user(task)
+            {
+                asked.insert(id, (record, event, task.session.as_deref()));
+            }
+        }
+        let mut asked: Vec<_> = asked.into_values().collect();
+        // One that works was answered, and the tracker hears of that later.
+        asked.retain(|(.., session)| session.is_none_or(|session| !self.works(session) && !self.is_gone(session)));
+        asked.sort_by_key(|(record, ..)| record.revision);
+        asked
     }
 
     // What goes on
@@ -472,6 +525,11 @@ impl Store {
             None => State::Idle,
         }
     }
+}
+
+/// What a phone's notification about one of [`Store::questions`] is called, so that it can be taken away again.
+pub fn question_name(event: &Record) -> String {
+    format!("task/{}", event.id)
 }
 
 /// Whether it stands still until the person says how to go on.
@@ -539,6 +597,34 @@ mod tests {
         store.apply(halted("a", "one", Some(9)));
         assert_eq!(asked(&store), [vec!["c"], vec!["b"]]);
         assert_eq!((store.state("a", None), store.whole_state("a", None)), (State::Later, State::Later));
+    }
+
+    #[test]
+    fn when_a_used_up_limit_renews_is_learned_from_the_list_of_limits() {
+        let stopped = |limit: Option<&str>, renews| {
+            let used_up = UsedUp { provider: "one".into(), limit: limit.map(str::to_owned), renews };
+            let halted = Some(Halted { why: Halt::UsedUp(used_up), until: None });
+            Update::Session(Box::new(Session { id: "a".into(), halted, ..Session::default() }))
+        };
+        let limit = |name: &str, used_up, renews| Limit { name: name.into(), used_up, renews, ..Limit::default() };
+        let of = |provider: &str, limits| Plan { provider: provider.into(), limits, ..Plan::default() };
+        let renews = |session: Update, plans: Vec<Plan>| {
+            let told = [session, Update::Limits(plans)];
+            let [first, second] = [[0, 1], [1, 0]].map(|order| {
+                let mut store = Store::default();
+                order.into_iter().for_each(|at: usize| store.apply(told[at].clone()));
+                store.used_up()[0].used_up.renews
+            });
+            assert_eq!(first, second, "whichever comes first");
+            first
+        };
+        let both = || vec![limit("Day", true, Some(5)), limit("Week", true, Some(9)), limit("Month", false, Some(99))];
+        assert_eq!(renews(stopped(Some("Day"), None), vec![of("one", both())]), Some(5));
+        assert_eq!(renews(stopped(Some("Day"), Some(7)), vec![of("one", both())]), Some(7), "the refusal knows better");
+        assert_eq!(renews(stopped(None, None), vec![of("one", both())]), Some(9), "all of them have to renew");
+        assert_eq!(renews(stopped(Some("Month"), None), vec![of("one", both())]), None, "it has room again");
+        assert_eq!(renews(stopped(Some("Day"), None), vec![of("two", both())]), None);
+        assert_eq!(renews(stopped(None, None), vec![of("one", vec![limit("Day", true, None)])]), None);
     }
 
     #[test]

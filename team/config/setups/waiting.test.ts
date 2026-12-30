@@ -34,7 +34,7 @@ async function waiting(session: string, command: string) {
 
 test("only the approved command gets the secrets, however long it waited and whoever else tried", async () => {
 	const [one, two] = [server.project("one"), server.project("two")]
-	server.setups({ projects: { [one]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	await server.setups({ projects: { [one]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
 	const command = 'echo "size ${#LAMP_TOKEN}" >> sizes.txt; echo ran'
 	const session = await server.session(one, ASKS)
 	const reply = await waiting(session, command)
@@ -74,7 +74,7 @@ test("agents are kept from the folder of the shells", async () => {
 
 test("a refused command leaves nothing behind that could still start", async () => {
 	const project = server.project("refused")
-	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	await server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
 	const session = await server.session(project, ASKS)
 	const reply = await waiting(session, "touch refused.txt")
 	expect(await reply("reject")).toContain('"error"')
@@ -86,7 +86,7 @@ test("a refused command leaves nothing behind that could still start", async () 
 
 test("an automation of another project gets nothing with what another automation was started with", async () => {
 	const [one, two] = [server.project("rich"), server.project("thief")]
-	server.setups({ projects: { [one]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	await server.setups({ projects: { [one]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
 	const automate = async (session: string, command: string) => {
 		const wanted = { name: "x", trigger: { type: "at", at: "in 1 second" }, action: { type: "shell", command } }
 		await server.say(session, { tools: [{ name: "execute", input: { code: `return await tools.automation.create(${JSON.stringify(wanted)})` } }] })
@@ -114,7 +114,7 @@ for shell in $(find ${tmpdir()}/${PREFIX}${server.pid}-* -path '*/shell/*' -type
 
 test("no order of events gives an automation a way to the secrets", async () => {
 	const project = server.project("orders", { ".envrc": "export OIL=1\n" })
-	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	await server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
 	// `direnv` takes a while, and the automation is changed or gone when the plugin goes on.
 	const direnv = join(server.home, "bin/direnv")
 	const before = readFileSync(direnv, "utf8")

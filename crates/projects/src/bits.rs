@@ -235,6 +235,25 @@ pub fn when(now: Time, at: Time) -> String {
     if date(now) == date(at) { clock(at) } else { format!("{} {}", date(at), clock(at)) }
 }
 
+const DAYS: [&str; 7] = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"];
+
+/// The day of a moment to come: "" for today, "tomorrow", "on Thursday" within a week, and "on Jan 5" after that.
+pub fn day(now: Time, at: Time) -> String {
+    let days = |at: Time| (at + Time::from(LocalTime::at(at).offset) * 1000).div_euclid(DAY);
+    match days(at) - days(now) {
+        ..=0 => String::new(),
+        1 => "tomorrow".to_owned(),
+        // 1970 began on a Thursday.
+        2..=6 => format!("on {}", DAYS[days(at).rem_euclid(7) as usize]),
+        _ => format!("on {}", date(at)),
+    }
+}
+
+/// Such as "at 07:00" for today, or "on Thursday at 07:00".
+pub fn moment(now: Time, at: Time) -> String {
+    [day(now, at), format!("at {}", clock(at))].join(" ").trim_start().to_owned()
+}
+
 /// "1 task" or "3 tasks".
 pub fn count(n: usize, one: &str, more: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {more}") }

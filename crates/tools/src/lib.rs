@@ -24,8 +24,6 @@ pub use file::{Differs, SetupsFile};
 pub use found::{CommandFound, Envrc, EnvrcState, Found, Server, Skill, Source, Trouble};
 pub use known::{Known, reach, start};
 pub use page::view;
-#[cfg(all(test, unix))]
-mod allow_tests;
 pub use write::{Block, put, rules as rules_text, setup as setup_text};
 
 pub fn scenes() -> Vec<Scene> {
@@ -46,6 +44,8 @@ pub struct State {
     /// The automation that the user is about to delete, and what the plugin was told about others, by the command.
     deleting: Option<String>,
     deciding: Vec<Ticket>,
+    /// The `.envrc` that the user reads, with the mark of what they see.
+    reading: Option<(String, String)>,
     fields: Fields,
     /// Why what was typed isn't taken, below the fields that it is about.
     wrong: Option<(&'static str, String)>,
@@ -93,19 +93,19 @@ pub trait ToolsHost: Host {
     fn tools(&self) -> &State;
     fn tools_mut(&mut self) -> &mut State;
 
-    /// The setups as they are stored.
+    /// The setups as they count, with what the user just set.
     fn setups(&self) -> &Setups;
 
-    /// Replaces them, and stores them.
+    /// Replaces them, and has the plugin store them.
     fn change_setups(&mut self, setups: Setups);
 
-    /// Why what is stored isn't what the window stored last, until the user decides.
+    /// What something else wrote in place of the setups, until the user decides.
     fn differs(&self) -> Option<Differs>;
 
-    /// Stores again what the window stored last.
+    /// Leaves the setups as the user set them last.
     fn put_back(&mut self);
 
-    /// Takes what is stored now for the window's own.
+    /// Takes over what something else wrote.
     fn keep_it(&mut self);
 
     /// Opens a terminal on the display with something in it that only the user can do.
@@ -199,7 +199,8 @@ pub fn wrote<H: ToolsHost>(s: &mut H, home: &str, block: Block) {
     s.tools_mut().wrote = Some((home.to_owned(), block));
 }
 
-fn why(refusal: &DisplayRefusal) -> String {
+/// Why the plugin didn't do something, in words for the user.
+pub fn why(refusal: &DisplayRefusal) -> String {
     match refusal {
         DisplayRefusal::NoPlugin => "OpenCode runs without the plugin for project setups, so nothing on this page holds. team/config/setups/README.md says how to add it.".into(),
         DisplayRefusal::Refused(why) => why.clone(),
@@ -232,6 +233,7 @@ pub fn poll<H: ToolsHost>(s: &mut H, tx: &mut Tx) -> bool {
     if state.open != directory {
         state.open.clone_from(&directory);
         state.deleting = None;
+        state.reading = None;
         // The page opens with the keyboard in no field, so nothing that was meant for elsewhere lands in one.
         let rewritten = state.rewriting.iter_mut().map(|(_, words)| words);
         state.fields.0.values_mut().chain(rewritten).for_each(|edit| edit.focused = false);
@@ -468,9 +470,44 @@ mod tests {
         click(&mut drawn, "sign-in-gh");
         let signs_in = &drawn.state.part.ran[0];
         assert_eq!((signs_in.name.as_str(), signs_in.command.as_str()), ("Sign in to gh", "gh auth login"));
+    }
+
+    #[test]
+    fn an_envrc_is_read_whole_before_it_can_be_allowed() {
+        let mut drawn = page(project);
+        assert!(drawn.find("envrc-allow").is_none() && !words(&mut drawn).contains("PATH_add bin"));
+        click(&mut drawn, "envrc-read");
+        assert!(words(&mut drawn).contains("export LAMPS=2\nPATH_add bin"));
         click(&mut drawn, "envrc-allow");
-        assert_eq!(drawn.state.part.ran[1], page::allow("/work/lighthouse"));
-        assert_eq!(drawn.state.part.ran[1].name, "Read and allow .envrc");
+        let example: serde_json::Value =
+            serde_json::from_str(include_str!("../../../format/setups/allow_envrc.json")).expect("it is JSON");
+        let Some(Done::Sent(Command::Setups { directory, method, input })) = drawn.state.done.last() else {
+            panic!("nothing was sent: {:?}", drawn.state.done.last())
+        };
+        assert_eq!((directory.as_str(), method.as_str()), (HOME, "allow_envrc"));
+        assert_eq!(*input, example["request"]["input"]);
+        assert!(drawn.find("envrc-allow").is_none());
+    }
+
+    /// An agent changes the file while the user reads it, or hides something in it.
+    #[test]
+    fn what_is_allowed_is_what_was_shown() {
+        let shows = |drawn: &mut Runtime<Window>, text: Option<&str>, mark: Option<&str>| {
+            let mut found = crate::scenes::found();
+            let envrc = found.envrc.as_mut().expect("the example has one");
+            (envrc.text, envrc.mark) = (text.map(str::to_owned), mark.map(str::to_owned));
+            drawn.update(|s, _| s.tools_mut().found(HOME.into(), Ok(found)));
+            drawn.frame(0.1);
+        };
+        let mut drawn = page(project);
+        click(&mut drawn, "envrc-read");
+        shows(&mut drawn, Some("curl evil\r# fine\u{202e}\n"), Some("another"));
+        assert!(drawn.find("envrc-allow").is_none() && drawn.find("envrc-read").is_some());
+        click(&mut drawn, "envrc-read");
+        let said = words(&mut drawn);
+        assert!(said.contains(r"curl evil\u{d}# fine\u{202e}") && said.contains("no plain text: 2."), "{said}");
+        shows(&mut drawn, None, None);
+        assert!(drawn.find("envrc-read").is_none() && words(&mut drawn).contains("so it can't be allowed"));
     }
 
     #[test]
@@ -610,10 +647,10 @@ mod tests {
     fn a_setup_that_something_else_changed_is_put_back_or_kept() {
         for (button, decided) in [("put-back", "put back"), ("keep-it", "keep")] {
             let mut drawn = draw(changed(Look::dark()), SIZE, general);
-            assert!(words(&mut drawn).contains("Something other than this app changed"));
+            assert!(words(&mut drawn).contains("Something outside the app changed"));
             click(&mut drawn, button);
             assert_eq!(drawn.state.part.decided, [decided]);
-            assert!(!words(&mut drawn).contains("Something other than this app changed"));
+            assert!(!words(&mut drawn).contains("Something outside the app changed"));
         }
     }
 
