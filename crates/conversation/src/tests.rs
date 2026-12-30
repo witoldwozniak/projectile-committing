@@ -1317,6 +1317,15 @@ fn a_file_in_backticks_opens_when_the_agent_worked_with_it() {
 }
 
 #[test]
+fn files_are_looked_for_anew_when_the_folder_of_a_conversation_changes() {
+    let read = types::Step { input: json!({"path": "/work/tower/lamp.rs"}), ..step("a", "read", "", StepState::Done) };
+    let messages = vec![user("m1", 1, "Where?"), reply("m2", 1, 1, vec![Part::Step(Box::new(read))])];
+    let s = with(Look::dark(), messages, Vec::new());
+    let link = |directory: &str| s.part.files(&s.store, ROOM, directory).link("lamp.rs");
+    assert_eq!((link("/work/harbor"), link("/work/tower").as_deref()), (None, Some("lamp.rs")));
+}
+
+#[test]
 fn a_finger_sees_where_a_link_leads_and_a_pointer_too() {
     let messages = vec![user("m1", 1, "Where?"), reply("m2", 1, 1, vec![text("On [the web](https://example.com/a).")])];
     let mut drawn = open(with(Look::dark(), messages, Vec::new()));
