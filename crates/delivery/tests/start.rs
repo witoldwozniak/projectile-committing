@@ -28,6 +28,35 @@ fn a_start_that_fails_leaves_the_sign_in_and_starts_no_tracker() {
     }
 }
 
+/// Without it nothing gets to an agent, and the tracker doesn't run either.
+#[test]
+fn damaged_files_keep_it_from_nothing() {
+    let home = std::env::temp_dir().join(format!("delivery-damaged-{}", std::process::id()));
+    let data = home.join(".local/share/projectile-committing");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(home.join(".config/projectile-committing")).unwrap();
+    fs::write(data.join("delivery.json"), "{\"seen\": 7, \"wai").unwrap();
+    fs::write(home.join(".config/projectile-committing/settings.json"), "{").unwrap();
+    let mut program = Command::new(env!("CARGO_BIN_EXE_projectile-committing-delivery"));
+    program.env_clear().env("HOME", &home).env("PROJECTILE_COMMITTING_TRACKER", "/nowhere/tracker");
+    let mut program = program.stderr(std::process::Stdio::null()).spawn().unwrap();
+    let start = Instant::now();
+    // The lines of what is wrong, as a window reads them.
+    let mut said = String::new();
+    while !(said.contains("were damaged") && said.contains("settings.json has a mistake")) {
+        assert!(start.elapsed() < Duration::from_secs(20) && program.try_wait().unwrap().is_none(), "{said}");
+        let Ok(window) = std::os::unix::net::UnixStream::connect(data.join("delivery.sock")) else {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        window.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        said = std::io::BufRead::lines(std::io::BufReader::new(window)).map_while(Result::ok).collect();
+    }
+    program.kill().unwrap();
+    program.wait().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
 /// Runs the program in a home of its own, started by a shell that is its team.
 #[test]
 fn it_ends_when_the_team_is_killed() {
