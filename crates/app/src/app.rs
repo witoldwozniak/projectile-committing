@@ -1097,6 +1097,7 @@ impl App {
             tx.blur();
         }
         tx.instant();
+        ::projects::went(self);
         self.entitle(tx);
     }
 
@@ -1112,7 +1113,7 @@ impl App {
     pub fn title(&self) -> String {
         let page = match self.page {
             Page::Start => NAME.to_owned(),
-            Page::Setup => format!("What agents have to work with - {NAME}"),
+            Page::Setup => format!("Environment - {NAME}"),
             Page::SetUp => format!("Set up - {NAME}"),
             Page::Accounts => format!("AI providers - {NAME}"),
             Page::Talk => format!("{} - {NAME}", self.store.projects.name(self.home())),

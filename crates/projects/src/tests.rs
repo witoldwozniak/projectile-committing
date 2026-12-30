@@ -1050,6 +1050,63 @@ fn the_button_of_the_overview_stands_beside_its_heading_and_nowhere_else() {
     assert!(drawn.find("sum-up").is_none(), "without an overview there is no heading");
 }
 
+/// The bar of the strip glides from the button before to the one of the project that opens, also out of a folder.
+#[test]
+fn the_bar_of_the_strip_comes_from_the_button_before() {
+    // Only what somebody does moves something, and the stage itself doesn't go anywhere.
+    fn goes(s: &Window, cx: &mut rune::Cx<Window>) -> rune::El {
+        let go = rune::el().key("go").pin(Some(400.0), Some(0.0), None, None).size(9.0, 9.0);
+        let go = go.on_press(|s: &mut Window, tx: &mut Tx| {
+            travel::poll(s);
+            s.place = serde_json::from_value(s.kept["to"].clone()).map_or(Place::Home, Place::New);
+            went(s);
+            tx.instant();
+        });
+        rune::col().w_full().h_full().child(draw(s, cx)).child(go)
+    }
+    let mut stage = start(Look::dark());
+    (stage.place, stage.part.travel) = (Place::Home, travel::Travel::default());
+    let mut drawn = host::draw(stage, SIZE, goes);
+    settle(&mut drawn);
+    let bar = |drawn: &Runtime<Window>, key: &str| drawn.presented(&format!("{key}-here")).expect("it is here").0[1];
+    let mut before = bar(&drawn, "to-home");
+    for home in [Some("/work/lighthouse"), Some("/work/museum"), Some("/work/harbor"), None] {
+        drawn.state.kept.insert("to".into(), home.into());
+        click(&mut drawn, "go");
+        let key = home.map_or("to-home".to_owned(), |home| format!("project-{home}"));
+        let (first, slot) = (bar(&drawn, &key), drawn.presented(&key).unwrap().0);
+        let place = slot[1] + (slot[3] - look::size::PROJECT) / 2.0;
+        // One frame of the glide is over.
+        assert!((first - before).abs() < 0.2 * (place - before).abs(), "{key}: {before}, {first}, {place}");
+        settle(&mut drawn);
+        before = bar(&drawn, &key);
+        assert!((before - place).abs() < 1.0, "{key}: {before}, {place}");
+    }
+}
+
+#[test]
+fn channels_come_from_where_they_stand_in_the_list() {
+    use look::motion::From;
+    let mut stage = project(Look::dark());
+    travel::poll(&mut stage);
+    let all = channels::in_order(&stage, "/work/lighthouse");
+    let mut go = |place: Place| {
+        stage.place = place;
+        went(&mut stage);
+        (stage.part.travel.within, stage.part.travel.from)
+    };
+    let at = |at: usize| Place::Session(all[at].clone());
+    go(at(0));
+    assert_eq!(go(at(1)), (true, Some(From::Below)));
+    assert_eq!(go(at(0)), (true, Some(From::Above)));
+    assert_eq!(go(Place::Setup(Some("/work/lighthouse".into()))), (false, Some(From::Right)));
+    assert_eq!(go(at(0)), (false, Some(From::Left)));
+    assert_eq!(go(Place::New("/work/museum".into())), (false, Some(From::Below)));
+    assert_eq!(go(Place::Settings), (false, Some(From::Below)));
+    assert_eq!(go(Place::Accounts(None)), (false, Some(From::Right)));
+    assert_eq!(go(Place::Home), (false, Some(From::Above)));
+}
+
 #[test]
 fn a_model_is_picked_for_one_project() {
     let mut stage = project(Look::dark());
@@ -2197,7 +2254,7 @@ fn the_mark_at_the_edge_can_be_seen_and_is_longer_on_the_open_project() {
         static TALL: std::cell::Cell<[Option<f32>; 3]> = const { std::cell::Cell::new([None; 3]) };
     }
     fn measured(s: &Window, cx: &mut rune::Cx<Window>) -> rune::El {
-        let keys = ["project-/work/garden-news", "project-/work/lighthouse-bar", "project-/work/orchard-bar"];
+        let keys = ["project-/work/garden-news", "project-/work/lighthouse-here", "project-/work/orchard-bar"];
         TALL.set(keys.map(|key| cx.layout_size(key).map(|[_, tall]| tall)));
         draw(s, cx)
     }
