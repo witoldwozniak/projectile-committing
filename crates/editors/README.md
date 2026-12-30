@@ -88,6 +88,12 @@ a new file is kept, what is left of it goes along to its new name, because its t
 window keeps which new file is on which tab, so that holds for a file that was kept while no window was open too. A
 whiteboard has a text in the file while it is typed, and a document every letter.
 
+**What the user typed or removed** can be had back. In Slides and Design, Escape ends the typing and keeps the words, and
+undoing takes them back. A cell of a table or a sheet is the other way round, as everywhere: there Escape leaves it as it was.
+A table's changes are taken back by the reader beside the window (`src/data/history.rs`), because the page has only the rows
+on the screen. Each step goes back to its own place also when an agent has changed other rows, and is refused when the place
+itself was changed. The steps are forgotten when the file closes.
+
 ## Two ways to a file
 
 Docs, Whiteboard, Slides and Design read the whole text of a file and write it with `types::Command::Write`. `File` brings

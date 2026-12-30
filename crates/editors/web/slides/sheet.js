@@ -158,8 +158,9 @@ export class Sheet {
     // The keys of the editor around the page aren't for someone who types.
     event.stopPropagation();
     if (event.key === "Escape") {
+      // As in other programs for slides: it ends the typing, and undoing takes the words back.
       event.preventDefault();
-      this.giveUp();
+      this.finish();
     } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       this.finish();
@@ -236,11 +237,6 @@ export class Sheet {
       this.on.say(problem.message);
       this.#anew();
     }
-  }
-
-  /** Forgets what was typed. */
-  giveUp() {
-    if (this.#stop()) this.#anew();
   }
 
   #stop() {

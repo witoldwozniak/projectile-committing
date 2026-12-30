@@ -7,6 +7,7 @@
 //! writing. The user comments on it instead.
 
 mod chart;
+mod history;
 mod records;
 mod sqlite;
 mod text;
@@ -16,6 +17,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use history::History;
 use sqlite::Database;
 use text::Text;
 
@@ -90,7 +92,7 @@ impl Answers for Table {
         };
         match ask {
             // What is changed is what the user saw, or nothing.
-            Ask::Change { .. } => answer(),
+            Ask::Change { .. } | Ask::Travel { .. } => answer(),
             _ => read_whole(path, answer),
         }
     }
@@ -195,6 +197,10 @@ pub enum Ask {
         change: Change,
         stamp: String,
     },
+    /// Takes the user's last change back, or does it again.
+    Travel {
+        back: bool,
+    },
 }
 
 enum Kind {
@@ -207,12 +213,13 @@ pub struct Reader {
     path: PathBuf,
     stamp: String,
     kind: Kind,
+    history: History,
 }
 
 impl Reader {
     pub fn open(path: &Path) -> Result<Reader, String> {
         let stamp = stamp(path)?;
-        Ok(Reader { path: path.to_owned(), stamp, kind: kind(path)? })
+        Ok(Reader { path: path.to_owned(), stamp, kind: kind(path)?, history: History::default() })
     }
 
     /// Answers the page. It can take a while for a large file, so it is not for the thread that draws.
@@ -272,20 +279,48 @@ impl Reader {
             }
             (Ask::Change { change, .. }, Kind::Text(text)) => {
                 let new = text.changed(path, change)?;
-                let seen = replace::stamp(path)?;
-                if *self.stamp != stamp(path)? {
-                    return Err("The file was changed by somebody else meanwhile.".into());
-                }
-                let new = replace(path, Some(&seen), |beside| {
-                    std::fs::write(beside, new).map_err(|error| error.to_string())
-                })?;
-                Ok(json!({ "stamp": with_log(new, path) }))
+                let (seen, old) = whole(path)?;
+                let stamp = self.write(&seen, &new)?;
+                self.history.changed(&old, &new);
+                Ok(self.went(stamp))
             }
-            (Ask::Change { .. }, Kind::Database(_)) => {
+            (Ask::Travel { back }, Kind::Text(_)) => {
+                let (seen, old) = whole(path)?;
+                let new = self.history.travel(&old, *back)?;
+                let stamp = self.write(&seen, &new)?;
+                self.history.went(*back);
+                Ok(self.went(stamp))
+            }
+            (Ask::Change { .. } | Ask::Travel { .. }, Kind::Database(_)) => {
                 Err("A database can only be looked at here. Ask the agent to change it.".into())
             }
         }
     }
+}
+
+impl Reader {
+    /// Replaces the text of the file, unless somebody else has changed it since `seen`.
+    fn write(&self, seen: &str, new: &str) -> Result<String, String> {
+        if *self.stamp != stamp(&self.path)? {
+            return Err("The file was changed by somebody else meanwhile.".into());
+        }
+        replace(&self.path, Some(seen), |beside| std::fs::write(beside, new).map_err(|error| error.to_string()))
+    }
+
+    /// The answer after a change.
+    fn went(&self, stamp: String) -> Value {
+        let (undo, redo) = self.history.steps();
+        json!({ "stamp": with_log(stamp, &self.path), "undo": undo, "redo": redo })
+    }
+}
+
+/// The text of the file, and the stamp from before it was read.
+fn whole(path: &Path) -> Result<(String, String), String> {
+    let seen = replace::stamp(path)?;
+    if std::fs::metadata(path).map_err(|error| error.to_string())?.len() > WRITABLE {
+        return Err(format!("This file is larger than {} MB now, so it can't be changed here.", WRITABLE >> 20));
+    }
+    Ok((seen, std::fs::read_to_string(path).map_err(|error| error.to_string())?))
 }
 
 fn ending(path: &Path) -> String {
