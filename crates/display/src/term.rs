@@ -480,6 +480,21 @@ fn type_in(open: &Open, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn input(ev: &KeyEvent, repeats: bool) -> Option<KeyInput> {
     use GhosttyKey as G;
     let mods = ev.mods;
+    // Ctrl+[ is a terminal's Escape, but the package drops Ctrl+BracketLeft (Ctrl+] reaches the program as 0x1d while
+    // Ctrl+[ reaches it as nothing), so it is sent as the Escape key itself, which carries 0x1b.
+    let left_bracket = matches!(&ev.key, Key::Command('[')) || matches!(&ev.key, Key::Text(t) if t == "[");
+    if mods.ctrl && left_bracket {
+        return Some(KeyInput {
+            text: None,
+            unshifted_codepoint: Some(u32::from('\u{1b}')),
+            action: if repeats { KeyAction::Repeat } else { KeyAction::Press },
+            shift: false,
+            ctrl: false,
+            alt: false,
+            cmd: false,
+            ..KeyInput::press(G::Escape)
+        });
+    }
     let (key, words, plain) = match &ev.key {
         Key::Enter => (G::Enter, None, Some('\r')),
         Key::Backspace => (G::Backspace, None, Some('\u{7f}')),
@@ -652,6 +667,23 @@ mod tests {
         assert_eq!((big.key, big.text.as_deref(), big.shift), (GhosttyKey::A, Some("A"), true));
         let stop = press(Key::Command('c'), Mods { ctrl: true, ..Mods::NONE });
         assert_eq!((stop.key, stop.text, stop.ctrl, stop.unshifted_codepoint), (GhosttyKey::C, None, true, Some(99)));
+    }
+
+    #[test]
+    fn ctrl_left_bracket_is_the_escape_the_package_drops() {
+        // The package drops Ctrl+[ (while Ctrl+] reaches the program), so it is sent as the Escape key itself (0x1b),
+        // however the bracket arrives — as the primary-key form or as text.
+        for key in [Key::Command('['), Key::Text("[".into())] {
+            let esc = press(key, Mods { ctrl: true, ..Mods::NONE });
+            assert_eq!(
+                (esc.key, esc.ctrl, esc.unshifted_codepoint),
+                (GhosttyKey::Escape, false, Some(0x1b)),
+                "Ctrl+[ carries Escape, not a ctrl'd bracket"
+            );
+        }
+        // Ctrl+] is untouched: it still reaches the program as the bracket with Ctrl, which the package encodes as 0x1d.
+        let right = press(Key::Command(']'), Mods { ctrl: true, ..Mods::NONE });
+        assert_eq!((right.key, right.ctrl), (GhosttyKey::BracketRight, true));
     }
 
     #[test]
