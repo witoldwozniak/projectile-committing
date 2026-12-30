@@ -40,7 +40,7 @@ pub enum Leaves {
 
 /// What the parts are still saving, by the name that the person knows it by.
 fn waits_for(s: &App) -> Vec<String> {
-    let tracker = s.tracker_waits().then(|| "changes in the work tracker".to_owned());
+    let tracker = s.tracker_waits().then(|| "changes to tasks, reactions or reminders".to_owned());
     display::saving(s).into_iter().chain(tracker).chain(sends(s).then(|| "a message to an agent".to_owned())).collect()
 }
 
@@ -167,8 +167,8 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 pub fn layer(s: &App) -> Option<El> {
     match &s.leaves {
         Some(Leaves::Asked(_, since)) if since.elapsed() >= SAYS => {
-            let words = "Whatever it is ends when the app closes.";
-            return Some(dialog(s, "Looking at what runs in your terminals", Vec::new(), words, goes_on));
+            let words = "It ends when the app closes.";
+            return Some(dialog(s, "Checking what runs in your terminals", Vec::new(), words, goes_on));
         }
         Some(Leaves::Asked(..)) => return None,
         Some(Leaves::Runs(programs)) => return ends_in_terminals(s, programs.as_deref()),
@@ -183,9 +183,9 @@ pub fn layer(s: &App) -> Option<El> {
     }
     s.closing.filter(|since| since.elapsed() >= SAYS)?;
     let words = if sends(s) {
-        "What doesn't get through before the window closes is kept for the next one. The message is in its text box there."
+        "If you close now, the rest is kept for the next time you open the app. The message is in its text box then."
     } else {
-        "What isn't saved when the window closes is kept, and the next window saves it."
+        "If you close now, the rest is kept and saved the next time you open the app."
     };
     let anyway = |_: &mut App, tx: &mut Tx| tx.close_window();
     Some(dialog(s, "Still saving", waits_for(s), words, anyway))
@@ -198,10 +198,10 @@ fn ends_in_terminals(s: &App, programs: Option<&[Running]>) -> Option<El> {
         Some([]) => return None,
         Some(programs) => {
             let line = |one: &Running| {
-                let place = format!("{} of #{}", one.terminal, host::Host::name(s, &one.session));
+                let place = format!("{} in #{}", one.terminal, host::Host::name(s, &one.session));
                 let line = match &one.program {
-                    Some(program) => format!("{program}, in {place}"),
-                    None => format!("Maybe something, in {place}"),
+                    Some(program) => format!("{program}, {place}"),
+                    None => format!("{place} may still be running something"),
                 };
                 look::unseen::spelled(&line)
             };
@@ -209,7 +209,7 @@ fn ends_in_terminals(s: &App, programs: Option<&[Running]>) -> Option<El> {
             (title, programs.iter().map(line).collect(), "It ends when the app closes.")
         }
         None => {
-            let words = "The server didn't say what runs in your terminals. Whatever it is ends when the app closes.";
+            let words = "It isn't known what runs in your terminals. It ends when the app closes.";
             ("Something may still run in a terminal", Vec::new(), words)
         }
     };

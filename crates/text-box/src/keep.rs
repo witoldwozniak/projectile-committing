@@ -414,7 +414,7 @@ pub fn restore<H: TextBoxHost>(s: &mut H) -> bool {
     let mut says = Vec::new();
     if let Some(why) = broken.first() {
         let count = if broken.len() == 1 { "A draft".to_owned() } else { format!("{} drafts", broken.len()) };
-        says.push(format!("{count} of another window can't be read ({why}). It is under + in \"Drafts put aside\"."));
+        says.push(format!("{count} of another window can't be read ({why}). It is under + in \"Saved drafts\"."));
     }
     if !lost.is_empty() {
         let names = lost.join(", ");
