@@ -70,9 +70,14 @@ echo; echo beside; numbers "$t"; numbers "$n"
 const PLACE: &str = r#"
 t=$(printf "$1") && n=$(printf "$2") || exit 1
 gone() { rm -f "$n"; echo; echo "$1"; exit; }
+[ "$(($(wc -c < "$n")))" = "$3" ] || gone short
+sync "$n" 2>/dev/null
 l="$(dirname "$t")/.projectile-saving-lock-$(printf "%s" "$t" | cksum | cut -d " " -f 1)"
 tries=0
+none=0
 until mkdir "$l" 2>/dev/null; do
+  if [ -d "$l" ]; then none=0; else none=$((none + 1)); fi
+  [ "$none" -lt 5 ] || gone full
   [ -n "$(find "$l" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$l" 2>/dev/null
   tries=$((tries + 1))
   [ "$tries" -lt 60 ] || gone busy
@@ -80,8 +85,7 @@ until mkdir "$l" 2>/dev/null; do
 done
 unlock() { rmdir "$l" 2>/dev/null; }
 trap unlock EXIT
-[ "$(($(wc -c < "$n")))" = "$3" ] || gone short
-sync "$n" 2>/dev/null
+trap "exit 1" TERM INT HUP
 if [ -n "$4" ]; then
   [ ! -L "$t" ] && [ "$(echo $(cksum < "$t"))" = "$4" ] || gone changed
   mv -f "$n" "$t" 2>/dev/null || gone no
@@ -151,6 +155,7 @@ pub(crate) async fn save(
     Ok(match placed.ok().flatten().as_deref().and_then(|said| said.lines().last()) {
         Some("done") => Saved::Done,
         Some("changed") => Saved::Changed,
+        Some("full") => Saved::Not(FULL.into()),
         Some("busy") => Saved::Not("another window is saving it".into()),
         Some("short") => Saved::Not("only a part of it arrived".into()),
         // Nothing can take the place of a file that is mounted there by itself, as in some containers.
@@ -333,6 +338,26 @@ mod tests {
         let there = std::fs::read_to_string(folder.at("a.md")).unwrap();
         assert_eq!(folder.place("a.md", Some(&there), "new", 3), ("done".to_owned(), Some("new".to_owned())));
         assert!(!std::path::Path::new(&lock).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_that_can_t_be_made_or_is_stopped_is_no_other_window() {
+        let folder = Folder::new();
+        std::fs::write(folder.at("a.md"), "one").unwrap();
+        // It can never be made, and there is none, as on a full disk.
+        let begins = |script: &str| script.replace("until mkdir \"$l\"", "until false");
+        std::fs::write(folder.at("beside"), "two").unwrap();
+        let args = [&*numbers(&folder.at("a.md")), &numbers(&folder.at("beside")), "3", &sum(b"one")];
+        assert_eq!(folder.run(&begins(PLACE), &args), ["full"]);
+        assert_eq!(std::fs::read_to_string(folder.at("a.md")).unwrap(), "one");
+        // Stopped by a signal while it has the lock.
+        std::fs::write(folder.at("beside"), "two").unwrap();
+        let stops = PLACE.replace("trap \"exit 1\" TERM INT HUP\n", "trap \"exit 1\" TERM INT HUP\nkill -TERM $$\n");
+        assert_ne!(stops, PLACE);
+        folder.run(&stops, &args);
+        let left = std::fs::read_dir(&folder.0).unwrap().filter(|one| one.as_ref().unwrap().path().is_dir());
+        assert_eq!(left.count(), 0, "the lock is gone");
     }
 
     #[cfg(unix)]
