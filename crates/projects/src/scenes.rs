@@ -23,6 +23,18 @@ impl ProjectsHost for Window {
     fn stands_on(&self, place: &Place) -> String {
         if matches!(place, Place::Accounts(_)) { "Harbor Garden Orchard".into() } else { String::new() }
     }
+    // As the window has it: a line of another part among ours.
+    fn more_settings(&self) -> Vec<crate::MoreSettings> {
+        let open = look::button(&self.look, "open-set-up", "Open").label("Open Set up");
+        vec![crate::MoreSettings {
+            key: "set-up",
+            title: "Set up",
+            about: "What the app needs from this computer, and what is missing.",
+            words: "install installed programs email".into(),
+            within: Some("agents"),
+            content: open,
+        }]
+    }
     fn arrange(&mut self) {
         // What a scene opened without a conversation stays, unless it was taken off the list.
         let open = self.store.projects.order().to_vec();
@@ -207,10 +219,62 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/usage", "Limits, banked resets, tokens and cost", (1300.0, 900.0), usage, draw),
         Scene::new("projects/usage-phone", "The same on a phone", (375.0, 1100.0), usage_on_a_phone, page),
         Scene::new("projects/old-limits", "Limits that couldn't be read again", (1300.0, 500.0), old_limits, draw),
-        Scene::new("projects/settings", "The settings", (1300.0, 1500.0), settings, draw),
-        Scene::new("projects/settings-wide", "The settings in three columns", (2400.0, 1000.0), settings, draw),
-        Scene::new("projects/settings-narrow", "The settings in one column", (700.0, 1000.0), settings, draw),
-        Scene::new("projects/settings-found", "What fits the words of a search", (1300.0, 500.0), found, draw),
+        Scene::new("projects/settings", "The settings: the list, and the first section", WIDE, settings, draw),
+        Scene::new("projects/settings-agents", "The section for agents", WIDE, |look| section(look, "agents"), draw),
+        Scene::new(
+            "projects/settings-projects",
+            "The projects as a table",
+            WIDE,
+            |look| section(look, "projects"),
+            draw,
+        ),
+        Scene::new("projects/settings-one", "The same with one project", WIDE, one_project, draw),
+        Scene::new(
+            "projects/settings-notifications",
+            "Notifications and sounds",
+            WIDE,
+            |look| section(look, "notifications"),
+            draw,
+        ),
+        Scene::new(
+            "projects/settings-versions",
+            "Versions, one of them newer",
+            WIDE,
+            |look| section(look, "versions"),
+            draw,
+        ),
+        Scene::new("projects/settings-wide", "The settings in a very wide window", (2400.0, 900.0), settings, draw),
+        Scene::new("projects/settings-narrow", "A narrow window has the list first", NARROW, settings, draw),
+        Scene::new(
+            "projects/settings-narrow-agents",
+            "And then the section, with the way back",
+            NARROW,
+            |look| section(look, "agents"),
+            draw,
+        ),
+        Scene::new(
+            "projects/settings-narrow-projects",
+            "The table without its headings",
+            NARROW,
+            |look| section(look, "projects"),
+            draw,
+        ),
+        Scene::new("projects/settings-phone", "The list on a phone", PHONE, |look| settings(look.for_touch()), page),
+        Scene::new(
+            "projects/settings-phone-general",
+            "A section on a phone",
+            PHONE,
+            |look| section(look.for_touch(), "general"),
+            page,
+        ),
+        Scene::new(
+            "projects/settings-phone-projects",
+            "The projects on a phone",
+            PHONE,
+            |look| section(look.for_touch(), "projects"),
+            page,
+        ),
+        Scene::new("projects/settings-found", "What fits the words of a search", (1300.0, 600.0), found, draw),
         Scene::new("projects/palette", "The command palette", (1300.0, 800.0), palette, draw),
         Scene::new("projects/waiting", "The palette while a question waits", (1300.0, 600.0), waiting, draw),
         Scene::new("projects/search", "The search", (1300.0, 800.0), search, draw),
@@ -486,6 +550,29 @@ pub(crate) fn settings(look: Look) -> Window {
     stage.settings.muted.insert(sample::folder("Orchard"));
     turn_to(&mut stage, Place::Settings);
     stage.place = Place::Settings;
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// The sizes of the scenes of the settings.
+const WIDE: (f32, f32) = (1300.0, 900.0);
+const NARROW: (f32, f32) = (700.0, 900.0);
+const PHONE: (f32, f32) = (390.0, 800.0);
+
+/// The settings with the section `key` open.
+fn section(look: Look, key: &str) -> Window {
+    let mut stage = settings(look);
+    settings::open_at(&mut stage, Some(key));
+    stage
+}
+
+/// Somebody with one project.
+fn one_project(look: Look) -> Window {
+    let mut stage = Stage::new(State::default(), look, &recordings::lighthouse(), Place::Settings);
+    stage.store.arrange(&[]);
+    stage.part.attach(std::sync::Arc::new(|| {}));
+    turn_to(&mut stage, Place::Settings);
+    settings::open_at(&mut stage, Some("projects"));
     poll(&mut stage, &mut Tx::default());
     stage
 }

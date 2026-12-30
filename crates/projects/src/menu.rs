@@ -22,6 +22,8 @@ pub enum Of {
     Channel(String),
     /// What new threads start with, in the project in this folder or in all.
     Model(Option<String>),
+    /// How large everything is.
+    Size,
     /// A task, by its id.
     Task(String),
     /// Whether to delete that task.
@@ -231,6 +233,11 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         }
         Of::Task(id) => task::offers(s, id, &mut item),
         Of::Remove(id) => task::asks_to_remove(s, id, &mut item),
+        Of::Size => {
+            for (at, (_, words)) in settings::SIZES.iter().enumerate() {
+                item(&format!("size-{at}"), words, Box::new(move |s, _| settings::pick_size(s, at)));
+            }
+        }
         Of::Model(home) => {
             for (at, (words, choice)) in settings::offers(s, home.as_ref()).into_iter().enumerate() {
                 let home = home.clone();

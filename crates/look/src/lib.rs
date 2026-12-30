@@ -20,7 +20,7 @@ pub use elements::{
     Mark, Ringed, badge, button, choice, choices, icon_button, line_across, line_down, main, mark, picture, project,
     reaction, ring_over, ringed_link, rings, wrapping_button,
 };
-pub use page::{Pages, Part, page};
+pub use page::{Pages, Part, column, page};
 /// Letters that nobody sees. The types need it too, for the line that says what an agent waits for.
 pub use types::unseen;
 

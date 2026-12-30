@@ -156,13 +156,18 @@ impl ProjectsHost for App {
         let voice = MoreSettings {
             key: "voice",
             title: "Voice",
+            about: "",
             words: super::voice::words(self),
+            within: None,
             content: super::voice::settings(self),
         };
+        // A line among what agents work with, which leads to the page.
         let computer = MoreSettings {
-            key: "computer",
-            title: "This computer",
-            words: format!("Set up What the app needs from this computer install missing {}", ::setup::words(self)),
+            key: "set-up",
+            title: "Set up",
+            about: "What the app needs from this computer, and what is missing.",
+            words: format!("install installed programs {}", ::setup::words(self)),
+            within: Some("agents"),
             content: crate::setting_up::setting(self),
         };
         vec![voice, computer]

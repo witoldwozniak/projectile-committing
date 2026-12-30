@@ -1,7 +1,8 @@
 //! The frame of a page such as Settings or Home: its parts stand side by side in a wide window, so that the words of a line
 //! and its switch stay close together, and below each other in a narrow one.
 //!
-//! The parts go down the first column and then down the next, as in a newspaper, and Tab follows them.
+//! The parts go down the first column and then down the next, as in a newspaper, and Tab follows them. A page that shows one
+//! thing at a time has one column however wide the window is ([`column`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -187,9 +188,35 @@ pub fn page<S: 'static>(
     beside: Option<(El, f32)>,
     parts: Vec<Part>,
 ) -> El {
+    framed(look, pages, of, key, (above, beside), parts, usize::MAX)
+}
+
+/// The same with one column however wide the window is, for a page that shows one thing at a time, such as the settings.
+pub fn column<S: 'static>(
+    look: &Look,
+    pages: &Pages,
+    of: fn(&S) -> &Pages,
+    key: &'static str,
+    above: Option<El>,
+    beside: Option<(El, f32)>,
+    parts: Vec<Part>,
+) -> El {
+    framed(look, pages, of, key, (above, beside), parts, 1)
+}
+
+/// `most`: the most columns that it gets.
+fn framed<S: 'static>(
+    look: &Look,
+    pages: &Pages,
+    of: fn(&S) -> &Pages,
+    key: &'static str,
+    (above, beside): (Option<El>, Option<(El, f32)>),
+    parts: Vec<Part>,
+    most: usize,
+) -> El {
     let width = pages.width(key) - beside.as_ref().map_or(0.0, |(_, width)| *width);
     let known: Vec<(&str, f32)> = parts.iter().map(|part| (&*part.key, part.about)).collect();
-    let counts = pages.columns(key, columns(width), &known);
+    let counts = pages.columns(key, columns(width).min(most), &known);
     let widest = if counts.len() == 1 { ALONE } else { WIDEST };
     let mut parts = parts.into_iter().map(|part| {
         let name = part.key.clone();

@@ -1477,37 +1477,58 @@ fn home_leads_to_what_waits_and_marks_a_reminder_done() {
     assert!(matches!(content, tracker::Content::Reminder(reminder) if reminder.done));
 }
 
+/// The sections of the settings in the scenes, by their names.
+const SECTIONS: [&str; 5] = ["general", "agents", "projects", "notifications", "versions"];
+
+/// Opens the section `key` of the settings with its name in the list.
+fn open_section(drawn: &mut Runtime<Window>, key: &str) {
+    click(drawn, &format!("to-settings-of-{key}"));
+    settle(drawn);
+}
+
 #[test]
 fn every_switch_on_the_settings_page_changes_its_setting() {
     let mut stage = project(Look::dark());
     turn_to(&mut stage, Place::Settings);
     stage.place = Place::Settings;
-    let mut drawn = drawn_in(stage, (1300.0, 2400.0));
+    let mut drawn = drawn_in(stage, (1300.0, 900.0));
+    settle(&mut drawn);
     let keys = [
-        "colors-1",
-        "less-motion",
-        "enter-1",
-        "web-links-1",
-        "file-links-1",
-        "notifications-2",
-        "notes",
-        "all-sounds",
-        "stay-awake",
-        "go-on",
-        "updates",
-        "rest",
-        "notifies-/work/garden",
+        ("general", "colors-1"),
+        ("general", "less-motion"),
+        ("general", "enter-1"),
+        ("general", "web-links-1"),
+        ("general", "file-links-1"),
+        ("notifications", "notifications-2"),
+        ("notifications", "notes"),
+        ("notifications", "all-sounds"),
+        ("agents", "stay-awake"),
+        ("agents", "go-on"),
+        ("agents", "rest"),
+        ("versions", "updates"),
+        ("projects", "notifies-/work/garden"),
     ];
-    for key in keys {
+    for (section, key) in keys {
+        open_section(&mut drawn, section);
         let before = drawn.state.settings.clone();
         click(&mut drawn, key);
         assert_ne!(drawn.state.settings, before, "{key}");
     }
     assert!(drawn.state.done.contains(&Done::Sent(Command::GoOnAfterRestart(false))));
     assert!(drawn.state.settings.muted.contains(&folder("Garden")));
+    open_section(&mut drawn, "notifications");
     click(&mut drawn, "all-sounds");
     click(&mut drawn, "sound-Merge");
     assert!(drawn.state.settings.silent.contains(&types::Sound::Merge));
+    // The size is one of a list that opens.
+    open_section(&mut drawn, "general");
+    click(&mut drawn, "size");
+    settle(&mut drawn);
+    click(&mut drawn, "menu-size-4");
+    assert_eq!(drawn.state.settings.size, Some(125));
+    assert!(drawn.state.part.menu.is_none());
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("125%"));
 }
 
 /// The names of the settings that the page shows.
@@ -1523,12 +1544,13 @@ fn on_settings(size: (f32, f32)) -> Runtime<Window> {
     drawn
 }
 
-/// With words of the page, and with those that somebody has in mind who never saw it.
+/// With words of the page, and with those that somebody has in mind who never saw it. What is found comes from every
+/// section, whichever is open.
 #[test]
 fn the_settings_are_found_by_many_words() {
-    let mut drawn = on_settings((1300.0, 2400.0));
+    let mut drawn = on_settings((1300.0, 900.0));
     let all = shown(&drawn);
-    assert!(all.len() > 25, "{all:?}");
+    assert_eq!(all, ["colors", "size", "less-motion", "enter", "web-links", "file-links"], "one section at a time");
     ctrl(&mut drawn, 'f');
     assert!(drawn.state.part.finder.is_none(), "the field of the page has the keyboard");
     for (looks_for, finds) in [
@@ -1541,6 +1563,10 @@ fn the_settings_are_found_by_many_words() {
         ("mcp", vec!["setup"]),
         ("awake computer", vec!["stay-awake"]),
         ("gárden /work", vec!["project-/work/garden"]),
+        // By an explanation that the section doesn't show, and by the heading of a group.
+        ("saves power", vec!["rest"]),
+        ("fade", vec!["less-motion"]),
+        ("writing", vec!["enter", "web-links", "file-links"]),
     ] {
         write(&mut drawn, looks_for);
         settle(&mut drawn);
@@ -1550,6 +1576,13 @@ fn the_settings_are_found_by_many_words() {
         settle(&mut drawn);
         assert_eq!(shown(&drawn), all, "the first Escape empties it");
     }
+    // What was found says all about itself.
+    write(&mut drawn, "saves power");
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("Agents continue, and what can wait waits."));
+    press(&mut drawn, Key::Escape, Mods::NONE);
+    settle(&mut drawn);
+    assert!(!words(&mut drawn).contains("what can wait waits"));
     // Whoever names a section gets all of it.
     write(&mut drawn, "versions");
     settle(&mut drawn);
@@ -1590,17 +1623,112 @@ fn the_settings_are_found_by_many_words() {
     assert_eq!(shown(&drawn), all);
 }
 
+/// Enter in the search, and the heading above what was found, open the section, and Enter at that line.
+#[test]
+fn what_the_search_found_opens_its_section_at_that_line() {
+    for size in [(1300.0, 420.0), (460.0, 420.0)] {
+        let mut drawn = on_settings(size);
+        ctrl(&mut drawn, 'f');
+        write(&mut drawn, "locked");
+        settle(&mut drawn);
+        assert_eq!(shown(&drawn), ["rest"]);
+        press(&mut drawn, Key::Enter, Mods::NONE);
+        settle(&mut drawn);
+        assert!(shown(&drawn).contains(&"stay-awake".to_owned()), "{size:?}: all of the section");
+        let (_, y) = drawn.find("setting-rest").expect("it is drawn");
+        assert!((0.0..420.0).contains(&y), "{size:?}: {y}");
+        ctrl(&mut drawn, 'f');
+        write(&mut drawn, "merge");
+        settle(&mut drawn);
+        click(&mut drawn, "all-of-notifications");
+        settle(&mut drawn);
+        assert!(shown(&drawn).contains(&"notifications".to_owned()), "{size:?}");
+        assert!(drawn.state.part.settings_query().is_empty());
+    }
+}
+
+/// What the settings had before they showed one section at a time: the key of each line, its name, and words of its
+/// explanation and its choices. None of it is lost, wherever it stands now.
+const BEFORE: [(&str, &str, &str); 30] = [
+    ("colors", "Colors", "Lighter dark"),
+    ("size", "Size", "Of everything in the window, not only its text. As the desktop 90% 200%"),
+    ("less-motion", "Less motion", "Things fade instead of moving."),
+    ("enter", "Enter, while an agent is working", "Ctrl+Enter does the other one. Sends now Sends when it's done"),
+    ("web-links", "Web links open", "Ctrl and a click does the other one. On the display In my browser"),
+    ("file-links", "File links open", "Over the window On the display"),
+    ("model", "Model for new channels", "Each project can have its own."),
+    ("notifications", "Notifications", "Reminders come unless this is off. When an agent needs me Everything"),
+    ("notes", "Small notes in the window", "they take the place of the system's notifications."),
+    ("all-sounds", "Sounds", "On Off"),
+    ("sound-Merge", "A merge", ""),
+    ("sound-Question", "A question", ""),
+    ("sound-Failure", "A failure", ""),
+    ("sound-Finished", "A finished task", ""),
+    ("sound-Message", "A message from an agent", ""),
+    ("accounts", "AI providers", "connected with an API key, a subscription or Claude Code."),
+    ("setup", "Environment", "Tools, secrets, variables, commands and rules for agents. For all projects."),
+    ("stay-awake", "Keep the computer awake", "and a minute longer. The screen may still turn off."),
+    ("go-on", "Continue after a restart", "A command that was running can run twice. starts the Coordinator."),
+    ("rest", "Rest while the screen is locked", "Agents continue, and what can wait waits."),
+    ("sums-up", "Sum up projects by itself", "reports while Home is open. only when you click."),
+    ("set-up", "Set up", "What the app needs from this computer, and what is missing."),
+    ("project-/work/lighthouse", "Lighthouse", "/work/lighthouse"),
+    ("project-/work/garden", "Garden", "/work/garden"),
+    ("project-/work/orchard", "Orchard", "/work/orchard"),
+    ("updates", "Look for updates", "Nothing is installed by itself."),
+    ("look-now", "Programs and models", "Looked"),
+    ("version-Claude Code", "Claude Code", "up to date"),
+    ("version-OpenCode", "OpenCode", "is out"),
+    ("new-models", "New models", ""),
+];
+
+#[test]
+fn every_setting_of_before_is_still_there_and_found() {
+    let mut drawn = on_settings((1300.0, 900.0));
+    let hits = settings::hits(&drawn.state);
+    // Each line is in one section.
+    let mut all = Vec::new();
+    for section in SECTIONS {
+        open_section(&mut drawn, section);
+        all.extend(shown(&drawn));
+    }
+    let twice: Vec<&String> = all.iter().filter(|key| all.iter().filter(|other| other == key).count() > 1).collect();
+    assert!(twice.is_empty(), "{twice:?}");
+    for (key, name, says) in BEFORE {
+        assert!(all.iter().any(|shown| shown == key), "{key} is on the page");
+        let hit = hits.iter().find(|hit| hit.key == format!("setting-{key}")).unwrap_or_else(|| panic!("{key}"));
+        assert_eq!(hit.words, name);
+        for word in settings::sought(says) {
+            assert!(hit.all.contains(&word), "{key} is found by {word}");
+        }
+        // The palette finds it by its name, and the search on the page too.
+        let found = finder::found(&drawn.state, finder::Mode::Commands, name);
+        assert!(found.iter().any(|found| found.title == name), "{name}");
+        ctrl(&mut drawn, 'f');
+        write(&mut drawn, name);
+        settle(&mut drawn);
+        assert!(shown(&drawn).iter().any(|shown| shown == key), "{name}");
+        // And the palette opens its section at that line.
+        let to = hit.key.clone();
+        drawn.update(move |s, tx| {
+            settings::show(s, to.clone());
+            poll(s, tx);
+        });
+        settle(&mut drawn);
+        let (_, y) = drawn.find(&hit.key).unwrap_or_else(|| panic!("{} is drawn", hit.key));
+        assert!((0.0..900.0).contains(&y), "{}: {y}", hit.key);
+    }
+    // Nothing is on the page that the palette doesn't find, but for what brings its own words.
+    for key in all.iter().filter(|key| !["versions-refused", "own-version"].contains(&key.as_str())) {
+        assert!(hits.iter().any(|hit| hit.key == format!("setting-{key}")), "{key}");
+    }
+}
+
 /// The page and the palette are made of one list, so whatever stands on the one is in the other.
 #[test]
 fn the_palette_finds_each_setting_and_leads_to_it() {
     let mut drawn = on_settings((1000.0, 420.0));
-    let hits = settings::hits(&drawn.state);
-    for key in shown(&drawn).iter().filter(|key| *key != "versions-refused") {
-        assert!(hits.iter().any(|hit| hit.key == format!("setting-{key}")), "{key}");
-    }
-    assert!(
-        !finder::found(&drawn.state, finder::Mode::Commands, "").iter().any(|found| found.note == "Look and motion")
-    );
+    assert!(!finder::found(&drawn.state, finder::Mode::Commands, "").iter().any(|found| found.note == "General"));
     let mut found = finder::found(&drawn.state, finder::Mode::Commands, "locked");
     assert_eq!((found.len(), &*found[0].title), (1, "Rest while the screen is locked"));
     // With and without the letters of other languages, as on the page.
@@ -1610,7 +1738,7 @@ fn the_palette_finds_each_setting_and_leads_to_it() {
     }
     let act = found.remove(0).act;
     let in_sight = |drawn: &Runtime<Window>| drawn.find("setting-rest").is_some_and(|(_, y)| (0.0..420.0).contains(&y));
-    assert!(!in_sight(&drawn));
+    assert!(!in_sight(&drawn), "another section is open");
     drawn.update(move |s, tx| {
         finder::run(s, act.clone(), tx);
         poll(s, tx);
@@ -1619,19 +1747,47 @@ fn the_palette_finds_each_setting_and_leads_to_it() {
     assert!(in_sight(&drawn) && drawn.state.done.contains(&Done::Went(Place::Settings)));
 }
 
-/// The section that one reads stays, although it stands in another column then.
+/// A narrow window has the list first, then the section in its place, and a way back. The section stays when the window
+/// gets wider or narrower, and when another page was open meanwhile.
 #[test]
-fn a_page_that_gets_wider_or_narrower_shows_the_same_section() {
-    let mut drawn = on_settings((900.0, 500.0));
-    drawn.update(|_, tx| tx.scroll_key_to("settings-of-works", 0.0));
-    settle(&mut drawn);
-    let above = |drawn: &Runtime<Window>| drawn.find("setting-accounts").expect("it is drawn").1;
-    assert!((0.0..200.0).contains(&above(&drawn)), "{}", above(&drawn));
-    for wide in [1300.0, 800.0, 1000.0] {
-        drawn.set_viewport((wide, 500.0), 1.0);
-        settle(&mut drawn);
-        assert!((0.0..500.0).contains(&above(&drawn)), "{wide}: {}", above(&drawn));
+fn one_section_is_open_and_stays_in_a_wide_and_a_narrow_window() {
+    let mut drawn = on_settings((460.0, 700.0));
+    assert!(shown(&drawn).is_empty() && drawn.find("settings-back").is_none(), "the list comes first");
+    for section in SECTIONS {
+        assert!(drawn.find(&format!("to-settings-of-{section}")).is_some(), "{section}");
     }
+    open_section(&mut drawn, "agents");
+    assert!(shown(&drawn).contains(&"accounts".to_owned()) && drawn.find("to-settings-of-agents").is_none());
+    let mut has = String::new();
+    drawn.update(|_, tx| has = tx.focused().unwrap_or_default().to_owned());
+    assert_eq!(has, "settings-back", "the keyboard is where the list was");
+    for wide in [1300.0, 600.0, 1000.0] {
+        drawn.set_viewport((wide, 700.0), 1.0);
+        settle(&mut drawn);
+        assert!(shown(&drawn).contains(&"accounts".to_owned()), "{wide}");
+        assert_eq!(drawn.find("settings-back").is_some(), wide < 700.0, "{wide}");
+        assert_eq!(drawn.find("settings-list").is_some(), wide > 700.0, "{wide}");
+    }
+    drawn.update(|s, _| {
+        turn_to(s, Place::Usage);
+        turn_to(s, Place::Settings);
+    });
+    settle(&mut drawn);
+    assert!(shown(&drawn).contains(&"accounts".to_owned()), "it opens where the user was last");
+    drawn.set_viewport((460.0, 700.0), 1.0);
+    settle(&mut drawn);
+    click(&mut drawn, "settings-back");
+    settle(&mut drawn);
+    assert!(shown(&drawn).is_empty());
+    drawn.update(|_, tx| has = tx.focused().unwrap_or_default().to_owned());
+    assert_eq!(has, "to-settings-of-agents", "back on the name that led there");
+    // With the keyboard alone: into the section again, and back. The window lets Enter do the same.
+    press(&mut drawn, Key::Text(" ".into()), Mods::NONE);
+    settle(&mut drawn);
+    assert!(shown(&drawn).contains(&"accounts".to_owned()), "{:?}", shown(&drawn));
+    press(&mut drawn, Key::Text(" ".into()), Mods::NONE);
+    settle(&mut drawn);
+    assert!(shown(&drawn).is_empty(), "the way back has the keyboard");
 }
 
 /// It is kept with the overview, and the phone has none.
@@ -1640,8 +1796,10 @@ fn projects_are_summed_up_by_themselves_or_not_by_a_switch() {
     let mut stage = project(Look::dark());
     turn_to(&mut stage, Place::Settings);
     stage.place = Place::Settings;
+    settings::open_at(&mut stage, Some("agents"));
     let settings = stage.settings.clone();
     let mut drawn = drawn_in(stage, (1300.0, 2400.0));
+    settle(&mut drawn);
     assert!(words(&mut drawn).contains("Sum up projects by itself"));
     for on in [false, true] {
         click(&mut drawn, "sums-up");
@@ -1774,7 +1932,9 @@ fn a_model_is_picked_for_one_project() {
     stage.hear(Update::Catalog { directory: folder("Lighthouse"), catalog: Ok(catalog) });
     turn_to(&mut stage, Place::Settings);
     stage.place = Place::Settings;
+    settings::open_at(&mut stage, Some("projects"));
     let mut drawn = drawn_in(stage, (1300.0, 2400.0));
+    settle(&mut drawn);
     click(&mut drawn, "model-/work/garden");
     settle(&mut drawn);
     click(&mut drawn, "menu-model-1");
@@ -2420,22 +2580,36 @@ fn a_mark_at_the_edge_leads_to_what_waits_out_of_sight() {
     }
 }
 
-/// In a narrow window, or with everything twice as large. Nobody has to widen it to get a smaller size again.
+/// In a narrow window, on a phone, or with everything twice as large: no line and no control leaves the page, and the
+/// switches of a table end at the same place.
 #[test]
-fn the_words_of_a_setting_keep_their_room_in_a_narrow_window() {
-    for width in [460.0, 700.0, 1300.0] {
-        let mut drawn = drawn_in(crate::scenes::settings(Look::dark()), (width, 4000.0));
-        settle(&mut drawn);
-        let place = |key: &str| drawn.presented(key).expect("it is drawn").0;
-        let options: Vec<[f32; 4]> = (0..8).map(|at| place(&format!("size-{at}"))).collect();
-        assert!(options.iter().all(|[left, _, wide, _]| left + wide <= width), "{width}: {options:?}");
-        let texts = drawn.elements();
-        let note =
-            texts.iter().find(|one| one.text.as_deref().is_some_and(|text| text.starts_with("Of everything in")));
-        let [left, top, wide, high] = note.expect("the note is there").rect;
-        assert!(high < 45.0, "{width}: two lines at most, and not {high}");
-        let over = |[x, y, w, h]: &[f32; 4]| *x < left + wide && left < x + w && *y < top + high && top < y + h;
-        assert!(!options.iter().any(over), "{width}: {options:?}");
+fn every_line_has_its_room_in_a_narrow_window() {
+    for (width, touch) in [(390.0, true), (460.0, false), (700.0, false), (1300.0, false)] {
+        for section in SECTIONS {
+            let look = if touch { Look::dark().for_touch() } else { Look::dark() };
+            let mut stage = crate::scenes::settings(look);
+            settings::open_at(&mut stage, Some(section));
+            let mut drawn = drawn_in(stage, (width, 4000.0));
+            settle(&mut drawn);
+            let all = drawn.elements();
+            let on_page = |key: &&str| key.starts_with("setting-") || key.starts_with("notifies-");
+            let controls = ["colors", "size", "enter", "web-links", "file-links", "notifications", "model"];
+            let is_control = |key: &&str| controls.contains(key) || key.starts_with("model-");
+            let keyed = all.iter().filter(|one| !one.exiting).filter_map(|one| Some((one.key.as_deref()?, one.rect)));
+            let (mut lines, mut ends) = (0, Vec::new());
+            for (key, [left, _, wide, high]) in keyed.filter(|(key, _)| on_page(key) || is_control(key)) {
+                assert!(left >= 0.0 && left + wide <= width + 0.5, "{width}, {key}: {left} and {wide}");
+                lines += usize::from(key.starts_with("setting-"));
+                if touch && !key.starts_with("setting-") {
+                    assert!(high >= look::size::TOUCH, "{key} is {high} high for a finger");
+                }
+                if key.starts_with("notifies-") {
+                    ends.push(left + wide);
+                }
+            }
+            assert!(lines > 3, "{width}, {section}");
+            assert!(ends.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.5), "{width}: {ends:?}");
+        }
     }
 }
 
@@ -3098,7 +3272,9 @@ fn what_agents_have_to_work_with_opens_for_one_project_and_for_all() {
     let mut stage = project(Look::dark());
     turn_to(&mut stage, Place::Settings);
     stage.place = Place::Settings;
+    settings::open_at(&mut stage, Some("agents"));
     let mut all = drawn_in(stage, (1300.0, 2400.0));
+    settle(&mut all);
     click(&mut all, "open-setup");
     assert_eq!(all.state.done.last(), Some(&Done::Went(Place::Setup(None))));
 }
@@ -3148,7 +3324,9 @@ fn versions_are_looked_for_once_a_day_when_the_user_wants_that() {
 fn the_settings_page_looks_for_versions_and_says_why_it_has_none() {
     let mut stage = crate::scenes::settings(Look::dark());
     stage.settings.look_for_updates = false;
+    settings::open_at(&mut stage, Some("versions"));
     let mut drawn = drawn_in(stage, (1300.0, 2400.0));
+    settle(&mut drawn);
     drawn.state.done.clear();
     click(&mut drawn, "look-now");
     assert_eq!(drawn.state.done, [Done::Sent(Command::Versions)]);
@@ -3218,6 +3396,7 @@ fn project_with(s: &Window) -> Window {
     let mut stage = project(Look::dark());
     (stage.now, stage.place, stage.part.page) = (s.now, Place::Settings, Page::Settings);
     stage.part.kept = s.part.kept.clone();
+    settings::open_at(&mut stage, Some("versions"));
     stage
 }
 

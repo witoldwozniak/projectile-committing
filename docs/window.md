@@ -107,12 +107,24 @@ become in the [plan](plan.md).
   palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
   What nobody tells is "unknown". The settings page also shows new versions of OpenCode, Claude Code and Codex, and new
   models. The app looks for them once a day, unless you switch that off, and installs nothing.
+  The settings show one section at a time: General, Agents, Projects, Notifications, Voice and Versions. Their names stand
+  in a list at the left, and the one that is open beside it, in one column: each setting on a line, with its name at the
+  left and its control at the right. In a narrow window and on the phone the list comes first, a name opens its section in
+  its place, and "Settings" above it leads back. The page opens on the section that was open last in this window. Lines
+  that belong together form a group with room around it. An explanation stands only where a name doesn't say enough, or
+  where it warns, and the rest of it shows under the pointer and below a line that the search found. The projects are a
+  table with a line for each: its model for new channels, and whether it notifies. The pages "AI providers", "Usage",
+  "Environment" and "Set up" open from lines under Agents.
   The search on the settings page finds a setting by its name, its explanation, its choices and by other words for it, such
-  as "zoom" for "Size", and also what is on the pages that the settings lead to. Ctrl+F goes to it, and the palette finds
-  the same settings.
-- **Pages in columns.** Home, usage, the settings and the pages that they lead to have one column in a narrow window, two
+  as "zoom" for "Size", and also what is on the pages that the settings lead to. It looks through all sections, whichever is
+  open. Ctrl+F goes to it, Enter opens the section of what was found first, at that line, and so does the heading above
+  what was found. The palette finds the same settings and opens the section at the line too.
+  Each section and each line has a name that stays the same (`crates/projects/src/settings/page.rs`, `sections`): the
+  sections are `general`, `agents`, `projects`, `notifications`, `voice` and `versions`, and a line is, for example, `size`
+  or `go-on`.
+- **Pages in columns.** Home, usage and the pages that the settings lead to have one column in a narrow window, two
   from about 1000 points and three from about 1600. A section stays whole, and you read down a column and then down the
-  next one.
+  next one. The settings always have one column.
 - **Notes.** While the program that [delivers to agents](../crates/delivery/README.md) runs, small notes in the window say
   what happened elsewhere, instead of the system's notifications. One that asks something has the answers as buttons, and
   waits on Home too until it is answered. When nothing is heard of that program for ten seconds, the window says that

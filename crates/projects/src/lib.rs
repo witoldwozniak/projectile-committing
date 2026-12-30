@@ -69,6 +69,7 @@ pub use notes::{
 pub use scenes::scenes;
 pub use settings::More as MoreSettings;
 pub use settings::{delivered as delivered_versions, delivers, rest, rests};
+pub use settings::{hits as setting_hits, show as show_setting};
 pub use strip::view as strip;
 
 use kept::Kept;

@@ -6401,8 +6401,15 @@ fn the_settings_find_what_is_on_the_pages_behind_them() {
     assert!(on(Place::Accounts(None)).contains("openrouter"));
     assert!(on(Place::Setup(None)).contains("secrets"));
     let more = app.more_settings();
-    let computer = more.iter().find(|more| more.key == "computer").expect("it has a section");
+    let computer = more.iter().find(|more| more.key == "set-up").expect("it has a line");
     assert!(computer.words.contains("email"), "{}", computer.words);
+    // What other parts have on the page is found as the rest: the line of the one, and the section of the other.
+    let hits = ::projects::setting_hits(&app);
+    let set_up = hits.iter().find(|hit| hit.key == "setting-set-up").expect("the palette finds it");
+    assert_eq!((&*set_up.words, set_up.section), ("Set up", "Agents"));
+    assert!(set_up.all.contains("email") && set_up.all.contains("what is missing"), "{}", set_up.all);
+    let voice = hits.iter().find(|hit| hit.key == super::super::parts::voice::SECTION).expect("it has a section");
+    assert!(voice.all.contains("microphone"), "{}", voice.all);
 }
 
 #[test]
