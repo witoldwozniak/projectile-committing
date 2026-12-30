@@ -112,7 +112,7 @@ export function couldMatch(pattern: string, text: string): boolean {
 }
 
 /** A pattern that fits everything. */
-const EVERYTHING = /^\*+(?: \*)?$/
+export const EVERYTHING = /^\*+(?: \*)?$/
 
 export const last = (rules: readonly Rule[], action: string, resource: string) => {
 	const ignoreCase = ignoresCase(action, resource)
