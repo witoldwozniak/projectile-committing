@@ -287,6 +287,62 @@ fn whatever_is_archived_goes_at_once_and_the_main_channel_can_only_begin_afresh(
     assert!(channels::channels(&drawn.state, &home).away.contains(&"ses_late".to_owned()));
 }
 
+/// An agent can make as many as it likes, and a question of another one must stay in sight.
+#[test]
+fn many_tasks_that_one_agent_proposes_stand_in_one_row_below_what_somebody_waits_for() {
+    let number = |drawn: &Runtime<Window>| {
+        let digits = says(drawn, "Home:").concat().chars().filter(char::is_ascii_digit).collect::<String>();
+        digits.parse::<usize>().unwrap()
+    };
+    let mut few = drawn_in(start(Look::dark()), (1300.0, 3000.0));
+    settle(&mut few);
+    let before = number(&few);
+    for (count, rows) in [(3, 3), (4, 1), (100, 1)] {
+        let mut stage = start(Look::dark());
+        crate::scenes::proposes(&mut stage, count);
+        let all = waits::all(&stage);
+        assert_eq!(all.len(), before + rows, "{count}");
+        assert!(matches!(all.last(), Some(waits::Waiting::Proposals(..))) == (rows == 1), "{count}");
+        assert!(matches!(all.first(), Some(waits::Waiting::Request(_))), "{count}");
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        assert_eq!(number(&drawn), before + rows, "{count}");
+        // They aren't in the list of tasks a second time.
+        assert_eq!(drawn.find("task-task_proposed_000").is_none(), rows == 1, "{count}");
+    }
+}
+
+#[test]
+fn all_that_one_agent_proposes_is_rejected_at_once_and_nothing_that_came_since() {
+    let mut stage = start(Look::dark());
+    crate::scenes::proposes(&mut stage, 5);
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let words = words(&mut drawn);
+    assert!(words.contains("#land proposes 5 tasks") && words.contains("Paint the door, part 1"), "{words}");
+    let row = drawn.elements().into_iter().find_map(|one| one.key.filter(|key| key.starts_with("proposals-"))).unwrap();
+    assert!(drawn.find("start-task_proposed_000").is_none());
+    click(&mut drawn, &row);
+    settle(&mut drawn);
+    assert!((0..5).all(|at| drawn.find(&format!("start-task_proposed_00{at}")).is_some()));
+    drawn.state.done.clear();
+    // Another one changes between the last picture and the click.
+    let changed = drawn.state.store.records.get("task_proposed_002").unwrap().clone();
+    let changed = tracker::Record { revision: 7, changed_from: Some(1), ..changed };
+    drawn.state.store.records.apply(tracker::Update::Record(Box::new(changed)));
+    click(&mut drawn, &format!("reject-{row}"));
+    let stopped = drawn.state.done.iter().filter_map(|done| match done {
+        Done::Saved(tracker::Change::Save { id, content: tracker::Content::Task(task), .. }) => {
+            Some((id.clone(), task.state))
+        }
+        _ => None,
+    });
+    let wanted = [0, 1, 3, 4].map(|at| (format!("task_proposed_00{at}"), tracker::TaskState::Failed));
+    assert_eq!(stopped.collect::<Vec<_>>(), wanted);
+    let by_user = |done: &&Done| matches!(done, Done::Saved(tracker::Change::Save { content: tracker::Content::Event(event), .. }) if event.what == tracker::Happened::Failed && event.who == tracker::Author::User);
+    assert_eq!(drawn.state.done.iter().filter(by_user).count(), 4, "the plugin for tasks goes by these");
+}
+
 /// Within each kind the newest stays first.
 #[test]
 fn threads_stand_in_the_order_of_what_needs_the_user_most() {

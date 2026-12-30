@@ -1,11 +1,13 @@
 //! Everything that waits for the user, in one place. Home lists it, and the number on its icon and the summary of the
 //! timeline count the same, so nothing can wait without being seen.
 
+use std::collections::HashMap;
+
 use host::Place;
 use look::{size, space, text};
 use rune::{El, Tx, col};
 use types::blind;
-use types::tracker::{Content, Duel, Record, Task};
+use types::tracker::{Author, Content, Duel, Record, Task, TaskState};
 use types::{Ask, Deleted, Draft, Request, Session, State as Doing, UsedUpBy};
 
 use crate::bits::count;
@@ -22,6 +24,8 @@ pub enum Waiting<'a> {
     Note(&'a notes::Shown),
     /// A task that starts when the user agrees to what it gives.
     Word(&'a Record, &'a Task),
+    /// Many tasks that one agent proposes for one project. Together they take the room of one, or they would bury the rest.
+    Proposals(&'a str, Vec<(&'a Record, &'a Task)>),
     /// A task whose Worker asked and ended its turn. The answer goes into its conversation.
     Talk(&'a Record, &'a Task, &'a str),
     /// What the user wrote in a conversation that was deleted. It is in a new one, which nothing else leads to.
@@ -31,7 +35,10 @@ pub enum Waiting<'a> {
     Duel(&'a Record, &'a Duel, Option<char>),
 }
 
-/// All of it, in the order in which Home lists it.
+/// The most tasks of one agent that each have a card of their own.
+const EACH: usize = 3;
+
+/// All of it, in the order in which Home lists it. What an agent only proposes comes last: nobody waits for it.
 pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     let store = s.store();
     let mut all: Vec<Waiting> = requests(s).into_iter().map(Waiting::Request).collect();
@@ -45,11 +52,50 @@ pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     all.extend(used_up.into_iter().map(Waiting::UsedUp));
     all.extend(still);
     all.extend(notes::asked(s).map(Waiting::Note));
-    all.extend(tasks(s));
+    let (proposed, tasks): (Vec<Waiting>, Vec<Waiting>) = tasks(s).into_iter().partition(|one| match one {
+        Waiting::Proposals(..) => true,
+        Waiting::Word(record, task) => proposed_by(record, task).is_some(),
+        _ => false,
+    });
+    all.extend(tasks);
     all.extend(duels(s));
     let homes = store.projects.order().iter();
     let written = homes.flat_map(|home| s.written_in(home));
     all.extend(written.filter_map(|session| doing::moved(s, session)).map(|(draft, was)| Waiting::Moved(draft, was)));
+    all.extend(proposed);
+    all
+}
+
+/// The agent that proposes the task, which nobody works on yet.
+fn proposed_by<'a>(record: &'a Record, task: &Task) -> Option<&'a str> {
+    match &record.made.by {
+        Author::Agent(agent) if task.state == TaskState::NeedsUser && task.session.is_none() => Some(agent),
+        _ => None,
+    }
+}
+
+/// Puts the tasks that one agent proposes for one project together, when they are many.
+fn together(waiting: Vec<Waiting<'_>>) -> Vec<Waiting<'_>> {
+    let by = |one: &Waiting<'_>| match one {
+        Waiting::Word(record, task) => proposed_by(record, task).map(|agent| (agent.to_owned(), task.project.clone())),
+        _ => None,
+    };
+    let mut counts: HashMap<(String, String), usize> = HashMap::new();
+    waiting.iter().filter_map(by).for_each(|from| *counts.entry(from).or_default() += 1);
+    let (many, mut all): (Vec<Waiting>, Vec<Waiting>) =
+        waiting.into_iter().partition(|one| by(one).is_some_and(|from| counts[&from] > EACH));
+    let mut groups: Vec<(&str, Vec<(&Record, &Task)>)> = Vec::new();
+    for one in many {
+        let Waiting::Word(record, task) = one else { unreachable!("only those are counted") };
+        let agent = proposed_by(record, task).expect("only those are counted");
+        let same =
+            |group: &&mut (&str, Vec<(&Record, &Task)>)| group.0 == agent && group.1[0].1.project == task.project;
+        match groups.iter_mut().find(same) {
+            Some((_, tasks)) => tasks.push((record, task)),
+            None => groups.push((agent, vec![(record, task)])),
+        }
+    }
+    all.extend(groups.into_iter().map(|(agent, tasks)| Waiting::Proposals(agent, tasks)));
     all
 }
 
@@ -83,7 +129,7 @@ pub fn tasks<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
         (asks::Waits::Talk, Some(session)) if asks(session) => Some(Waiting::Talk(record, task, session)),
         (asks::Waits::Talk, _) => None,
     });
-    waiting.collect()
+    together(waiting.collect())
 }
 
 fn task_of<'a, H: ProjectsHost>(s: &'a H, id: &str) -> Option<&'a Task> {
@@ -144,6 +190,7 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
         }
         Waiting::Note(shown) => notes::home_row(s, shown),
         Waiting::Word(record, task) => asks::card(s, record, task, false),
+        Waiting::Proposals(agent, tasks) => asks::proposals(s, agent, tasks),
         Waiting::Talk(record, task, session) => {
             let place = Place::Session((*session).to_owned());
             line(s, &record.id, of(session), task.goal.clone(), asks::question(s, record), place)
