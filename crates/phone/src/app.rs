@@ -1186,6 +1186,9 @@ impl conversation::ConversationHost for App {
 }
 
 impl text_box::TextBoxHost for App {
+    fn show_large(&mut self, session: &str, at: usize, tx: &mut Tx) {
+        display::show_drafted(self, session, at, tx);
+    }
     fn knows_all(&self) -> bool {
         self.listed
     }
@@ -1330,6 +1333,9 @@ impl display::DisplayHost for App {
     }
     fn bring_forward(&mut self) {
         self.beside = true;
+    }
+    fn drafted(&self, session: &str) -> Vec<&types::Attachment> {
+        text_box::drafted(self, session)
     }
     fn writes(&self) -> bool {
         false

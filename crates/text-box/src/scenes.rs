@@ -39,6 +39,11 @@ impl TextBoxHost for Window {
     fn only_answers(&self, session: &str) -> bool {
         self.place == Place::Session(session.to_owned()) && self.store.family.parent(session).is_some()
     }
+    fn show_large(&mut self, session: &str, at: usize, tx: &mut Tx) {
+        // The display does it in the window, and names it like this.
+        let item = types::Item::Attached { session: session.into(), message: String::new(), step: None, at };
+        self.show(item, host::Beside::Over, tx);
+    }
     #[cfg(test)]
     fn sent(&mut self, _: &str, message: &str, from_field: bool, _: &mut Tx) {
         self.part.went.push((message.to_owned(), from_field));

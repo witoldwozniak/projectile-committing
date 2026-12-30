@@ -10,7 +10,7 @@ use rune::{El, KeyEvent, Tx, Waker};
 use rune_core::time::Instant;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use types::{Command, Item, Profile, Refusal, Ticket, Time, Update, tracker};
+use types::{Attachment, Command, Item, Profile, Refusal, Ticket, Time, Update, tracker};
 
 mod attached;
 mod browse;
@@ -301,6 +301,11 @@ pub trait DisplayHost: Host {
         More::default()
     }
 
+    /// The files that the user attached to the message in the text box of `session` and hasn't sent. The text box keeps them.
+    fn drafted(&self, _session: &str) -> Vec<&Attachment> {
+        Vec::new()
+    }
+
     /// What another part has to tell the user on the display of `session`. It stands below what is open.
     fn notice(&self, _session: &str) -> Option<El> {
         None
@@ -479,7 +484,12 @@ pub fn show<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, t
     show_only(s, session, item, how, tx);
 }
 
-/// The same, and the keyboard stays where it is.
+/// Shows the file `at` of those in the text box of `session` large, in the dialog.
+pub fn show_drafted<H: DisplayHost>(s: &mut H, session: &str, at: usize, tx: &mut Tx) {
+    show(s, session, attached::drafted(session, at), Beside::Over, tx);
+}
+
+/// The same as [`show`], and the keyboard stays where it is.
 fn show_only<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, _: &mut Tx) {
     if how != Beside::Over {
         terminals::shows(s, session, &item);

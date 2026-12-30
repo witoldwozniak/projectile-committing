@@ -48,6 +48,7 @@ mod written;
 
 pub use choice::{leads, now as choice};
 pub use draft::{Draft, Known, Picked, Unsent};
+pub use files::drafted;
 pub use keep::{Broken, UNKEPT, restore, save, unkept};
 pub use menu::{Kind, is_open, open};
 pub use provider::is_there as has_provider;
@@ -279,6 +280,9 @@ pub trait TextBoxHost: Host {
     fn beside_microphone(&self, _session: &str) -> Option<El> {
         None
     }
+
+    /// Shows the file `at` of [`drafted`] large, over the window. Closing that changes nothing here.
+    fn show_large(&mut self, session: &str, at: usize, tx: &mut Tx);
 
     /// Why nobody can dictate now, such as that something else has the microphone.
     fn no_dictation(&self) -> Option<String> {
@@ -560,8 +564,20 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
         if let Some(small) = small {
             let about = format!("{}, {}", file.name, files::about(file));
             let remove = remove.fill(look.raised).pin(None, Some(2.0), Some(2.0), None);
-            return small.key(key).label(about.clone()).help(about).transition(look::motion::pop()).child(remove);
+            let small = opens::<H>(look, draft, at, small).help(about.clone());
+            return el().key(key).label(about).transition(look::motion::pop()).child(small).child(remove);
         }
+        // One that can't be shown small may still show large, and that says why when it doesn't.
+        let about = row().h_full().shrink().min_w(0.0).items_center().gap(space::XS).pl(space::S).radius(corner::ROW);
+        let about = about
+            .child(icon(glyph, size::SMALL_SIGN).color(look.muted))
+            .child(rune::text(file.name.clone()).font(text::SMALL).color(look.text).truncate().shrink())
+            .child(rune::text(files::about(file)).font(text::SMALL).color(look.muted).nowrap());
+        let about = match file.shows() {
+            _ if !file.is_picture() => about,
+            Ok(_) => opens::<H>(look, draft, at, about),
+            Err(why) => about.help(why),
+        };
         row()
             .key(key)
             .label(file.name.clone())
@@ -569,14 +585,11 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
             .max_w_full()
             .items_center()
             .gap(space::XS)
-            .pl(space::S)
             .pr(space::XS)
             .radius(corner::ROW)
             .fill(look.selected)
             .transition(look::motion::pop())
-            .child(icon(glyph, size::SMALL_SIGN).color(look.muted))
-            .child(rune::text(file.name.clone()).font(text::SMALL).color(look.text).truncate().shrink())
-            .child(rune::text(files::about(file)).font(text::SMALL).color(look.muted).nowrap())
+            .child(about)
             .child(remove)
     });
     let reading = (reading > 0).then(|| {
@@ -602,6 +615,24 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
             .children(files)
             .children(reading),
     )
+}
+
+/// `shown`, which stands for the picture `at` in the text box, as a button that shows it large. The button that takes it off
+/// stands beside it and not in it, so a screen reader finds both.
+fn opens<H: TextBoxHost>(look: &Look, draft: &Draft, at: usize, shown: El) -> El {
+    let session = draft.session.clone();
+    shown
+        .key(format!("large-{session}-{at}"))
+        .role("button")
+        .label(format!("Show {}", draft.files[at].name))
+        .focusable(true)
+        // Whoever clicks only looks, and goes on writing where they were.
+        .keyboard_focus_only()
+        .preserve_focus_on_press(true)
+        .hover(look.selected)
+        .press_scale(look::motion::PRESSED)
+        .ring(look)
+        .on_press(move |s: &mut H, tx: &mut Tx| s.show_large(&session, at, tx))
 }
 
 /// The microphone, and the buttons to send or to stop.
