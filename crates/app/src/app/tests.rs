@@ -4742,6 +4742,23 @@ fn a_window_asks_before_it_closes_with_a_field_that_has_no_copy() {
     assert!(matches!(app.leaves, Some(closing::Leaves::Unkept(_))));
 }
 
+#[test]
+fn a_window_that_somebody_comes_to_has_what_they_changed_in_another_one() {
+    let mut app = app();
+    let folder = app.kept.folder().to_owned();
+    host::Host::keep(&mut app, "projects", json!({"order": [["/a"], ["/b"]]}));
+    let mut other = next_window(&folder);
+    let settings = Settings { go_on: false, colors: types::Colors::Lighter, ..Settings::default() };
+    host::Host::change_settings(&mut other, settings.clone());
+    host::Host::keep(&mut other, "projects", json!({"swapped": true}));
+    app.looks(false);
+    assert_ne!(app.kept.settings(), &settings);
+    app.looks(true);
+    assert_eq!(app.kept.settings(), &settings);
+    assert_eq!(app.kept.part("projects").unwrap()["swapped"], true);
+    assert_eq!(app.agents.goes_on(), Some(false), "the adapter of this window hears it too");
+}
+
 /// The text box writes only the drafts that changed since the last time.
 #[test]
 fn a_draft_is_kept_when_the_file_broke_while_the_window_was_open() {

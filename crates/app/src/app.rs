@@ -331,6 +331,16 @@ impl App {
         if focused {
             // They may come from another one that they closed.
             text_box::restore(self);
+            // Or from one that is open, where they changed the settings, or the order of the projects. A file that can't be
+            // read now can't be written either, and that is said with the next change.
+            let goes_on = self.kept.settings().go_on;
+            self.kept.settings_again().ok();
+            // This window's own adapter goes on after a restart, or doesn't.
+            if self.kept.settings().go_on != goes_on {
+                host::Host::send(self, Command::GoOnAfterRestart(!goes_on));
+            }
+            self.look = colors(self.kept.settings());
+            ::projects::refresh(self);
             // They may have run a command in a terminal.
             if self.page == Page::SetUp {
                 setup::check(self);
