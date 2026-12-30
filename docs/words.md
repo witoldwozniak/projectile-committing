@@ -18,7 +18,7 @@ and add a word here before you use a new one.
 | **task** | One piece of work with a goal, and with what has to be true when it is done | ticket |
 | **request** | What an agent has to ask you before it may do it | approval |
 | **Allow** and **Reject** | The two answers to a request | Approve, Deny |
-| **permissions** | What an agent may do without a request: "Ask first", "Accept edits", "Full access" | rights, mode |
+| **permissions** | What an agent may do without a request: "Ask first", "Accept edits", "Auto", "Full access" | rights, mode |
 | **needs you** | Only you can say how it continues: a request, a question, a choice | waits for you |
 | **working** | An agent is at it right now | works, running, busy |
 | **not started** | Nobody has begun it | next |

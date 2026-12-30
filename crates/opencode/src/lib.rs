@@ -16,6 +16,7 @@ mod going_back;
 mod guard;
 mod halts;
 mod holes;
+mod kinds;
 mod outdated;
 mod permissions;
 mod raw;

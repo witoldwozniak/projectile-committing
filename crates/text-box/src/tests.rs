@@ -1666,6 +1666,31 @@ fn commands_do_what_they_say() {
     }
 }
 
+/// Two clones of a repository are one project for the harness, and it answers later in which one an agent works.
+#[test]
+fn nothing_new_begins_in_a_clone_that_may_be_the_wrong_one() {
+    let task = |done: &Done| matches!(done, Done::Saved(..) | Done::Went(Place::New(_)));
+    for written in ["/clear", "/task Paint the door"] {
+        let mut stage = window(Look::dark(), HARBOR);
+        let mut info = stage.store.session(HARBOR).unwrap().clone();
+        (info.directory, info.checkout) = ("/copies/lighthouse".into(), types::Checkout::Unknown);
+        stage.hear(Update::Session(Box::new(info.clone())));
+        let mut drawn = on(stage);
+        type_in(&mut drawn, written);
+        press(&mut drawn, Key::Enter);
+        assert!(!drawn.state.done.iter().any(task), "{written}: {:?}", drawn.state.done);
+        info.checkout = types::Checkout::In("/copies/lighthouse".into());
+        drawn.state.hear(Update::Session(Box::new(info)));
+        if written == "/clear" {
+            type_in(&mut drawn, written);
+            press(&mut drawn, Key::Enter);
+            assert_eq!(last(&drawn), &Done::Went(Place::New("/copies/lighthouse".into())));
+        } else {
+            assert_eq!(text(&drawn), written, "the goal isn't lost");
+        }
+    }
+}
+
 #[test]
 fn a_copy_opens_once_it_is_there() {
     let mut drawn = command(HARBOR, "/fork");

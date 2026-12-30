@@ -248,6 +248,8 @@ async function run() {
 		await window.click({ key: "first-folder" })
 		await window.see({ key: "finder-field" })
 		await window.type(project)
+		// Nobody types that fast. A window that still draws the letters would take the next click at the old place.
+		await window.see({ text: project, within: "finder-field" })
 		await window.press("Return")
 		await window.click({ key: "prompt" })
 		await window.type("What is this project?")
