@@ -175,7 +175,7 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	need("gh", "Install it with `sudo dnf install gh`.")
 	const author = await gitAuthor()
 	const password = crypto.randomUUID()
-	const patience = new Patience(signal, starting?.step("Proton Pass is asked for what the agents sign in with. It may be waiting for you to unlock it.", "Go on without it"))
+	const patience = new Patience(signal, starting?.step("Proton Pass is asked for what the agents sign in with. It may be waiting for you to unlock it.", true, "Go on without it"))
 	const { found: gitHubToken, says: noGitHub } = await token(patience)
 	const env = await environment(gitHubToken, password, author)
 	const narrowed = narrow()
@@ -185,14 +185,14 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	leads(project)
 	if (!existsSync(project)) {
 		console.log(`Getting a working copy of ${REPOSITORY} for the team`)
-		starting?.step("The app gets its first project from GitHub. That needs the internet, and happens once.")
+		starting?.step("The app gets its first project from GitHub. That needs the internet, and happens once.", true)
 		// Under its own name only when it's complete.
 		const partial = `${project}.new`
 		rmSync(partial, { recursive: true, force: true })
 		await clone(partial, env, signal)
 		renameSync(partial, project)
 	}
-	starting?.step("The agents get ready.")
+	starting?.step("The agents get ready.", false)
 	await free(signal)
 	await before?.(password)
 	const pass = agentsPass === undefined ? undefined : { token: agentsPass, ...(agents !== undefined && { agents }) }
