@@ -74,6 +74,8 @@ pub struct State {
     stopped: bool,
     /// When a model was asked last or the user clicked, on the window's clock.
     began: Option<f64>,
+    /// When the last question ended, on the same clock.
+    ended: Option<f64>,
     /// Since when the user looks at the start screen, on the window's clock.
     since: Option<f64>,
     /// Nothing is looked through before this time, on the window's clock. Whatever changes sets it back.
@@ -124,9 +126,12 @@ fn change<H: OverviewHost, T>(s: &mut H, change: impl FnOnce(&mut Kept) -> T) ->
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: OverviewHost>(s: &mut H, tx: &mut Tx) -> bool {
-    if s.place() != Place::Home || !s.in_front() {
+    let at_home = s.place() == Place::Home;
+    if !at_home || !s.in_front() {
         let state = s.overview_mut();
-        (state.since, state.stopped) = (None, false);
+        state.since = None;
+        // Whoever stops it and looks at another program still wants it stopped.
+        state.stopped &= at_home;
         state.wanted.clear();
         return false;
     }
@@ -189,9 +194,17 @@ fn look<H: OverviewHost>(s: &mut H, clock: f64) -> (f64, bool) {
     ask(s)
 }
 
-/// The user clicked: whatever is new now is asked about, once for each project.
+/// The user clicked: whatever is new now is asked about, once for each project. Between two projects this button stands for
+/// a moment where the one that stops was, so a click right then was meant for that.
 fn want<H: OverviewHost>(s: &mut H) {
     let clock = s.clock();
+    let state = s.overview();
+    let goes_on =
+        |source: &source::Source| matches!(source.need(s, &state.kept, &state.models), Need::Now | Need::Models);
+    let between = !state.kept.only_on_click && !state.stopped && is_too_soon(state.ended, clock);
+    if between && sources(s).iter().any(goes_on) {
+        return stop(s);
+    }
     let state = s.overview();
     let is_new = |source: &source::Source| !matches!(source.need(s, &state.kept, &state.models), Need::None);
     let wanted = sources(s).iter().filter(|source| is_new(source)).map(|source| source.project.to_owned()).collect();
@@ -200,9 +213,13 @@ fn want<H: OverviewHost>(s: &mut H) {
     state.began = Some(clock);
 }
 
+fn is_too_soon(since: Option<f64>, clock: f64) -> bool {
+    since.is_some_and(|since| clock - since < look::motion::TOO_SOON.as_secs_f64())
+}
+
 /// The button that stops takes the place of the one that begins. A click right after that was meant for the other one.
 fn stop<H: OverviewHost>(s: &mut H) {
-    if s.overview().began.is_some_and(|began| s.clock() - began < look::motion::TOO_SOON.as_secs_f64()) {
+    if is_too_soon(s.overview().began, s.clock()) {
         return;
     }
     let state = s.overview_mut();
@@ -353,7 +370,10 @@ fn failed<H: OverviewHost>(s: &mut H, why: String) {
 }
 
 fn end<H: OverviewHost>(s: &mut H, then: impl FnOnce(&mut Kept, Time)) {
-    let mine = s.overview_mut().asked.take().expect("this window asked");
+    let clock = s.clock();
+    let state = s.overview_mut();
+    state.ended = Some(clock);
+    let mine = state.asked.take().expect("this window asked");
     let now = s.now();
     let asked = Asked { project: mine.project, at: mine.said.at };
     change(s, |kept| {
