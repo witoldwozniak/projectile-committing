@@ -1,0 +1,120 @@
+//! The tab that the user types in, when it shows no file: a chat, a terminal or a web page. Agents don't cover it or close
+//! it meanwhile (`team/config/canvas/typing.ts`), and what they show waits behind it with a mark. A file is held by its path.
+
+use std::time::Duration;
+
+use rune::Tx;
+use types::{Item, Time};
+
+use crate::canvas::Ask;
+use crate::{DisplayHost, frame, offers};
+
+/// So long after the last letter agents leave the tab alone.
+const QUIET: Time = 30_000;
+/// The plugin is told again while it goes on. A window that crashed holds a tab no longer than this and [`QUIET`].
+const AGAIN: Time = 60_000;
+
+pub struct Held {
+    session: String,
+    tab: String,
+    /// The chat in it.
+    chat: Option<String>,
+    /// When the user typed last, and when the plugin was told.
+    typed: Time,
+    told: Time,
+    /// The message in it was sent.
+    sent: bool,
+}
+
+impl Held {
+    /// The server may have started again, and forgotten it.
+    pub fn gap(&mut self) {
+        self.told = Time::MIN;
+    }
+}
+
+/// A message left the text box of `chat`, so the user is done there.
+pub fn sent<H: DisplayHost>(s: &mut H, chat: &str) {
+    let held = s.display_mut().held.as_mut().filter(|held| held.chat.as_deref() == Some(chat));
+    held.into_iter().for_each(|held| held.sent = true);
+}
+
+/// The tab in which the element at Rune's path `path` stands, on the display that is on screen, and the chat in it. `None`:
+/// it is elsewhere, or a file, which is held by its path.
+fn tab_at<H: DisplayHost>(s: &H, path: &str) -> Option<(String, String, Option<String>)> {
+    let session = s.here()?;
+    path.split('/').any(|part| part == frame::key(&session)).then_some(())?;
+    let canvas = s.display().canvases.get(&session)?;
+    let fronts = frame::fronts(s.display(), canvas, &session);
+    let tab = fronts.get(usize::from(path.split('/').any(|part| part == "side-1")))?;
+    let chat = match &tab.item {
+        Item::File { .. } => return None,
+        Item::Chat { session } => Some(session.clone()),
+        _ => None,
+    };
+    Some((session, tab.id.clone(), chat))
+}
+
+/// Runs before each frame. `path` leads to what has the keyboard, `types`: the user typed there since the last frame, and
+/// `unsent` says whether words stand in a chat that weren't sent.
+pub fn poll<H: DisplayHost>(
+    s: &mut H,
+    path: Option<&str>,
+    types: bool,
+    unsent: impl Fn(&H, &str) -> bool,
+    tx: &mut Tx,
+) {
+    keep_sheet(s, path);
+    let now = s.now();
+    let at = path.and_then(|path| tab_at(s, path));
+    let before = s.display_mut().held.take();
+    let is = |held: &Held| at.as_ref().is_some_and(|(session, tab, _)| (&held.session, &held.tab) == (session, tab));
+    let mut held = match (before, &at) {
+        (Some(held), _) if !types || is(&held) || at.is_none() => held,
+        (before, Some((session, tab, chat))) if types => {
+            before.into_iter().for_each(|held| tell(s, &held, 0));
+            let (session, tab, chat) = (session.clone(), tab.clone(), chat.clone());
+            Held { session, tab, chat, typed: now, told: Time::MIN, sent: false }
+        }
+        _ => return,
+    };
+    let there = is(&held);
+    if types && there {
+        held.typed = now;
+    }
+    let unsent = held.chat.as_ref().is_some_and(|chat| unsent(s, chat));
+    // Nothing goes away under the user's hands.
+    let goes_on = now < held.typed + QUIET || there && unsent;
+    if held.sent || !goes_on {
+        return tell(s, &held, 0);
+    }
+    if now >= held.told.saturating_add(AGAIN) {
+        held.told = now;
+        tell(s, &held, now + AGAIN + QUIET);
+    }
+    let next = if there && unsent { held.told + AGAIN } else { (held.told + AGAIN).min(held.typed + QUIET) };
+    tx.wake_after(Duration::from_millis(u64::try_from(next - now).unwrap_or(0)));
+    s.display_mut().held = Some(held);
+}
+
+/// On an empty display there is no tab to hold. While the user is in the field for an address, it stays above what an agent
+/// shows, as if they had opened the sheet with "+".
+fn keep_sheet<H: DisplayHost>(s: &mut H, path: Option<&str>) {
+    let Some(session) = s.here() else { return };
+    let state = s.display_mut();
+    if state.canvases.get(&session).is_none_or(|canvas| canvas.tabs().next().is_some()) {
+        return;
+    }
+    let writes = path.is_some_and(|path| path.contains(offers::ADDRESS));
+    _ = if writes { state.plus.insert(session, 0) } else { state.plus.remove(&session) };
+}
+
+/// The field for an address takes the keyboard from nobody when it is drawn again, unless Rune's path `path` leads into it.
+pub fn unfocus<H: DisplayHost>(s: &mut H, path: &str) {
+    let address = &mut s.display_mut().address;
+    address.focused &= path.contains(offers::ADDRESS);
+}
+
+fn tell<H: DisplayHost>(s: &mut H, held: &Held, until: Time) {
+    crate::ask(s, &held.session, Ask::TypingIn { tab: held.tab.clone(), until });
+}

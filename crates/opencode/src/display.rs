@@ -9,7 +9,6 @@ use std::time::Duration;
 use opencode_kit::async_task::{AsyncQueue, async_queue, sleep_async};
 use opencode_kit::client::Server;
 use opencode_kit::integration::location_query;
-use opencode_kit::plain_error::plain_error;
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
 use rune_core::time::Instant;
@@ -18,6 +17,7 @@ use types::Ticket;
 use types::agents::DisplayRefusal;
 
 use crate::guard;
+use crate::reasons::{note, of_server, plain};
 
 /// The name of the plugin's calls. OpenCode keeps what each session shows under the plugin's id, which is the same, so
 /// it has the program's old name: with another one, every canvas would be empty.
@@ -101,15 +101,19 @@ fn lane_of(rpc: &'static str, server: Server, answers: Sender<Answer>, waker: Wa
 }
 
 async fn put(rpc: &str, server: &Server, question: &Question) -> Result<Value, WireError> {
-    let path = format!("/api/rpc/{rpc}/{}{}", question.method, location_query(Some(&question.directory)));
     let mut patience = Patience::default();
-    let mut answer = loop {
-        match server.write("POST", &path, Some(json!({ "input": question.input }))).await {
+    loop {
+        match ask(rpc, server, &question.directory, &question.method, &question.input).await {
             Err(error) if is_unavailable(&error) && patience.wait(server, &question.directory).await => {}
-            answer => break answer?,
+            answer => break answer,
         }
-    };
-    Ok(answer["output"].take())
+    }
+}
+
+/// What the plugin `rpc` answers in `directory` now, also while it still starts there.
+pub async fn ask(rpc: &str, server: &Server, directory: &str, method: &str, input: &Value) -> Result<Value, WireError> {
+    let path = format!("/api/rpc/{rpc}/{method}{}", location_query(Some(directory)));
+    server.write("POST", &path, Some(json!({ "input": input }))).await.map(|mut answer| answer["output"].take())
 }
 
 /// Whether nobody in the folder knows the plugin. The question loads the folder's plugins when they weren't, and the
@@ -125,8 +129,11 @@ fn refusal(error: &WireError) -> DisplayRefusal {
         WireKind::Status { status: 404, .. } => DisplayRefusal::NoPlugin,
         _ if is_unavailable(error) => DisplayRefusal::NoPlugin,
         // The words of the plugin when it refused, without the transport's.
-        WireKind::Status { status: 400, message: Some(message), .. } => DisplayRefusal::Refused(message.clone()),
-        _ => DisplayRefusal::Failed(plain_error(&error.to_string())),
+        WireKind::Status { status: 400, message: Some(message), .. } => {
+            note(message);
+            DisplayRefusal::Refused(of_server(message))
+        }
+        _ => DisplayRefusal::Failed(plain(error)),
     }
 }
 

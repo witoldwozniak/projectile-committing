@@ -6,12 +6,13 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use types::Author as By;
+use types::blind::Role;
 use types::tracker::{
     Address, Author, Content, Event, Happened, LeadsTo, Mark, MessageRef, Post, Record, Records, Reminder, RuleState,
-    Update as Written,
+    TaskState, Update as Written,
 };
 use types::{
-    Agents, BankedReset, Command, Ended, Halt, Message, Outcome, Part, Refusal, Session, Settings, Sound, Step,
+    Agents, BankedReset, Blind, Command, Ended, Halt, Message, Outcome, Part, Refusal, Session, Settings, Sound, Step,
     StepState, Store, Ticket, Time, Update, UsedUp, Versions, Waits,
 };
 
@@ -158,6 +159,8 @@ pub struct Service {
     settings: Settings,
     store: Store,
     records: Records,
+    /// Hides whose the attempts of a duel are, before anything else hears of them.
+    blind: Blind,
     /// The file with the rules that hold, and what it says. `None`: that isn't known yet.
     rules: (PathBuf, Option<Vec<Rule>>),
     /// When to write them again, because that didn't work.
@@ -244,6 +247,7 @@ impl Service {
             settings,
             store: Store::default(),
             records: Records::default(),
+            blind: Blind::default(),
             tracked: false,
             out_of_reach: None,
             connected: false,
@@ -291,8 +295,9 @@ impl Service {
         match heard {
             Heard::Agents => {
                 for update in self.outside.agents.poll() {
-                    self.take(update, now);
+                    self.blind.hear(update).into_iter().for_each(|update| self.take(update, now));
                 }
+                self.ask_for_names();
             }
             Heard::Tracker(news) => self.hear_tracker(news, now),
             Heard::Settings(Ok(settings)) => {
@@ -501,7 +506,7 @@ impl Service {
                 self.out_of_reach = None;
                 self.tracked = true;
                 self.problem("record", self.unreadable.values().next().cloned());
-                self.records.apply(Written::All(records.clone()));
+                self.take_in(Written::All(records.clone()), now);
                 // What is gone was removed while nobody listened.
                 let there: HashSet<&str> = records.iter().map(|record| &*record.id).collect();
                 let waiting = self.memory.now.waiting.iter().map(|waiting| waiting.record.id.clone());
@@ -523,6 +528,7 @@ impl Service {
                     self.take_record(record, now);
                 }
                 self.known().seen = self.memory.now.seen.max(revision);
+                self.take_back_answered();
                 // Those that were done elsewhere, or are gone.
                 let open: HashSet<String> = self.reminders().map(|(id, _, _)| id.to_owned()).collect();
                 self.known().reminders.retain(|id, _| open.contains(id));
@@ -537,16 +543,17 @@ impl Service {
                 }
                 match record {
                     Some(record) => {
-                        self.records.apply(Written::Record(record.clone()));
+                        self.take_in(Written::Record(record.clone()), now);
                         self.take_record(*record, now);
                     }
                     None => {
-                        self.records.apply(Written::Removed { id: id.clone(), revision });
+                        self.take_in(Written::Removed { id: id.clone(), revision }, now);
                         self.forget(&id);
                         self.known().reminders.remove(&id);
                     }
                 }
                 self.known().seen = self.memory.now.seen.max(revision);
+                self.take_back_answered();
                 self.write_rules(now);
             }
             tracker::News::Offline(why) => {
@@ -576,6 +583,24 @@ impl Service {
                 }
             }
         }
+    }
+
+    /// Asks what the models in a duel are called, so that no notification says it. The rest of what the filter wants is for
+    /// those who show conversations.
+    fn ask_for_names(&mut self) {
+        for command in self.blind.commands() {
+            if matches!(command, Command::Catalog { .. }) {
+                self.outside.agents.send(command);
+            }
+        }
+    }
+
+    /// Takes in what the tracker has, as far as it may be told.
+    fn take_in(&mut self, update: Written, now: Time) {
+        let (told, said) = self.blind.hear_tracker(update);
+        told.into_iter().for_each(|update| self.records.apply(update));
+        said.into_iter().for_each(|update| self.take(update, now));
+        self.ask_for_names();
     }
 
     /// Takes in a record that is new or changed, unless it was taken in before.
@@ -763,9 +788,8 @@ impl Service {
             To::Session(session) => Some(session.to_owned()),
             To::Project(project) => {
                 let Content::Project(project) = &self.records.get(project)?.content else { return None };
-                let conversations = self.store.conversations(&project.directory);
-                let coordinates = |session: &&&Session| session.agent.as_deref() == Some(policy::COORDINATOR);
-                conversations.iter().filter(|_| self.listed).find(coordinates).map(|session| session.id.clone())
+                let coordinator = self.store.coordinator(&project.directory).filter(|_| self.listed);
+                coordinator.map(|session| session.id.clone())
             }
         }
     }
@@ -1260,7 +1284,8 @@ impl Service {
                 Opens::Home | Opens::Usage => None,
             };
             let (who, what, at) = (Author::Program(NAME.into()), Happened::Failed, self.wall);
-            let event = Event { project, task: None, who, what, text: said.clone(), why: None, leads_to, at };
+            let event =
+                Event { project, task: None, who, what, text: said.clone(), why: None, asks: None, leads_to, at };
             // The same after a kill.
             let id: String = letters::id(record, "").chars().filter(char::is_ascii_alphanumeric).collect();
             self.known().unsaved.insert(format!("event_{id}"), Content::Event(event));
@@ -1573,6 +1598,8 @@ impl Service {
         let goes_on = self.store.works(id) || self.store.working().any(|other| self.store.family.descends(other, id));
         let halted = session.halted.is_some();
         let seen = session.viewed.is_some_and(|viewed| viewed >= idle);
+        // An attempt in a duel that the user has compared with the others and decided since.
+        let seen = seen || types::blind::is_compared(&self.records, session);
         if session.idle != Some(idle) || goes_on || halted || seen {
             return;
         }
@@ -1679,17 +1706,21 @@ impl Service {
     }
 
     fn tell_event(&mut self, id: &str, event: &Event, now: Time) {
+        let role = event.task.as_ref().and_then(|task| self.blind.role(task));
+        let task = event.task.as_ref().and_then(|task| self.task(task));
         let kind = match event.what {
+            // A duel that is suggested or waits for the choice, and a question of an attempt.
+            Happened::Asked if role.is_some() => Kind::Question,
+            // It may have been answered before this program heard of it.
+            Happened::Asked if task.is_some_and(|task| event.asks_user(task)) => Kind::Question,
+            // They come all at once, and the duel says it for them.
+            Happened::Finished | Happened::Failed if role == Some(Role::Attempt) => return,
             Happened::Merged => Kind::Merge,
             Happened::Finished => Kind::Finished,
             Happened::Failed => Kind::Failure,
             // Requests come from the harness, and the rest is for the timeline.
             _ => return,
         };
-        let task = event.task.as_ref().and_then(|task| match &self.records.get(task)?.content {
-            Content::Task(task) => Some(task),
-            _ => None,
-        });
         let session = task.and_then(|task| task.session.clone());
         let project = match self.records.get(&event.project).map(|record| &record.content) {
             Some(Content::Project(project)) => Some(project),
@@ -1700,6 +1731,7 @@ impl Service {
         let what = match kind {
             Kind::Merge => "Merged",
             Kind::Finished => "Finished",
+            Kind::Question => "Waits for you",
             _ => "Failed",
         };
         let opens = match (&event.leads_to, &session) {
@@ -1707,11 +1739,13 @@ impl Service {
             (Some(LeadsTo::Session(session)), _) | (_, Some(session)) => Opens::Session(session.clone()),
             _ => Opens::Home,
         };
+        // The duel stands there, and an attempt's own conversation shows nothing yet.
+        let (opens, session) = if role.is_some() { (Opens::Home, None) } else { (opens, session) };
         if kind == Kind::Failure && session.as_ref().is_some_and(|session| self.failed_before(session, now)) {
             return;
         }
         let notice = Notice {
-            key: format!("event {id}"),
+            key: format!("{}{id}", if kind == Kind::Question && role.is_none() { QUESTION } else { EVENT }),
             kind,
             title: format!("{what}{place}"),
             text: shorten(&line(&event.text), policy::BODY),
@@ -1762,6 +1796,58 @@ impl Service {
             for who in self.windows.keys().copied().collect::<Vec<_>>() {
                 self.outside.windows.tell(who, &Told::NoteGone(key.clone()));
             }
+        }
+    }
+
+    fn task(&self, id: &str) -> Option<&types::tracker::Task> {
+        match &self.records.get(id)?.content {
+            Content::Task(task) => Some(task),
+            _ => None,
+        }
+    }
+
+    /// Takes back what was told of duels and of questions about tasks, once nobody waits for the user there any more.
+    fn take_back_answered(&mut self) {
+        let shown = self.memory.now.shown.values().map(|shown| &shown.notice);
+        let over = shown.filter(|notice| notice.kind == Kind::Question).filter_map(|notice| {
+            let (event, of_duel) = asked_by(&notice.key)?;
+            (!self.still_waits(event, of_duel)).then(|| notice.key.clone())
+        });
+        let over: HashSet<String> = over.collect();
+        if !over.is_empty() {
+            self.take_back(|notice| over.contains(&notice.key));
+        }
+    }
+
+    /// Whether the user still has to do what the event `id` of a duel or a task asked for.
+    fn still_waits(&self, id: &str, of_duel: bool) -> bool {
+        let asks = |id: &str| {
+            let record = self.records.get(id)?;
+            match &record.content {
+                Content::Event(event) if event.what == Happened::Asked => {
+                    Some((event, event.task.as_ref()?, record.revision))
+                }
+                _ => None,
+            }
+        };
+        let Some((event, task, since)) = asks(id) else { return false };
+        // Only what the user was told can take its place: every agent can write an event about any task.
+        let shown = self.memory.now.shown.keys().filter_map(|key| asks(asked_by(key)?.0));
+        if shown.into_iter().any(|(_, other, at)| other == task && at > since) {
+            return false;
+        }
+        let Some(now) = self.task(task) else { return false };
+        let role = self.blind.role(task);
+        if role.is_some() != of_duel {
+            // The duel was taken back, or the task went into one.
+            return false;
+        }
+        match role {
+            // A choice or a suggestion, until the duel is decided or gone.
+            Some(Role::Given) => true,
+            Some(Role::Attempt) => now.state == TaskState::NeedsUser,
+            Some(Role::Lost) => false,
+            None => event.asks_user(now),
         }
     }
 
@@ -2127,6 +2213,10 @@ fn about(part: &str) -> About {
 
 /// The name under which the tracker knows this program.
 const NAME: &str = "delivery";
+/// What the key of a notice begins with that tells of an event, before the id of that.
+const EVENT: &str = "event ";
+/// The same for a question about a task that is in no duel.
+const QUESTION: &str = "question ";
 /// The choices about agents that write to each other.
 const GO_ON: &str = "go_on";
 const STOP: &str = "stop";
@@ -2149,6 +2239,12 @@ fn from_one(session: &str) -> String {
 
 fn key(record: &Record) -> Key {
     (record.id.clone(), record.revision)
+}
+
+/// The event that a note told of, and whether that was of a duel.
+fn asked_by(key: &str) -> Option<(&str, bool)> {
+    let of = |prefix, of_duel| Some((key.strip_prefix(prefix)?, of_duel));
+    of(EVENT, true).or_else(|| of(QUESTION, false))
 }
 
 fn request_key(request: &str) -> String {

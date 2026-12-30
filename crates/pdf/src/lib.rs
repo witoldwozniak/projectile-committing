@@ -36,7 +36,7 @@ use browser::Copies;
 pub use browser::{Pdf, Spot, view};
 #[cfg(not(target_arch = "wasm32"))]
 pub use engine::{is_reader, read_for_the_window};
-pub use open::{File, Pdfs, draw, is, key_of};
+pub use open::{File, Pdfs, draw, is, key_of, leads_to_pages};
 #[cfg(not(target_arch = "wasm32"))]
 use reader::Copies;
 #[cfg(not(target_arch = "wasm32"))]

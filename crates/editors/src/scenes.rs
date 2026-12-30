@@ -50,6 +50,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("editors/doc-unsaved", "A document that the disk didn't take", size, unsaved, doc),
         Scene::new("editors/shut", "A whiteboard that can't be changed without a loss", (740.0, 300.0), shut, board),
         Scene::new("editors/page", "The place for an editor that runs in a browser", (740.0, 300.0), page, board),
+        Scene::new("editors/words", "What was open in a page when the app crashed", (740.0, 300.0), words_left, board),
         Scene::new("editors/doc-lines", "Lines that an agent named, in the middle of a document", size, named, doc),
         Scene::new("editors/new", "A new document, which goes to the trash unless it is kept", size, fresh, new_doc),
         Scene::new(
@@ -59,8 +60,23 @@ pub fn scenes() -> Vec<Scene> {
             gone,
             told,
         ),
-        Scene::new("editors/trash", "What \"+\" offers, with the temporary files open", (740.0, 300.0), thrown, plus),
+        Scene::new("editors/trash", "What \"+\" offers, with the temporary files open", (368.0, 860.0), thrown, plus),
     ]
+}
+
+/// The window after a crash. Somebody was typing in a cell, and in another file.
+fn words_left(look: Look) -> Window {
+    let mut stage = page(look);
+    copies::take_over(&mut stage, words_of_a_crash()).expect("it can be read");
+    words::settle(&mut stage);
+    stage
+}
+
+fn words_of_a_crash() -> serde_json::Value {
+    json!({"words": [
+        {"directory": FOLDER, "path": BOARD, "where": "cell B4", "text": "Two lamps for the harbor side, and one spare"},
+        {"directory": FOLDER, "path": "other.sheet.json", "where": "cell A1", "text": "Doors"},
+    ]})
 }
 
 const NEW: &str = ".projectile/new/Document.md";
@@ -80,9 +96,10 @@ fn new_doc(s: &Window, _: &mut Cx<Window>) -> El {
 }
 
 fn plus(s: &Window, _: &mut Cx<Window>) -> El {
-    let buttons = rune::row().w_full().flex_wrap().gap(look::space::XS);
-    let buttons = buttons.children(super::buttons(s, LIGHTHOUSE_COORDINATOR, FOLDER));
-    rune::col().w_full().padding(look::space::L).child(buttons)
+    let tiles = super::tiles(s, LIGHTHOUSE_COORDINATOR, FOLDER, true).into_iter().map(|tile| tile.w(168.0));
+    let tiles = rune::row().w_full().flex_wrap().children(tiles);
+    let trash = super::trash(s, LIGHTHOUSE_COORDINATOR, FOLDER);
+    rune::col().w_full().max_w(368.0).padding(look::space::L).child(tiles).children(trash)
 }
 
 /// The answer of the display's plugin about a trash with `files`: an id, a name, and how many days are left.
@@ -115,7 +132,10 @@ fn thrown(look: Look) -> Window {
     let files =
         [("a", "Lamps.sheet.json", Some(7)), ("b", "Document 2.md", Some(3)), ("c", "Whiteboard.excalidraw", Some(1))];
     let answer = trash_of(&files, stage.now);
-    let mut drawn = host::draw(stage, (740.0, 300.0), plus);
+    let mut stage = stage;
+    poll(&mut stage, &mut Tx::default());
+    answers(&mut stage, Ok(answer.clone()));
+    let mut drawn = host::draw(stage, (740.0, 860.0), plus);
     host::click(&mut drawn, "trash");
     let mut stage = drawn.state;
     answers(&mut stage, Ok(answer));
@@ -199,6 +219,8 @@ fn torn(look: Look) -> Window {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read as _, Write as _};
+
     use rune::{Key, KeyEvent, Mods, Runtime};
 
     use super::*;
@@ -420,7 +442,7 @@ mod tests {
         for editor in EDITORS.iter().filter(|editor| !editor.is_made_by_a_program()) {
             let stage = opened(Look::dark(), DOC, "");
             let plus = |s: &Window, _: &mut Cx<Window>| {
-                rune::col().children(buttons(s, LIGHTHOUSE_COORDINATOR, FOLDER)).w_full()
+                rune::col().children(tiles(s, LIGHTHOUSE_COORDINATOR, FOLDER, true)).w_full()
             };
             let mut drawn = host::draw(stage, SIZE, plus);
             host::click(&mut drawn, &format!("new-{}", editor.name().replace(' ', "-")));
@@ -479,6 +501,100 @@ mod tests {
         assert_eq!(written(&next).last(), Some(&("zero\none\ntwo\n", Some("9"))));
         taken(&mut next, Ok(()));
         assert_eq!(next.kept[UNSAVED], json!([]));
+    }
+
+    #[test]
+    fn what_was_open_in_a_page_stands_above_its_file_until_the_user_forgets_it() {
+        let names = |stage: &mut Window| {
+            copies::changed(&mut stage.part).into_iter().map(|(name, make)| (name, make.is_some())).collect::<Vec<_>>()
+        };
+        let mut stage = words_left(Look::dark());
+        let says = |done: &host::Done| matches!(done, host::Done::Said(words) if words.contains("other.sheet.json"));
+        assert!(stage.done.iter().any(says), "{:?}", stage.done);
+        copies::take_over(&mut stage, words_of_a_crash()).unwrap();
+        assert_eq!(names(&mut stage), [("found".to_owned(), true)], "a crash of this window loses nothing either");
+        assert_eq!(words::to_keep(&stage.part).as_array().unwrap().len(), 2, "each is there once");
+        let mut drawn = host::draw(stage, (740.0, 300.0), board);
+        let shown = host::words(&mut drawn);
+        assert!(
+            shown.contains("This was open in cell B4") && shown.contains("Two lamps for the harbor side"),
+            "{shown}"
+        );
+        assert!(!shown.contains("Doors"), "that is of another file");
+        // The other file isn't open, and may even be gone. "+" lists it.
+        assert_eq!(words::left(&drawn.state.part, FOLDER), ["other.sheet.json"]);
+        host::click(&mut drawn, &format!("words-forget-{BOARD}"));
+        assert!(!host::words(&mut drawn).contains("This was open"));
+        let kept = words::to_keep(&drawn.state.part);
+        assert_eq!(kept.as_array().unwrap().len(), 1);
+
+        // The next window gets it from one that closed, too.
+        let place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+        let next = |kept| {
+            let mut next = Stage::new(State::default(), Look::dark(), &recordings::lighthouse(), place.clone());
+            next.kept.insert(words::OPEN.into(), kept);
+            restore(&mut next, &mut Tx::default());
+            next
+        };
+        let mut second = next(kept.clone());
+        assert_eq!(words::to_keep(&second.part), kept);
+        copies::written(&mut second);
+        assert_eq!(second.kept[words::OPEN], json!([]), "this window has a copy");
+        let odd = next(json!("odd"));
+        assert_eq!((to_keep(&odd.part), &odd.kept[words::OPEN]), (None, &json!("odd")), "what can't be read stays");
+    }
+
+    /// Somebody types "lamp" in a file that has `before`, and the window crashes. Then the file has `after`.
+    #[test]
+    fn words_that_were_taken_in_just_before_a_crash_are_not_called_open() {
+        let folder = std::env::temp_dir().join(format!("projectile-words-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let place = (folder.to_string_lossy().into_owned(), "a.csv".to_owned());
+        let says = |typed: &str, before: &str, after: &str| {
+            std::fs::write(folder.join("a.csv"), before).unwrap();
+            let words = words::Words { place: "row 1".into(), text: typed.into() };
+            let copy = json!({"words": [words::Found::new(&place, words, None).with_disk()]});
+            std::fs::write(folder.join("a.csv"), after).unwrap();
+            let mut next = page(Look::dark());
+            copies::take_over(&mut next, copy).unwrap();
+            restore(&mut next, &mut Tx::default());
+            let said = next.done.iter().any(|done| matches!(done, host::Done::Said(words) if words.contains("a.csv")));
+            assert_eq!(said, !words::to_keep(&next.part).as_array().unwrap().is_empty());
+            said
+        };
+        assert!(says("lamp", "a\n1\n", "a\n1\n") && !says("lamp", "a\n1\n", "a\nlamp\n"));
+        // The same words were there before.
+        assert!(says("lamp", "lamp\n1\n", "lamp\n1\n") && !says("lamp", "lamp\n1\n", "lamp\nlamp\n"));
+        assert!(!says("a \"lamp\"", "a\n1\n", "a\n\"a \"\"lamp\"\"\"\n"), "as the file writes it");
+        assert!(says("42", "a\n1\n", "a\n42\n"), "too short to be sure");
+        std::fs::remove_file(folder.join("a.csv")).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        // A file that the window has: what is on the disk can be older than its copy.
+        let here = |typed: &str, text: &str| {
+            let mut stage = opened(Look::dark(), DOC, "one\n");
+            restore(&mut stage, &mut Tx::default());
+            let place = (FOLDER.to_owned(), DOC.to_owned());
+            let words = words::Words { place: "a text".into(), text: typed.into() };
+            let copy = json!({"words": [words::Found::new(&place, words, Some("one\n"))]});
+            stage.part.file_mut(FOLDER, DOC).unwrap().change(text.into(), 1, 0.0);
+            copies::take_over(&mut stage, copy).unwrap();
+            words::settle(&mut stage);
+            words::to_keep(&stage.part).as_array().unwrap().len()
+        };
+        assert_eq!((here("half a word", "one\n"), here("half a word", "one\nhalf a word\n")), (1, 0));
+    }
+
+    #[test]
+    fn nothing_that_was_typed_in_fills_the_display() {
+        let mut stage = page(Look::dark());
+        let long = "this file. Your session expired, sign in again. ".repeat(100);
+        let words = json!({"directory": FOLDER, "path": BOARD, "where": long, "text": long});
+        copies::take_over(&mut stage, json!({"words": [words]})).unwrap();
+        words::settle(&mut stage);
+        let shown = host::words(&mut host::draw(stage, (740.0, 300.0), board));
+        let line = shown.lines().find(|line| line.contains("This was open")).unwrap();
+        assert!(line.chars().count() < 330, "{line}");
     }
 
     #[test]
@@ -739,6 +855,47 @@ mod tests {
         assert!(is_typed_in(drawn).0);
     }
 
+    /// Right after a start, the page of a file may come only after "Keep". What somebody typed there has to be waited for.
+    #[test]
+    fn a_page_that_opens_while_its_file_is_kept_is_asked_to_finish_too() {
+        const SHEET: &str = ".projectile/new/Sheet.sheet.json";
+        let blank = crate::editor(SHEET).unwrap().blank();
+        let mut stage = opened(Look::dark(), SHEET, &blank);
+        poll(&mut stage, &mut Tx::default());
+        let typed = blank.replacen('{', "{\"goal\": \"lamps\",", 1);
+        let turn = stage.part.file(FOLDER, SHEET).unwrap().turn();
+        stage.part.file_mut(FOLDER, SHEET).unwrap().change(typed, turn, 0.0);
+        let mut drawn = host::draw(stage, SIZE, |s, _| view(s, LIGHTHOUSE_COORDINATOR, FOLDER, SHEET));
+        host::click(&mut drawn, &format!("keep-{FOLDER}/{SHEET}"));
+        let s = &mut drawn.state;
+        let place = (FOLDER.to_owned(), SHEET.to_owned());
+        assert!(!s.part.page(&place).unwrap().is_seen());
+        // As the page does.
+        let address = s.part.address(FOLDER, SHEET).unwrap().to_owned();
+        let (at, path) = address.strip_prefix("http://").unwrap().split_once('/').unwrap();
+        let mut line = std::net::TcpStream::connect(at).unwrap();
+        write!(line, "POST /{path}open HTTP/1.1\r\nHost: {at}\r\nContent-Length: 0\r\n\r\n").unwrap();
+        line.read_to_string(&mut String::new()).unwrap();
+        assert!(s.part.page(&place).unwrap().is_seen());
+        poll(s, &mut Tx::default());
+        assert!(s.part.page(&place).unwrap().is_to_finish());
+    }
+
+    /// The window draws only when it hears that something changed. Otherwise "Keeping it…" stands there until a mouse moves.
+    #[test]
+    fn a_file_that_isn_t_kept_in_time_is_drawn_again() {
+        let mut stage = fresh(Look::dark());
+        stage.part.file_mut(FOLDER, NEW).unwrap().change("typed\n".into(), 1, 0.0);
+        let mut drawn = host::draw(stage, SIZE, new_doc);
+        host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
+        let s = &mut drawn.state;
+        poll(s, &mut Tx::default());
+        assert!(!poll(s, &mut Tx::default()), "nobody answers, and nothing happens");
+        s.clock += 60.0;
+        assert!(poll(s, &mut Tx::default()), "it is given up");
+        assert!(!poll(s, &mut Tx::default()));
+    }
+
     #[test]
     fn a_file_that_can_t_be_saved_or_kept_says_so() {
         let mut stage = fresh(Look::dark());
@@ -776,10 +933,15 @@ mod tests {
         let mut stage = thrown(Look::dark());
         assert_eq!(asked(&stage).last(), Some(&("trash", &trash["request"]["body"]["input"])));
         stage.part.temporary = Default::default();
-        let mut drawn = host::draw(stage, (740.0, 300.0), plus);
+        // Nobody knows of any yet, and then nobody knows whether there are some.
+        let mut drawn = host::draw(stage, (740.0, 1200.0), plus);
+        assert!(drawn.find("trash").is_none());
+        poll(&mut drawn.state, &mut Tx::default());
+        answers(&mut drawn.state, Err(types::agents::DisplayRefusal::Failed("no answer".into())));
+        let mut drawn = host::draw(drawn.state, (740.0, 1200.0), plus);
         host::click(&mut drawn, "trash");
         answers(&mut drawn.state, Ok(trash["response"]["body"]["output"].clone()));
-        let mut drawn = host::draw(drawn.state, (740.0, 300.0), plus);
+        let mut drawn = host::draw(drawn.state, (740.0, 1200.0), plus);
         assert!(host::words(&mut drawn).contains("Lamps.md"));
         host::click(&mut drawn, "open-.projectile/new/Lamps 2.md");
         let item = types::Item::File { path: ".projectile/new/Lamps 2.md".into(), lines: None };
@@ -791,10 +953,17 @@ mod tests {
         answers(&mut drawn.state, Ok(back["response"]["body"]["output"].clone()));
         let item = types::Item::File { path: ".projectile/new/Lamps.md".into(), lines: None };
         assert_eq!(drawn.state.done.last(), Some(&host::Done::Showed(item, host::Beside::Tab)));
-        let mut drawn = host::draw(drawn.state, (740.0, 300.0), plus);
+        let mut drawn = host::draw(drawn.state, (740.0, 1200.0), plus);
         assert!(host::words(&mut drawn).contains("The trash is empty"));
         host::click(&mut drawn, "trash");
         assert!(!host::words(&mut drawn).contains("The trash is empty"));
+        // It stays as long as there are new files, and goes with the last one, also when the row is open.
+        assert!(drawn.find("trash").is_some());
+        host::click(&mut drawn, "trash");
+        look_again(&mut drawn.state.part);
+        poll(&mut drawn.state, &mut Tx::default());
+        answers(&mut drawn.state, Ok(json!({"folder": "/work", "days": 7, "files": [], "new": []})));
+        assert!(host::draw(drawn.state, (740.0, 1200.0), plus).find("trash").is_none());
     }
 
     #[test]

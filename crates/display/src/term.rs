@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use look::{Look, space, text};
+use look::{Look, Ringed, space, text};
 use rune::{Color, Drag, El, GridRow, Key, KeyEvent, Phase, Span, TextStyle, Tx, WheelEvent, col, el, row};
 use terminal::{
     CellFlags, GhosttyKey, GridPoint, KeyAction, KeyInput, Rgb, ScrollOp, SelectionOp, SessionStatus, TerminalConfig,
@@ -13,7 +13,7 @@ use terminal::{
 };
 use types::{Command, Item};
 
-use crate::{DisplayHost, Seen, frame};
+use crate::{DisplayHost, Focus, Seen, frame};
 
 /// How many lines above the screen can be scrolled back to.
 const BACK: usize = 10_000;
@@ -37,6 +37,8 @@ impl Terminals {
 }
 
 struct Open {
+    /// The conversation or thread it belongs to.
+    of: String,
     session: TerminalSession,
     /// Columns and rows that the program was told.
     size: Cell<(u16, u16)>,
@@ -44,6 +46,9 @@ struct Open {
     drawn: u64,
     #[cfg(test)]
     broken: bool,
+    /// What was typed into it.
+    #[cfg(test)]
+    typed: std::cell::RefCell<String>,
 }
 
 impl Open {
@@ -101,10 +106,27 @@ fn find<H: DisplayHost>(s: &H, session: &str, name: &str) -> Option<(String, boo
     Some((found.id.clone(), found.runs))
 }
 
+/// What the shell of the terminal `id` calls itself, when the window is attached to it.
+pub fn title<H: DisplayHost>(s: &H, id: &str) -> Option<String> {
+    s.display().terminals.open.get(id).map(|open| open.session.snapshot().title.clone())
+}
+
 /// Breaks the connection to the terminal `id`.
 #[cfg(test)]
 pub fn break_off<H: DisplayHost>(s: &mut H, id: &str) {
     s.display_mut().terminals.open.get_mut(id).expect("it is open").broken = true;
+}
+
+/// Whether the window is attached to the terminal `id`.
+#[cfg(test)]
+pub fn is_open<H: DisplayHost>(s: &H, id: &str) -> bool {
+    s.display().terminals.open.contains_key(id)
+}
+
+/// What was typed into the terminal `id`.
+#[cfg(test)]
+pub fn typed<H: DisplayHost>(s: &H, id: &str) -> String {
+    s.display().terminals.open.get(id).map(|open| open.typed.borrow().clone()).unwrap_or_default()
 }
 
 /// How many columns the terminal `id` has.
@@ -129,11 +151,14 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
                 Ok(session) => {
                     // It hears its size below. Until then it holds back what is typed.
                     let open = Open {
+                        of: seen.session.clone(),
                         session,
                         size: Cell::new((0, 0)),
                         drawn: 0,
                         #[cfg(test)]
                         broken: false,
+                        #[cfg(test)]
+                        typed: std::cell::RefCell::default(),
                     };
                     s.display_mut().terminals.open.insert(id.clone(), open);
                 }
@@ -153,18 +178,23 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
         changed |= std::mem::replace(&mut open.drawn, now) != now;
     }
     // One whose program was ended and forgotten.
-    let gone = |id: &String| {
-        s.store().sessions().all(|session| {
-            s.store().talk(&session.id).is_none_or(|talk| talk.terminals.iter().all(|one| one.id != *id))
-        })
+    let gone = |(id, open): &(&String, &Open)| {
+        s.store().talk(&open.of).is_none_or(|talk| talk.terminals.iter().all(|one| one.id != **id))
     };
-    let gone: Vec<String> = s.display().terminals.open.keys().filter(|id| gone(id)).cloned().collect();
+    let gone: Vec<String> = s.display().terminals.open.iter().filter(gone).map(|(id, _)| id.clone()).collect();
     gone.iter().for_each(|id| drop(s.display_mut().terminals.open.remove(id)));
     changed
 }
 
+const SCREEN: &str = "terminal-";
+
 fn key(id: &str) -> String {
-    format!("terminal-{id}")
+    format!("{SCREEN}{id}")
+}
+
+/// Whether Rune's path of an element leads to the screen of a terminal.
+pub fn leads_here(path: &str) -> bool {
+    path.rsplit('/').next().is_some_and(|part| part.trim_start_matches("#!").starts_with(SCREEN))
 }
 
 pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
@@ -215,17 +245,9 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
         .clip_soft(0.0)
         .focusable(true)
         .label(name.to_owned())
-        .focus_ring(1.0, -1.0, look.accent)
+        .ring_inside(look)
         .cursor(rune::Cursor::Text)
-        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
-            if pastes(ev) {
-                // Rune hands a paste only to fields for text and to the root of the window.
-                let id = typed.clone();
-                tx.read_clipboard(move |s: &mut H, held, _: &mut Tx| paste(s, &id, held.text()));
-                return true;
-            }
-            with(s, &typed, |open| type_in(open, ev, tx)).unwrap_or(false)
-        })
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| take(s, &typed, ev, tx))
         .on_drag(move |s: &mut H, drag: &mut Drag, _: &mut Tx| {
             with(s, &dragged, |open| select(open, drag));
         })
@@ -236,6 +258,40 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
         })
         .children(screen);
     col().w_full().h_full().child(bar).children(question(s, &id)).child(crate::measured::<H>(area, key(&id)))
+}
+
+/// Gives the keyboard to the terminal `name`, once the window is attached to it and it is drawn.
+pub fn focus<H: DisplayHost>(s: &H, session: &str, name: &str, tx: &mut Tx) -> Focus {
+    match find(s, session, name) {
+        Some((_, false)) => Focus::None,
+        Some((id, true)) if s.display().terminals.open.contains_key(&id) => {
+            tx.focus(key(&id), false);
+            Focus::Has
+        }
+        _ => Focus::Later,
+    }
+}
+
+pub fn has_keyboard<H: DisplayHost>(s: &H, session: &str, name: &str, tx: &Tx) -> bool {
+    find(s, session, name).is_some_and(|(id, _)| tx.focus_within(&key(&id)))
+}
+
+/// A key for the terminal `name`, wherever the keyboard is.
+pub fn press<H: DisplayHost>(s: &mut H, session: &str, name: &str, pressed: &KeyEvent, tx: &mut Tx) {
+    if let Some((id, _)) = find(s, session, name) {
+        take(s, &id, pressed, tx);
+    }
+}
+
+/// Returns whether the terminal `id` did something with the key.
+fn take<H: DisplayHost>(s: &mut H, id: &str, pressed: &KeyEvent, tx: &mut Tx) -> bool {
+    if pastes(pressed) {
+        // Rune hands a paste only to fields for text and to the root of the window.
+        let id = id.to_owned();
+        tx.read_clipboard(move |s: &mut H, held, _: &mut Tx| paste(s, &id, held.text()));
+        return true;
+    }
+    with(s, id, |open| type_in(open, pressed, tx)).unwrap_or(false)
 }
 
 fn with<H: DisplayHost, T>(s: &mut H, id: &str, act: impl FnOnce(&Open) -> T) -> Option<T> {
@@ -302,6 +358,13 @@ fn one_line(words: &str) -> &str {
     words.strip_suffix("\r\n").or_else(|| words.strip_suffix(['\n', '\r'])).unwrap_or(words)
 }
 
+/// What a paste shows in the question: every character that nobody sees spelled out as its name (`⟨U+202E⟩`), so that a
+/// direction override, a letter without width, or one that steers a terminal can't make the text read as something other
+/// than what would be pasted. Tabs and line breaks stay, so the lines keep their shape.
+fn shown_paste(words: &str) -> String {
+    look::unseen::spelled(&words.replace("\r\n", "\n"))
+}
+
 /// Asks before a paste that may run something.
 fn question<H: DisplayHost>(s: &H, id: &str) -> Option<El> {
     let look: &Look = s.look();
@@ -309,15 +372,7 @@ fn question<H: DisplayHost>(s: &H, id: &str) -> Option<El> {
     let count = one_line(words).lines().count();
     let lines = if count == 1 { "1 line".to_owned() } else { format!("{count} lines") };
     let says = rune::text(format!("Paste {lines}? The program may run them at once."));
-    // Letters that steer a terminal show as their pictures.
-    let shown = |letter: char| match letter {
-        '\n' | '\t' => letter,
-        '\u{7f}' => '\u{2421}',
-        letter if u32::from(letter) < 0x20 => char::from_u32(0x2400 + u32::from(letter)).unwrap_or('?'),
-        letter => letter,
-    };
-    let words: String = words.replace("\r\n", "\n").chars().map(shown).collect();
-    let words = rune::text(words).font(text::CODE).color(look.text).wrap();
+    let words = rune::text(shown_paste(words)).font(text::CODE).color(look.text).wrap();
     let words = col().w_full().px(space::M).pb(space::S).child(words);
     let words =
         col().key("paste-words").w_full().max_h(160.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(words);
@@ -356,6 +411,10 @@ fn type_in(open: &Open, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let Some(input) = input(ev, tx.key_repeat()) else { return false };
+    #[cfg(test)]
+    if let Key::Text(words) = &ev.key {
+        open.typed.borrow_mut().push_str(words);
+    }
     open.session.scroll(ScrollOp::Bottom);
     open.session.send_key(input);
     true
@@ -555,11 +614,41 @@ mod tests {
     }
 
     #[test]
+    fn the_paste_question_spells_out_letters_nobody_sees() {
+        // A direction override, a zero-width letter, a C1 control, and a terminal escape all become visible, so the text
+        // can't read as something other than what would run.
+        let got = shown_paste("rm -rf \u{202e}dohtem\u{200b} \u{0085}\u{1b}[31m x");
+        for hidden in ['\u{202e}', '\u{200b}', '\u{0085}', '\u{1b}'] {
+            assert!(!got.contains(hidden), "{got:?} still holds {hidden:?}");
+        }
+        assert!(
+            got.contains("⟨U+202E⟩")
+                && got.contains("⟨U+200B⟩")
+                && got.contains("⟨U+0085⟩")
+                && got.contains("⟨U+001B⟩"),
+            "{got}"
+        );
+        assert!(got.contains("rm -rf ") && got.contains("dohtem"), "ordinary letters stay: {got}");
+        // Tabs and line breaks keep the lines' shape, and CRLF becomes LF.
+        assert_eq!(shown_paste("ls -l\t.\r\ncat a\n"), "ls -l\t.\ncat a\n");
+    }
+
+    #[test]
     fn one_that_broke_is_let_go_of_and_attached_to_again() {
         let attach = || {
             let made = TerminalSession::spawn_stream(TerminalConfig::default(), None, std::sync::Arc::new(|| {}));
             let (session, program) = made.unwrap();
-            (Open { session, size: Cell::new((0, 0)), drawn: 0, broken: false }, program)
+            (
+                Open {
+                    of: String::new(),
+                    session,
+                    size: Cell::new((0, 0)),
+                    drawn: 0,
+                    broken: false,
+                    typed: Default::default(),
+                },
+                program,
+            )
         };
         let ((works, _keeps), (broke, program)) = (attach(), attach());
         program.exit(None);

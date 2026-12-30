@@ -141,6 +141,20 @@ describe("typing", () => {
 		expect(await typing.has("/work", "a.md", now + 11 * 60_000)).toBe(false)
 	})
 
+	test("a tab that the user types in is held in its session, until then and no longer", () => {
+		const typing = new Typing()
+		const now = 1_000_000
+		typing.setTab("ses_a", "1", now + 1000, now)
+		expect(["1", "2"].map((tab) => typing.hasTab("ses_a", tab, now + 999))).toEqual([true, false])
+		expect(typing.hasTab("ses_b", "1", now)).toBe(false)
+		expect(typing.hasTab("ses_a", "1", now + 1000)).toBe(false)
+		typing.setTab("ses_a", "1", now * 1000, now)
+		expect(typing.hasTab("ses_a", "1", now + 11 * 60_000)).toBe(false)
+		typing.setTab("ses_a", "1", now + 1000, now)
+		typing.setTab("ses_a", "1", 0, now)
+		expect(typing.hasTab("ses_a", "1", now)).toBe(false)
+	})
+
 	test("each tool that writes files is known by the files it is about to change", () => {
 		expect(targets("edit", { path: "a.md", oldString: "a", newString: "b" })).toEqual(["a.md"])
 		expect(targets("write", { path: "a.md", content: "" })).toEqual(["a.md"])

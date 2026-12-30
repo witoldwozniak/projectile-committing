@@ -6,21 +6,21 @@ use opencode_kit::async_task::sleep_async;
 use opencode_kit::client::{Server, UploadError, data_url};
 use opencode_kit::integration::location_query;
 use opencode_kit::persistent_pty::TerminalCreate;
-use opencode_kit::pty::PtyStatus;
 use opencode_kit::wire_error::{WireError, WireKind};
 use serde_json::{Value, json};
 use types::agents::{Entry, Refusal, Since, Terminal, Update};
 use types::{Attachment, Change, ChangeKind, Ticket};
 
 use crate::calls::{Heard, refusal, refused};
+use crate::display;
 use crate::guard::{Shared, is_no_file};
+use crate::reasons::{note, plain};
 use crate::server::encode;
 
 /// How many files a search brings.
 const FOUND: usize = 50;
 /// How many unchanged lines stand around a change.
 const AROUND: usize = 3;
-
 pub(crate) enum What {
     Find {
         directory: String,
@@ -51,10 +51,17 @@ pub(crate) enum What {
     Terminals {
         session: String,
     },
+    /// `folder` is where a conversation will work that the server doesn't have yet. It takes the terminal by the id that the
+    /// conversation will have.
     StartTerminal {
         session: String,
+        folder: Option<String>,
         name: String,
         command: Option<String>,
+    },
+    Running {
+        #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
+        sessions: Vec<String>,
     },
     /// `session` is where it runs, when that is known.
     EndTerminal {
@@ -66,8 +73,8 @@ pub(crate) enum What {
 pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Ticket>, what: What) -> Vec<Heard> {
     let result = match what {
         What::Terminals { session } => return terminals(server, shared, ticket, session).await,
-        What::StartTerminal { session, name, command } => {
-            let terminal = TerminalCreate::new(name);
+        What::StartTerminal { session, folder, name, command } => {
+            let terminal = TerminalCreate::new(&*name);
             let terminal = match command {
                 // The server ends a terminal with its program, so the person's shell follows.
                 Some(command) => {
@@ -77,14 +84,31 @@ pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Tick
                 None => terminal,
             };
             // Without a folder the server starts it in the root of the file system.
-            let started = match server.get(&format!("/api/session/{session}")).await {
-                Ok(info) => {
-                    let folder = info["data"]["location"]["directory"].as_str().map(str::to_owned);
-                    server.terminal_create(&session, &terminal.cwd(folder)).await
+            let folder = match folder {
+                Some(folder) => Ok(Some(folder)),
+                None => {
+                    let info = server.get(&format!("/api/session/{session}")).await;
+                    info.map(|info| info["data"]["location"]["directory"].as_str().map(str::to_owned))
                 }
+            };
+            let started = match folder {
+                Ok(folder) => server.terminal_create(&session, &terminal.cwd(folder)).await,
                 Err(error) => Err(error),
             };
-            return changed_terminals(server, shared, ticket, started.map(|_| ()), Some(session)).await;
+            // The title from the start goes as soon as the shell sets its own, and only one that is given later stays.
+            let named = match started {
+                Ok(info) => server.terminal_rename(&info.id, Some(&name)).await.map(|_| ()),
+                Err(error) => return vec![refused(ticket, terminal_refusal(&error))],
+            };
+            let Err(error) = named else {
+                return changed_terminals(server, shared, ticket, Ok(()), Some(session)).await;
+            };
+            // It runs all the same.
+            let mut heard = terminals(server, shared, None, session).await;
+            let why = terminal_refusal(&error);
+            let why = format!("The terminal runs, but it may lose its name: {}", why.words());
+            heard.push(refused(ticket, Refusal::Failed(why)));
+            return heard;
         }
         What::EndTerminal { terminal, session } => {
             let ended = server.terminal_remove(&terminal).await;
@@ -99,7 +123,7 @@ pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Tick
         }
         what => {
             let ticket = ticket.expect("only a command asks for this");
-            read(server, ticket, what).await.map(Some)
+            read(server, shared, ticket, what).await.map(Some)
         }
     };
     match result {
@@ -108,7 +132,7 @@ pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Tick
     }
 }
 
-async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Refusal> {
+async fn read(server: &Server, shared: &Shared, ticket: Ticket, what: What) -> Result<Update, Refusal> {
     let get = async |path: String| server.get(&path).await.map(|mut answer| answer["data"].take());
     let failed = |error: WireError| refusal(&error);
     Ok(match what {
@@ -166,18 +190,87 @@ async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Ref
             Update::Written { ticket, version: version(text.as_bytes()) }
         }
         What::Changes { directory, since } => {
-            let mode = match since {
-                Since::LastCommit => "working",
-                Since::MainBranch => "branch",
-            };
-            let query = format!("&mode={mode}&context={AROUND}");
-            let rows =
-                get(format!("/api/vcs/diff{}{query}", location_query(Some(&directory)))).await.map_err(failed)?;
-            let rows =
-                rows.as_array().ok_or_else(|| Refusal::Failed("OpenCode's list of changes isn't one.".into()))?;
-            Update::Changes { ticket, changes: rows.iter().filter_map(change).collect() }
+            Update::Changes { ticket, changes: changes(server, shared, &directory, since).await? }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        What::Running { sessions } => {
+            Update::Running { ticket, programs: crate::running::in_terminals(server, &sessions)? }
+        }
+        // The phone refuses the command itself.
+        #[cfg(target_arch = "wasm32")]
+        What::Running { .. } => return Err(Refusal::NotSupported("Terminals run on the computer.".into())),
         _ => unreachable!("answered before"),
+    })
+}
+
+/// What changed in `directory`. The server gives an empty list too when it can't look, and right after it loaded the folder.
+async fn changes(server: &Server, shared: &Shared, directory: &str, since: Since) -> Result<Vec<Change>, Refusal> {
+    let mode = match since {
+        Since::LastCommit => "working",
+        Since::MainBranch => "branch",
+    };
+    let here = location_query(Some(directory));
+    let get = async |path: String| {
+        let answer = server.get(&path).await.map_err(|error| refusal(&error));
+        answer.map(|mut answer| answer["data"].take())
+    };
+    let found = async || {
+        let rows = get(format!("/api/vcs/diff{here}&mode={mode}&context={AROUND}")).await?;
+        let rows = rows.as_array().ok_or_else(|| Refusal::Failed("OpenCode's list of changes isn't one.".into()))?;
+        Ok::<Vec<Change>, Refusal>(rows.iter().filter_map(change).collect())
+    };
+    let known = || shared.repositories.lock().expect("nobody panics while holding it");
+    let rows = found().await?;
+    if !rows.is_empty() {
+        known().insert(directory.to_owned());
+        return Ok(rows);
+    }
+    let mut patience = display::Patience::default();
+    loop {
+        let asked = display::ask(display::SETUPS, server, directory, "repository", &json!({})).await.ok();
+        if let Some(why) = asked.as_ref().and_then(|answer| unseen(directory, answer)) {
+            known().remove(directory);
+            return Err(Refusal::Failed(why));
+        }
+        if known().contains(directory) {
+            return Ok(rows);
+        }
+        if !get(format!("/api/vcs{here}")).await?["provider"].is_null() {
+            break;
+        }
+        if !patience.wait(server, directory).await {
+            return Err(Refusal::Failed(if asked.is_some() { UNNOTICED.into() } else { unknown(directory) }));
+        }
+    }
+    known().insert(directory.to_owned());
+    found().await
+}
+
+/// Git can read the repository now, and the server looked before that.
+const UNNOTICED: &str = "Changes can't be shown yet: OpenCode began in this folder before Git could read it. Start the \
+                         team again.";
+
+/// The same without our plugin, which knows the reason.
+fn unknown(directory: &str) -> String {
+    format!(
+        "OpenCode finds no repository in {directory} that it can read, so nobody knows what changed. `git status` in a \
+         terminal there says why."
+    )
+}
+
+/// Why nobody could look, from the plugin's `answer` (`format/setups/repository.json`). `None`: Git can.
+fn unseen(directory: &str, answer: &Value) -> Option<String> {
+    let says = answer["says"].as_str().unwrap_or_default();
+    Some(match answer["state"].as_str()? {
+        "works" => return None,
+        "no_folder" => format!("The folder {directory} isn't there any more."),
+        "no_git" => "Git isn't installed, and only Git knows what changed.".into(),
+        "none" => format!("The folder {directory} has no Git, so changes can't be shown."),
+        "bare" => format!("{directory} is a repository without files of its own, so there is nothing to compare."),
+        "not_yours" => {
+            format!("{directory} belongs to another user of this computer, so Git doesn't read it. It says:\n{says}")
+        }
+        _ => format!("Git can't read the repository in {directory}. It says:\n{says}"),
     })
 }
 
@@ -239,6 +332,29 @@ pub(crate) fn version(bytes: &[u8]) -> String {
     hash.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Why the server didn't take a file, by the client's words for it.
+fn not_taken(said: &str) -> String {
+    let status = said.strip_prefix("Upload failed with status ").and_then(|status| status.parse().ok());
+    let kind = match status {
+        // It only says so when the file can't stand there, such as below another file.
+        Some(500) => {
+            note(said);
+            return "OpenCode couldn't write it there".to_owned();
+        }
+        Some(status) => WireKind::Status { status, tag: None, message: None },
+        None if said.contains("timed out") => WireKind::TimedOut,
+        // A call before the upload has the usual form.
+        None => match WireError::parse(said) {
+            Some(error) => return plain(&error),
+            None => {
+                note(said);
+                return "OpenCode didn't take it".to_owned();
+            }
+        },
+    };
+    plain(&WireError::new("POST", "/api/fs/upload", kind))
+}
+
 /// OpenCode's client sends the bytes of a file only as an upload, to a name in the server's folder for those. The name may
 /// lead out of it, which the server allows: it writes to any path.
 ///
@@ -260,11 +376,15 @@ async fn write(server: &Server, directory: &str, path: &str, bytes: &[u8]) -> Re
             // The client hands on the server's status, and nothing else it said.
             let why = match error {
                 UploadError::Aborted => "the upload was stopped".to_owned(),
-                UploadError::Unauthorized(status) => format!("the server refused the sign-in ({status})"),
-                UploadError::Redirected(status) => {
-                    format!("something between here and the server answered in its place ({status})")
+                UploadError::Unauthorized(status) => {
+                    note(&format!("an upload was refused with {status}"));
+                    "OpenCode refused the sign-in".to_owned()
                 }
-                UploadError::Failed(why) => *why,
+                UploadError::Redirected(status) => {
+                    note(&format!("an upload was answered with {status}"));
+                    "something between here and OpenCode answered in its place".to_owned()
+                }
+                UploadError::Failed(why) => not_taken(&why),
             };
             return Ok(Err(why));
         }
@@ -314,8 +434,20 @@ type Look<'a> = (char, &'a str);
 
 /// Has the server's shell answer `looks`. `None`: it isn't a shell that can, or it may not.
 async fn look(server: &Server, directory: &str, looks: &[Look<'_>]) -> Result<Option<Vec<bool>>, WireError> {
-    let query = location_query(Some(directory));
     let Some(command) = command(looks) else { return Ok(None) };
+    Ok(shell(server, directory, &command).await?.and_then(|said| answers(&said, looks.len())))
+}
+
+/// Whether the worktree `directory` certainly has no commit that would be lost with it, because it is on no branch.
+pub(crate) async fn has_no_commit_of_its_own(server: &Server, directory: &str) -> bool {
+    let count = "git rev-list --count --max-count=1 HEAD --not --branches --tags --remotes";
+    let said = shell(server, directory, count).await;
+    said.is_ok_and(|said| said.is_some_and(|said| said.trim() == "0"))
+}
+
+/// What `command`, which only reads, says in the server's shell. `None`: it didn't come to its end, or may not run.
+async fn shell(server: &Server, directory: &str, command: &str) -> Result<Option<String>, WireError> {
+    let query = location_query(Some(directory));
     let body = json!({"command": command, "timeout": 5000});
     let mut info = match server.write("POST", &format!("/api/shell{query}"), Some(body)).await {
         Ok(mut started) => started["data"].take(),
@@ -331,7 +463,7 @@ async fn look(server: &Server, directory: &str, looks: &[Look<'_>]) -> Result<Op
     // It is only a record of the command by now.
     server.write("DELETE", &format!("{address}{query}"), None).await.ok();
     let is_done = info["status"] == "exited";
-    Ok(said.ok().filter(|_| is_done).and_then(|said| answers(said["data"]["output"].as_str()?, looks.len())))
+    Ok(said.ok().filter(|_| is_done).and_then(|said| said["data"]["output"].as_str().map(str::to_owned)))
 }
 
 /// The command that says 1 or 0 for each of `looks`, after a first 1. The names can be an agent's words, so nothing of
@@ -386,16 +518,41 @@ fn mime(path: &str, bytes: &[u8]) -> &'static str {
 
 // Terminals
 
+/// What stands in a terminal's foreground when nothing runs in it.
+const SHELLS: [&str; 13] =
+    ["sh", "bash", "zsh", "fish", "dash", "ash", "ksh", "mksh", "csh", "tcsh", "nu", "xonsh", "elvish"];
+
+/// The address of the list of a conversation's terminals.
+pub(crate) fn list_of(session: &str) -> String {
+    format!("/api/experimental/session/{}/terminal", encode(session))
+}
+
+/// Whether only a shell is in front, which waits. One that signs somebody in has a line before its name.
+pub(crate) fn is_shell(info: &Value) -> bool {
+    info["foregroundProcess"].as_str().is_some_and(|name| SHELLS.contains(&name.trim_start_matches('-')))
+}
+
+/// What somebody called the terminal, or else its shell.
+pub(crate) fn name_of(info: &Value) -> String {
+    info["userTitle"].as_str().or(info["title"].as_str()).unwrap_or_default().to_owned()
+}
+
+fn terminal(info: &Value) -> Terminal {
+    let text = |key: &str| info[key].as_str().unwrap_or_default().to_owned();
+    let runs = info["status"] == "running";
+    let program = info["foregroundProcess"].as_str().filter(|_| runs && !is_shell(info)).map(str::to_owned);
+    Terminal { id: text("id"), name: name_of(info), folder: text("cwd"), program, runs }
+}
+
 async fn terminals(server: &Server, shared: &Shared, ticket: Option<Ticket>, session: String) -> Vec<Heard> {
     let look = shared.look();
-    match server.terminal_list(&session).await {
+    // OpenCode's own list leaves out what runs.
+    match server.get(&list_of(&session)).await {
         Ok(list) => {
-            let terminals = list.into_iter().map(|info| Terminal {
-                id: info.id,
-                name: info.user_title.unwrap_or(info.title),
-                runs: matches!(info.status, PtyStatus::Running),
-            });
-            vec![Heard::Terminals { session, look, terminals: terminals.collect() }]
+            let Some(list) = list["data"].as_array() else {
+                return vec![refused(ticket, Refusal::Failed("OpenCode's list of terminals isn't one.".into()))];
+            };
+            vec![Heard::Terminals { session, look, terminals: list.iter().map(terminal).collect() }]
         }
         Err(error) => vec![refused(ticket, terminal_refusal(&error))],
     }
@@ -429,6 +586,38 @@ fn terminal_refusal(error: &WireError) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_says_what_runs_in_it_besides_its_shell() {
+        let info = |status: &str, program: Value| {
+            json!({"id": "pty_1", "title": "keeper@tower:/", "userTitle": "Terminal 1", "cwd": "/work", "status": status,
+                "foregroundProcess": program})
+        };
+        for (status, program, wanted) in [
+            ("running", json!("bun"), (Some("bun"), true)),
+            ("running", json!("-zsh"), (None, true)),
+            ("running", Value::Null, (None, true)),
+            ("exited", json!("bun"), (None, false)),
+            ("odd", json!("bun"), (None, false)),
+        ] {
+            let found = terminal(&info(status, program));
+            assert_eq!((found.program.as_deref(), found.runs), wanted, "{status}");
+            assert_eq!((&*found.id, &*found.name, &*found.folder), ("pty_1", "Terminal 1", "/work"));
+        }
+    }
+
+    #[test]
+    fn a_file_that_was_not_taken_has_a_reason_without_the_clients_words() {
+        for (said, why) in [
+            ("Upload failed with status 500", "OpenCode couldn't write it there"),
+            ("Upload failed with status 413", "This is too large for OpenCode"),
+            ("Upload timed out waiting for server response", "OpenCode didn't answer in time"),
+            ("Upload failed", "OpenCode didn't take it"),
+            ("GET /api/info: connection failed: Connection refused (os error 111)", "OpenCode isn't running"),
+        ] {
+            assert_eq!(not_taken(said), why);
+        }
+    }
 
     #[test]
     fn different_contents_have_different_versions() {

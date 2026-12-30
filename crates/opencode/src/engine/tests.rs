@@ -44,7 +44,14 @@ fn say(code: &mut Opencode, text: &str) -> String {
     let id = code.message_id();
     let prompt = Prompt { id: id.clone(), text: text.into(), ..Prompt::default() };
     let place = Place::Folder("/work".into());
-    code.send(Command::Start(Box::new(Start { session: ROOT.into(), place, parent: None, permissions: None, prompt })));
+    code.send(Command::Start(Box::new(Start {
+        session: ROOT.into(),
+        place,
+        parent: None,
+        title: None,
+        permissions: None,
+        prompt,
+    })));
     id
 }
 
@@ -99,8 +106,9 @@ fn only_a_conversation_that_rests_without_an_agent_may_get_one() {
 #[test]
 fn a_run_goes_on_between_its_steps() {
     let (mut code, mut window) = (new(), Window::default());
-    say(&mut code, "hello");
+    let id = say(&mut code, "hello");
     assert!(window.hear(&mut code).works(ROOT), "a run is expected");
+    event(&mut code, "session.inbox.enqueued", json!({"inboxID": id}));
     event(&mut code, "session.execution.started", json!({}));
     step(&mut code, "msg_2");
     event(&mut code, "session.step.ended", json!({"assistantMessageID": "msg_2", "finish": "tool-calls"}));
@@ -257,7 +265,8 @@ fn what_a_session_asks_shows_where_it_is_shown_until_that_one_is_gone() {
 #[test]
 fn a_run_that_fails_before_its_first_step_is_over() {
     let mut code = new();
-    say(&mut code, "hello");
+    let id = say(&mut code, "hello");
+    event(&mut code, "session.inbox.enqueued", json!({"inboxID": id}));
     event(&mut code, "session.execution.started", json!({}));
     event(&mut code, "session.execution.failed", json!({"error": {"type": "auth", "message": "no model"}}));
     assert!(!store(&mut code).works(ROOT));
@@ -362,6 +371,45 @@ fn what_the_server_did_not_answer_is_asked_again() {
     code.hear(Incoming::Messages { session: ROOT.into(), messages: Vec::new() });
     code.unread.clear();
     assert!(window.hear(&mut code).trouble.is_empty() && !code.outstanding());
+}
+
+/// Whatever fails and wherever the person reads of it.
+#[test]
+fn no_reason_shows_the_method_the_address_or_the_status_of_a_call() {
+    use crate::reasons::tests::{all, assert_plain};
+    for error in all() {
+        let failed = |method, path: &str| Incoming::Failed(WireError::new(method, path, error.kind.clone()));
+        let (mut code, _asked) = asking();
+        exists(&mut code);
+        let id = say(&mut code, "Go");
+        for heard in [
+            failed("GET", "/api/project"),
+            failed("GET", SESSION_INDEX_PATH),
+            failed("GET", "/api/session/ses_root/message?limit=80&order=desc"),
+            failed("POST", "/api/session/ses_root/view?location%5Bdirectory%5D=%2Fwork"),
+            Incoming::ActiveFailed(error.clone()),
+            Incoming::SendFailed { session: ROOT.into(), id, error: error.clone() },
+            Incoming::StreamDown(error.clone()),
+        ] {
+            code.hear(heard);
+        }
+        let stopped = calls::refusal(&error);
+        code.hear_call(calls::refused(Some(Ticket(7)), stopped.clone()));
+        code.hear_call(calls::refused(None, stopped));
+        let mut reasons = Vec::new();
+        for update in code.poll() {
+            match update {
+                Update::Problem(why) | Update::MessagesFailed { why, .. } => reasons.push(why),
+                Update::Refused { why, .. } | Update::NotSent { why, .. } => reasons.push(why.words().to_owned()),
+                // The address of the server says which one it is.
+                Update::Offline(why) => reasons.push(why.replace("http://127.0.0.1:9", "")),
+                Update::Trouble(trouble) => reasons.extend(trouble),
+                _ => {}
+            }
+        }
+        assert!(reasons.len() >= 7, "{reasons:?}");
+        reasons.iter().for_each(|reason| assert_plain(reason));
+    }
 }
 
 #[test]
@@ -906,6 +954,7 @@ fn what_the_server_puts_before_a_message_stands_before_it_while_it_is_on_its_way
             let messages = page_of(vec![user("msg_1"), row], None);
             code.hear_call(Heard::Page { session: ROOT.into(), asked, messages });
         }
+        event(&mut code, "session.inbox.enqueued", json!({"inboxID": id}));
         step(&mut code, "msg_reply");
         window.hear(&mut code);
         let talk = window.0.talk(ROOT).unwrap();
@@ -962,6 +1011,152 @@ fn a_message_that_was_taken_back_goes_from_the_conversation() {
     }
 }
 
+/// The notice stands while it is true and helps, in the folder that it is about.
+#[test]
+fn why_nobody_is_known_to_answer_is_told_until_it_is_over() {
+    let (mut code, asked) = asking();
+    let mut window = Window::default();
+    let file = || Answers::Unreadable(vec!["/home/me/opencode.json".into()]);
+    let new = |answers| Heard::Answers { directory: "/work".into(), answers };
+    let now = |answers| Heard::AnswersNow { directory: "/work".into(), answers };
+    let lead = || Answers::Agent("lead".into());
+    for (why, words) in [
+        (file(), "/home/me/opencode.json can't be read, so it isn't known who answers in /work."),
+        (Answers::Unfit, "The settings name an agent for /work that isn't there"),
+        (
+            Answers::Nobody(vec!["/a.json".into()]),
+            "No agent can answer in /work: all of them are switched off in the settings (/a.json).",
+        ),
+        (Answers::Unknown, "It isn't known who answers in this conversation: OpenCode didn't say in time."),
+    ] {
+        // What ends it: a new conversation that has an agent, a folder that is gone, and a new connection.
+        for end in 0..3 {
+            code.hear_call(new(why.clone()));
+            let store = window.hear(&mut code);
+            let told = store.unanswered("/work").cloned().unwrap();
+            assert!(told.why.len() == 1 && told.why[0].starts_with(words), "{told:?}");
+            assert_eq!(told.begun, why == Answers::Unknown);
+            assert!(store.unanswered("/other").is_none() && store.trouble.is_empty());
+            // No answer says nothing new.
+            code.hear_call(now(Answers::Unknown));
+            assert_eq!(window.hear(&mut code).unanswered("/work"), Some(&told));
+            match end {
+                0 => code.hear_call(new(lead())),
+                1 => code.hear_call(now(Answers::NoFolder)),
+                _ => code.hear(Incoming::Reconnected),
+            }
+            assert!(window.hear(&mut code).unanswered("/work").is_none(), "{words} {end}");
+        }
+        // Mended. But a conversation that has no agent because the server was slow still has none.
+        let is_unknown = why == Answers::Unknown;
+        code.hear_call(new(why));
+        code.hear_call(now(lead()));
+        assert_eq!(window.hear(&mut code).unanswered("/work").is_some(), is_unknown, "{words}");
+        code.hear_call(new(lead()));
+    }
+    // Another window knows of it. This one asks when a conversation without an agent is opened, once.
+    let looks =
+        |asked: &Asked, code: &Opencode| asked.take(code).iter().filter(|a| *a == "who answers in /work").count();
+    let page = || Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) };
+    asked.take(&code);
+    exists(&mut code);
+    code.hear_call(page());
+    code.hear_call(page());
+    assert_eq!(looks(&asked, &code), 1);
+    code.hear_call(now(Answers::Unknown));
+    assert!(window.hear(&mut code).unanswered("/work").is_none(), "nobody can tell that later");
+    open(&mut code, ROOT, "/work");
+    code.hear_call(page());
+    code.hear_call(now(Answers::Unfit));
+    assert!(window.hear(&mut code).unanswered("/work").is_some());
+    code.hear_call(new(lead()));
+    let led = json!({"id": "ses_led", "agent": "lead", "location": {"directory": "/work"}, "time": {"created": 1, "updated": 1}});
+    code.hear_info(theirs::parse_session(&led));
+    open(&mut code, "ses_led", "/work");
+    code.hear_call(Heard::Page { session: "ses_led".into(), asked: 1, messages: page_of(Vec::new(), None) });
+    asked.take(&code);
+    code.hear_call(now(Answers::Unfit));
+    assert!(window.hear(&mut code).unanswered("/work").is_none(), "that one has its agent");
+    // It is looked at again from time to time, and a late answer brings nothing back.
+    code.hear_call(new(file()));
+    code.hear_call(Heard::Picked { session: "ses_a".into() });
+    assert_eq!(window.hear(&mut code).unanswered("/work").unwrap().except, ["ses_a"]);
+    asked.take(&code);
+    code.nameless_asked.clear();
+    assert!(code.outstanding());
+    code.ask_again();
+    code.ask_again();
+    assert_eq!(asked.take(&code).iter().filter(|asked| *asked == "who answers in /work").count(), 1);
+    code.hear_call(new(lead()));
+    code.hear_call(now(file()));
+    assert!(window.hear(&mut code).unanswered("/work").is_none());
+}
+
+/// The adapter takes it out of the server's queue for that and puts it back. A list from in between doesn't name it.
+#[test]
+fn a_waiting_message_that_is_changed_never_looks_read_with_its_old_text() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) });
+    event(&mut code, "session.execution.started", json!({}));
+    let id = code.message_id();
+    let prompt = Prompt { id: id.clone(), text: "Old".into(), ..Prompt::default() };
+    code.send(Command::Send { session: ROOT.into(), prompt, when: When::Now });
+    code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+    window.hear(&mut code);
+    code.send(Command::Rewrite { session: ROOT.into(), message: id.clone(), text: "New".into() });
+    let asked = code.talks.get_mut(ROOT).unwrap().ask();
+    code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(Vec::new()) });
+    let talk = window.hear(&mut code).talk(ROOT).unwrap();
+    assert!(!talk.messages.iter().any(|message| message.id() == id), "the agent hasn't read it");
+    assert_eq!(talk.waiting.iter().map(|waiting| &*waiting.message.text).collect::<Vec<_>>(), ["New"]);
+}
+
+/// The server is down, or stopped the message: it is in the text box again, and nowhere else.
+#[test]
+fn a_changed_message_that_comes_back_to_the_person_does_not_wait_any_more() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) });
+    event(&mut code, "session.execution.started", json!({}));
+    let id = code.message_id();
+    let prompt = Prompt { id: id.clone(), text: "Old".into(), ..Prompt::default() };
+    code.send(Command::Send { session: ROOT.into(), prompt, when: When::Queued });
+    code.send(Command::Rewrite { session: ROOT.into(), message: id.clone(), text: "New".into() });
+    assert_eq!(window.hear(&mut code).talk(ROOT).unwrap().waiting.len(), 1);
+    code.hear(Incoming::SendFailed { session: ROOT.into(), id, error: refused() });
+    assert_eq!(window.hear(&mut code).talk(ROOT).unwrap().waiting, []);
+}
+
+/// What the person saw at once wasn't done, and another window took one back meanwhile.
+#[test]
+fn a_change_that_was_refused_gives_way_to_what_the_server_says() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) });
+    event(&mut code, "session.execution.started", json!({}));
+    let row = |id: &str| Waiting {
+        message: UserMessage { id: id.into(), text: id.into(), ..UserMessage::default() },
+        when: When::Queued,
+    };
+    let list = |code: &mut Opencode, ids: &[&str]| {
+        let asked = code.talks.get_mut(ROOT).unwrap().asked();
+        let waiting = ids.iter().map(|id| row(id)).collect();
+        code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(waiting) });
+    };
+    let shown = |window: &mut Window, code: &mut Opencode| -> Vec<String> {
+        let waiting = &window.hear(code).talk(ROOT).unwrap().waiting;
+        waiting.iter().map(|waiting| waiting.message.id.clone()).collect()
+    };
+    list(&mut code, &["a", "b", "c"]);
+    assert_eq!(shown(&mut window, &mut code), ["a", "b", "c"]);
+    code.send(Command::Order { session: ROOT.into(), messages: ["c", "b", "a"].map(str::to_owned).into() });
+    assert_eq!(shown(&mut window, &mut code), ["c", "b", "a"], "it shows at once");
+    code.hear_call(Heard::Requeued { session: ROOT.into(), touched: true });
+    list(&mut code, &["a", "c"]);
+    assert_eq!(shown(&mut window, &mut code), ["a", "c"]);
+}
+
 /// Several messages in a row, each with a model of its own.
 #[test]
 fn what_the_server_puts_before_a_message_stands_behind_those_that_the_agent_has() {
@@ -992,6 +1187,7 @@ fn a_message_that_the_step_back_hides_goes_even_when_no_page_named_it() {
     exists(&mut code);
     let id = say(&mut code, "Hello");
     code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+    event(&mut code, "session.inbox.enqueued", json!({"inboxID": id}));
     event(&mut code, "session.execution.started", json!({}));
     event(&mut code, "session.execution.succeeded", json!({}));
     let prompt = Prompt { id: code.message_id(), text: "And".into(), ..Prompt::default() };
@@ -1000,6 +1196,241 @@ fn a_message_that_the_step_back_hides_goes_even_when_no_page_named_it() {
     code.send(Command::Rewind { session: ROOT.into(), to: id.clone(), files: false, overwrite: false });
     event(&mut code, "session.revert.committed", json!({"to": id}));
     assert!(window.hear(&mut code).talk(ROOT).unwrap().messages.is_empty());
+}
+
+/// On a busy computer the server's events come up to seconds late, so the end of the run before can come after a message was
+/// sent, and after the server has begun with it.
+#[test]
+fn the_late_end_of_a_run_before_does_not_end_the_one_of_a_new_message() {
+    let mut code = new();
+    let mut window = Window::default();
+    exists(&mut code);
+    let post = |code: &mut Opencode, text: &str| {
+        let id = code.message_id();
+        let prompt = Prompt { id: id.clone(), text: text.into(), ..Prompt::default() };
+        code.send(Command::Send { session: ROOT.into(), prompt, when: When::Now });
+        code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+        id
+    };
+    let heard = |code: &mut Opencode, ty: &str, id: &str| event(code, ty, json!({"inboxID": id}));
+    let nothing_waits = |code: &mut Opencode| {
+        let asked = code.talks.get_mut(ROOT).unwrap().ask();
+        code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(Vec::new()) });
+    };
+    let reply = |code: &mut Opencode, reply: &str| {
+        step(code, reply);
+        event(code, "session.step.ended", json!({"assistantMessageID": reply, "finish": "stop"}));
+    };
+    let one = post(&mut code, "one");
+    heard(&mut code, "session.inbox.enqueued", &one);
+    event(&mut code, "session.execution.started", json!({}));
+    heard(&mut code, "session.inbox.delivered", &one);
+    let two = post(&mut code, "two");
+    reply(&mut code, "msg_r1");
+    event(&mut code, "session.execution.succeeded", json!({}));
+    let works = |code: &Opencode| code.talks[ROOT].busy(&code.runs);
+    assert!(works(&code), "the server has the second message");
+    let three = post(&mut code, "three");
+    heard(&mut code, "session.inbox.enqueued", &two);
+    event(&mut code, "session.execution.started", json!({}));
+    heard(&mut code, "session.inbox.delivered", &two);
+    reply(&mut code, "msg_r2");
+    heard(&mut code, "session.inbox.enqueued", &three);
+    heard(&mut code, "session.inbox.delivered", &three);
+    reply(&mut code, "msg_r3");
+    nothing_waits(&mut code);
+    let ids: Vec<String> =
+        window.hear(&mut code).talk(ROOT).unwrap().messages.iter().map(|m| m.id().to_owned()).collect();
+    assert_eq!(ids, [&one, "msg_r1", &two, "msg_r2", &three, "msg_r3"]);
+    event(&mut code, "session.execution.succeeded", json!({}));
+    assert!(!works(&code), "all of them are read");
+}
+
+/// The agent worked for somebody else in between, and the window thought that it rests.
+#[test]
+fn what_is_told_before_a_message_arrived_stands_before_it() {
+    let mut code = new();
+    exists(&mut code);
+    let id = code.message_id();
+    let prompt = Prompt { id: id.clone(), text: "Go".into(), ..Prompt::default() };
+    code.send(Command::Send { session: ROOT.into(), prompt, when: When::Now });
+    event(&mut code, "session.execution.started", json!({}));
+    step(&mut code, "msg_before");
+    event(&mut code, "session.execution.succeeded", json!({}));
+    let works = |code: &Opencode| code.talks[ROOT].busy(&code.runs);
+    assert!(works(&code));
+    event(&mut code, "session.inbox.enqueued", json!({"inboxID": id}));
+    assert!(works(&code), "its own run is still to come");
+    event(&mut code, "session.execution.started", json!({}));
+    event(&mut code, "session.inbox.delivered", json!({"inboxID": id}));
+    step(&mut code, "msg_reply");
+    let ids: Vec<&str> = code.talks[ROOT].talk.messages.iter().map(|message| message.id()).collect();
+    assert_eq!(ids, ["msg_before", &id, "msg_reply"]);
+    event(&mut code, "session.execution.succeeded", json!({}));
+    assert!(!works(&code));
+}
+
+/// The server has it under another id, so only a list without any message that could be it says that it was read.
+#[test]
+fn a_shortcut_comes_back_unless_it_was_read_for_sure() {
+    for (by, comes_back) in [
+        (vec![Author::Unknown], true),
+        (vec![Author::User, Author::Unknown], true),
+        (vec![], false),
+        // The user's own message, and one of an agent.
+        (vec![Author::User, Author::Agent("ses_a".into())], false),
+    ] {
+        let mut code = new();
+        exists(&mut code);
+        event(&mut code, "session.execution.started", json!({}));
+        let shortcut = Some("command:say".into());
+        let prompt = Prompt { id: "msg_a".into(), text: "the sea".into(), shortcut, ..Prompt::default() };
+        code.send(Command::Send { session: ROOT.into(), prompt, when: When::Queued });
+        code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: "msg_a".into() });
+        let row = |(at, by): (usize, &Author)| Waiting {
+            message: UserMessage {
+                id: format!("msg_{at}"),
+                text: "Say it of the sea".into(),
+                by: by.clone(),
+                ..UserMessage::default()
+            },
+            when: When::Queued,
+        };
+        let asked = code.talks.get_mut(ROOT).unwrap().ask();
+        let waiting = Ok(by.iter().enumerate().map(row).collect());
+        code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting });
+        // Somebody else's, which begins to wait later.
+        let asked = code.talks.get_mut(ROOT).unwrap().ask();
+        let waiting = Ok(vec![row((9, &Author::Unknown))]);
+        code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting });
+        code.poll();
+        event(&mut code, "session.deleted", json!({}));
+        let news = code.poll();
+        let back: Vec<_> = news
+            .iter()
+            .filter_map(|news| match news {
+                Update::NotSent { message, text, why: Refusal::Unsure(_), .. } => Some((&**message, &**text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(back, [("msg_a", "the sea")][..usize::from(comes_back)], "{by:?}");
+    }
+}
+
+/// Nobody waits for an event that can't come any more, or that nobody can tell from others.
+#[test]
+fn a_run_ends_also_when_no_event_told_that_its_message_arrived() {
+    for case in 0..4 {
+        let mut runs = Runs::default();
+        let mut talk = Talk::new(ROOT.into(), "/work".into(), true);
+        let message = |id: &str| UserMessage { id: id.into(), ..UserMessage::default() };
+        match case {
+            0 | 1 => _ = talk.post(message("a"), When::Now, &mut runs),
+            2 => {
+                talk.post(message("a"), When::Now, &mut runs);
+                talk.post(message("b"), When::Now, &mut runs);
+                talk.give_back("a");
+                talk.arrived("b", &mut runs);
+            }
+            _ => _ = talk.post_shortcut(message("a"), &mut runs),
+        }
+        match case {
+            0 => talk.gap(),
+            1 => talk.listen(true),
+            _ => {}
+        }
+        assert!(talk.busy(&runs), "{case}");
+        runs.changed(ROOT, true);
+        runs.changed(ROOT, false);
+        assert!(!talk.busy(&runs), "{case}");
+    }
+}
+
+/// Whatever the events said, a page has the messages in their order.
+#[test]
+fn a_page_puts_messages_right_that_stand_in_another_order() {
+    let mut runs = Runs::default();
+    let mut talk = Talk::new(ROOT.into(), "/work".into(), true);
+    let user = |id: &str| theirs::Message::User { id: id.into(), text: id.into() };
+    for ids in [["a", "b", "c"], ["a", "c", "b"]] {
+        let asked = talk.ask_page();
+        talk.messages(ids.map(user).into(), None, asked);
+        assert_eq!(talk.talk.messages.iter().map(|message| message.id()).collect::<Vec<_>>(), ids);
+    }
+    talk.post(UserMessage { id: "d".into(), ..UserMessage::default() }, When::Now, &mut runs);
+    let asked = talk.ask_page();
+    talk.messages(["b", "a", "c"].map(user).into(), None, asked);
+    assert_eq!(talk.talk.messages.iter().map(|message| message.id()).collect::<Vec<_>>(), ["b", "a", "c", "d"]);
+}
+
+/// Another window can delete it at any time, and only this one knows what was written here.
+#[test]
+fn what_nobody_read_comes_back_before_its_conversation_goes() {
+    let mut code = new();
+    exists(&mut code);
+    let post = |code: &mut Opencode, text: &str, when| {
+        let id = code.message_id();
+        send(code, Prompt { id: id.clone(), text: text.into(), ..Prompt::default() }, when);
+        id
+    };
+    let accept = |code: &mut Opencode, id: &str| {
+        code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.into() });
+    };
+    let list = |code: &mut Opencode, waiting: &[(&str, &str)]| {
+        let row = |(id, text): &(&str, &str)| Waiting {
+            message: UserMessage { id: (*id).into(), text: (*text).into(), ..UserMessage::default() },
+            when: When::Queued,
+        };
+        let asked = code.talks.get_mut(ROOT).unwrap().ask();
+        let waiting = Ok(waiting.iter().map(row).collect());
+        code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting });
+    };
+    event(&mut code, "session.execution.started", json!({}));
+    let texts = ["unheard", "waits", "old", "moved", "read", "in a page", "withdrawn", "stopped", "first words"];
+    let ids = texts.map(|text| post(&mut code, text, When::Queued));
+    ids.iter().for_each(|id| accept(&mut code, id));
+    let [_, waits, changed, moved, read, paged, withdrawn, stopped, rewritten] = ids;
+    event(&mut code, "session.inbox.cancelled", json!({"inboxID": moved}));
+    // Another window put one of them elsewhere and changed another. One was read while nobody listened, and one is by
+    // somebody else.
+    let others = [&read, &paged, &withdrawn, &stopped, &rewritten].map(|id| (id.as_str(), "as before"));
+    let known = [(&*moved, "moved"), (&waits, "waits"), (&changed, "new"), ("msg_other", "other")];
+    list(&mut code, &[&known[..], &others].concat());
+    event(&mut code, "session.inbox.delivered", json!({"inboxID": read}));
+    event(&mut code, "session.inbox.cancelled", json!({"inboxID": withdrawn}));
+    let page = page_of(vec![theirs::Message::User { id: paged, text: "in a page".into() }], None);
+    let asked = code.talks.get_mut(ROOT).unwrap().ask_page();
+    code.hear_call(Heard::Page { session: ROOT.into(), asked, messages: page });
+    let taken_back = |id: &str| Heard::TakenBack {
+        session: ROOT.into(),
+        message: UserMessage { id: id.into(), ..UserMessage::default() },
+        why: Refusal::Failed("Stopped.".into()),
+    };
+    code.hear_call(taken_back(&stopped));
+    let change = Requeue::Text { message: rewritten.clone(), text: "last words".into() };
+    code.talks.get_mut(ROOT).unwrap().change(&change, &code.runs);
+    let on_way = post(&mut code, "on its way", When::Queued);
+    code.poll();
+    event(&mut code, "session.deleted", json!({}));
+    let news = code.poll();
+    let back: Vec<_> = news
+        .iter()
+        .filter_map(|news| match news {
+            Update::NotSent { message, text, why, .. } => Some((message.as_str(), text.as_str(), why.words())),
+            _ => None,
+        })
+        .collect();
+    let why = "The conversation was deleted before the agent read it.";
+    let expected =
+        [(&waits, "waits"), (&changed, "new"), (&moved, "moved"), (&rewritten, "last words"), (&on_way, "on its way")];
+    assert_eq!(back, expected.map(|(id, text)| (id.as_str(), text, why)));
+    assert_eq!(news.last(), Some(&Update::Gone(ROOT.into())), "{news:?}");
+
+    // What the calls that were on their way say comes too late.
+    code.hear(Incoming::SendFailed { session: ROOT.into(), id: on_way, error: refused() });
+    code.hear_call(taken_back(&waits));
+    let news = code.poll();
+    assert!(!news.iter().any(|news| matches!(news, Update::NotSent { .. })), "{news:?}");
 }
 
 #[test]
@@ -1136,6 +1567,50 @@ fn what_was_cut_off_waits_when_the_person_wants_that_or_when_it_is_old_or_fails_
         a_while_later(&mut code, &[]);
         assert_eq!(asked.has(&code, "go on ses_a"), goes, "{go_on:?} {more}");
         assert_eq!(halt(window.hear(&mut code), "ses_a"), Some(types::Halt::Restart));
+    }
+}
+
+#[test]
+fn an_archived_conversation_does_not_go_on_when_the_person_wants_that_later() {
+    let at = now();
+    for archived in [false, true] {
+        let (mut code, asked) = asking();
+        code.send(Command::GoOnAfterRestart(false));
+        let rows = vec![ran("ses_cut", at, None, json!({})), ran("ses_left", at - 9, Some(at - 5), json!({}))];
+        comes_back(&mut code, rows);
+        a_while_later(&mut code, &[]);
+        code.hear_call(Heard::Unread { left: vec![("ses_left".into(), "msg_a".into())] });
+        if archived {
+            for session in ["ses_cut", "ses_left"] {
+                let mut row = ran(session, at - 9, Some(at - 5), json!({}));
+                row["time"]["archived"] = at.into();
+                code.hear_info(theirs::parse_session(&row));
+            }
+        }
+        asked.take(&code);
+        code.send(Command::GoOnAfterRestart(true));
+        let went = asked.take(&code).iter().filter(|asked| asked.starts_with("go on")).count();
+        assert_eq!(went, if archived { 0 } else { 2 });
+    }
+}
+
+#[test]
+fn a_message_that_another_window_took_back_or_had_read_is_not_waited_for() {
+    let at = now();
+    for (ty, message, waits) in [
+        ("session.inbox.cancelled", "msg_a", false),
+        ("session.inbox.delivered", "msg_a", false),
+        ("session.inbox.cancelled", "msg_b", true),
+        ("session.inbox.delivery.changed", "msg_a", true),
+    ] {
+        let (mut code, _asked) = asking();
+        let mut window = Window::default();
+        code.send(Command::GoOnAfterRestart(false));
+        comes_back(&mut code, vec![ran("ses_a", at - 9, Some(at - 5), json!({}))]);
+        code.hear_call(Heard::Unread { left: vec![("ses_a".into(), "msg_a".into())] });
+        assert_eq!(halt(window.hear(&mut code), "ses_a"), Some(types::Halt::Restart));
+        event(&mut code, ty, json!({"sessionID": "ses_a", "inboxID": message}));
+        assert_eq!(halt(window.hear(&mut code), "ses_a").is_some(), waits, "{ty} {message}");
     }
 }
 
@@ -1451,7 +1926,8 @@ fn ran_with(metadata: Value) -> Value {
 fn an_old_list_shows_neither_a_terminal_nor_a_message_again() {
     let (mut code, mut window) = (new(), Window::default());
     exists(&mut code);
-    let terminal = |id: &str| types::agents::Terminal { id: id.into(), name: "sh".into(), runs: true };
+    let terminal =
+        |id: &str| types::agents::Terminal { id: id.into(), name: "sh".into(), runs: true, ..Default::default() };
     let list = |look, ids: &[&str]| {
         let terminals = ids.iter().map(|id| terminal(id)).collect();
         Heard::Terminals { session: ROOT.into(), look, terminals }
@@ -1467,7 +1943,8 @@ fn an_old_list_shows_neither_a_terminal_nor_a_message_again() {
     let message = UserMessage { id: id.clone(), text: "Wait".into(), ..UserMessage::default() };
     let waiting = vec![Waiting { message: message.clone(), when: When::Queued }];
     let asked = code.talks.get_mut(ROOT).unwrap().ask();
-    code.hear_call(Heard::TakenBack { session: ROOT.into(), message });
+    let why = Refusal::Failed("You stopped it.".into());
+    code.hear_call(Heard::TakenBack { session: ROOT.into(), message, why });
     code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(waiting) });
     assert!(window.hear(&mut code).talk(ROOT).unwrap().waiting.is_empty());
 }

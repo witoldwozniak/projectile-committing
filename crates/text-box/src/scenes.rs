@@ -26,9 +26,6 @@ impl TextBoxHost for Window {
     fn waker(&self) -> Waker {
         Arc::new(|| {})
     }
-    fn connects(&self) -> Connects {
-        Connects { command: "bun /home/me/team/start.ts connect".into(), reopens: true, password: false }
-    }
     fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
         let mut entries = self.kept.get(part).cloned().unwrap_or_else(|| Value::Object(Map::new()));
         let taken = change(entries.as_object_mut().ok_or("It has no names.")?);
@@ -105,6 +102,7 @@ pub(crate) fn all() -> Vec<Made> {
             unsent_asks,
         ),
         scene("text-box/copy", "A copy of a conversation is ready", (760.0, 110.0), copied),
+        scene("text-box/was-in", "Words of a conversation that was deleted", (760.0, 110.0), was_in),
         scene("text-box/aside", "Drafts that were put aside", WIDE, put_aside),
         scene("text-box/later", "Messages with another model wait here until the turn is over", WIDE, later),
         scene("text-box/later-touch", "The same for fingers", (390.0, 560.0), |look| later(look.for_touch())),
@@ -205,10 +203,23 @@ pub(crate) fn with(look: Look, session: &str, text: &str) -> Window {
     stage
 }
 
+/// Its conversation was deleted, and the words stand in a new one.
+pub(crate) fn was_in(look: Look) -> Window {
+    let stage = with(look, SESSION, "Plant the roses beside the gate, and not");
+    let moved = stage.part.draft(SESSION).expect("just made");
+    let mut moved =
+        moved.moved_to("ses_new".into(), FOLDER.into(), Some(types::Deleted { name: Some("rose-bed".into()) }));
+    moved.edit.focused = true;
+    let mut stage = Window { place: Place::Session("ses_new".into()), ..stage };
+    stage.part.insert(moved);
+    stage
+}
+
 fn alone(look: Look) -> Window {
     let mut stage = with(look, SESSION, "Light the harbor.");
     let catalog = Catalog { models: Vec::new(), ..catalog() };
     stage.hear(Update::Catalog { directory: FOLDER.into(), catalog: Ok(catalog) });
+    crate::provider::say(&mut stage, SESSION);
     stage
 }
 
@@ -227,12 +238,12 @@ fn answers(look: Look) -> Window {
     with(look, THREAD, "The long way round.")
 }
 
-fn draw_left(s: &Window, _: &mut Cx<Window>) -> El {
+pub(crate) fn draw_left(s: &Window, _: &mut Cx<Window>) -> El {
     let look = &s.look;
     col().w_full().h_full().justify_end().padding(space::S).fill(look.chat).children(crate::left(s, THREAD))
 }
 
-fn left_behind(look: Look) -> Window {
+pub(crate) fn left_behind(look: Look) -> Window {
     let mut stage =
         with(look, THREAD, "The long way round, past the harbor.\n\nOnly at night it may be the short one.");
     let draft = stage.part.draft_mut(THREAD).expect("just made");

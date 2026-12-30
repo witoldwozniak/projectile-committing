@@ -137,11 +137,15 @@ pub fn write<H: ProjectsHost>(s: &mut H, words: &str) {
     search(s);
 }
 
-/// The session is gone, and so is what could be done in it.
+/// The session is gone, and so is what could be done in it. The field stays with its words, and looks again for what fits in
+/// the one that is open instead.
 pub fn gone<H: ProjectsHost>(s: &mut H, session: &str) {
-    if s.projects().finder.as_ref().is_some_and(|finder| finder.here.as_deref() == Some(session)) {
-        s.projects_mut().finder = None;
-    }
+    let finder = s.projects_mut().finder.as_mut().filter(|finder| finder.here.as_deref() == Some(session));
+    let Some(finder) = finder else { return };
+    finder.here = None;
+    // No row may lead to what is gone, not even until the next look.
+    (finder.found, finder.searched) = (Vec::new(), None);
+    finder.index = Index { stale: true, ..Index::default() };
 }
 
 /// Something was heard that may be found.
@@ -154,7 +158,11 @@ pub fn stirred<H: ProjectsHost>(s: &mut H) {
 /// Looks for the words in the field when they changed, and reads again what came in since, but not for each word of it.
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let clock = s.clock();
+    let place = s.place();
     let Some(finder) = &mut s.projects_mut().finder else { return false };
+    if let (None, Place::Session(here)) = (&finder.here, place) {
+        finder.here = Some(here);
+    }
     if finder.index.stale {
         if finder.index.again > clock {
             tx.wake_after(std::time::Duration::from_secs_f64(finder.index.again - clock));
@@ -280,7 +288,9 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
     }
     add("Home", "What waits for you", Act::Go(Place::Home));
     add("Usage", "/usage", Act::Go(Place::Usage));
+    add("Accounts", "Sign in at services with models", Act::Go(Place::Accounts(None)));
     add("Settings", "Ctrl+,", Act::Go(Place::Settings));
+    add("Set up", "What the app needs from this computer", Act::Go(Place::SetUp));
     if let Place::Session(here) = s.place() {
         // What stands above under a name of its own isn't there twice.
         let known: Vec<String> = all.iter().map(|found| found.note.clone()).collect();
@@ -366,6 +376,7 @@ fn messages<H: ProjectsHost>(s: &H) -> Vec<Entry> {
                 Some(Some(newer)) => (*newer).to_owned(),
                 None => written,
             };
+            let text = types::naming::shown(&text);
             let on = MessageRef { session: info.id.clone(), message: message.id().to_owned() };
             let note = format!("#{name} {}", bits::when(now, at));
             let found = Found { group: "Messages", title: text, note, act: Act::Go(Place::Message(on)), off: false };
@@ -449,11 +460,7 @@ impl Finder {
 /// Why `folder` shouldn't be a project, when it holds everything the user has.
 fn too_wide(folder: &str) -> Option<String> {
     let folder = std::path::Path::new(folder);
-    let is = if folder.parent().is_some_and(host::holds_home) {
-        "This is your home folder"
-    } else {
-        "Your home folder is in there"
-    };
+    let is = if host::is_home(folder) { "This is your home folder" } else { "Your home folder is in there" };
     host::holds_home(folder).then(|| {
         format!(
             "{is}. Agents could read and change everything in it, such as your keys and documents. Enter opens it \

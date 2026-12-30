@@ -9,12 +9,16 @@ it, asks for the content through `host::Host`, and says when the user types.
 | `lib.rs` | `State`, `DisplayHost`, and what the window calls: `hear`, `poll`, `key`, `show`, `read`, `forget` |
 | `canvas.rs` | What is on the display, as the plugin says ([format](../../format/README.md), "The display") |
 | `copies.rs` | What changed of what was typed and isn't saved, for the copies that survive a crash |
-| `frame.rs` | Tabs, the two sides, the sheet behind "+", and the dialog |
+| `frame.rs` | Tabs, the two sides, and the dialog |
+| `offers.rs` | What can be opened and made: the page of an empty display, and what "+" shows above what is there |
 | `kind.rs`, `files.rs` | Which view shows a file, and those views |
 | `shared.rs`, `merge.rs` | The user and an agent change the same file |
 | `folder.rs`, `changes.rs`, `comment.rs` | The tree of files, changes in the code, and comments on lines |
+| `attached.rs` | Pictures, PDFs and text that came with a message |
 | `links.rs` | Where a link leads |
 | `web.rs`, `term.rs` | The browser and the terminal. Not in a browser build, where `elsewhere/` says so |
+| `terminals.rs` | What runs in the terminals, and what they are called |
+| `opened.rs` | What the user opened gets the keyboard, and what they press until then |
 | `gate.rs` | What a web page of the project gets, and that nothing leaves it |
 
 ## A new kind of view
@@ -27,8 +31,9 @@ A PDF and an editor's file are files, so nothing changes in the format or the pl
 - `draw(file)` makes the view. `file.content` is the text or the bytes of what isn't text.
   `file.version` grows with every content that came from the disk, for a view that keeps something made from it.
   `file.key` is for the view's keys, and `file.from` is the harness's version, for `Command::Write`.
-- `more(session)` gives buttons for the sheet behind "+", such as a new document. To make a file, send `Command::Write`
-  with `from: None`, and `host.show` it after the answer.
+- `more(session, roomy)` adds rows and tiles to what can be opened and made, such as a new document. `look` draws them
+  (`entry`, `tile` and `quiet_entry`), so all look the same. To make a file, send `Command::Write` with
+  `from: None`, and `host.show` it after the answer.
 
 A view that only reads is done with that. One that changes the file:
 
@@ -38,13 +43,16 @@ A view that only reads is done with that. One that changes the file:
 - **Saves the file itself.** The display never writes a file that `draws` names, and has no button for its source, so only
   one of the two brings changes together.
 
-An editor that does everything with its file, from reading it to saying why it can't be opened, has five other methods, and
+An editor that does everything with its file, from reading it to saying why it can't be opened, has seven other methods, and
 they come before `draws`. The display then doesn't read the file, so an editor stays on screen with what the user typed also
 when its file is deleted:
 
 - `edits(file)` says that there is one for it.
 - `edit(file)` is called before each frame while the file is on screen, and opens it.
 - `editor(session, file, over)` draws it. `over`: in the dialog.
+- `focus(file)` gives its editor the keyboard, when the user opened the file. It is called before each frame until the answer
+  isn't `Focus::Later`. What an agent opens never gets it.
+- `pressed(file, key)` hands over what the user pressed before that, in order, right after `Focus::Has`.
 - `left(directory)` names the files with something unsaved that no tab shows. "+" lists them first.
 - `go_to(file, lines)` has it scroll to lines that somebody named, once for each time that they are named.
 
@@ -94,6 +102,19 @@ several windows left of one file comes in one after the other, each against the 
 
 The same survives a crash. While the window is open, it has copies written of whatever isn't in its file, and of comments that
 aren't in a message, within about a second (`copies.rs` says what changed, and `crates/app/src/crash.rs` writes it).
+
+## A tab that the user types in
+
+What shows no file, such as a chat, a terminal or a web page, is held as a tab (`held.rs`). The app calls `display::hold`
+before each frame with what has the keyboard, and `display::sent` when a message leaves a text box. The plugin then lets no
+agent cover or close that tab until half a minute after the last letter, or until the message is sent. It stays held as long
+as unsent words stand in a chat that has the keyboard.
+
+An empty display has no tab to hold. While the user is in its field for an address, that stays above what an agent shows, as
+if they had opened it with "+".
+
+What an agent shows behind another tab has a dot until it was on screen once (`Canvases::is_unseen`). When the row is too
+short for it, a button beside the row counts those that are out of sight, and leads to the first.
 
 ## A change that waits for an answer
 
@@ -181,9 +202,14 @@ DISPLAY=:77 cargo test -p display -- --ignored
 
 ## The terminal
 
+A terminal can open before the first message of its conversation: the server takes it by the id that the conversation will
+have, and it stays when the conversation begins.
+
 OpenCode's `terminal` builds a part of Ghostty the first time, so the build downloads Zig 0.17, Ghostty 1.4 and their
 packages, each checked against a hash, and keeps the result in `~/.cache/seer/ghostty-vt`. The terminal itself runs on
-OpenCode's server, so it goes on when the window closes. After a lost connection the window attaches to it again. Several
+OpenCode's server and ends with it. When the last window closes, the team and its server end about 15 seconds later, so the
+window asks before that when something runs in a terminal (`crates/app/src/closing.rs`). A shell that waits for a command asks
+nothing, and what it runs in the background (`&`) isn't seen. After a lost connection the window attaches to it again. Several
 lines pasted into a program that can't tell a paste from keys, and a paste that hides its own end, ask first (`judge` in
 `term.rs`).
 
@@ -219,7 +245,7 @@ internet and takes 10 to 30 minutes (9 minutes for a debug build with 4 processo
 **Projectile Committing** from the app menu, open the project, and write "Hello" to have a conversation. The display is
 the large area on the left. If it says "Nothing can show here", the server runs without the plugin of the team.
 
-1. **A web page.** Press "+", write `https://en.wikipedia.org` under "Address of a web page", press Enter. The first time it
+1. **A web page.** Press "+", write `https://en.wikipedia.org` behind "Browser", press Enter. The first time it
    says "Getting the browser…" for 139 MB. Then the page is there, sharp, and scrolls smoothly.
 2. **Typing and the clipboard in it.** Type `żółw` and an emoji from the desktop's picker into its search field: each
    letter comes once. Copy a sentence of the page with Ctrl+C and paste it into the text box of the chat, then copy

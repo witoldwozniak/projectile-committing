@@ -4,11 +4,12 @@
 use host::Place;
 use look::{size, space, text};
 use rune::{El, Tx, col};
-use types::tracker::{Record, Task};
-use types::{Request, Session, State as Doing, UsedUpBy};
+use types::blind;
+use types::tracker::{Content, Duel, Record, Task};
+use types::{Ask, Deleted, Draft, Request, Session, State as Doing, UsedUpBy};
 
 use crate::bits::count;
-use crate::{ProjectsHost, asks, bits, icons, notes};
+use crate::{ProjectsHost, asks, bits, doing, icons, notes};
 
 pub enum Waiting<'a> {
     /// An approval or a question of an agent.
@@ -23,12 +24,17 @@ pub enum Waiting<'a> {
     Word(&'a Record, &'a Task),
     /// A task whose Worker asked and ended its turn. The answer goes into its conversation.
     Talk(&'a Record, &'a Task, &'a str),
+    /// What the user wrote in a conversation that was deleted. It is in a new one, which nothing else leads to.
+    Moved(Draft, Deleted),
+    /// A duel in which the user chooses now, or with the letter of an attempt that can't go on without them. Whose that is
+    /// isn't said.
+    Duel(&'a Record, &'a Duel, Option<char>),
 }
 
 /// All of it, in the order in which Home lists it.
 pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     let store = s.store();
-    let mut all: Vec<Waiting> = store.requests().iter().map(Waiting::Request).collect();
+    let mut all: Vec<Waiting> = requests(s).into_iter().map(Waiting::Request).collect();
     let used_up = store.used_up();
     let limited: Vec<&str> = used_up.iter().flat_map(|by| &by.sessions).map(|session| &*session.id).collect();
     // What stands still for another reason. Its requests are listed already.
@@ -40,7 +46,25 @@ pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     all.extend(still);
     all.extend(notes::asked(s).map(Waiting::Note));
     all.extend(tasks(s));
+    all.extend(duels(s));
+    let homes = store.projects.order().iter();
+    let written = homes.flat_map(|home| s.written_in(home));
+    all.extend(written.filter_map(|session| doing::moved(s, session)).map(|(draft, was)| Waiting::Moved(draft, was)));
     all
+}
+
+/// The approvals and questions. While a Worker is held back, its card stands for each approval of the hold: the card's click
+/// ends it. Whatever waits after that is listed again.
+pub fn requests<H: ProjectsHost>(s: &H) -> Vec<&Request> {
+    let store = s.store();
+    let of_hold =
+        |request: &Request| matches!(&request.ask, Ask::Approval(asks) if asks.message.starts_with(asks::MISSED));
+    let held = if store.requests().iter().any(of_hold) { asks::held(s) } else { Vec::new() };
+    let is_held = |request: &Request| {
+        let of = |session: &str| held.iter().any(|worker| store.family.descends(session, worker));
+        of_hold(request) && request.session.as_deref().is_some_and(of)
+    };
+    store.requests().iter().filter(|request| !is_held(request)).collect()
 }
 
 /// Whether something may wait that nobody told the window of.
@@ -55,9 +79,27 @@ pub fn tasks<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     // later. And in a conversation that was deleted nobody can answer.
     let asks = |session: &str| s.state(session) != Doing::Waits && !store.works(session) && !store.is_gone(session);
     let waiting = asks::waiting(s).into_iter().filter_map(|(record, task, waits)| match (waits, &task.session) {
-        (asks::Waits::Word, _) => Some(Waiting::Word(record, task)),
+        (asks::Waits::Word | asks::Waits::GoOn, _) => Some(Waiting::Word(record, task)),
         (asks::Waits::Talk, Some(session)) if asks(session) => Some(Waiting::Talk(record, task, session)),
         (asks::Waits::Talk, _) => None,
+    });
+    waiting.collect()
+}
+
+fn task_of<'a, H: ProjectsHost>(s: &'a H, id: &str) -> Option<&'a Task> {
+    match &s.store().records.get(id)?.content {
+        Content::Task(task) => Some(task),
+        _ => None,
+    }
+}
+
+/// What waits in the user's duels. An attempt that stands still after a restart is listed for that already.
+pub fn duels<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
+    let waiting = blind::waiting(s.store()).into_iter().filter_map(|(record, at)| {
+        let Content::Duel(duel) = &record.content else { return None };
+        let attempt = at.and_then(|at| task_of(s, &duel.attempts[at])).and_then(|task| task.session.as_deref());
+        let listed = attempt.is_some_and(|session| s.state(session) == Doing::Waits);
+        (!listed).then(|| Waiting::Duel(record, duel, at.map(blind::letter)))
     });
     waiting.collect()
 }
@@ -70,7 +112,7 @@ pub fn answers<'a, H: ProjectsHost>(s: &'a H, session: &str) -> Option<&'a Recor
         return None;
     }
     let mut waiting = asks::waiting(s).into_iter();
-    let here = waiting.find(|(_, task, waits)| *waits == asks::Waits::Talk && task.session.as_deref() == Some(session));
+    let here = waiting.find(|(_, task, waits)| *waits != asks::Waits::Word && task.session.as_deref() == Some(session));
     here.map(|(record, ..)| record)
 }
 
@@ -101,15 +143,33 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
             line(s, &info.id, of(&info.id), words, None, Place::Session(info.id.clone()))
         }
         Waiting::Note(shown) => notes::home_row(s, shown),
-        Waiting::Word(record, task) => asks::card(s, record, task),
+        Waiting::Word(record, task) => asks::card(s, record, task, false),
         Waiting::Talk(record, task, session) => {
             let place = Place::Session((*session).to_owned());
             line(s, &record.id, of(session), task.goal.clone(), asks::question(s, record), place)
         }
+        Waiting::Moved(draft, was_in) => {
+            let home = Some(store.projects.around(&draft.directory));
+            let words = draft.words.clone().unwrap_or_default();
+            let place = Place::Session(draft.session.clone());
+            line(s, &draft.session, (home, None), words, Some(was_in.says()), place)
+        }
+        Waiting::Duel(record, duel, letter) => {
+            let goal = task_of(s, &duel.task).map_or("A duel", |task| &task.goal).to_owned();
+            let asks = match letter {
+                Some(letter) => format!("Attempt {letter} needs you"),
+                None => "All attempts are through. Choose the best one".to_owned(),
+            };
+            let key = letter.map_or_else(|| record.id.clone(), |letter| format!("{}-{letter}", record.id));
+            let id = record.id.clone();
+            let from = (asks::home_of(s, record), Some("Duel".to_owned()));
+            entry(s, &key, from, goal, Some(asks), "Answer", move |s: &mut H, tx: &mut Tx| s.open_duel(&id, tx))
+        }
     }
 }
 
-/// `from` is the project's folder and the conversation, and `asks` what is asked, where `words` don't say it.
+/// `from` is the project's folder and the conversation, and `asks` what is asked, where `words` don't say it. What the user
+/// wrote themselves has nothing to answer.
 fn line<H: ProjectsHost>(
     s: &H,
     key: &str,
@@ -118,9 +178,24 @@ fn line<H: ProjectsHost>(
     asks: Option<String>,
     place: Place,
 ) -> El {
+    let does =
+        if matches!(&place, Place::Session(session) if doing::moved(s, session).is_some()) { "Open" } else { "Answer" };
+    entry(s, key, (home, name), words, asks, does, move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx))
+}
+
+fn entry<H: ProjectsHost>(
+    s: &H,
+    key: &str,
+    (home, name): (Option<&str>, Option<String>),
+    words: String,
+    asks: Option<String>,
+    does: &'static str,
+    press: impl Fn(&mut H, &mut Tx) + 'static,
+) -> El {
     let look = s.look();
     let project = home.map(|home| s.store().projects.name(home)).unwrap_or("A project");
     let from = name.map_or_else(|| project.to_owned(), |name| format!("{project}  {name}"));
+    let asks = asks.map(|asks| bits::flat(&asks));
     let label = [Some(&words), asks.as_ref(), Some(&from)].into_iter().flatten().cloned().collect::<Vec<_>>().join(" ");
     let asks = asks.map(|asks| bits::note(look, asks).color(look.text).max_lines(3).wrap_anywhere());
     bits::pressable(look, format!("waits-{key}"), label)
@@ -141,6 +216,6 @@ fn line<H: ProjectsHost>(
                 .children(asks)
                 .child(bits::note(look, from).truncate()),
         )
-        .child(rune::text("Answer").font(text::SMALL).color(look.waits).nowrap())
-        .on_press(move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx))
+        .child(rune::text(does).font(text::SMALL).color(look.waits).nowrap())
+        .on_press(press)
 }

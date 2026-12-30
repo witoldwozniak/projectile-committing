@@ -3,13 +3,11 @@
 // rules.ts.
 
 import type { Plugin } from "@opencode/plugin"
+import { gitHub, serverOnly, WITHOUT_GITHUB } from "../setups/ours.ts"
 import { GitHub, repositoryOf } from "./github.ts"
 import { Manager } from "../tasks/manager.ts"
 import { isUnreachable } from "../tasks/tracker.ts"
 import { type Book, merge, type MergeInput, patience, type Policy, review, signedBy, type Standing, type Ledger, type ReviewInput } from "./rules.ts"
-
-/** What the server knows and a command of an agent doesn't need. */
-const SERVER_ONLY = ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"]
 
 const pull = { type: "integer", minimum: 1, description: "Number of the pull request" } as const
 
@@ -28,11 +26,12 @@ const plugin: Plugin.Plugin = {
 	async setup(ctx) {
 		policy(ctx.options)
 		const rules = ({ repository }: GitHub) => policy(ctx.options, repository)
-		const token = process.env.GH_TOKEN
-		if (!token) throw new Error("pull-requests: GH_TOKEN is missing. Start the server with team/start.ts")
 
 		const github = async () => {
-			const git = Bun.spawn(["git", "remote", "get-url", "origin"], { cwd: ctx.location.directory, stdout: "pipe", stderr: "pipe" })
+			// Asked for each time: it can come while the team runs.
+			const token = gitHub()
+			if (!token) throw new Error(`${WITHOUT_GITHUB} Tell the user, and don't try again before they say that it is there. Go on with what doesn't need it.`)
+			const git = Bun.spawn(["git", "remote", "get-url", "origin"], { cwd: ctx.location.directory, env: process.env, stdout: "pipe", stderr: "pipe" })
 			return new GitHub(repositoryOf(await new Response(git.stdout).text()), token, process.env.PROJECTILE_COMMITTING_GITHUB_API)
 		}
 		const ledger: Ledger = {
@@ -63,7 +62,7 @@ const plugin: Plugin.Plugin = {
 		}
 
 		await ctx.shell.hook("create.before", (event) => {
-			for (const name of SERVER_ONLY) delete event.env[name]
+			for (const name of serverOnly()) delete event.env[name]
 		})
 
 		await ctx.tool.transform((tools) => {

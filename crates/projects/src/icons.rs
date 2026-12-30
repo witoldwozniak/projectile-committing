@@ -1,5 +1,5 @@
 //! The icons of projects: the picture that a project has, or the icon in its folder, or letters in a color that someone
-//! chose for it or that its name always gets.
+//! chose for it or that it got when it first showed.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
@@ -11,6 +11,7 @@ use look::{Look, corner, size, text};
 use rune::{Color, El, Image, ImageCache, SurfaceFit, Waker, el};
 
 use crate::ProjectsHost;
+use crate::kept::Item;
 
 /// A picture that is larger than this isn't an icon. In bytes, as it stands in the address: that is read while the window
 /// draws, so it has to be little.
@@ -124,11 +125,52 @@ pub fn icon<H: ProjectsHost>(s: &H, home: &str, side: f32) -> El {
     el().size(side, side).shrink_by(0.0).center().radius(corner).fill(color(s, home)).child(letter)
 }
 
-/// The color behind a project's letters: the one that someone chose for it, or one that its name always gets.
+/// The color behind a project's letters: the one that someone chose for it, or the one that it got.
 pub fn color<H: ProjectsHost>(s: &H, home: &str) -> Color {
-    let (look, projects) = (s.look(), &s.store().projects);
-    let chosen = projects.at(home).and_then(|project| project.color.as_deref()).and_then(|name| named(look, name));
-    chosen.unwrap_or_else(|| look.tint(projects.name(home)).fill)
+    let look = s.look();
+    let got = || s.projects().kept().colors.get(home).map(|at| look.tints[at % look.tints.len()].fill);
+    chosen(s, home).or_else(got).unwrap_or_else(|| look.tint(s.store().projects.name(home)).fill)
+}
+
+fn chosen<H: ProjectsHost>(s: &H, home: &str) -> Option<Color> {
+    s.store().projects.at(home)?.color.as_deref().and_then(|name| named(s.look(), name))
+}
+
+/// Gives a color to each project that has none: the one of its name, or another one when a neighbor on the strip has that,
+/// because then only the letters would tell them apart.
+pub fn give_colors<H: ProjectsHost>(s: &mut H) -> bool {
+    let without = |home: &String| !s.projects().kept().colors.contains_key(home) && chosen(s, home).is_none();
+    // Until it was read, nobody knows which have one.
+    if s.projects().read.is_none() || !s.store().projects.order().iter().any(without) {
+        return false;
+    }
+    let (tints, order) = (s.look().tints, s.store().projects.order().to_vec());
+    let known: Vec<(String, Option<Color>, Color)> = order
+        .iter()
+        .map(|home| (home.clone(), chosen(s, home), s.look().tint(s.store().projects.name(home)).fill))
+        .collect();
+    crate::keep(s, |kept| {
+        let strip: Vec<String> = kept.shown(&order).into_iter().flat_map(Item::projects).collect();
+        let of = |home: &String| known.iter().find(|(one, ..)| one == home).expect("the strip shows known projects");
+        for (at, home) in strip.iter().enumerate() {
+            let (_, chosen, named) = of(home);
+            let first = tints.iter().position(|tint| tint.fill == *named).expect("it is one of them");
+            if !kept.colored {
+                kept.colors.entry(home.clone()).or_insert(first);
+                continue;
+            }
+            if chosen.is_some() || kept.colors.contains_key(home) {
+                continue;
+            }
+            let color = |home: &String| of(home).1.or_else(|| Some(tints[kept.colors.get(home)? % tints.len()].fill));
+            let beside = [at.checked_sub(1).and_then(|at| color(&strip[at])), strip.get(at + 1).and_then(color)];
+            let mut from = (0..tints.len()).map(|next| (first + next) % tints.len());
+            let free = from.find(|at| !beside.contains(&Some(tints[*at].fill))).expect("there are more than two");
+            kept.colors.insert(home.clone(), free);
+        }
+        kept.colored = true;
+    });
+    true
 }
 
 /// OpenCode's names for colors, in ours.

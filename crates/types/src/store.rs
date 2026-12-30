@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::agents::{Terminal, Waiting};
+use crate::agents::{Terminal, Unanswered, Waiting};
+use crate::session::COORDINATOR;
+use crate::tracker::{Author, Content, Event, Record};
 use crate::{
     Catalog, Context, Family, Halt, Halted, Message, Outcome, Part, Plan, Projects, Request, Session, Update, UsedUp,
     Versions, tracker,
@@ -15,6 +17,8 @@ pub struct Store {
     pub offline: Option<String>,
     /// What may be out of date or missing.
     pub trouble: Vec<String>,
+    /// Why it isn't known who answers in new conversations, by folder.
+    unanswered: HashMap<String, Unanswered>,
     pub projects: Projects,
     pub family: Family,
     sessions: HashMap<String, Session>,
@@ -105,14 +109,55 @@ pub struct Draft {
     pub words: Option<String>,
     /// It was sent and came back.
     pub unsent: bool,
+    /// Its words were written in another conversation, which was deleted.
+    pub was_in: Option<Deleted>,
+    /// It begins in place of a conversation that was deleted, as the Coordinator of its project if that has none.
+    pub replaces: bool,
+}
+
+/// A conversation or a thread that is no more.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deleted {
+    /// `None`: nobody knows it any more.
+    pub name: Option<String>,
+}
+
+impl Deleted {
+    /// For the user, about what they wrote in it.
+    pub fn says(&self) -> String {
+        match &self.name {
+            Some(name) => format!("These words were in #{name}, which was deleted."),
+            None => "These words were in a conversation that was deleted.".into(),
+        }
+    }
 }
 
 impl Store {
+    /// Why it isn't known who answers in the conversations in `directory` that have no agent.
+    pub fn unanswered(&self, directory: &str) -> Option<&Unanswered> {
+        self.unanswered.get(directory)
+    }
+
+    /// The same for the conversation `session` there. `picked`: the person picked an agent for its next message.
+    pub fn unanswered_in(&self, session: &str, directory: &str, picked: bool) -> &[String] {
+        let Some(unanswered) = self.unanswered.get(directory) else { return &[] };
+        let is_nameless = match self.session(session) {
+            // A thread reports to another conversation, and nobody waits for it here.
+            Some(info) => info.agent.is_none() && info.parent.is_none() && !unanswered.except.contains(&info.id),
+            None => !picked && !unanswered.begun,
+        };
+        if is_nameless { &unanswered.why } else { &[] }
+    }
+
     pub fn apply(&mut self, update: Update) {
         match update {
             Update::Connected => self.offline = None,
             Update::Offline(why) => self.offline = Some(why),
             Update::Trouble(trouble) => self.trouble = trouble,
+            Update::Unanswered { directory, unanswered: None } => _ = self.unanswered.remove(&directory),
+            Update::Unanswered { directory, unanswered: Some(unanswered) } => {
+                self.unanswered.insert(directory, unanswered);
+            }
             Update::Projects(projects) => self.projects.listed(projects),
             Update::Session(session) => {
                 self.family.learn(&session.id, session.parent.as_deref());
@@ -216,10 +261,13 @@ impl Store {
             | Update::Written { .. }
             | Update::AskedChange { .. }
             | Update::Changes { .. }
+            | Update::Running { .. }
             | Update::Usage { .. }
             | Update::FileChanged { .. }
             | Update::Display { .. }
             | Update::Setups { .. }
+            | Update::Accounts { .. }
+            | Update::AccountsChanged
             | Update::PluginsChanged => {}
         }
     }
@@ -266,6 +314,14 @@ impl Store {
     /// Those of the project in the folder `home`, the latest first.
     pub fn conversations(&self, home: &str) -> Vec<&Session> {
         self.all_conversations().into_iter().filter(|session| self.projects.home(session) == home).collect()
+    }
+
+    /// The Coordinator of the project in the folder `home`: the conversation with that role in the folder itself that was
+    /// started last. The tasks' plugin has the same rule, and both read `format/coordinator.json`.
+    pub fn coordinator(&self, home: &str) -> Option<&Session> {
+        let is_one = |session: &&Session| session.agent.as_deref() == Some(COORDINATOR) && session.directory == home;
+        let all = self.sessions().filter(|session| is_conversation(session)).filter(is_one);
+        all.max_by_key(|session| (session.created, &session.id))
     }
 
     /// Every thread that the conversation `root` started, directly or through others, the newest first.
@@ -365,6 +421,28 @@ impl Store {
         found
     }
 
+    /// The newest question about each task that waits for a word of the user, as the event that asks, and the conversation that the
+    /// answer goes to. Requests, limits and duels aren't among them.
+    pub fn questions(&self) -> Vec<(&Record, &Event, Option<&str>)> {
+        let duels = crate::blind::parts(&self.records);
+        let mut asked: HashMap<&str, (&Record, &Event, Option<&str>)> = HashMap::new();
+        // They come in the order they were made. The user knows what they wrote down themselves.
+        for record in self.records.iter().filter(|record| record.made.by != Author::User) {
+            if let Content::Event(event) = &record.content
+                && let Some(id) = event.task.as_deref().filter(|id| !duels.contains_key(id))
+                && let Some(Content::Task(task)) = self.records.get(id).map(|record| &record.content)
+                && event.asks_user(task)
+            {
+                asked.insert(id, (record, event, task.session.as_deref()));
+            }
+        }
+        let mut asked: Vec<_> = asked.into_values().collect();
+        // One that works was answered, and the tracker hears of that later.
+        asked.retain(|(.., session)| session.is_none_or(|session| !self.works(session) && !self.is_gone(session)));
+        asked.sort_by_key(|(record, ..)| record.revision);
+        asked
+    }
+
     // What goes on
 
     /// What `session` itself is up to, whatever its threads do. `draft` is what the text box keeps for it.
@@ -417,6 +495,11 @@ impl Store {
             None => State::Idle,
         }
     }
+}
+
+/// What a phone's notification about one of [`Store::questions`] is called, so that it can be taken away again.
+pub fn question_name(event: &Record) -> String {
+    format!("task/{}", event.id)
 }
 
 /// Whether it stands still until the person says how to go on.
@@ -484,6 +567,32 @@ mod tests {
         store.apply(halted("a", "one", Some(9)));
         assert_eq!(asked(&store), [vec!["c"], vec!["b"]]);
         assert_eq!((store.state("a", None), store.whole_state("a", None)), (State::Later, State::Later));
+    }
+
+    #[test]
+    fn why_nobody_is_known_to_answer_stands_only_where_there_is_no_agent() {
+        let mut store = Store::default();
+        let of = |id: &str, agent: Option<&str>, parent: Option<&str>| {
+            let (agent, parent) = (agent.map(str::to_owned), parent.map(str::to_owned));
+            Update::Session(Box::new(Session { id: id.into(), agent, parent, ..Session::default() }))
+        };
+        let sessions = [of("none", None, None), of("lead", Some("lead"), None), of("thread", None, Some("lead"))];
+        sessions.into_iter().chain([of("picked", None, None)]).for_each(|session| store.apply(session));
+        for begun in [false, true] {
+            let unanswered = Unanswered { why: vec!["No.".into()], begun, except: vec!["picked".into()] };
+            store.apply(Update::Unanswered { directory: "/a".into(), unanswered: Some(unanswered) });
+            let said = |session: &str, directory: &str, picked| store.unanswered_in(session, directory, picked).len();
+            assert_eq!((said("none", "/a", false), said("none", "/b", false)), (1, 0));
+            assert_eq!(said("none", "/a", true), 1, "until the message goes out");
+            assert_eq!(
+                (said("lead", "/a", false), said("thread", "/a", false), said("picked", "/a", false)),
+                (0, 0, 0)
+            );
+            // One that isn't begun.
+            assert_eq!((said("new", "/a", false), said("new", "/a", true)), (usize::from(!begun), 0));
+        }
+        store.apply(Update::Unanswered { directory: "/a".into(), unanswered: None });
+        assert!(store.unanswered_in("none", "/a", false).is_empty());
     }
 
     #[test]

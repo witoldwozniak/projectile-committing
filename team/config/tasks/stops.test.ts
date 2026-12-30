@@ -70,13 +70,21 @@ afterEach(async () => {
 	await until("all Workers to stop", async () => (await world.active()).length === 0)
 }, LIMIT)
 
-test("the user's stop holds, also when an agent sets the task to working before anybody looked", async () => {
-	const { id, coordinator, worker } = await busy("the stop")
-	await stops(id)
-	await meddles(worker, id, { state: "working" })
+test.each(["before", "after"] as const)("the user's stop holds, also when an agent sets the task to working %s anybody looked", async (when) => {
+	const { id, coordinator, worker } = await busy(`the stop ${when}`)
+	if (when === "before")
+		await world.tracker!.unseen(async () => {
+			await stops(id)
+			await meddles(worker, id, { state: "working" })
+		})
+	else {
+		await stops(id)
+		await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped by the user")))
+		await meddles(worker, id, { state: "working" })
+	}
 	await until("the Worker to stop", async () => !(await runs(worker)))
 	await until("the task to be put right", async () => (await state(id)) === "failed")
-	expect((await world.events(id)).at(-1)).toMatchObject({ what: "decided", text: "Stays ended: Work on the stop", why: expect.stringContaining(`the agent ${worker} set it to "working"`) })
+	expect((await world.events(id)).at(-1)).toMatchObject({ what: "decided", text: `Stays ended: Work on the stop ${when}`, why: expect.stringContaining(`the agent ${worker} set it to "working"`) })
 	await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped by the user")))
 	for (const [name, input] of [["task_go_on", { text: "Go on" }], ["task_start", { why: "x" }]] as const) expect(await world.use(coordinator, name, { task: id, ...input })).toStartWith("Error")
 	// Whatever the record says, also as the user's own save without their word.
@@ -84,13 +92,17 @@ test("the user's stop holds, also when an agent sets the task to working before 
 	await world.save(id, { ...stopped.fields, state: "working" }, stopped.revision)
 	await until("it to be put right again", async () => (await state(id)) === "failed")
 	expect(await runs(worker)).toBe(false)
-	// The stop and the agent's change came between two looks, so nobody saw what else the user may have changed: they are asked once.
-	await starts(id)
-	await until("the question", async () => (await world.events(id)).at(-1)?.what === "asked")
-	expect((await world.events(id)).at(-1).why).toContain("A change of this task was missed")
-	await until("the task to wait with its button", async () => (await state(id)) === "failed")
-	expect(await runs(worker)).toBe(false)
-	// Then their start has it go on.
+	if (when === "before") {
+		// Nobody asked them anything about a task that they stopped.
+		expect((await world.events(id)).filter(({ what }) => what === "asked")).toEqual([])
+		// Nobody saw what else the user may have changed when they stopped it, so they are asked once.
+		await starts(id)
+		await until("the question", async () => (await world.events(id)).at(-1)?.what === "asked")
+		expect((await world.events(id)).at(-1).why).toContain("A change of this task was missed")
+		await until("the task to wait with its button", async () => (await state(id)) === "failed")
+		expect(await runs(worker)).toBe(false)
+	}
+	// Their start has it go on.
 	world.answer("The user has you go on", done)
 	await starts(id)
 	await until("it to be done", async () => (await state(id)) === "done")
@@ -106,6 +118,27 @@ test("a stop whose window didn't get to the task is done by itself", async () =>
 	await until("the task to say so", async () => (await state(id)) === "done")
 	// Nothing was changed after it, so nobody is blamed.
 	expect((await world.events(id)).map(({ what }) => what)).toEqual(["started", "finished"])
+}, LIMIT)
+
+test("what the user writes to a Worker right after they stopped its task gets its answer", async () => {
+	// The window ends the Worker's run itself, and the plugin's next look comes any moment after that.
+	for (const event of [true, false, true, false]) {
+		const { id, worker } = await busy(`the words after stop ${++said}`)
+		const step = (await world.steps(worker)).length
+		if (event) await stops(id)
+		else await world.save(id, { ...(await world.task(id)).fields, state: "failed" }, (await world.task(id)).revision)
+		await world.call("POST", `session/${worker}/interrupt`)
+		await world.say(worker, slow)
+		const asked = async () => (await world.call("GET", `session/${worker}/permission`)).data as any[]
+		await until("the user to be asked about its step", async () => (await asked()).length > 0)
+		// By now it was looked at more than once.
+		await until("the end to be told", async () => (await world.events(id)).length > 0)
+		await Bun.sleep(1200)
+		expect(await asked()).toHaveLength(1)
+		await world.call("POST", `session/${worker}/permission/${(await asked())[0].id}/reply`, { decision: "reject", message: "No." })
+		await world.idle(worker)
+		expect((await world.steps(worker))[step]!.state).toMatchObject({ status: "error", error: { message: "No." } })
+	}
 }, LIMIT)
 
 test("a stop that was seen holds without its event too", async () => {
@@ -141,8 +174,10 @@ test("a start that an agent's change crosses starts nothing, and the user is ask
 	const { id, coordinator, worker } = await busy("the crossed start")
 	await stops(id)
 	await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped by the user")))
-	await starts(id)
-	await meddles(coordinator, id, { position: 9 })
+	await world.tracker!.unseen(async () => {
+		await starts(id)
+		await meddles(coordinator, id, { position: 9 })
+	})
 	await until("the question", async () => (await world.events(id)).at(-1)?.what === "asked")
 	await until("the task to wait with its button", async () => (await state(id)) === "failed")
 	expect((await world.events(id)).at(-1).why).toContain(`the agent ${coordinator} changed this task just when you started it. It may say something else than what you saw.`)
@@ -162,8 +197,10 @@ test("a start that an agent's change crosses starts nothing, and the user is ask
 	const fields = { project: (await world.task(id)).fields.project, goal: "Begin it", place: { folder: (await world.info(coordinator)).location.directory }, agent: "builder", check: "", state: "next", position: 1 }
 	await world.save("task_firststart", fields)
 	await until("the plugin to see it", async () => (await heard(coordinator)).some((text) => text.includes("task_firststart")))
-	await starts("task_firststart")
-	await meddles(coordinator, "task_firststart", { position: 4 })
+	await world.tracker!.unseen(async () => {
+		await starts("task_firststart")
+		await meddles(coordinator, "task_firststart", { position: 4 })
+	})
 	await until("it to wait", async () => (await state("task_firststart")) === "needs_user")
 	world.work("Begin it", done)
 	await starts("task_firststart")
@@ -183,8 +220,10 @@ test("an agent can't put back what the user takes away as they start", async () 
 		await stops(id)
 		await until("the Worker to stop", async () => !(await runs(worker)))
 		await until("the plugin to be through", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped by the user")))
-		await starts(id, own)
-		await meddles(coordinator, id, Object.fromEntries(Object.keys(own).map((key) => [key, (before as any)[key]])))
+		await world.tracker!.unseen(async () => {
+			await starts(id, own)
+			await meddles(coordinator, id, Object.fromEntries(Object.keys(own).map((key) => [key, (before as any)[key]])))
+		})
 		await until("the question", async () => (await world.events(id)).at(-1)?.what === "asked")
 		await Bun.sleep(1500)
 		expect([name, await state(id), await runs(worker), (await world.task(id)).fields.session]).toEqual([name, "failed", false, worker])
@@ -204,16 +243,20 @@ test("the same Worker doesn't go on with rights that an agent put back, however 
 		await stops(id)
 		await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped by the user")))
 		const { revision, fields } = await world.task(id)
-		await world.save(id, { ...fields, permissions: "ask_first" }, revision)
-		await Bun.sleep(pause)
-		await meddles(coordinator, id, { permissions: "full_access" })
+		const changes = async () => {
+			await world.save(id, { ...fields, permissions: "ask_first" }, revision)
+			await Bun.sleep(pause)
+			await meddles(coordinator, id, { permissions: "full_access" })
+		}
+		await (pause > 0 ? changes() : world.tracker!.unseen(changes))
 		await Bun.sleep(pause)
 		await starts(id)
 		await until("the question", async () => (await world.events(id)).at(-1)?.what === "asked")
 		await until("the task to wait", async () => (await state(id)) === "failed")
 		const { why } = (await world.events(id)).at(-1)
 		// What was seen of their own change is named, and what wasn't isn't claimed.
-		if (pause > 0) expect(why).toContain("The permission mode is now “full_access”, and was “ask_first”.")
+		// On a busy machine it may have been seen too late to say what it was. `random.test.ts` tries the names without a clock.
+		if (pause > 0) expect(why).toMatch(/The permission mode is now “full_access”, and was “ask_first”\.|it may say something else than what you last wrote/)
 		else expect(why).toContain("it may say something else than what you last wrote")
 		expect(why).toContain("“full_access”")
 		expect((await heard(worker)).some((text) => text.includes("The user has you go on"))).toBe(false)
@@ -527,6 +570,8 @@ test("putting a task back or moving it approves nothing that the user was shown"
 	await meddles(coordinator, id, { goal: "Theirs", permissions: "full_access" })
 	await starts(id)
 	await until("the question", async () => (await state(id)) === "needs_user")
+	// A window that died before it could take back a start that was refused leaves its event behind.
+	await says(id, "started")
 	for (const fields of [{ position: 5 }, { state: "next" }]) {
 		const now = await world.task(id)
 		await world.save(id, { ...now.fields, ...fields }, now.revision)
@@ -541,4 +586,54 @@ test("putting a task back or moving it approves nothing that the user was shown"
 	if ((await state(id)) === "needs_user") await starts(id)
 	await until("it to be done", async () => (await state(id)) === "done")
 	expect((await world.info((await world.task(id)).fields.session!)).metadata["projectile-committing-mode"]).toBe("full_access")
+}, LIMIT)
+
+/** A Worker with many short steps, whose task is stopped by `stop` and opened by `open` again, after a step met that and before anybody
+ * looked. Gives what the timeline and the Coordinator were told about it. */
+async function met(stop: (one: { world: World; id: string; coordinator: string }) => Promise<unknown>, open: (one: { world: World; id: string; coordinator: string }) => Promise<unknown>) {
+	// So seldom that the step comes first.
+	const slowly = await World.start({ look_every_seconds: 5, check_every_seconds: 60 })
+	slowly.quiet()
+	try {
+		const { folder } = await slowly.project("the step comes first")
+		const coordinator = await slowly.session(folder)
+		slowly.work("Many steps", ...Array.from({ length: 400 }, () => ({ tools: [{ name: "shell", input: { command: "sleep 0.1", description: "Work" } }] })))
+		await slowly.use(coordinator, "task_start", { goal: "Many steps", why: "x", where: "folder" })
+		const { id, fields } = (await slowly.records<any>("task"))[0]!
+		await until("its first steps", async () => (await slowly.steps(fields.session)).length > 1)
+		await stop({ world: slowly, id, coordinator })
+		await until("a step to be refused", async () => (await slowly.steps(fields.session)).some(({ state }) => state.status === "error"))
+		await open({ world: slowly, id, coordinator })
+		await until("the task to say so", async () => (await slowly.task(id)).fields.state === "failed")
+		await until("the Coordinator to hear it", async () => (await slowly.messages(coordinator)).some(({ text }) => text?.includes("was stopped")))
+		const told = (await slowly.messages(coordinator)).findLast(({ text }) => text?.includes("was stopped"))!.text as string
+		return { event: (await slowly.events(id)).find(({ what }) => what === "failed"), told }
+	} finally {
+		await slowly.stop()
+	}
+}
+
+test("a stop that only the Worker's next step met before it was taken back still ends the task", async () => {
+	const { event, told } = await met(
+		async ({ world, id }) => world.save("event_stop", { project: (await world.task(id)).fields.project, task: id, who: "user", what: "failed", text: "Stopped it.", at: Date.now() }),
+		async ({ world }) => {
+			world.tracker!.records.delete("event_stop")
+			world.tracker!.revision++
+		},
+	)
+	expect(event).toMatchObject({ text: expect.stringContaining("was stopped by the user"), why: expect.stringContaining("The user did it") })
+	expect(told).toContain("was stopped by the user")
+}, LIMIT)
+
+test.each(["failed", "done"])("a stop by an agent that only the Worker's next step met isn't the user's, when it said %s", async (state) => {
+	const agent = (state: string) => async ({ world, id, coordinator }: { world: World; id: string; coordinator: string }) => {
+		const { revision, fields } = await world.task(id)
+		expect(world.tracker!.save({ agent: coordinator }, id, revision, { ...fields, state })).toHaveProperty("record")
+	}
+	const { event, told } = await met(agent(state), agent("working"))
+	for (const text of [`${event.text} ${event.why}`, told]) {
+		expect(text).toContain("not by the user")
+		expect(text).not.toContain("The user did it")
+	}
+	expect(event.why).toContain("It was the agent")
 }, LIMIT)

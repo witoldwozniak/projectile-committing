@@ -6,7 +6,7 @@ plugin. It signs in to the tracker as agents do, and can do no more than they ca
 
 | Tool | Who | What it does |
 |---|---|---|
-| `task_start` | Coordinator | Starts a Worker, or one for each of several models, with a goal, a check, a model and effort, a permission mode, and a folder or new worktree. Also starts a task that is in the tracker as `next` |
+| `task_start` | Coordinator | Starts a Worker, or suggests a [duel](#duels) of several models, with a goal, a check, a model and effort, a permission mode, and a folder or new worktree. Also starts a task that is in the tracker as `next` |
 | `task_go_on` | Coordinator | Has a Worker go on in the conversation that it has |
 | `task_undo` | Coordinator | Starts a task on a branch where exactly the commits of a merged task are taken back, and names later work on the same files |
 | `project_report` | Coordinator | Says how the project stands: now, what waits for the user, what is next |
@@ -18,12 +18,14 @@ task of the session that made the commits.
 
 | File | What it holds |
 |---|---|
-| `index.ts` | The tools, the command `/update-now`, and the project's own instructions for agents |
+| `index.ts` | The tools, the command `/report`, and the project's own instructions for agents |
 | `manager.ts` | Everything that is done. One for the whole server, though the plugin runs once in each folder |
 | `modes.ts` | The permission modes, and that no task gets more than who started it |
 | `words.ts` | Everything that agents are told |
 | `undo.ts` | Takes commits back in a worktree |
+| `duels.ts`, `names.ts` | Duels, and the names that are hidden in them |
 | `tracker.ts`, `harness.ts` | The tracker, and what is asked of OpenCode |
+| `raised.ts` | What the user said that each task gives, and which agent gave it more |
 | `policy.ts` | The options in [../opencode.json](../opencode.json): the ready-made tasks and every limit |
 
 ## What the window does
@@ -38,7 +40,7 @@ There is no call for the window. It changes the task's record, and the plugin lo
   or changes afterwards takes that back.
 - **Start it again,** also one that failed: save it as `working`, with its `session` left as it is. The same Worker goes on, or
   another one begins when the goal, check, role, model, mode or place was changed.
-- **"Update now":** run the command `update-now`, without text, in any conversation of the project
+- **"Ask for a report":** run the command `report`, without text, in any conversation of the project
   (`POST /api/session/{id}/command`). The Coordinator then saves a new `report`. It is under way until a report of the project is
   there that was made after the click. Without a Coordinator the call fails.
 
@@ -79,6 +81,12 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
 - Any other task that the user starts is held to what the project's Coordinator may give. When it gives more, it becomes
   `needs_user`, and an event names every part that differs from the user's own last word, whole. When the user starts it again as
   it is, that is their word. A change by an agent in between is shown again. With a tracker that doesn't say `changed_from`, it becomes `failed`.
+- When an agent gives a task a higher mode, another role or another place than the user had said, the timeline says so, with the
+  agent's name (`raised.ts`). That is only to read afterwards: what may run is decided as above. What the user left out and a
+  Coordinator filled in is no such change. When a change in between went by unseen, the event names nobody, because it may have
+  been the user's, and from then on it isn't known what the user had said about that part. A lowering by the user that was put
+  back before anybody looked isn't noticed at all: the tracker keeps only the last change. So "you had said" means the last word of
+  theirs that was seen.
 - One place decides whether a Worker may run (`#mayRun` in manager.ts), and nothing that starts one works without its pass. A
   Worker keeps the mode, the role and the place that it began with. So when any of these was taken away since, it doesn't go on:
   not with `task_go_on`, a message, a reminder, after a restart, or while its folder is still prepared. The user is asked, and
@@ -88,6 +96,9 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
   manager.ts), also in the middle of a turn and for its subagents. When something was taken away since, each step needs the user's
   approval, also with tools that ask for none by themselves, such as those that start another thread or an automation, which would
   get the rights that the Worker began with. Only a few that show or tell the user something are free (`HARMLESS` in index.ts).
+  When only the mode was lowered and each change since was seen, what the lower mode allows by itself isn't asked about, such as edits
+  in "accept edits". The lowest mode counts that the task had since the user last chose one.
+  A link counts as what it leads to ([../links/](../links/README.md)).
   When the task was ended, put back, removed or given to another Worker, nothing is done, unless the user has just
   written there: then each step is asked about. When the tracker doesn't answer for five seconds, the user is asked too.
   What a step already does, such as a running command, goes on: only "Stop" ends that.
@@ -97,8 +108,18 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
   OpenCode was off, the user is asked before each step. Two quick changes of a running task are enough for that, also harmless
   ones. "Stop" and "Start" end it. The same holds for a Worker on a Coordinator's
   task that began before the plugin followed its changes: after that update it asks at each step until then. `random.test.ts` tries all of this in random orders.
+- When only a missed change holds a Worker back, and the task still gives all that it began with, the question has `asks: go_on`:
+  the window offers one click for it. That click is the user's start. The steps that waited are sent back, and the Worker does
+  them again, so that whatever else they need approval for is still asked.
+  The same Worker goes on when the goal or the check says something else by then, and it is told so. When one of them changes again
+  around the click, nothing runs until the user was shown that too. A Worker that is held back is stopped when its task fails
+  or goes to another one.
 - Two things are the user's word on what a task gives: a part that they changed themselves, and their start after they were shown
   all of it. That they put the task back, move it or save it for another reason says nothing about the rest.
+- A Worker's question stands in the timeline with all its lines, up to 8,000 characters. A longer one says that the rest is in the
+  Worker's conversation. What the Worker says about its check goes to the Coordinator only, so that it doesn't hide the question.
+- Other parts of the program ask how a Worker's task stands with `Manager.of().standing(session)`, and say what they did about it
+  with `notice`: in the timeline, and to the Coordinator without waking it.
 - Only the user's event stops a task that has failed already. The window always writes it. A save of `failed` over `failed` alone
   is no stop.
 - Only the user's `started` event starts a task, and once, or that they made it as `working`. What they save holds the whole task,
@@ -141,7 +162,9 @@ their Coordinator, and has nobody begin or go on in place of a message that is h
 A Worker that wrote to other agents may end its turn: its task stays `working` until every answer has come. When whoever was asked
 stops without one, or after 30 minutes, the Worker is told so. A question to the user (`needs_user`) is answered by the user, in
 the Worker's conversation or through the Coordinator, and not by a message of another Worker. What the Coordinator answers in the
-user's place is in the timeline. While a request for an approval is open, only the user's answer to it has the task go on.
+user's place is in the timeline. The user's own answer has the task go on at once, before the Worker says anything. The timeline
+says `answered`, and the Coordinator reads it later without being started. Neither says what the answer was: it may be a password,
+and a copy can't be taken back. The Worker tells what matters of it when it ends its task. While a request for an approval is open, only the user's answer to it has the task go on.
 
 What a Worker writes to another one of its project wakes only that one. The Coordinator gets a note that starts nothing, and
 reads it in its next run. Agents of another project are reached through its main channel only. Such a post stands in the timeline
@@ -149,6 +172,43 @@ of both projects. Its Coordinator gets it as the words of an agent of another pr
 
 What this plugin says itself begins with "From: the program that runs tasks", and everything that somebody else wrote stands
 behind `>`.
+
+## Duels
+
+The same task for several models, which the user compares without knowing whose the results are. How it goes from the user's side is in
+[crates/duel/](../../../crates/duel/README.md). Each attempt is a task like any other, and `duels.ts` holds what is different:
+
+- **Only the user starts one.** The plugin begins a duel when its record, the task that was given and every attempt are the user's and
+  nobody has changed them. `task_start` with several models writes the same records in the agent's name, which is a suggestion.
+- **Nobody is told whose an attempt is.** Its model stands in this plugin's storage and in OpenCode, and in the tracker only once the
+  user has chosen. The events about attempts are kept back, and when all are through, one for each comes at the same time, with the
+  names of the models hidden. Its session begins with `ses_duel`, which is how the window knows it before anything else.
+- **The attempts work alone.** They get no tool of the tracker and none that reads other conversations or lists worktrees, `task_list` shows them only
+  their own task, and `message_send` and `note_decision` are refused. A path or a command that leads to the worktrees of
+  others is refused, and so are Git's commands that list what others made. The words of a command count (`alone.ts`), and not what
+  stands in a commit message. Nobody else can write to them or read them.
+- **Each has a branch of its own,** `duel-` and random letters, before it begins. All worktrees share one repository, so two
+  attempts would otherwise make a branch with the same name, and the second would take the first one's commits away. What changes
+  something for all is refused for the same reason: other branches, `git stash`, tags and Git's settings. A clone for each would
+  need none of that, but OpenCode takes a clone for another project, so it would have neither the project's setup and secrets nor
+  its commands for new worktrees, and `origin` would lead to a folder.
+- **Only this program speaks for them.** What the window shows as an attempt's result is an event made by `tasks`, which no
+  conversation is called. Any agent can write an event about any task.
+- **They publish nothing.** Pushing and opening a pull request are refused until the user has chosen the attempt. `merge_pull` refuses
+  the commits of every attempt that didn't win.
+- **After the choice** the winner goes on as a task of the Coordinator. Whoever else still works is stopped. The option `duel` says
+  for how many days (`keep_days`) the other worktrees stay, and how many models can take part (`most`).
+- **What the user takes back gives nothing any more.** An attempt is measured by the user's last word like any other task (above). On
+  top of that, once they have decided the duel, removed it, or ended or put back what was given, its attempts are stopped, and
+  an attempt that didn't win does nothing more by itself, whoever wakes it.
+- **None holds up the others.** An attempt that works, but whose conversation and subagents took no step for `quiet_minutes`, is
+  ended as failed. One that waits for the user or for a limit isn't, a command may be silent as long as OpenCode lets it run, and
+  time in which the computer slept doesn't count.
+
+What stays open: an attempt that looks for the others can find, copy and damage their commits, because all share one `.git` folder. It
+can't tell from there which model made them. Paths into that folder, the others' branches and whatever lists commits are refused, but
+commands are judged by their text, as in [../setups](../setups/README.md). So a script that does it goes through, and so does the hash
+of a commit. An attempt can also start a program that asks GitHub, but nothing of the others is there.
 
 ## What is known not to work
 

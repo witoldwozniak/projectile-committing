@@ -2,7 +2,7 @@
 //! settings. The command palette offers the same: [`all`] lists them, and [`run`] carries one out.
 
 use host::{Beside, Insert, Place};
-use rune::Tx;
+use rune::{TextEdit, Tx};
 use types::agents::{Place as Folder, Since};
 use types::tracker::{Change, Content, MessageRef, Reminder, Task, TaskState, new_id};
 use types::{Catalog, Command as Ask, Item, Message, Profile, ShortcutFrom, ShortcutKind, Time};
@@ -472,23 +472,59 @@ fn latest<'a, H: TextBoxHost>(s: &'a H, session: &str) -> Option<&'a str> {
     Some(said.id())
 }
 
-/// Puts what another part hands over behind what is in the text box of `session`.
-pub(crate) fn insert<H: TextBoxHost>(s: &mut H, session: &str, insert: Insert) {
+/// Puts `written` behind what is in the text box of `session`.
+pub(crate) fn write<H: TextBoxHost>(s: &mut H, session: &str, written: &Written) {
+    if let Some(draft) = s.text_box_mut().draft_mut(session) {
+        draft.write_behind(|edit| written.write_into(edit));
+    }
+}
+
+/// Puts what another part hands over behind what is in the text box of `session`. With `about` it begins with the name of
+/// that thread.
+pub(crate) fn insert<H: TextBoxHost>(s: &mut H, session: &str, insert: Insert, about: Option<&str>) {
+    let about = about.map(|thread| (Chip::Thread(thread.to_owned()), format!("#{}", s.name(thread))));
+    let named = |edit: &mut TextEdit| {
+        if let Some((chip, label)) = &about {
+            edit.insert_pill(chip.id(), label);
+            edit.insert(" ");
+        }
+    };
     // A thread that nobody opened yet has none.
     let Some(draft) = s.text_box_mut().draft_mut(session) else {
         return s.say("Open the conversation before you add something to its message.".into());
     };
     match insert {
-        Insert::Text(text) => draft.write_behind(|edit| edit.insert(&text)),
+        Insert::Text(text) => draft.write_behind(|edit| {
+            named(edit);
+            edit.insert(&text);
+        }),
+        // Its folder may be another one, where the chip would lead to another file.
+        Insert::File(path) if about.is_some() => draft.write_behind(|edit| {
+            named(edit);
+            edit.insert(&path);
+        }),
         Insert::File(path) => draft.write_behind(|edit| {
             let name = file_label(&path);
             edit.insert_pill(Chip::File(path).id(), &name);
             edit.insert(" ");
         }),
         Insert::Comment { path, lines: (first, last), text } => {
-            draft.write_behind(|edit| edit.insert(&format!("{path}:{first}-{last}: {text}")));
+            draft.write_behind(|edit| {
+                named(edit);
+                edit.insert(&format!("{path}:{first}-{last}: {text}"));
+            });
         }
-        Insert::Attachment(file) => draft.attach(file.into()),
+        Insert::Attachment(file) => {
+            // With words that came before it, they say it already.
+            let said = about.as_ref().is_some_and(|(chip, _)| draft.names(chip) > 0);
+            if about.is_some() && !said {
+                draft.write_behind(|edit| {
+                    named(edit);
+                    edit.insert(&file.name);
+                });
+            }
+            draft.attach(file.into());
+        }
     }
 }
 

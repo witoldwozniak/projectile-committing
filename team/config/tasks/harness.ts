@@ -25,8 +25,17 @@ export interface Session {
 	location: { directory: string }
 	metadata?: Record<string, unknown>
 	permissions?: Rule[]
+	/** In US dollars. */
+	cost?: number
 	outcome?: "succeeded" | "failed" | "interrupted"
 	time: { created: number; updated: number; busy?: number; idle?: number }
+}
+
+/** The error of a model, or of what is around it. */
+export interface Failure {
+	type?: string
+	message?: string
+	response?: { body?: string }
 }
 
 export interface Agent {
@@ -38,10 +47,16 @@ export interface Agent {
 export interface Model {
 	id: string
 	providerID: string
+	name?: string
 	variants?: { id: string }[]
 }
 
 export type Choice = { provider: string; id: string; effort?: string }
+
+/** Marks a message that is meant to wake its conversation. OpenCode says that it has a message, and only then begins the run that
+ * reads it. When it ends in between, the adapter of the window and of Delivery finds the message by this and wakes the conversation
+ * (`left_unread` in crates/opencode/src/halts.rs). */
+export const WAKES = "projectile-committing-wakes"
 
 /** How long the plugin may take to start in another folder. */
 const START_MS = 20_000
@@ -75,7 +90,11 @@ export class Pass {
 
 export class Harness {
 	/** The plugin runs once in each folder, and any of these can be asked about all. */
-	constructor(readonly ctx: () => Plugin.Context) {}
+	constructor(
+		readonly ctx: () => Plugin.Context,
+		/** The one that runs in a folder. Only that one reaches the requests for approvals there. */
+		readonly ctxIn: (directory: string) => Plugin.Context | undefined,
+	) {}
 
 	/** OpenCode's name for the project of each folder. Only the plugin that runs there is told. */
 	readonly projects = new Map<string, string>()
@@ -95,13 +114,20 @@ export class Harness {
 		return modeOf((await this.session(sessionID))?.metadata)
 	}
 
-	/** The latest conversation with the project's Coordinator, which is its main channel. Delivery takes the same one. */
+	/** The conversation with the project's Coordinator that was started last, which is its main channel. The window and Delivery
+	 * take the same one: format/coordinator.json has the rule. All pages are read, from what was changed
+	 * longest ago: one that changes meanwhile moves to the end, where it is still found. */
 	async coordinator(home: string): Promise<Session | undefined> {
+		let latest: Session | undefined
 		for (let cursor: string | undefined; ; ) {
-			const page = (await within("the conversations of a project", this.ctx().session.list((cursor ? { cursor } : { directory: home, parentID: null, archived: false, order: "desc", limit: 100 }) as any))) as unknown as { data: Session[]; cursor?: { next?: string } }
-			const found = page.data.find(({ agent, parentID }) => agent === "coordinator" && !parentID)
+			const page = (await within("the conversations of a project", this.ctx().session.list((cursor ? { cursor } : { directory: home, parentID: null, archived: false, order: "asc", limit: 100 }) as any))) as unknown as { data: Session[]; cursor?: { next?: string } }
+			for (const found of page.data) {
+				if (found.agent !== "coordinator" || found.parentID) continue
+				const later = latest && (found.time.created - latest.time.created || (found.id > latest.id ? 1 : -1))
+				if (later === undefined || later > 0) latest = found
+			}
 			cursor = page.cursor?.next ?? undefined
-			if (found || !cursor || page.data.length === 0) return found
+			if (!cursor || page.data.length === 0) return latest
 		}
 	}
 
@@ -141,13 +167,28 @@ export class Harness {
 		}
 	}
 
+	/** The models in a folder, once OpenCode has loaded it. It says that there are none for a moment, also when it names the agents
+	 * already. */
 	async models(directory: string): Promise<Model[]> {
-		return ((await within(`the models in ${directory}`, this.ctx().model.list({ location: { directory } } as any))) as unknown as { data: Model[] }).data
+		const end = Date.now() + START_MS
+		for (let before = -1; ; await Bun.sleep(50)) {
+			const { data } = (await within(`the models in ${directory}`, this.ctx().model.list({ location: { directory } } as any))) as unknown as { data: Model[] }
+			if (data.length > 0 && data.length === before) return data
+			if (Date.now() > end) throw new Refused(`OpenCode names no models in ${directory}, so nobody can work there. The user has to sign in at a provider.`)
+			before = data.length
+		}
+	}
+
+	/** The providers in a folder, with the names that they give themselves. */
+	async providers(directory: string): Promise<{ id: string; name: string }[]> {
+		return ((await within(`the providers in ${directory}`, this.ctx().provider.list({ location: { directory } } as any))) as unknown as { data: { id: string; name: string }[] }).data
 	}
 
 	/** Makes the session, or finds the one with that id. */
 	async create(session: { id: string; directory: string; agent: string; title: string; model?: Choice; mode?: Mode; permissions?: Rule[]; parent?: string }) {
 		const { id, directory, agent, title, model, mode, permissions, parent } = session
+		// A run that begins while there are no models fails, and nothing tries it again.
+		await this.models(directory)
 		const made = this.ctx().session.create({
 			id,
 			title,
@@ -166,13 +207,33 @@ export class Harness {
 	}
 
 	/** Tells an agent something that this program says. The same id arrives once. With a pass it starts the agent, and otherwise the
-	 * agent reads it in its next run. */
-	async tell(sessionID: string, id: string, text: string, label: string, pass?: Pass) {
-		await within("a message", this.ctx().session.synthetic({ sessionID, id, text, description: label, resume: pass !== undefined, metadata: { [BY]: { program: PROGRAM } } } as any))
+	 * agent reads it in its next run. `wakes`: also when OpenCode ends before it has begun to read. */
+	async tell(sessionID: string, id: string, text: string, label: string, pass?: Pass, wakes = false) {
+		await within("a message", this.ctx().session.synthetic({ sessionID, id, text, description: label, resume: pass !== undefined, metadata: { [BY]: { program: PROGRAM }, ...(wakes && { [WAKES]: true }) } } as any))
 	}
 
-	async stop(sessionID: string) {
-		await within("the end of a run", this.ctx().session.interrupt({ sessionID } as any))
+	/** Sends back a step that waits for an approval, and the agent reads why. */
+	async again(sessionID: string, requestID: string, message: string) {
+		try {
+			const directory = (await this.session(sessionID))?.location.directory
+			const there = directory === undefined ? undefined : this.ctxIn(directory)
+			if (!there) throw new Error(`The plugin for tasks doesn't run in ${directory ?? "the folder of that conversation"}, so a step there still waits for an approval.`)
+			await within("an answer to a request", there.permission.reply({ sessionID, requestID, decision: "reject", message } as any))
+		} catch (problem) {
+			// The user was faster.
+			if (!isGone(problem)) throw problem
+		}
+	}
+
+	/** Why the last run of a conversation failed. */
+	async failure(sessionID: string): Promise<Failure | undefined> {
+		const messages = (await within("a conversation", this.ctx().session.context({ sessionID } as any))) as unknown as { type: string; error?: Failure }[]
+		return messages.findLast(({ type }) => type === "assistant")?.error
+	}
+
+	/** `goes_on`: with what was written to it meanwhile, which is lost otherwise. */
+	async stop(sessionID: string, goes_on = false) {
+		await within("the end of a run", this.ctx().session.interrupt({ sessionID, ...(goes_on && { resume: true }) } as any))
 	}
 
 	async trees(projectID: string): Promise<string[]> {
@@ -189,6 +250,22 @@ export class Harness {
 	/** Finds worktrees that OpenCode doesn't know, such as one that a kill left half made. */
 	async lookForTrees(projectID: string) {
 		await within("a look for worktrees", this.ctx().worktree.refresh({ projectID } as any))
+	}
+
+	/** Refuses when something in it isn't committed. */
+	async dropTree(projectID: string, directory: string) {
+		await within("the end of a worktree", this.ctx().worktree.remove({ projectID, directory, force: false } as any))
+	}
+
+	/** The conversations in a folder, with their subagents. */
+	async sessionsIn(directory: string): Promise<Session[]> {
+		const all: Session[] = []
+		for (let cursor: string | undefined; ; ) {
+			const page = (await within("the conversations in a folder", this.ctx().session.list((cursor ? { cursor } : { directory, limit: 100 }) as any))) as unknown as { data: Session[]; cursor?: { next?: string } }
+			all.push(...page.data)
+			cursor = page.cursor?.next ?? undefined
+			if (!cursor || page.data.length === 0) return all
+		}
 	}
 
 	async removeTree(projectID: string, directory: string) {

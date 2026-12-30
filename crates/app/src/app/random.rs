@@ -4,7 +4,7 @@
 //! What finds something is that not every step is polled and drawn. A click or a letter then acts on what was drawn before,
 //! while the state behind it has changed. It isn't part of the normal tests: `dev/README.md` says how to run it.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -13,7 +13,7 @@ use delivery::windows::{About, Problem, Told};
 use host::Place;
 use host::random::{Dice, Log, apart, numbers, side_by_side};
 use opencode::testing::session;
-use rune::{Key, KeyEvent, Mods, Runtime};
+use rune::{AppSpec, Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use types::agents::{self, DisplayRefusal, Entry, Terminal};
 use types::tracker::{self as records, Author, Content, Happened, LeadsTo, MessageRef, Record, Tracker, sample};
@@ -23,6 +23,8 @@ use super::*;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
 use crate::parts::projects::delivery as notes;
+
+mod rules;
 
 /// How often something happens in one window, and how many windows are used when nobody sets the time.
 const STEPS: usize = 200;
@@ -136,6 +138,8 @@ struct Canvas {
     ratio: Option<f64>,
     /// The tab that is open, and all of them with what they show.
     sides: Vec<(String, Vec<(String, Value)>)>,
+    /// The tabs that the person types in. No agent covers one.
+    held: HashSet<String>,
 }
 
 impl Canvas {
@@ -171,6 +175,20 @@ impl Canvas {
         }
     }
 
+    /// An agent shows something. It waits behind a tab that is held.
+    fn show_unless_held(&mut self, item: Value, beside: bool) {
+        let before: Vec<String> = self.sides.iter().map(|(open, _)| open.clone()).collect();
+        let keeps = before.get(self.front).is_some_and(|open| self.held.contains(open)).then_some(self.front);
+        self.show(item, beside);
+        // Also when only one side has room.
+        self.front = keeps.unwrap_or(self.front);
+        for (before, (open, _)) in before.into_iter().zip(&mut self.sides) {
+            if self.held.contains(&before) {
+                *open = before;
+            }
+        }
+    }
+
     fn close(&mut self, tab: &str) {
         for (open, tabs) in &mut self.sides {
             tabs.retain(|(id, _)| id != tab);
@@ -198,6 +216,8 @@ impl Canvas {
             "show" => self.show(input["item"].clone(), input["beside"] == true),
             "close" => self.close(tab),
             "open" => self.open(tab),
+            "typing" if input["until"].as_i64() > Some(0) => _ = self.held.insert(tab.to_owned()),
+            "typing" => _ = self.held.remove(tab),
             "resize" => self.ratio = input["ratio"].as_f64().map(|ratio| ratio.clamp(0.1, 0.9)),
             _ => {}
         }
@@ -298,6 +318,7 @@ fn record(dice: &mut Dice, folder: &str) -> (String, Author, Content) {
                 what: dice.of(&[Started, Finished, Failed, Merged, Undone, Decided, Wrote, Asked, Answered]),
                 text: format!("Something {number}"),
                 why: dice.one_in(2).then(|| "Because.".into()),
+                asks: None,
                 leads_to,
                 at: 1_000 * dice.upto(5000) as i64,
             };
@@ -443,7 +464,7 @@ fn use_window(seed: u64) {
         // Often nothing is drawn in between, so that what comes next meets something else than what is on screen.
         if !used.dice.one_in(3) {
             let clock = used.drawn.state.clock() + 0.05;
-            used.change(|app, tx| _ = app.poll(clock, tx));
+            used.change(|app, tx| _ = App::poll(app, clock, tx));
         }
         if !used.dice.one_in(3) {
             // Now and then for so long that something that moves arrives.
@@ -488,7 +509,15 @@ impl Used {
         for _ in 0..2 + dice.upto(3) {
             display.show(json!({"kind": "file", "path": dice.of(&FILES)}), dice.one_in(3));
         }
-        let mut drawn = host::draw(app, (1400.0, 900.0), crate::view::view);
+        // As in `main.rs`: a key that nothing takes goes to the window.
+        let spec = AppSpec {
+            fonts: look::FONTS,
+            families: look::FAMILIES,
+            on_key: Some(crate::on_key),
+            ..AppSpec::new("test", (1400.0, 900.0), || unreachable!("the state is made above"), crate::view::view)
+        };
+        let mut drawn = spec.with_state(app).headless_runtime((1400.0, 900.0), Env::new(true, 1.0));
+        drawn.frame(0.0);
         drawn.window_focus(true);
         let used = Used {
             dice,
@@ -561,7 +590,8 @@ impl Used {
             }
             13 => self.change_session(),
             14 => {
-                let page = self.dice.of(&[Page::Talk, Page::Talk, Page::Talk, Page::Start, Page::Setup]);
+                let page =
+                    self.dice.of(&[Page::Talk, Page::Talk, Page::Talk, Page::Start, Page::Setup, Page::Accounts]);
                 self.log.say(format!("goes to the page {page:?}"));
                 self.change(|app, _| app.page = page);
             }
@@ -681,7 +711,8 @@ impl Used {
                 Update::Display { ticket: Some(ticket), session, answer }
             }
             Command::Terminals { session } => {
-                let terminal = Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true };
+                let terminal =
+                    Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true, ..Default::default() };
                 Update::Terminals { session, terminals: vec![terminal] }
             }
             _ if self.dice.one_in(3) => refused("The server refused it."),
@@ -707,7 +738,7 @@ impl Used {
                 }
                 _ => json!({"kind": "file", "path": self.dice.of(&FILES)}),
             };
-            display.show(item, self.dice.one_in(3));
+            display.show_unless_held(item, self.dice.one_in(3));
         } else if self.dice.one_in(3) {
             display.sides.clear();
         } else {
@@ -749,7 +780,7 @@ impl Used {
             cut: vec![path.clone()],
             ..Approval::default()
         };
-        let session = Some(self.dice.of(&SESSIONS[..2]).to_owned());
+        let session = Some(self.dice.of(&SESSIONS).to_owned());
         self.hear(Update::Asked(Request { id: id.clone(), session, directory: None, ask: Ask::Approval(approval) }));
         if self.dice.one_in(2) {
             self.log.say(format!("looks at the whole change of {id}"));
@@ -760,7 +791,12 @@ impl Used {
     fn change_session(&mut self) {
         let session = self.dice.of(&SESSIONS);
         match self.dice.upto(5) {
-            0 => self.hear(Update::Gone(session.into())),
+            // Somebody deletes it elsewhere.
+            0 => {
+                self.log.say(format!("{session} is deleted"));
+                let gone = json!({"sessionID": session});
+                self.change(|app, _| app.agents.hear_event("session.deleted", &gone));
+            }
             1 => self.hear(messages(session)),
             2 => {
                 let message = format!("msg_{session}_{:03}", self.dice.upto(12));

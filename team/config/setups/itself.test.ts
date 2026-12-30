@@ -141,7 +141,7 @@ test("it is refused however it is started, and its name elsewhere means nothing"
 
 test("on a server that it could find, an agent can't act as the user with it", async () => {
 	const project = server.project("api")
-	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	await server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
 	const session = await server.session(project)
 	const asks = [{ action: "shell", resource: "*", effect: "ask" }]
 	const other = await server.session(project, asks)

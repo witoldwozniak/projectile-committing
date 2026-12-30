@@ -36,7 +36,7 @@ const RPC = {
 			errors: refused,
 		},
 		beside: { input: object({ path: text }), output: object({ data: { type: "string" } }), errors: refused },
-		typing: { input: object({ session: text, path: text, until: { type: "integer" } }), output: layout, errors: refused },
+		typing: { input: { ...object({ session: text, until: { type: "integer" } }), properties: { session: text, until: { type: "integer" }, path: text, tab: text } }, output: layout, errors: refused },
 		keep: { input: object({ session: text, path: text }), output: object({ path: text }), errors: refused },
 		trash: { input: object({}), output: object({ folder: text, days: { type: "number" }, files: { type: "array" }, new: { type: "array" } }) },
 		told: { input: object({ ids: { type: "array", items: text } }), output: object({ folder: text, days: { type: "number" }, files: { type: "array" }, new: { type: "array" } }) },
@@ -148,11 +148,14 @@ const plugin: Plugin.Plugin = {
 				)
 			},
 			typing: (input, failures) => {
-				const { session, path, until } = input as { session: string; path: string; until: number }
-				return told(
-					typing.set(directory, path, until).then(() => store.read(session)),
-					failures,
-				)
+				const { session, path, tab, until } = input as { session: string; path?: string; tab?: string; until: number }
+				const hold = async () => {
+					if ((path === undefined) === (tab === undefined)) throw new Refusal("What the user types in is either a file or a tab.")
+					if (path !== undefined) await typing.set(directory, path, until)
+					else typing.setTab(session, tab!, until)
+					return store.read(session)
+				}
+				return told(hold(), failures)
 			},
 			keep: (input, failures) => {
 				const { session, path } = input as { session: string; path: string }
@@ -244,10 +247,20 @@ const plugin: Plugin.Plugin = {
 				case "chat":
 					if (!(await session(item.session))) throw new Refusal(`There is no session ${JSON.stringify(item.session)}.`)
 					return { kind: "chat", session: item.session }
+				case "duel":
+					if (!/^duel_\w+$/.test(item.duel)) throw new Refusal(`${JSON.stringify(item.duel)} is no duel.`)
+					return { kind: "duel", duel: item.duel }
 				case "asked": {
 					const { request, path } = item
 					if (typeof request !== "string" || typeof path !== "string" || !request || !path) throw new Refusal("A change that was asked for needs its request and its path.")
 					return { kind: "asked", request, path }
+				}
+				case "picture":
+				case "attached": {
+					const { session, message, step, at } = item
+					const named = [session, message, ...(step === undefined ? [] : [step])].every((name) => typeof name === "string" && name)
+					if (!named || !Number.isSafeInteger(at) || at < 0) throw new Refusal("An attached file needs its session, its message and its number.")
+					return { kind: "attached", session, message, ...(step !== undefined && { step }), at }
 				}
 				case "changes":
 				case "terminal":
@@ -276,7 +289,7 @@ const plugin: Plugin.Plugin = {
 		const change = async (session: string, how: (canvas: Canvas, agent: { by: "agent"; typed: ReadonlySet<string>; limit: number }) => Canvas, item?: Item) => {
 			const typed = new Set<string>()
 			for (const { id, item } of tabs(await store.read(session)))
-				if (item.kind === "file" && (await typing.has(directory, item.path))) typed.add(id)
+				if (item.kind === "file" ? await typing.has(directory, item.path) : typing.hasTab(session, id)) typed.add(id)
 			const changed = (canvas: Canvas) => how(canvas, { by: "agent", typed, limit })
 			const canvas = await (item ? shown(session, item, changed) : store.change(session, changed))
 			const waits = typed.size > 0 ? ` The user types in tab ${[...typed].join(" and ")}, which stays in front until they're done.` : ""
@@ -289,7 +302,7 @@ const plugin: Plugin.Plugin = {
 			tools.add({
 				name: "canvas_show",
 				description:
-					"Shows the person something on your canvas, the space beside this conversation in their window. Name one thing: a file of the project (a document, code, a picture, a table or a web page), a folder, the changes in the code, a web page on the internet, a terminal, or the chat of another thread, where the person can talk to it. It opens as a tab, and comes forward when it's already there. The canvas follows files, so changes to them appear by themselves. A file that the person types in stays in front, and you can't change it until they're done. " +
+					"Shows the person something on your canvas, the space beside this conversation in their window. Name one thing: a file of the project (a document, code, a picture, a table or a web page), a folder, the changes in the code, a web page on the internet, a terminal, or the chat of another thread, where the person can talk to it. It opens as a tab, and comes forward when it's already there. The canvas follows files, so changes to them appear by themselves. What the person types in stays in front, and you can't change such a file until they're done. " +
 					`The person can also change these files there, and you with your tools for files: ${kinds.map(({ name, endings }) => `${name} (${endings.join(", ")})`).join(", ")}. ` +
 					"Before you write one that isn't a document, have `canvas_look` say how with its `kind`.",
 				options: { codemode: false },

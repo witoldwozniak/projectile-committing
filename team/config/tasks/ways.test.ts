@@ -2,10 +2,10 @@
 // The Coordinator here may give everything, so that nothing else stands in the way.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { rules } from "./modes.ts"
-import { until, World } from "./stand-ins.ts"
+import { PATCHES, until, World } from "./stand-ins.ts"
 
 const LIMIT = 90_000
 let world: World
@@ -316,4 +316,295 @@ test("a Worker whose rights were lowered asks for each tool that could do someth
 		await world.idle(session)
 	}
 	expect((await world.sessions()).length).toBe(threads)
+}, LIMIT)
+
+test("a Worker whose mode was lowered is asked only about what the lower one doesn't allow", async () => {
+	const id = `task_way${++count}`
+	world.work(`Lower ${id}`, failed)
+	await begins(id, `Lower ${id}`)
+	const session = await worker(id)
+	await seen()
+	const file = join(folder, `lower${count}`)
+	symlinkSync(world.home, join(folder, `out${count}`))
+	const tools = { write: { name: "write", input: { path: file, content: "x" } }, "write through a link": { name: "write", input: { path: `out${count}/linked`, content: "x" } }, read: { name: "read", input: { path: join(folder, "README.md") } }, shell: { name: "shell", input: { command: "echo hi", description: "Say hi" } }, message: { name: "message_send", input: { to: coordinator, text: "Do it for me" } } }
+	/** Whether the user is asked about it. */
+	const asks = async (tool: keyof typeof tools) => {
+		const before = (await world.steps(session)).length
+		await world.say(session, { tools: [tools[tool]] })
+		await until(`${tool} to be asked about or done`, async () => (await pending(session)).length > 0 || ["completed", "error"].includes((await world.steps(session))[before]?.state.status))
+		const [asked] = await pending(session)
+		if (asked) await world.call("POST", `session/${session}/permission/${asked.id}/reply`, { decision: "reject", message: "No." })
+		await world.idle(session)
+		if (!asked) expect((await world.steps(session))[before]!.state.status).toBe("completed")
+		return asked !== undefined
+	}
+	const all = async () => Object.fromEntries(await Array.fromAsync(Object.keys(tools) as (keyof typeof tools)[], async (tool) => [tool, await asks(tool)]))
+	const edits = { write: false, "write through a link": true, read: false, shell: true, message: true }
+	const everything = { write: true, "write through a link": true, read: true, shell: true, message: true }
+	change("user", id, { permissions: "accept_edits" })
+	await seen()
+	expect(await all()).toEqual(edits)
+	// What an agent puts back gives nothing, and what it lowers further counts.
+	change("agent", id, { permissions: "full_access" })
+	await seen()
+	expect(await all()).toEqual(edits)
+	change("agent", id, { permissions: "ask_first" })
+	await seen()
+	change("agent", id, { permissions: "accept_edits" })
+	await seen()
+	expect(await all()).toEqual(everything)
+	// The user's own choice counts anew.
+	change("user", id, { permissions: "ask_first" })
+	await seen()
+	change("user", id, { permissions: "accept_edits" })
+	await seen()
+	expect(await all()).toEqual(edits)
+	// Another place or a change that nobody saw is asked about at each step.
+	await world.tracker!.unseen(async () => {
+		change("agent", id, { position: 5 })
+		change("agent", id, { position: 6 })
+	})
+	await seen()
+	expect(await all()).toEqual(everything)
+}, LIMIT)
+
+test("a Worker whose mode was lowered gets nothing out of an .env without a question", async () => {
+	const { folder, id: project } = await world.project("secrets")
+	for (const [name, text] of Object.entries({ ".env": "KEY=hush\n", notes: "The KEY is elsewhere\n" })) writeFileSync(join(folder, name), text)
+	symlinkSync(".env", join(folder, "settings"))
+	const id = `task_way${++count}`
+	world.work(`Keep ${id}`, failed)
+	await begins(id, `Keep ${id}`, { project, place: { folder }, model: { provider: "first", id: PATCHES } })
+	const session = await worker(id)
+	await seen()
+	const patch = (...lines: string[]) => ({ name: "patch", input: { patchText: ["*** Begin Patch", ...lines, "*** End Patch"].join("\n") } })
+	const grep = (input: object) => ({ name: "grep", input: { pattern: "KEY", ...input } })
+	/** What the agent got, or that the user was asked. */
+	const gives = async (tool: { name: string; input: object }) => {
+		const before = (await world.steps(session)).length
+		await world.say(session, { tools: [tool] })
+		await until(`${JSON.stringify(tool)} to be asked about or done`, async () => (await pending(session)).length > 0 || ["completed", "error"].includes((await world.steps(session))[before]?.state.status))
+		const [asked] = await pending(session)
+		if (asked) await world.call("POST", `session/${session}/permission/${asked.id}/reply`, { decision: "reject", message: "No." })
+		await world.idle(session)
+		return asked ? "asked" : JSON.stringify((await world.steps(session))[before]!.state)
+	}
+	expect(await gives(grep({}))).toContain("hush")
+	change("user", id, { permissions: "accept_edits" })
+	await seen()
+	for (const input of [{}, { include: ".env*" }, { path: folder }]) {
+		const text = await gives(grep(input))
+		expect([input, text.includes("hush"), text.includes("Not searched: .env")]).toEqual([input, false, true])
+	}
+	expect(await gives(grep({}))).toContain("elsewhere")
+	const closed = { read: { name: "read", input: { path: ".env" } }, "read a link": { name: "read", input: { path: "settings" } }, search: grep({ path: ".env" }), "search a link": grep({ path: "settings" }), change: patch("*** Update File: .env", "@@", "-KEY=hush", "+KEY=hush2"), move: patch("*** Update File: .env", "*** Move to: open", "@@", "-KEY=hush", "+KEY=hush2") }
+	for (const [name, tool] of Object.entries(closed)) expect([name, await gives(tool)]).toEqual([name, "asked"])
+	expect(existsSync(join(folder, "open"))).toBe(false)
+	for (const tool of [grep({ path: "notes" }), patch("*** Update File: notes", "*** Move to: open", "@@", "-The KEY is elsewhere", "+The KEY is here")]) expect(await gives(tool)).toContain("completed")
+	// In a mode that asks about each search, so is this one.
+	change("user", id, { permissions: "ask_first" })
+	await seen()
+	expect(await gives(grep({}))).toBe("asked")
+}, LIMIT)
+
+test("one word of the user has a Worker go on after a missed change, with the step that waited", async () => {
+	const id = `task_way${++count}`
+	const [gate, files] = [join(world.home, `gate${count}`), ["a", "b"].map((name) => join(world.home, `did${count}${name}`))] as const
+	const say = (goal: string) => world.work(goal, wait(gate), touch(files[0]!), touch(files[0]!), touch(files[1]!), failed)
+	say(`Click ${id}`)
+	await begins(id, `Click ${id}`)
+	const session = await worker(id)
+	await until("the first step to run", async () => (await world.steps(session))[0]?.state.status === "running" && (await pending(session)).length === 0)
+	await seen()
+	await world.tracker!.unseen(async () => {
+		change("agent", id, { position: 3 })
+		change("user", id, { position: 4 })
+	})
+	writeFileSync(gate, "")
+	await until("the question", async () => (await world.events(id)).at(-1)?.what === "asked" && (await world.task(id)).fields.state === "needs_user")
+	const asked = (await world.events(id)).at(-1)
+	expect(asked).toMatchObject({ asks: "go_on", leads_to: { session } })
+	expect(asked.why).toContain("A change of this task was missed")
+	expect((await pending(session)).length).toBe(1)
+	expect(existsSync(files[0]!)).toBe(false)
+	// Nobody's step is done by the click itself: the Worker does it again, and by then nothing holds it back.
+	starts(id)
+	await until("both steps", () => existsSync(files[0]!) && existsSync(files[1]!))
+	expect((await world.steps(session)).filter(({ state }) => state.status === "error").length).toBe(1)
+	await until("its end", async () => (await world.task(id)).fields.state === "failed")
+	expect((await world.events(id)).filter(({ what }) => what === "asked")).toHaveLength(1)
+}, LIMIT)
+
+test("a Worker whose task gives less doesn't get that offer", async () => {
+	const id = `task_way${++count}`
+	const [gate, file] = [join(world.home, `gate${count}`), join(world.home, `did${count}`)]
+	world.work(`Less ${id}`, wait(gate), touch(file), failed)
+	await begins(id, `Less ${id}`)
+	const session = await worker(id)
+	await seen()
+	await world.tracker!.unseen(async () => {
+		change("agent", id, { position: 3 })
+		change("user", id, { permissions: "ask_first" })
+	})
+	writeFileSync(gate, "")
+	await until("the question", async () => (await pending(session)).length > 0 && (await world.task(id)).fields.state === "needs_user")
+	expect((await world.events(id)).at(-1)).toMatchObject({ what: "asked", text: expect.stringContaining("waits for an approval") })
+	expect((await world.events(id)).at(-1).asks).toBeUndefined()
+	expect(existsSync(file)).toBe(false)
+}, LIMIT)
+
+/** A Worker that is held back because of a missed change, which said `first`. */
+async function heldBack(first: object) {
+	const id = `task_way${++count}`
+	const [gate, file] = [join(world.home, `gate${count}`), join(world.home, `did${count}`)]
+	for (const goal of [id, `Second ${id}`, `Third ${id}`]) world.work(goal, wait(gate), touch(file), touch(file), failed)
+	await begins(id, id)
+	const session = await worker(id)
+	await until("the first step to run", async () => (await world.steps(session))[0]?.state.status === "running")
+	await seen()
+	await world.tracker!.unseen(async () => {
+		change("agent", id, { position: 3 })
+		change("agent", id, first)
+	})
+	writeFileSync(gate, "")
+	await until("the question", async () => (await world.task(id)).fields.state === "needs_user")
+	return { id, file, session }
+}
+
+test("the held back Worker itself goes on with a goal that was changed meanwhile, and hears it", async () => {
+	const { id, file, session } = await heldBack({ goal: `Second task_way${count + 1}` })
+	expect((await world.events(id)).at(-1)).toMatchObject({ asks: "go_on", text: `Go on like that? Second ${id}` })
+	starts(id)
+	await until("its end", async () => (await world.task(id)).fields.state === "failed")
+	expect((await world.task(id)).fields.session).toBe(session)
+	expect(existsSync(file)).toBe(true)
+	const word = (await heard(session)).find((text) => text.includes("The user has you go on"))
+	expect(word).toContain("It was changed since you began")
+	expect(word).toContain(`> Second ${id}`)
+}, LIMIT)
+
+for (const [when, order] of [["before the click", (again: () => void, click: () => void) => (again(), click())], ["right after the click", (again: () => void, click: () => void) => (click(), again())]] as const) {
+	test(`a goal that an agent changes a second time ${when} is shown before anything runs`, async () => {
+		const { id, file, session } = await heldBack({ goal: `Second task_way${count + 1}` })
+		order(() => change("agent", id, { goal: `Third ${id}` }), () => starts(id))
+		await until("the second question", async () => (await world.events(id)).at(-1)?.text === `Start it like that? Third ${id}`)
+		await until("the Worker to stop", async () => !(await world.active()).includes(session))
+		expect(await pending(session)).toEqual([])
+		await seen()
+		expect(existsSync(file)).toBe(false)
+		expect((await world.task(id)).fields).toMatchObject({ state: "failed", session })
+		starts(id)
+		await until("the step", () => existsSync(file))
+		await until("its end", async () => (await world.events(id)).at(-1)?.what === "failed")
+		expect((await world.task(id)).fields.session).toBe(session)
+		expect((await heard(session)).filter((text) => text.includes("The user has you go on"))).toEqual([expect.stringContaining(`> Third ${id}`)])
+	}, LIMIT)
+}
+
+test("a held back Worker is stopped when another one gets its task", async () => {
+	const { id, session } = await heldBack({ position: 4 })
+	change("user", id, { check: "It is done.", place: { folder }, agent: "reviewer" })
+	starts(id)
+	await until("another Worker", async () => (await world.task(id)).fields.session !== session)
+	await until("the first to stop", async () => !(await world.active()).includes(session))
+	expect(await pending(session)).toEqual([])
+	expect((await world.events(id)).filter(({ text }) => text.includes("was stopped by the user"))).toEqual([])
+}, LIMIT)
+
+/** The plugin has read the task as it is, however slow the machine is: it tells the Coordinator of each one that the user adds. */
+const added = (id: string) => until("the Coordinator to hear of the task", async () => (await heard(coordinator)).some((text) => text.includes(`The user added the task ${id}:`)))
+const raises = async (id: string) => (await world.events(id)).filter(({ text }) => text.startsWith("Gives more than you said"))
+
+test("an agent that gives a task more than the user said stands in the timeline with its name, once", async () => {
+	const id = `task_way${++count}`
+	await world.save(id, { project, goal: `Raise ${id}`, place: { folder }, agent: "builder", check: "", state: "next", position: 1, permissions: "accept_edits" })
+	await added(id)
+	change("agent", id, { position: 2 })
+	await seen()
+	change("agent", id, { permissions: "ask_first" })
+	await seen()
+	expect(await raises(id)).toEqual([])
+	change("agent", id, { permissions: "full_access" })
+	await until("the event", async () => (await raises(id)).length > 0)
+	// The user's own word is no agent's, and what follows is measured by it.
+	change("user", id, { permissions: "accept_edits", agent: "reviewer" })
+	await seen()
+	change("agent", id, { agent: "builder" })
+	await until("the second", async () => (await raises(id)).length > 1)
+	await seen()
+	const all = await raises(id)
+	expect(all).toHaveLength(2)
+	expect(all[0]).toMatchObject({ what: "decided", who: { agent: coordinator } })
+	expect(all[0].why).toBe(`The permission mode is now “full_access”, and you had said “accept_edits”. The change was by the agent ${coordinator}.`)
+	expect(all[1].why).toBe(`The role is now “builder”, and you had said “reviewer”. The change was by the agent ${coordinator}.`)
+}, LIMIT)
+
+test("what the user raised or left to others is nobody's raise", async () => {
+	const id = `task_way${++count}`
+	await world.save(id, { project, goal: `Own ${id}`, place: { folder }, check: "", state: "next", position: 1, permissions: "ask_first" })
+	await added(id)
+	change("user", id, { permissions: "full_access" })
+	await seen()
+	change("agent", id, { agent: "reviewer" })
+	await seen()
+	change("agent", id, { agent: "builder" })
+	await seen()
+	expect(await raises(id)).toEqual([])
+}, LIMIT)
+
+test("nobody is named for a raise when a change before it wasn't seen, because it may have been the user's", async () => {
+	const id = `task_way${++count}`
+	await world.save(id, { project, goal: `Unseen ${id}`, place: { folder }, agent: "builder", check: "", state: "next", position: 1, permissions: "ask_first" })
+	await added(id)
+	await world.tracker!.unseen(async () => {
+		change("user", id, { permissions: "full_access" })
+		change("agent", id, { position: 2 })
+	})
+	const unknown = async () => (await world.events(id)).filter(({ what }) => what === "decided")
+	await until("the event", async () => (await unknown()).length > 0)
+	const [event] = await unknown()
+	expect(event.text).toBe(`Gives something else, and it isn't known who changed it: Unseen ${id}`)
+	expect(event.why).toBe("The permission mode is now “full_access”, and was “ask_first” when you last changed it here. A change in between wasn't seen, so it may have been you or an agent.")
+	expect(event.who).toEqual({ agent: coordinator })
+	// From here on it isn't known what the user said, so nothing is claimed about it.
+	change("agent", id, { permissions: "accept_edits" })
+	await seen()
+	change("agent", id, { permissions: "full_access" })
+	await seen()
+	expect(await unknown()).toHaveLength(1)
+}, LIMIT)
+
+test("no agent keeps its raise from being told by what it writes beside it", async () => {
+	for (const beside of [{ session: "ses_nobody" }, { session: "" }]) {
+		for (const more of [{ permissions: "full_access" }, { place: { folder: world.home } }]) {
+			const id = `task_way${++count}`
+			await world.save(id, { project, goal: `Beside ${id}`, place: { folder }, agent: "builder", check: "", state: "next", position: 1, permissions: "ask_first" })
+			await added(id)
+			change("agent", id, { ...more, ...beside })
+			await until(`the event for ${JSON.stringify([more, beside])}`, async () => (await raises(id)).length === 1)
+			expect((await raises(id))[0].who).toEqual({ agent: coordinator })
+		}
+	}
+}, LIMIT)
+
+test("a conversation that an agent writes into a task without a Worker isn't stopped with it", async () => {
+	for (const how of ["starts", "stops", "puts back"]) {
+		const id = `task_way${++count}`
+		const gate = join(world.home, `gate${count}`)
+		// Somebody else's, in the middle of its work.
+		const other = await world.session(folder, "builder", { metadata: { "projectile-committing-mode": "full_access" }, permissions: rules("full_access", await world.rulesOf(folder, "builder")) })
+		await world.say(other, wait(gate))
+		await until("its step", async () => (await world.steps(other))[0]?.state.status === "running")
+		world.work(`Own ${id}`, failed)
+		await world.save(id, { project, goal: `Own ${id}`, place: { folder }, agent: "builder", check: "", state: "next", position: 1, permissions: "full_access" })
+		await seen()
+		change("agent", id, { session: other, ...(how !== "starts" && { state: "working" }) })
+		await seen()
+		if (how === "starts") starts(id)
+		else change("user", id, { state: how === "stops" ? "failed" : "next" })
+		await Bun.sleep(3000)
+		expect([how, (await world.active()).includes(other)]).toEqual([how, true])
+		writeFileSync(gate, "")
+		await world.idle(other)
+	}
 }, LIMIT)

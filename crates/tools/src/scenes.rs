@@ -4,6 +4,7 @@ use rune::{Cx, El, Tx, col};
 use types::tracker::{Author, Content, Mark, MessageRef, Project, ProjectState, Record, Rule, RuleState};
 use types::{Reach, Setups, recordings};
 
+use crate::found::{Pass, PassState};
 use crate::rules::section_of;
 use crate::{Block, Differs, Found, Run, State, ToolsHost, view};
 
@@ -62,7 +63,7 @@ impl ToolsHost for Window {
 pub(crate) fn scenes() -> Vec<Scene> {
     vec![
         Scene::new("tools/general", "What agents have to work with in all projects", SIZE, stage, general),
-        Scene::new("tools/project", "A project's page, with lines of its own", (1100.0, 2610.0), stage, project),
+        Scene::new("tools/project", "A project's page, with lines of its own", (1100.0, 3000.0), stage, project),
         Scene::new(
             "tools/signed-out",
             "A sign-in that is missing, a tool that is too old and a secret that can't be read",
@@ -78,11 +79,42 @@ pub(crate) fn scenes() -> Vec<Scene> {
             project,
         ),
         Scene::new(
+            "tools/pass-missing",
+            "The way to a sign-in for agents at Proton Pass",
+            (900.0, 340.0),
+            |look| without_pass(look, PassState::Missing, MISSING),
+            secrets_alone,
+        ),
+        Scene::new(
+            "tools/pass-ended",
+            "The agents' token has ended",
+            (900.0, 340.0),
+            |look| without_pass(look, PassState::Ended, "The agents' token for Proton Pass ended on 2026-12-28."),
+            secrets_alone,
+        ),
+        Scene::new("tools/pass-closed", "A secret that agents can't open yet", (900.0, 340.0), closed, secrets_alone),
+        Scene::new(
             "tools/changed",
             "The setup was changed by something else, and the user decides",
             (1100.0, 420.0),
             changed,
             general,
+        ),
+        Scene::new(
+            "tools/envrc",
+            "The user reads an .envrc before they allow it",
+            (900.0, 560.0),
+            |look| {
+                let mut stage = stage(look);
+                let mut found = found();
+                let envrc = found.envrc.as_mut().expect("the example has one");
+                envrc.text = Some("export LAMPS=2\nPATH_add bin\nsource_env ../common/.envrc\n# caf\u{e9}\n".into());
+                let sees = envrc.file.clone().zip(envrc.mark.clone());
+                stage.part.state.found(LIGHTHOUSE.into(), Ok(found));
+                stage.part.state.reading = sees;
+                stage
+            },
+            variables_alone,
         ),
         Scene::new(
             "tools/contradiction",
@@ -92,6 +124,9 @@ pub(crate) fn scenes() -> Vec<Scene> {
             rules_alone,
         ),
     ]
+    .into_iter()
+    .chain(crate::accounts::scenes())
+    .collect()
 }
 
 /// The example of the format.
@@ -168,9 +203,8 @@ pub(crate) fn contradicting(look: Look) -> Window {
 pub(crate) fn changed(look: Look) -> Window {
     let mut stage = stage(look);
     stage.part.differs = Some(Differs {
-        says:
-            "Something other than this app changed ~/.config/projectile-committing/setups.json: general > tools > gh (was \"Not at all\", now \"Freely\")."
-                .into(),
+        says: "Something outside the app changed what agents have to work with, and nothing was taken over: general > tools > gh (was \"Not at all\", now \"Freely\").".into(),
+        lines: vec!["general > tools > gh (was \"Not at all\", now \"Freely\")".into()],
         can_stay: true,
     });
     stage
@@ -191,10 +225,42 @@ pub(crate) fn refused(look: Look, tool: &str) -> Window {
 fn troubled(look: Look) -> Window {
     let mut stage = stage(look);
     let mut found = found();
-    found.problems =
-        vec!["The secret for MAP_TOKEN can't be read from pass://agents/maps/token. It says: no such item".into()];
+    let page = "The page \"What agents have to work with\" of this project says under \"Secrets\" what to do.";
+    found.problems = vec![format!(
+        "No command of an agent runs in this project now, because the secret for MAP_TOKEN can't be read. Look whether pass://agents/maps/token is there, and whether the agents' token opens that vault. {page} It says: no such item"
+    )];
     stage.part.state.found(LIGHTHOUSE.into(), Ok(found));
     stage
+}
+
+/// The agents' sign-in at Proton Pass doesn't work.
+pub(crate) fn without_pass(look: Look, state: PassState, why: &str) -> Window {
+    let mut stage = stage(look);
+    let mut found = found();
+    found.pass = Pass { state, ends: None, soon: false, why: Some(why.into()), opens: None };
+    stage.part.state.found(LIGHTHOUSE.into(), Ok(found));
+    stage
+}
+
+/// A secret was added since the agents' sign-in was made.
+fn closed(look: Look) -> Window {
+    let mut stage = stage(look);
+    let mut found = found();
+    found.pass.opens = Some(Vec::new());
+    stage.part.state.found(LIGHTHOUSE.into(), Ok(found));
+    stage
+}
+
+pub(crate) const MISSING: &str = "Agents aren't signed in to Proton Pass. The app found no token for them at pass://agents/lighthouse/token when it started, or when you last pressed \"Check\".";
+
+fn secrets_alone(s: &Window, _: &mut Cx<Window>) -> El {
+    let list = crate::page::secrets_of(s, Some(LIGHTHOUSE));
+    col().w_full().h_full().padding(look::space::L).fill(s.look().chat).child(list)
+}
+
+fn variables_alone(s: &Window, _: &mut Cx<Window>) -> El {
+    let list = crate::page::variables_of(s, Some(LIGHTHOUSE));
+    col().w_full().h_full().padding(look::space::L).fill(s.look().chat).child(list)
 }
 
 pub(crate) fn general(s: &Window, _: &mut Cx<Window>) -> El {

@@ -547,7 +547,14 @@ mod tests {
         let new = "ses_new";
         let made = |look| {
             let mut s = window(look);
-            s.drafts = vec![Draft { session: new.into(), directory: "/work".into(), words: None, unsent: false }];
+            s.drafts = vec![Draft {
+                session: new.into(),
+                directory: "/work".into(),
+                words: None,
+                unsent: false,
+                was_in: None,
+                replaces: false,
+            }];
             tell(&mut s, setup(true));
             switch(&mut s, new, &mut Tx::default());
             for text in ["First.", "Second.", "Third."] {
@@ -585,7 +592,14 @@ mod tests {
     #[test]
     fn what_was_said_in_one_new_conversation_never_goes_to_another() {
         let mut s = window(Look::dark());
-        let draft = |new: &str| Draft { session: new.into(), directory: "/work".into(), words: None, unsent: false };
+        let draft = |new: &str| Draft {
+            session: new.into(),
+            directory: "/work".into(),
+            words: None,
+            unsent: false,
+            was_in: None,
+            replaces: false,
+        };
         s.drafts = vec![draft("ses_a"), draft("ses_b")];
         tell(&mut s, setup(true));
         for (new, words) in [("ses_a", ["A one.", "A two."]), ("ses_b", ["B one.", "B two."])] {
@@ -872,6 +886,11 @@ mod tests {
         // It repeats itself, also after the user was in another window.
         (0..5).for_each(|_| down(&mut drawn));
         drawn.update(|s, _| crate::focus(s, false));
+        down(&mut drawn);
+        assert_eq!(holds(&drawn), 1);
+        // Something may lie on that key. Typing a space elsewhere lets nothing go.
+        let space = || KeyEvent { key: rune::Key::Text(" ".into()), mods: rune::Mods::default() };
+        drawn.update(move |s, tx| assert!(!crate::key_up(s, &space(), tx)));
         down(&mut drawn);
         assert_eq!(holds(&drawn), 1);
         drawn.update(move |s, tx| _ = crate::key_up(s, &f9(), tx));

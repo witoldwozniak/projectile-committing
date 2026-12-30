@@ -3,15 +3,14 @@
 
 use look::{Look, corner, motion, size, space, text};
 use rune::memo::layout_size;
-use rune::{El, Tx, col, row};
+use rune::{El, Key, KeyEvent, Mods, Tx, col, el, row};
 use rune_core::time::Instant;
-use rune_kit::{MinApplies, SplitAxis, SplitPane, TextInput};
+use rune_kit::{MinApplies, SplitAxis, SplitPane};
 use rune_theme_opencode::icons;
-use types::agents::Since;
-use types::{Command, Item};
+use types::Item;
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
-use crate::{DisplayHost, State, changes, files, folder, shown, term, web};
+use crate::{DisplayHost, State, attached, changes, files, folder, offers, opened, shown, term, terminals, web};
 
 /// The least width in which two things stand beside each other.
 const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
@@ -121,6 +120,18 @@ pub fn strip_key(session: &str, at: usize) -> String {
     format!("tabs-{session}-{at}")
 }
 
+/// The keys of the parts of the display that is on screen: the tabs of each side, and what is in front there.
+pub fn parts<H: DisplayHost>(s: &H) -> Vec<String> {
+    let Some(session) = s.here() else { return Vec::new() };
+    let state = s.display();
+    let Some(canvas) = state.canvases.get(&session) else { return Vec::new() };
+    let fronts = fronts(state, canvas, &session).into_iter();
+    let parts = fronts
+        .enumerate()
+        .flat_map(|(at, tab)| [strip_key(&session, at), shown::place_key(&format!("{session}/{}", tab.id))]);
+    parts.collect()
+}
+
 /// Tabs, and under them what is in front.
 fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Option<&str>, split: bool) -> El {
     let look: &Look = s.look();
@@ -158,7 +169,30 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         )
     });
     // The tabs scroll when they need more room than there is, and what is beside them stays.
-    let scrolled = row().key(strip_key(session, at)).h_full().shrink_by(1.0).min_w(0.0).scroll_x().children(strip);
+    let scrolled = row().key(strip_key(session, at)).h_full().shrink_by(1.0).min_w(0.0).scroll_x().scroll_x_wheel(true);
+    let scrolled = scrolled.children(strip);
+    // What an agent showed and nobody can see.
+    let is_beyond = |tab: &&&Tab| {
+        let looks = s.display().beyond.get(&(session.to_owned(), tab.id.clone()));
+        Some(&*tab.id) != open && looks == Some(&crate::LOOKS)
+    };
+    let beyond: Vec<&&Tab> = tabs.iter().filter(is_beyond).collect();
+    let beyond = beyond.first().map(|first| {
+        let to = format!("tab-{}", first.id);
+        let says = match beyond.len() {
+            1 => "1 new tab is out of sight".to_owned(),
+            many => format!("{many} new tabs are out of sight"),
+        };
+        look::button(look, &format!("beyond-{at}"), &format!("{} new", beyond.len()))
+            .label(says.clone())
+            .help(says)
+            .h(look.icon)
+            .px(space::S)
+            .ml(space::XS)
+            // Whoever is writing goes on there.
+            .preserve_focus_on_press(true)
+            .on_press(move |_: &mut H, tx: &mut Tx| tx.scroll_into_view(to.clone()))
+    });
     let strip = row()
         .key("tabs")
         .role("tablist")
@@ -168,12 +202,14 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .items_center()
         .fill(look.side)
         .child(scrolled)
+        .children(beyond)
         .child(row().key("plus").shrink_by(0.0).px(space::XS).child(plus))
         .child(rune::spacer())
         .children(over.map(|over| row().key("beside").shrink_by(0.0).pr(space::XS).child(over)));
     let empty = tabs.is_empty();
-    let sheet = (empty || s.display().plus.get(session) == Some(&at)).then(|| {
-        let (sheet, session) = (sheet(s, session), session.to_owned());
+    let is_offering = empty || s.display().plus.get(session) == Some(&at);
+    let sheet = is_offering.then(|| {
+        let (sheet, session) = (offers::view(s, session, empty), session.to_owned());
         // Without a tab there is nothing under it to go back to.
         if empty {
             sheet
@@ -183,18 +219,24 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
             })
         }
     });
-    let content = match front {
-        Some(tab) => content(s, session, Some(&tab.id), &tab.item),
-        None => note(look, "Nothing here yet", "You and the agent can open files, pages and more here while you talk."),
-    };
+    let content = front.map(|tab| {
+        let content = content(s, session, Some(&tab.id), &tab.item);
+        col().w_full().h(0.0).grow(1.0).min_h(0.0).child(content)
+    });
     col()
         .w_full()
         .h_full()
         .child(strip)
         .child(look::line_across(look))
-        .child(col().w_full().h(0.0).grow(1.0).min_h(0.0).child(content))
-        .children((at == 0).then(|| s.notice(session)).flatten())
         .children(sheet)
+        .children((!empty && is_offering).then(|| look::line_across(look)))
+        .children(content)
+        .children((at == 0).then(|| s.notice(session)).flatten())
+}
+
+/// That nobody has seen it yet.
+fn dot(look: &Look) -> El {
+    el().size(space::S, space::S).radius(space::S / 2.0).fill(look.text).shrink_by(0.0)
 }
 
 fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
@@ -202,6 +244,15 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
     let (color, line, ground) =
         if open { (look.text, look.accent, look.chat) } else { (look.muted, look.side, look.side) };
     let name = title(s, session, &tab.item);
+    // An agent showed it behind what the user looked at.
+    let is_new = !open && s.display().canvases.is_unseen(session, &tab.id);
+    let mark = is_new.then(|| {
+        let tab = (session.to_owned(), tab.id.clone());
+        dot(look).key("new").on_visible(move |s: &mut H, is, _: &mut Tx| {
+            let marks = &mut s.display_mut().marks;
+            _ = if is { marks.insert(tab.clone()) } else { marks.remove(&tab) };
+        })
+    });
     let close = {
         let (session, id, item) = (session.to_owned(), tab.id.clone(), tab.item.clone());
         let close =
@@ -219,16 +270,24 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .gap(space::XS)
         .pl(space::M)
         .pr(space::XS)
-        .child(rune::text(name.clone()).font(text::BODY).color(color).truncate().grow(1.0).min_w(0.0))
+        .children(mark)
+        .child(
+            rune::text(name.clone())
+                .font(text::BODY)
+                .color(if is_new { look.text } else { color })
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
         .child(close);
-    let (session, id) = (session.to_owned(), tab.id.clone());
+    let (session, id, item) = (session.to_owned(), tab.id.clone(), tab.item.clone());
     row()
         .key(format!("tab-{}", tab.id))
         .role("tab")
-        .label(name)
+        .label(if is_new { format!("{name}, new") } else { name })
         .a11y_selected(open)
         .focusable(true)
-        .focus_ring(2.0, -2.0, look.accent)
+        .no_focus_ring()
         .h_full()
         .shrink_by(0.0)
         .max_w(200.0)
@@ -240,9 +299,11 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .transition(motion::arrive())
         .child(col().h_full().grow(1.0).min_w(0.0).child(row().w_full().h(2.0).shrink_by(0.0).fill(line)).child(label))
         .child(look::line_down(look))
+        .child(look::ring_over(look, &format!("tab-{}", tab.id)))
         .on_press(move |s: &mut H, _: &mut Tx| {
             s.display_mut().canvases.open(&session, &id);
             crate::ask(s, &session, Ask::Open { tab: id.clone() });
+            opened::by_user(s, &session, &item);
         })
 }
 
@@ -265,6 +326,8 @@ fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item)
         Item::Web { address, profile } => web::view(s, session, tab.unwrap_or("over"), address, *profile),
         Item::Terminal { name } => term::view(s, session, name),
         Item::Chat { session } => s.chat(session),
+        Item::Duel { duel } => s.duel(duel),
+        Item::Attached { .. } => attached::view(s, item),
         Item::Asked { request, path } => changes::view(s, session, &changes::Id::Asked(request.clone(), path.clone())),
     };
     shown::placed::<H>(content, shown::key(session, tab))
@@ -287,98 +350,15 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
             let host = address.split("://").last().unwrap_or(address);
             host.trim_end_matches('/').to_owned()
         }
-        Item::Terminal { name } => name.clone(),
+        Item::Terminal { name } => {
+            let called = terminals::called(s, session).into_iter().find(|(one, _)| one.name == *name);
+            called.map_or_else(|| name.clone(), |(_, called)| called)
+        }
         Item::Chat { session } => format!("# {}", s.name(session)),
+        Item::Duel { .. } => "Duel".to_owned(),
+        Item::Attached { .. } => attached::title(s.store(), item),
         Item::Asked { path, .. } => last(path),
     }
-}
-
-/// The sheet with it leaves room for what is on the display, and scrolls when it has more.
-const SHEET: f32 = 360.0;
-
-/// What the user can open. An editor adds a button here that makes a new file and shows it.
-fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
-    let look: &Look = s.look();
-    let opens = |key: &str, words: &str, item: Item| {
-        let session = session.to_owned();
-        look::button(look, key, words).on_press(move |s: &mut H, tx: &mut Tx| {
-            crate::show(s, &session, item.clone(), host::Beside::Tab, tx);
-        })
-    };
-    // Over the window, because a deleted file can't have a tab.
-    let left = |directory: String| [s.left(&directory), s.display().files.stuck_in(&directory)].concat();
-    let left = s.directory(session).map(left).unwrap_or_default();
-    let left = left.into_iter().map(|path| {
-        let (session, item) = (session.to_owned(), Item::File { path: path.clone(), lines: None });
-        look::button(look, &format!("open-left-{path}"), &path).on_press(move |s: &mut H, tx: &mut Tx| {
-            crate::show(s, &session, item.clone(), host::Beside::Over, tx);
-        })
-    });
-    let left: Vec<El> = left.collect();
-    let left = (!left.is_empty()).then(|| {
-        let words = rune::text("Not saved, waits for you").font(text::SMALL).color(look.muted);
-        col().w_full().gap(space::S).child(words).child(row().w_full().flex_wrap().gap(space::XS).children(left))
-    });
-    let terminals = s.store().talk(session).map(|talk| talk.terminals.clone()).unwrap_or_default();
-    let next = (1..).map(|at| format!("Terminal {at}")).find(|name| terminals.iter().all(|one| one.name != *name));
-    let new = {
-        let (session, name) = (session.to_owned(), next.expect("there is always a next number"));
-        look::button(look, "open-terminal", "New terminal").on_press(move |s: &mut H, tx: &mut Tx| {
-            s.send(Command::StartTerminal { session: session.clone(), name: name.clone(), command: None });
-            crate::show(s, &session, Item::Terminal { name: name.clone() }, host::Beside::Tab, tx);
-        })
-    };
-    let running = terminals
-        .iter()
-        .map(|one| opens(&format!("open-terminal-{}", one.id), &one.name, Item::Terminal { name: one.name.clone() }));
-    let threads = s.store().threads(session);
-    let threads = threads.iter().map(|thread| {
-        let words = format!("# {}", s.name(&thread.id));
-        opens(&format!("open-chat-{}", thread.id), &words, Item::Chat { session: thread.id.clone() })
-    });
-    let buttons = row()
-        .w_full()
-        .flex_wrap()
-        .gap(space::XS)
-        .child(opens("open-files", "Files", Item::Folder { path: String::new() }))
-        .child(opens("open-changes", "Changes", Item::Changes { since: Since::LastCommit }))
-        .children(running)
-        .child(new)
-        .children(s.more(session));
-    // Any number of them can be there, so they come last.
-    let threads: Vec<El> = threads.collect();
-    let threads = (!threads.is_empty()).then(|| row().w_full().flex_wrap().gap(space::XS).children(threads));
-    let address = {
-        let session = session.to_owned();
-        TextInput::new(&s.display().address)
-            .label("Address of a web page")
-            .placeholder("Address of a web page")
-            .on_edit(|s: &mut H| &mut s.display_mut().address)
-            .on_submit(move |s: &mut H, tx: &mut Tx| {
-                let words = std::mem::take(&mut s.display_mut().address).text.clone();
-                let Some(address) = web::address(&words) else { return };
-                let page = Item::Web { address, profile: types::Profile::User };
-                crate::show(s, &session, page, host::Beside::Tab, tx);
-            })
-            .build(&look.kit())
-            .key("display-address")
-    };
-    col()
-        .key("display-sheet")
-        .w_full()
-        .shrink_by(1.0)
-        .min_h(0.0)
-        .max_h(SHEET)
-        .scroll(rune::ScrollSpec { stick_bottom: false })
-        .padding(space::M)
-        .gap(space::S)
-        .fill(look.side)
-        .children(left)
-        .child(rune::text("Open").font(text::SMALL).color(look.muted))
-        .child(buttons)
-        .child(row().w_full().max_w(420.0).child(address.w_full()))
-        .children(threads)
-        .transition(motion::arrive())
 }
 
 /// The dialog over the window, with a file that a link led to. The window draws it above everything else.
@@ -403,6 +383,7 @@ pub fn layer<H: DisplayHost>(s: &H) -> Option<El> {
         .pr(space::S)
         .fill(look.side)
         .child(rune::text(title(s, session, item)).font(text::HEADING).color(look.text).truncate().grow(1.0).min_w(0.0))
+        .children(attached::others(s, item))
         .children(has_tabs.then_some(move_there))
         .child(close.on_press(|s: &mut H, _: &mut Tx| crate::close_dialog(s)));
     let dialog = col()
@@ -411,6 +392,11 @@ pub fn layer<H: DisplayHost>(s: &H) -> Option<El> {
         .label(title(s, session, item))
         .modal(true, |s: &mut H| {
             crate::close_over(s);
+        })
+        .on_key(|s: &mut H, ev: &KeyEvent, _: &mut Tx| match ev.key {
+            Key::Left if ev.mods == Mods::NONE => attached::turn(s, true),
+            Key::Right if ev.mods == Mods::NONE => attached::turn(s, false),
+            _ => false,
         })
         .w_full()
         .h_full()
@@ -444,6 +430,12 @@ pub fn bar(look: &Look) -> El {
         .gap(space::S)
         .px(space::M)
         .border_sides([0.0, 0.0, size::LINE, 0.0], look.line)
+}
+
+/// Warns that the lines `hidden` have characters that nobody sees. They can hide words, or turn them around.
+pub fn unseen(look: &Look, hidden: &[u32]) -> Option<El> {
+    let words = || format!("Characters that you can't see are on {}.", crate::kind::named(hidden));
+    (!hidden.is_empty()).then(|| warning(look, &words()))
 }
 
 /// What stands where there is nothing to show, and why.

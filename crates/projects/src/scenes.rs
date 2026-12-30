@@ -10,6 +10,13 @@ use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
 pub(crate) type Window = Stage<State>;
 
 impl ProjectsHost for Window {
+    // As the overview keeps it.
+    fn sums_up(&self) -> Option<bool> {
+        Some(self.kept.get("overview").is_none_or(|kept| kept["only_on_click"] != true))
+    }
+    fn sum_up(&mut self, on: bool) {
+        self.kept.insert("overview".into(), serde_json::json!({ "only_on_click": !on }));
+    }
     fn projects(&self) -> &State {
         &self.part
     }
@@ -24,6 +31,9 @@ impl ProjectsHost for Window {
     }
     fn listed(&self) -> bool {
         true
+    }
+    fn open_duel(&mut self, duel: &str, _: &mut Tx) {
+        self.say(format!("Opened {duel}"));
     }
     fn same_folders(&self) -> bool {
         true
@@ -88,6 +98,8 @@ pub fn scenes() -> Vec<Scene> {
             swapped,
             draw,
         ),
+        Scene::new("projects/narrow", "The channels are folded, behind a button", (900.0, 600.0), project, draw),
+        Scene::new("projects/unfolded", "They lie over the chat until one is chosen", (700.0, 600.0), unfolded, draw),
         Scene::new("projects/dragging", "A project is dragged between two others", (420.0, 520.0), dragging, draw),
         Scene::new(
             "projects/edges",
@@ -99,7 +111,21 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
         Scene::new("projects/first", "Nothing was written yet, and there is no project", (900.0, 520.0), first, draw),
         Scene::new("projects/work", "Tasks to start, and reports to ask for", (1300.0, 1300.0), work, draw),
+        Scene::new("projects/many", "Home with 13 projects", (1400.0, 1500.0), many, draw),
+        Scene::new("projects/one", "Home with one project", (1400.0, 900.0), one, draw),
         Scene::new("projects/answer", "A thread whose Worker asked the user something", (1300.0, 500.0), answer, draw),
+        Scene::new("projects/held", "A Worker that is held back after a missed change", (1300.0, 640.0), held, draw),
+        Scene::new("projects/held-phone", "The same on Home of a phone", (375.0, 700.0), held_on_home, page),
+        Scene::new(
+            "projects/held-long",
+            "The same with a long goal that nobody agreed to",
+            (640.0, 500.0),
+            held_long,
+            draw,
+        ),
+        Scene::new("projects/renaming", "The name of a thread is written in place", (1300.0, 520.0), renaming, draw),
+        Scene::new("projects/channel-menu", "The menu of a thread", (1300.0, 520.0), channel_menu, draw),
+        Scene::new("projects/moved", "Words of a conversation that was deleted", (1300.0, 700.0), moved, draw),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
         Scene::new("projects/away", "Home while the work tracker is away", (1300.0, 700.0), away, draw),
         Scene::new("projects/asked", "A question with its answers, in a note and on Home", WINDOW, asked, draw),
@@ -187,6 +213,33 @@ pub(crate) fn start(look: Look) -> Window {
     stage.hear_tracker(tracker::Update::All(sample::night()));
     stage.place = Place::Home;
     poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// The user wrote something in a conversation of the project Garden, which was deleted while they were elsewhere.
+fn renaming(look: Look) -> Window {
+    let mut stage = project(look);
+    crate::rename::begin(&mut stage, "ses_player_guide", crate::rename::At::Channels, None, &mut Tx::default());
+    stage
+}
+
+fn channel_menu(look: Look) -> Window {
+    let mut stage = project(look);
+    let of = crate::menu::Of::Channel("ses_player_guide".into());
+    crate::menu::open(&mut stage, of, "channel-ses_player_guide".into(), rune::Side::Bottom, &mut Tx::default());
+    stage
+}
+
+pub(crate) fn moved(look: Look) -> Window {
+    let mut stage = start(look);
+    stage.drafts.push(types::Draft {
+        session: "ses_instead".into(),
+        directory: sample::folder("Garden"),
+        words: Some("Plant the roses beside the gate, and not".into()),
+        unsent: false,
+        was_in: Some(types::Deleted { name: Some("rose-bed".into()) }),
+        replaces: true,
+    });
     stage
 }
 
@@ -335,8 +388,8 @@ pub(crate) fn work(look: Look) -> Window {
     });
     stage.hear_tracker(tracker::Update::All(few.collect()));
     let command = types::Shortcut {
-        id: format!("command:{UPDATE_NOW}"),
-        name: UPDATE_NOW.into(),
+        id: format!("command:{REPORT}"),
+        name: REPORT.into(),
         description: "Writes a report".into(),
         kind: types::ShortcutKind::Command,
         from: types::ShortcutFrom::User,
@@ -350,6 +403,103 @@ pub(crate) fn work(look: Look) -> Window {
     for id in ["ses_harbor", LIGHTHOUSE_COORDINATOR] {
         let info = stage.store.session(id).unwrap().clone();
         stage.hear(Update::Session(Box::new(types::Session { agent: Some("coordinator".into()), ..info })));
+    }
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// Those of the sample.
+fn projects() -> Vec<types::Project> {
+    let told = sample::told().into_iter().rev().find_map(|told| match told.update {
+        Update::Projects(projects) => Some(projects),
+        _ => None,
+    });
+    told.expect("the sample names them")
+}
+
+/// The same work with eight more projects, in which little goes on.
+pub(crate) fn many(look: Look) -> Window {
+    let mut stage = work(look);
+    let names = ["Mill", "Bridge", "Bakery", "Forge", "Theater", "Library", "Quarry", "Ferry"];
+    let more = names.map(|name| types::Project {
+        id: format!("prj_{}", name.to_lowercase()),
+        name: name.into(),
+        directory: sample::folder(name),
+        ..Default::default()
+    });
+    let mut all = stage.store.projects.order().to_vec();
+    all.extend(more.iter().map(|project| project.directory.clone()));
+    stage.hear(Update::Projects(projects().into_iter().chain(more).collect()));
+    stage.store.arrange(&all);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// What the user begins with.
+pub(crate) fn one(look: Look) -> Window {
+    let mut stage = work(look);
+    let first: Vec<types::Project> = projects().into_iter().take(1).collect();
+    let ours = |record: &&tracker::Record| {
+        let project = record.content.project().and_then(|id| stage.store.records.get(id));
+        match &project.unwrap_or(record).content {
+            tracker::Content::Project(project) => project.directory == first[0].directory,
+            _ => false,
+        }
+    };
+    let records = stage.store.records.iter().filter(ours).cloned().collect();
+    stage.hear_tracker(tracker::Update::All(records));
+    let sessions = stage.store.sessions().filter(|info| info.directory != first[0].directory);
+    let others: Vec<String> = sessions.map(|info| info.id.clone()).collect();
+    others.into_iter().for_each(|id| stage.hear(Update::Gone(id)));
+    let order = vec![first[0].directory.clone()];
+    stage.store.projects = Default::default();
+    stage.hear(Update::Projects(first));
+    stage.store.arrange(&order);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// The user started it as one that asks first. A change was missed, and it has all rights now.
+pub(crate) fn held(look: Look) -> Window {
+    let mut stage = answer(look);
+    let mut agreed = stage.store.records.get("task_next_0").expect("it is in the sample").clone();
+    let tracker::Content::Task(task) = &mut agreed.content else { unreachable!("it is a task") };
+    task.permissions = Some(PermissionMode::AskFirst);
+    let agreed = asks::parts(task);
+    keep(&mut stage, |kept| _ = kept.agreed.insert("task_next_0".into(), agreed));
+    let mut asks = sample::asks("task_next_0", "ses_player_guide");
+    asks.id = "event_held".into();
+    let tracker::Content::Event(event) = &mut asks.content else { unreachable!("it is an event") };
+    event.asks = Some(tracker::Asks::GoOn);
+    event.why = Some("A change of this task was missed.".into());
+    stage.hear_tracker(tracker::Update::Record(Box::new(asks)));
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+pub(crate) fn held_on_home(look: Look) -> Window {
+    Window { place: Place::Home, ..held(look.for_touch()) }
+}
+
+/// Only the page, as the phone draws it.
+pub(crate) fn page(s: &Window, _: &mut Cx<Window>) -> El {
+    crate::view_page(s, crate::Places::default()).w_full().h_full().fill(s.look.chat)
+}
+
+/// A Coordinator started it with a long goal, and the user never touched it.
+pub(crate) fn held_long(look: Look) -> Window {
+    let mut stage = answer(look);
+    let mut record = stage.store.records.get("task_next_0").expect("it is in the sample").clone();
+    record.revision += 1;
+    let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+    task.goal = [&*task.goal, &["The light has to reach every corner of the room."; 40].join(" ")].join(". ");
+    let mut asks = sample::asks("task_next_0", "ses_player_guide");
+    asks.id = "event_held".into();
+    let tracker::Content::Event(event) = &mut asks.content else { unreachable!("it is an event") };
+    event.asks = Some(tracker::Asks::GoOn);
+    event.why = Some("A change of this task was missed.".into());
+    for record in [record, asks] {
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
     }
     poll(&mut stage, &mut Tx::default());
     stage
@@ -385,6 +535,13 @@ fn asked(look: Look) -> Window {
     stage
 }
 
+fn unfolded(look: Look) -> Window {
+    let mut stage = project(look);
+    beside(&stage, 700.0);
+    stage.part.channels_over = Some(stage.place());
+    stage
+}
+
 fn notes(look: Look) -> Window {
     let mut stage = project(look);
     let tx = &mut Tx::default();
@@ -406,6 +563,7 @@ fn notes(look: Look) -> Window {
 
 pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
     s.part.less_motion(cx.is_reduced_motion());
+    let room = crate::beside(s, cx.window_size().0);
     let look = &s.look;
     let empty = |words: &str| {
         let words = rune::text(words.to_owned()).font(text::BODY).color(look.muted);
@@ -422,9 +580,11 @@ pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
                     col().w_full().padding(gap).gap(gap).children(asked_here(s, &session)).child(text_box)
                 }
             };
-            let chat = col().child(heading(s, &session, None)).child(empty("The chat")).child(foot);
+            let alone = room < BOTH;
+            let to_display = alone.then_some((|_, _| {}) as fn(&mut Window, &mut Tx));
+            let chat = col().child(heading(s, &session, to_display)).child(empty("The chat")).child(foot);
             let chat = chat.h_full();
-            columns(s, cx.window_size().0 - SIDE, chat, empty("The display"))
+            if alone { chat } else { columns(s, room, chat, empty("The display")) }
         }
         _ => view_page(s, Places::default()),
     };

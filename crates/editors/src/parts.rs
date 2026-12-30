@@ -8,7 +8,7 @@ use rune::{El, Tx, col};
 use serde_json::{Value, json};
 use types::{Command, Ticket, Update};
 
-use crate::server::{Page, Server};
+use crate::server::Page;
 use crate::{Answers, Asset, Editor, EditorsHost, State, Told};
 
 /// Under which name the window keeps something for the pages, and for how many files.
@@ -120,10 +120,10 @@ pub fn close<H: EditorsHost>(s: &mut H, place: &At) {
 pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let (now, waker, clipboard) = (s.clock(), s.waker(), s.has_clipboard());
     let kept = s.kept(KEPT).cloned().unwrap_or_default();
-    let State { parts, pages, server, .. } = s.editors_mut();
+    let State { parts, pages, servers, .. } = s.editors_mut();
     let (mut watch, mut blind, mut told) = (Vec::new(), Vec::new(), Vec::new());
     let (mut changed, mut closed) = (false, Vec::new());
-    let (mut lost, mut back) = (Vec::new(), Vec::new());
+    let (mut lost, mut back, mut left) = (Vec::new(), Vec::new(), Vec::new());
     for (place, part) in parts.iter_mut() {
         if !std::mem::replace(&mut part.watched, true) {
             watch.push(place.clone());
@@ -131,17 +131,13 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
         blind.extend(part.blind.take().map(|why| (place.1.clone(), why)));
         if let Some(answers) = part.answers.take() {
             changed = true;
-            if server.is_none() {
-                match Server::start() {
-                    Ok(started) => *server = Some(started),
-                    Err(why) => {
-                        part.problem = Some(why);
-                        continue;
-                    }
+            let page = match servers.page(part.assets, part.turn, "", waker.clone(), clipboard) {
+                Ok(page) => page.answered_by(answers, part.new),
+                Err(why) => {
+                    part.problem = Some(why);
+                    continue;
                 }
-            }
-            let server = server.as_ref().expect("started above");
-            let page = server.page(part.assets, part.turn, "", waker.clone(), clipboard).answered_by(answers, part.new);
+            };
             page.keep(kept[name(place)].clone());
             part.page = Some(page);
         }
@@ -158,7 +154,9 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
             if finished || now >= until && !open {
                 closed.push(place.clone());
             } else if now >= until && (part.came_back || page.is_gone()) {
-                lost.push(format!("What was still open in {} is lost: its page didn't answer.", place.1));
+                let words = page.left(true);
+                lost.push(crate::gone(&place.1, !words.is_empty()));
+                left.push((place.clone(), words));
                 closed.push(place.clone());
             } else if now >= until {
                 page.ask_to_finish(false);
@@ -168,6 +166,7 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
             }
             tx.wake_after(std::time::Duration::from_secs_f64((until - now).max(0.0)));
         }
+        left.push((place.clone(), page.left(false)));
         page.show(part.turn, "", false);
         told.extend(page.told().into_iter().map(|told| (place.clone(), told)));
     }
@@ -183,6 +182,10 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
         if let Some(part) = s.editors_mut().parts.get_mut(&(directory, path)) {
             part.watch = Some(ticket);
         }
+    }
+    for (place, words) in left {
+        changed |= !words.is_empty();
+        crate::words::found(s.editors_mut(), &place, words);
     }
     changed |= !lost.is_empty() || !back.is_empty();
     lost.into_iter().for_each(|words| s.say(words));

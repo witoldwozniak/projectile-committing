@@ -43,7 +43,7 @@ All springs, times and distances are values in one place, like the colors, and e
 
 - Each channel has its own display, so switching channels switches the display too.
 - It opens Docs, Slides, Whiteboard, Data, Design, Sheets, 3D Builds, PDFs, a browser, files, a terminal, changes in the code and a chat with another thread. The last one lets the Coordinator hand the user over to a Worker while the main chat stays open.
-- The user and the agents can both open things. A pane that the user types in is locked for agents, until the text is saved and nothing was typed for a few minutes.
+- The user and the agents can both open things. A tab that the user types in is locked for agents: one with a file until the text is saved and nothing was typed for a few minutes, and any other, such as a chat, until half a minute after the last letter or until the message is sent. What an agent shows meanwhile waits behind it with a dot.
 - Everything opens as a tab. Something moves beside another only when it was asked for side by side and both keep at least 480 units of width. When the window gets too narrow, the split folds back into tabs, and it returns when there is room.
 
 ### Where links open
@@ -102,7 +102,7 @@ Everything runs on the user's computer, so agents could use whatever is installe
 
 - **Command-line tools,** such as `just`, `direnv`, `chezmoi`, `gh`, `cf`, `pass-cli`, `proton-drive` and `protonvpn`. The app knows common ones, and any other can be added. For each it shows whether it is installed, its version and whether it is signed in. When a sign-in is missing, a button opens a terminal with the right command, and a task that needs the tool says so before it starts.
 - **How far agents may go with each:** freely, look only and ask for the rest, always ask, or not at all. What counts as looking is a list that comes with each known tool. A tool that the app doesn't know starts with "always ask". So does whatever changes the whole computer, such as a VPN connection or the user's dotfiles.
-- **Variables:** those from the project's `.envrc`, once the user has allowed that file in `direnv`, and others that are set here.
+- **Variables:** those from the project's `.envrc`, once the user has allowed that file on the project's page, and others that are set here.
 - **Secrets** are references, such as `pass://vault/item/field`. The app reads them when a thread starts and never stores or shows their values. For Proton Pass, agents get a token of their own that opens only the vaults the user picked, never the user's own sign-in.
 - **The project's own commands:** recipes from its `justfile` and any others that are set here stand in the slash commands and the command palette, for the user and for agents.
 - **New worktrees:** what to run when one is made, such as installing packages, and what to run before one is removed.
@@ -202,7 +202,7 @@ Besides dictation, a thread can be switched to voice: the user talks and the age
 | Report | Project, time, what happens now, what waits for the user, what is next |
 | Reaction, reply thread, bookmark, reminder, edit | The message it belongs to, who made it, when |
 
-Coordinators report when a project has been idle for 30 to 60 minutes after work, every 30 to 60 minutes during long work, and when the user asks with "Update now".
+Coordinators report when a project has been idle for 30 to 60 minutes after work, every 30 to 60 minutes during long work, and when the user asks with "Ask for a report".
 
 ### Other programs
 
@@ -226,7 +226,7 @@ Coordinators report when a project has been idle for 30 to 60 minutes after work
 ### The code this starts from
 
 - A Cargo workspace with a crate for each part, and TypeScript for the agent team. Which file belongs to whom, and how the crates fit together, is in [crates/README.md](../crates/README.md). On a cloud machine with 4 cores and 15 GB of memory the first build takes about nine minutes and 5 GB.
-- Some of the window is still made of OpenCode Desktop's own crates. Which of our crates uses which, and until when, is in `crates/opencode-crates.json`.
+- The window draws all of its views itself. Only the adapter and the wrappers of the browser, the terminal and Hex use OpenCode's crates. Which uses which, and why, is in `crates/opencode-crates.json`.
 - No real model is known to have finished a task with the team in `team/`.
 - `untilQuiet()` in `team/start.ts` looks for running commands only in the team's own folder. Once the window can start conversations in other folders on that server, it has to ask for each.
 - OpenCode and Rune change daily. Pin only the pair of an OpenCode release: a Rune between releases has crashed.
@@ -257,7 +257,7 @@ Gaps in the client: it can't send such a message, it never says whether going ba
 
 - OpenCode's plugins have a hook that runs before each command and can change its variables: `shell`, `create.before`, with `command`, `cwd` and `env` (`packages/plugin/src/promise/shell.ts`). This is where a project's variables and secrets go in.
 - Its permission rules match a command's text, such as `cf deploy *` (`team/config/opencode.json` has examples). The four levels of "How far agents may go" become such rules.
-- `direnv export json` prints what an `.envrc` changes, and `direnv` loads only files that were allowed with `direnv allow`. The app never allows one by itself.
+- `direnv export json` prints what an `.envrc` changes, and `direnv` loads only files that were allowed with `direnv allow`. The app never allows one by itself, and what `direnv` remembers isn't enough for it: the user allows the content on the project's page.
 - `pass-cli run --env-file` fills in `pass://` references and hides them in the output ([documentation](https://protonpass.github.io/pass-cli/commands/contents/run/)). Tokens for agents exist as `pass-cli agent`. How they are used has to be read from its `--help`, because no official page was found.
 - Command names: Proton Drive's is `proton-drive`, Proton VPN's is `protonvpn`. The VPN is one connection for the whole computer, the agents' own included.
 - T3 Code's `docs/user/project-settings.md`, `t3-json.md`, `tools.md` and `secrets.md` describe how a project's settings follow the general ones, scripts for new worktrees, and a private card on which an agent asks for a secret.
@@ -499,7 +499,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Tasks and messages between agents**
 
 - Problem: the three roles are fixed, all use the coordinator's model, and a coordinator exists only for this repository.
-- Check: with the stand-in model, a task that names a goal, a provider, a model, an effort, a permission mode, a folder or new worktree and a check starts a session with exactly those, shows its state on the home screen, and ends as done, failed or waiting for the user; the same task can be started with several models at once. A coordinator can be started for any project folder, and "Update now" makes it store a report in the tracker. Every start, end, merge, failure and decision is stored as an event with its reason. Asked to undo a merged task, the Coordinator makes a change that takes back exactly its commits. A Worker's post on another project's main channel reaches that Coordinator and shows who sent it. A Worker's message to another Worker of its project wakes that one alone, and the Coordinator finds it in its list of what was settled without it. Two agents that keep writing without any change in files, tasks or answers are stopped, and the Coordinator is told. The existing rules against a bad merge still hold in a test against a stand-in for GitHub.
+- Check: with the stand-in model, a task that names a goal, a provider, a model, an effort, a permission mode, a folder or new worktree and a check starts a session with exactly those, shows its state on the home screen, and ends as done, failed or waiting for the user; the same task can be started with several models at once. A coordinator can be started for any project folder, and "Ask for a report" makes it store a report in the tracker. Every start, end, merge, failure and decision is stored as an event with its reason. Asked to undo a merged task, the Coordinator makes a change that takes back exactly its commits. A Worker's post on another project's main channel reaches that Coordinator and shows who sent it. A Worker's message to another Worker of its project wakes that one alone, and the Coordinator finds it in its list of what was settled without it. Two agents that keep writing without any change in files, tasks or answers are stopped, and the Coordinator is told. The existing rules against a bad merge still hold in a test against a stand-in for GitHub.
 - Scope: the user and the coordinator can create and start tasks. The builder and the reviewer become ready-made tasks that can be changed. Owns `team/`, except the canvas plugin. A report has four parts: what happens now, what waits for the user, what is next, and the time.
 - Pointers: `team/config/agents/`, `team/config/pull-requests/`, `team/start.ts`; T3 Code's `docs/user/subagents.md`.
 - Carries out: how work is given to agents.

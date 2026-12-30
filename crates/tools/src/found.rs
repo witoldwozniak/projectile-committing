@@ -17,6 +17,10 @@ pub struct Found {
     pub commands: Vec<CommandFound>,
     pub servers: Vec<Server>,
     pub skills: Vec<Skill>,
+    /// Automations of ended tasks, which wait for the user.
+    pub held: Vec<Held>,
+    /// The agents' own sign-in at Proton Pass, with which their secrets are read.
+    pub pass: Pass,
     /// What keeps the setup from working, such as a secret that can't be read.
     pub problems: Vec<String>,
 }
@@ -40,6 +44,11 @@ struct InstalledFound {
 pub struct Envrc {
     pub state: EnvrcState,
     pub file: Option<String>,
+    /// What stands in one that isn't allowed, and the mark of just that. `None`: it is too long, or no text.
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub mark: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -48,7 +57,7 @@ pub enum EnvrcState {
     /// There is no such file.
     None,
     Loaded,
-    /// The user hasn't allowed it, or not since it was changed.
+    /// The user hasn't allowed it on the page, or not since it was changed.
     Blocked,
     /// `direnv` isn't installed.
     Missing,
@@ -73,6 +82,67 @@ pub enum Source {
 pub struct Server {
     pub name: String,
     pub on: bool,
+}
+
+/// An automation that is held back (`team/config/setups/automations.ts`).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Held {
+    pub id: String,
+    pub name: String,
+    pub kind: Kind,
+    /// What it runs, whole.
+    pub runs: String,
+    /// The conversation that a prompt goes to. `None`: a new one each time, or it is no prompt.
+    pub to: Option<String>,
+    pub when: String,
+    pub why: String,
+    /// For which end or limit of the task. The plugin gets it back when the user lets the automation go on.
+    pub mark: Option<String>,
+    /// Of the task. `None`: it was removed.
+    pub goal: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Pass {
+    pub state: PassState,
+    /// The day on which the token ends, such as "2027-03-29". `None`: nobody could tell.
+    pub ends: Option<String>,
+    /// That is within a week.
+    pub soon: bool,
+    /// Why it doesn't work.
+    pub why: Option<String>,
+    /// The items that it opens, each as `pass://vault/item`. `None`: it wasn't made on the page "Set up", so nobody can tell.
+    #[serde(default)]
+    pub opens: Option<Vec<String>>,
+}
+
+impl Pass {
+    /// Whether agents surely can't open what `reference` names.
+    pub fn is_closed(&self, reference: &str) -> bool {
+        // `pass://vault/item/field`, without the field.
+        let item = reference.rsplit_once('/').map_or(reference, |(item, _)| item);
+        self.opens.as_ref().is_some_and(|opens| !opens.iter().any(|one| one == item))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PassState {
+    Works,
+    /// `pass-cli` isn't installed.
+    NoProgram,
+    #[default]
+    Missing,
+    Refused,
+    Ended,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Shell,
+    Code,
+    Prompt,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

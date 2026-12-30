@@ -2,7 +2,7 @@
 // and Delivery.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync } from "node:fs"
+import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { type Mode, rules } from "./modes.ts"
 import { TALK_BETWEEN_TWO, until, World } from "./stand-ins.ts"
@@ -68,22 +68,6 @@ async function events(id: string, count: number) {
 const sessionOf = async (id: string) => (await world.task(id)).fields.session!
 const started = async (coordinator: string, input: object) => idIn(await world.use(coordinator, "task_start", { why: "To try it", where: "folder", ...input }))
 
-test("one task goes to several models at once, each in a worktree of its own", async () => {
-	const { folder } = await world.project("several")
-	const coordinator = await world.session(folder)
-	for (const model of ["standin", "other"]) world.answers.unshift({ model, said: "What to do:\n> Draw a lamp", turns: [done("Drawn."), { text: "(quiet)" }] })
-	const said = await world.use(coordinator, "task_start", { goal: "Draw a lamp", models: [LAMP, { provider: "first", id: "other" }], why: "To compare them" })
-	const ids = [...new Set(said.match(/task_[0-9a-f]+/g))]
-	expect(ids).toHaveLength(2)
-	const tasks = await Promise.all(ids.map((id) => world.task(id)))
-	expect(tasks.map(({ fields }) => fields.model)).toEqual([LAMP, { provider: "first", id: "other" }])
-	const infos = await Promise.all(tasks.map(({ fields }) => world.info(fields.session!)))
-	expect(new Set(infos.map(({ location }) => location.directory)).size).toBe(2)
-	expect(infos.map(({ model }) => `${model.providerID}/${model.id}`)).toEqual(["second/standin", "first/other"])
-	await until("both to be done", async () => (await Promise.all(ids.map(state))).every((one) => one === "done"))
-	expect(await world.use(coordinator, "task_start", { goal: "Draw", models: [LAMP, LAMP], where: "folder", why: "x" })).toContain("can't work in the same folder")
-}, LIMIT)
-
 test("what a task names has to be there, and nothing is left behind otherwise", async () => {
 	const { folder } = await world.project("wrong")
 	const other = await world.project("elsewhere")
@@ -110,14 +94,24 @@ test("what a task names has to be there, and nothing is left behind otherwise", 
 test("a task ends as failed, or as waiting for the user, and the Coordinator can have the Worker go on", async () => {
 	const { folder } = await world.project("ends")
 	const coordinator = await world.session(folder)
-	world.work("Find the key", end("needs_user", "Which door is it for?"))
+	// With a check too, which mustn't take the question's place in the window.
+	const question = `Which door is it for?\n${"- One of many doors, with all that is known about it.\n".repeat(20)}Say its color.`
+	world.work("Find the key", end("needs_user", " \n "), { tools: [{ name: "task_end", input: { state: "needs_user", summary: question, check: "I looked at all doors." } }] })
 	const id = await started(coordinator, { goal: "Find the key" })
 	const worker = await sessionOf(id)
 	await until("the question", async () => (await heard(coordinator)).some((text) => text.includes("> Which door is it for?")))
 	expect(await state(id)).toBe("needs_user")
+	const asked = (await events(id, 2)).at(-1)
+	expect([asked.what, asked.text, asked.why, asked.asks]).toEqual(["asked", `Find the key: ${question}`, undefined, "answer"])
+	const shown = async () => (await world.shown())?.filter(({ title }) => title.startsWith("Waits for you")).map(({ text, session }) => [text.slice(0, 32), session])
+	if (await world.shown()) await until("the user to be told", async () => (await shown())!.length > 0)
+	const told = [[`Find the key: ${question}`.slice(0, 32), worker]]
+	expect((await shown()) ?? told).toEqual(told)
+	expect(JSON.stringify((await world.steps(worker))[0].state)).toContain("The question is empty")
 	world.answer("It is the red door", end("failed", "There is no key."))
 	await world.use(coordinator, "task_go_on", { task: id, text: "It is the red door" })
 	await until("the task to fail", async () => (await state(id)) === "failed")
+	await until("that to be taken back", async () => !(await shown())?.length)
 	expect((await heard(worker)).some((text) => text.startsWith(`From: the agent ${coordinator}, not the user`) && text.includes("> It is the red door"))).toBe(true)
 	expect((await events(id, 4)).map(({ what }) => what)).toEqual(["started", "asked", "wrote", "failed"])
 	// It is done only with a check.
@@ -280,11 +274,11 @@ test("two Workers that write to each other without end are stopped, and the Coor
 test("a Coordinator in any folder reports when the user asks, and knows its project's instructions", async () => {
 	const { id: project, folder } = await world.project("anywhere", { "AGENTS.md": "Name every lamp after its room.\n" })
 	const coordinator = await world.session(folder)
-	expect((await world.call("POST", `session/${coordinator}/command`, { name: "update-now", text: "" })).status).toBeLessThan(300)
+	expect((await world.call("POST", `session/${coordinator}/command`, { name: "report", text: "" })).status).toBeLessThan(300)
 	await until("the question", async () => (await heard(coordinator)).some((text) => text.includes("The user asks how the project stands now")))
 	await world.idle(coordinator)
 	world.answer("The user asks how the project stands", { tools: [{ name: "project_report", input: { now: "All lamps are lit.", waits: "", next: "The harbor." } }] })
-	await world.call("POST", `session/${coordinator}/command`, { name: "update-now", text: "" })
+	await world.call("POST", `session/${coordinator}/command`, { name: "report", text: "" })
 	await until("the report", async () => (await world.records("report")).some(({ fields }) => fields.project === project))
 	expect((await world.records("report")).find(({ fields }) => fields.project === project)).toMatchObject({ made: { by: { agent: coordinator } }, fields: { now: "All lamps are lit.", waits: "", next: "The harbor." } })
 	await world.use(coordinator, "note_decision", { text: "The lamps are red.", why: "Blue ones can't be seen in fog." })
@@ -497,9 +491,22 @@ test("only the user answers a question to the user", async () => {
 	await world.idle(worker)
 	await Bun.sleep(1500)
 	expect(await state(id)).toBe("needs_user")
+	await world.idle(coordinator)
+	const turns = async () => (await world.messages(coordinator)).filter(({ type }) => type === "assistant").length
+	const before = await turns()
 	// Their word alone ends it, before the Worker says how the task went.
-	await world.say(worker, { text: "Red, then." })
+	await world.say(worker, { text: "Red, then.", wait: 4000 })
 	await until("the answer to count", async () => (await state(id)) === "working")
+	expect((await events(id, 3)).at(-1)).toMatchObject({ what: "answered", who: { agent: worker }, leads_to: { session: worker }, text: "Ask the user: answered in the Worker's conversation" })
+	// The Coordinator reads it when it runs again, and isn't started for it.
+	await until("the Coordinator's note", async () => JSON.stringify(await world.messages(coordinator)).includes("was answered in the conversation of its Worker") || JSON.stringify((await world.call("GET", `session/${coordinator}/inbox`)).data ?? "").includes("was answered in the conversation"))
+	await Bun.sleep(1500)
+	expect(await turns()).toBe(before)
+	// What the user wrote is nowhere but there: it may be a password.
+	const answer = String((await heard(worker)).findLast((text) => text.startsWith("Message number")))
+	expect(answer).toStartWith("Message number")
+	expect(JSON.stringify(await world.records())).not.toContain(answer)
+	expect(JSON.stringify([await world.messages(coordinator), await world.call("GET", `session/${coordinator}/inbox`)])).not.toContain(answer)
 	await world.say(worker, done("Red it is."))
 	await until("the answer to end it", async () => (await state(id)) === "done")
 	// What the Coordinator answers in the user's place can be read later.
@@ -614,7 +621,7 @@ test("a task of the tracker isn't started with several models, and says so", asy
 	const { id: project, folder } = await world.project("several-of-one")
 	const coordinator = await world.session(folder)
 	await world.save("task_severalofone", { project, goal: "Do it twice", place: { folder }, check: "", state: "next", position: 1 })
-	expect(await world.use(coordinator, "task_start", { task: "task_severalofone", why: "x", models: [LAMP, { provider: "first", id: "standin" }] })).toContain("only be started with one model")
+	expect(await world.use(coordinator, "task_start", { task: "task_severalofone", why: "x", models: [LAMP, { provider: "first", id: "standin" }] })).toContain("A duel starts with a goal, and not with a task that is there already")
 	expect(await state("task_severalofone")).toBe("next")
 }, LIMIT)
 
@@ -751,4 +758,54 @@ test("a Worker does nothing with rights that were taken away, whoever wakes it",
 	else expect(await world.use(coordinator, "tracker_save", { kind: "post", id: "post_woken", revision: 0, fields: post })).not.toStartWith("Error")
 	await until("a question after the post", async () => existsSync(join(folder, "posted")) || (await asked(other)).length > 0, 40_000)
 	expect(existsSync(join(folder, "posted"))).toBe(false)
+}, LIMIT)
+
+test("a letter that lay unread when OpenCode ended is read after the restart", async () => {
+	const { folder } = await world.project("unread")
+	const coordinator = await world.session(folder)
+	const calls = world.calls.length
+	await world.say(coordinator, { text: "Slowly", wait: 60_000 })
+	await until("the Coordinator to be busy", async () => world.calls.length > calls && (await world.active()).includes(coordinator))
+	const waits = async () => (await world.call("GET", `session/${coordinator}/inbox`)).data.length
+	await world.call("POST", `session/${coordinator}/synthetic`, { text: "The task is done." })
+	await until("the letter to lie there", async () => (await waits()) === 1)
+	await world.kill()
+	await world.serve()
+	await until("the letter to be read", async () => (await heard(coordinator)).some((text) => text.includes("The task is done.")), 40_000)
+	expect(await waits()).toBe(0)
+}, LIMIT)
+
+test("after a missed change one word of the user has the Worker go on, in the same conversation", async () => {
+	const { folder } = await world.project("clicked")
+	const coordinator = await world.session(folder, "coordinator", { metadata: { "projectile-committing-mode": "full_access" }, permissions: rules("full_access", await world.rulesOf(folder, "coordinator")) })
+	const [gate, file] = [join(folder, "gate"), join(folder, "did")]
+	const shell = (command: string) => ({ tools: [{ name: "shell", input: { command, description: "Work" } }] })
+	const steps = [shell(`until [ -e ${gate} ]; do sleep 0.1; done`), shell(`touch ${file}`), shell(`touch ${file}`), done("Clicked.")]
+	for (const goal of ["Click once", "Click with care"]) world.work(goal, ...steps)
+	const id = await started(coordinator, { goal: "Click once", where: "folder" })
+	const worker = await sessionOf(id)
+	await until("its first step", async () => (await world.steps(worker))[0]?.state.status === "running")
+	// Faster than anybody looks, so that some of these go by unseen.
+	for (let position = 11; position < 16; position++) {
+		const { fields, revision } = await world.task(id)
+		await world.save(id, { ...fields, position, goal: "Click with care" }, revision)
+	}
+	writeFileSync(gate, "")
+	await until("the question", async () => (await state(id)) === "needs_user")
+	const asked = (await world.records("event")).filter(({ fields }) => fields.task === id && fields.what === "asked").at(-1)!
+	expect(asked.fields).toMatchObject({ asks: "go_on", leads_to: { session: worker } })
+	// The window goes by this, because any agent could write such an event.
+	expect(asked.made.by).toEqual({ agent: worker })
+	expect(existsSync(file)).toBe(false)
+	const { fields, revision } = await world.task(id)
+	await world.start(id, { ...fields }, revision)
+	await until("it to be done", async () => (await state(id)) === "done")
+	expect(existsSync(file)).toBe(true)
+	expect(await sessionOf(id)).toBe(worker)
+	// With what the card named, which is what it began with, and without another question.
+	expect(fields.permissions).toBe("full_access")
+	expect((await world.info(worker))!.metadata!["projectile-committing-mode"]).toBe("full_access")
+	expect((await world.call("GET", `session/${worker}/permission`)).data).toEqual([])
+	expect((await heard(worker)).find((text) => text.includes("The user has you go on"))).toContain("> Click with care")
+	expect((await world.events(id)).map(({ what }) => what).slice(-4)).toEqual(["asked", "started", "started", "finished"])
 }, LIMIT)

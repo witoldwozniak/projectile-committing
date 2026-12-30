@@ -81,6 +81,9 @@ pub(crate) fn unsent<H: TextBoxHost>(s: &H, session: &str) -> Vec<El> {
     [list("unsent", "Not sent", not), list("maybe", "Maybe sent", maybe)].into_iter().flatten().collect()
 }
 
+/// The name of the list of [`left`].
+const LEFT: &str = "left";
+
 /// What was written in `session` and nobody received, for the time while that has no text box: whole, to copy or to throw
 /// away. The agent doesn't get it from here.
 pub fn left<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
@@ -134,10 +137,12 @@ pub fn left<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     let own = draft.written();
     if !own.is_empty() && draft.changing().is_none() {
         let why = draft.problem.as_deref().unwrap_or(NOT_TRIED);
+        let why = &format!("{why} It is back in the text box when this thread asks you something.");
         rows.push(row("own", &own, why, None, |s, session, _| throw_away(s, session), 0));
     }
-    let words = "Not sent. It is back in the text box when this thread asks you something.".to_owned();
-    (!rows.is_empty()).then(|| panel(look, "left", session, words, None, rows))
+    // Whether it was sent is said for each of them: one may have arrived, and one was thrown away.
+    let words = "What you wrote here".to_owned();
+    (!rows.is_empty()).then(|| panel(look, LEFT, session, words, None, rows))
 }
 
 /// Throws away what is in the text box of `session`. For a while it can be taken back.
@@ -221,7 +226,8 @@ fn panel(look: &Look, name: &str, session: &str, words: String, button: Option<E
         .w_full()
         .shrink()
         .max_h(4.5 * row_height(look))
-        .scroll(rune::ScrollSpec::default())
+        // The newest words stand last there, and are seen first.
+        .scroll(rune::ScrollSpec { stick_bottom: name == LEFT })
         .children(rows);
     col()
         .key(format!("{name}-panel-{session}"))
@@ -306,7 +312,7 @@ fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool,
     let row = entry(
         look,
         format!("waits-{session}-{id}"),
-        &waits.message.text,
+        &types::naming::shown(&waits.message.text),
         waits.message.files.len(),
         Some(note),
         None,

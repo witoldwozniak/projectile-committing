@@ -223,6 +223,31 @@ fn what_another_part_inserts_goes_behind_what_was_written() {
     assert_eq!(prompt.files, [picture()]);
 }
 
+/// A thread that has no text box: the agent that reads it has to know which thread is meant, and in which folder.
+#[test]
+fn what_is_about_a_thread_begins_with_its_name() {
+    let comment = || Insert::Comment { path: "guide.md".into(), lines: (3, 4), text: "Which one?".into() };
+    let file = || Insert::File("docs/guide.md".into());
+    let picture = || Insert::Attachment(picture());
+    for (inserts, expected, notes) in [
+        (vec![comment(), comment()], "Yes.\n@ guide.md:3-4: Which one?\n@ guide.md:3-4: Which one?", 2),
+        (vec![Insert::Text("Look here.".into()), picture(), picture()], "Yes.\n@ Look here.", 1),
+        (vec![picture()], "Yes.\n@ harbor.png", 1),
+        (vec![file()], "Yes.\n@ docs/guide.md", 1),
+    ] {
+        let mut stage = with(Look::dark(), SESSION, "Yes.");
+        for insert in inserts {
+            crate::insert_about(&mut stage, SESSION, THREAD, insert, &mut Tx::default());
+        }
+        let name = format!("#{}", host::Host::name(&stage, THREAD));
+        let written = stage.part.draft_mut(SESSION).unwrap().written();
+        assert_eq!(written.text, expected.replace("@ ", &format!("{name} ")));
+        assert!(written.chips.iter().all(|(.., chip)| *chip == Chip::Thread(THREAD.into())));
+        assert_eq!(crate::notes_about(&stage, SESSION, THREAD), notes);
+        assert_eq!(crate::notes_about(&stage, SESSION, "ses_other"), 0);
+    }
+}
+
 /// Another window sent it, or this one before it was closed.
 #[test]
 fn a_message_that_was_sent_elsewhere_comes_back_with_its_files() {
@@ -1171,8 +1196,22 @@ fn the_next_one_waits_when_the_news_that_the_agent_works_comes_late() {
 fn a_kept_message_of_a_deleted_conversation_says_what_happened() {
     let mut drawn = on_harbor_with(model("garden", "wide"));
     queues(&mut drawn, "one");
-    let moved = draft(&drawn).moved_to("ses_new".into());
+    let moved = draft(&drawn).moved_to("ses_new".into(), "/work".into(), Some(types::Deleted::default()));
     assert!(moved.listed()[0].why.contains("deleted"), "{}", moved.listed()[0].why);
+}
+
+/// Nobody can look for it in a conversation that is gone.
+#[test]
+fn a_message_that_may_have_arrived_in_a_deleted_conversation_says_only_that() {
+    let mut drawn = on_harbor_with(model("garden", "wide"));
+    let (session, message, text) = (HARBOR.to_owned(), "msg_a".to_owned(), "the sea".to_owned());
+    let why = Refusal::Unsure("the conversation was deleted".into());
+    hear(&mut drawn, Update::NotSent { session, message, text, files: Vec::new(), why });
+    assert!(draft(&drawn).listed()[0].why.contains("Look for it in the conversation"));
+    let moved = draft(&drawn).moved_to("ses_new".into(), "/work".into(), Some(types::Deleted::default()));
+    let [unsent] = moved.listed() else { panic!("{:?}", moved.listed()) };
+    assert_eq!(unsent.why, "The conversation was deleted, and the agent may have read this before.");
+    assert_eq!(unsent.written.text, "the sea");
 }
 
 /// It was written when the conversation was "as set up", and is sent again when the agent may do more.
@@ -1238,7 +1277,11 @@ fn a_conversation_that_is_deleted_while_somebody_speaks_into_a_waiting_message_h
             hears(&mut drawn, Heard::SoFar("light".into()));
         }
         drawn.update(|s, tx| {
-            let moved = s.part.draft(HARBOR).unwrap().moved_to("ses_new".into());
+            let moved = s.part.draft(HARBOR).unwrap().moved_to(
+                "ses_new".into(),
+                "/work".into(),
+                Some(types::Deleted::default()),
+            );
             s.part.insert(moved);
             crate::hear(s, &Update::Gone(HARBOR.into()), tx);
             s.part.remove(HARBOR);
@@ -1738,6 +1781,24 @@ fn the_model_and_the_effort_are_picked_by_command() {
     assert_eq!(text(&drawn), "");
 }
 
+/// Without a text box it is the only place where the user sees what they wrote last.
+#[test]
+fn the_newest_words_that_were_not_sent_are_in_sight() {
+    let mut stage = crate::scenes::left_behind(Look::dark());
+    let draft = stage.part.draft_mut(THREAD).unwrap();
+    for at in 0..5 {
+        draft.edit = TextEdit::new(format!("Way number {at}."));
+        draft.throw_away();
+    }
+    draft.edit = TextEdit::new("The stairs.");
+    let mut drawn = draw(stage, (760.0, 400.0), crate::scenes::draw_left);
+    (0..30).for_each(|_| _ = drawn.frame(FRAME));
+    let place = |key: String| drawn.presented(&key).expect("it is there").0;
+    let ([_, list, _, high], [_, own, _, tall]) =
+        (place(format!("left-{THREAD}")), place(format!("left-{THREAD}-own")));
+    assert!(own >= list && own + tall <= list + high + 1.0, "{list} {high}, {own} {tall}");
+}
+
 /// Somebody else says who works in a thread, and with what. The user only answers its question.
 #[test]
 fn an_answer_changes_nothing_about_who_works_there() {
@@ -2024,6 +2085,42 @@ fn the_arrows_bring_back_earlier_messages() {
     assert_eq!(text(&drawn), "two\nlines!", "a changed one is a draft like any other");
 }
 
+/// The agent gets the id, and the user reads the name, also in the queue.
+#[test]
+fn a_waiting_message_that_names_a_thread_is_read_and_changed_by_its_name() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    let mut waiting = drawn.state.store.talk(HARBOR).unwrap().waiting.clone();
+    let named = waiting.iter_mut().find(|waits| waits.message.id == "msg_3").expect("it waits");
+    named.message.text = "Ask #first-room (session ses_first_room) first.".into();
+    hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting });
+    let all = host::words(&mut drawn);
+    assert!(all.contains("Ask #first-room first.") && !all.contains("ses_first_room"), "{all}");
+    settle(&mut drawn);
+    drawn.frame(1.0);
+    click(&mut drawn, "change-ses_harbor-msg_3");
+    let written = draft(&drawn).written();
+    assert_eq!(written.text, "Ask #first-room first.");
+    assert_eq!(written.chips, [(4, 15, Chip::Thread("ses_first_room".into()))]);
+}
+
+/// It went out with its id, for the agent.
+#[test]
+fn a_thread_in_an_earlier_message_is_a_chip_again() {
+    let mut stage = window(Look::dark(), SESSION);
+    let messages = vec![says("msg_1", "Ask #first-room (session ses_first_room) first.")];
+    stage.hear(Update::Messages { session: SESSION.into(), messages, older: false });
+    let mut drawn = on(stage);
+    press(&mut drawn, Key::Up);
+    let written = draft(&drawn).written();
+    assert_eq!(written.text, "Ask #first-room first.");
+    assert_eq!(written.chips, [(4, 15, Chip::Thread("ses_first_room".into()))]);
+    press(&mut drawn, Key::Down);
+    assert_eq!(text(&drawn), "", "it is still the earlier message, and no draft");
+    press(&mut drawn, Key::Up);
+    press(&mut drawn, Key::Enter);
+    assert_eq!(sent(&drawn).0.text, "Ask #first-room (session ses_first_room) first.");
+}
+
 #[test]
 fn an_earlier_message_with_a_picture_is_a_draft() {
     let mut drawn = on(window(Look::dark(), SESSION));
@@ -2155,6 +2252,26 @@ fn a_window_leaves_the_drafts_of_another_alone_while_that_is_open() {
     // They are the third one's now, and there once.
     let kept = kept_drafts(&three);
     assert_eq!(kept.keys().collect::<Vec<_>>(), ["ses_lighthouse three"]);
+}
+
+#[test]
+fn why_a_message_was_not_sent_is_still_said_in_the_next_window() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    type_in(&mut drawn, "hello");
+    press(&mut drawn, Key::Enter);
+    let (message, why) = (sent(&drawn).0.id, types::Refusal::Failed("No room.".into()));
+    hear(
+        &mut drawn,
+        Update::NotSent { session: SESSION.into(), message, text: "hello".into(), files: Vec::new(), why },
+    );
+    crate::save(&mut drawn.state);
+    let mut next = window(Look::dark(), SESSION);
+    next.kept = drawn.state.kept.clone();
+    next.part = std::mem::take(&mut next.part).in_window("next".into(), |_| false);
+    let mut next = on(next);
+    poll(&mut next);
+    let draft = draft(&next);
+    assert_eq!((&*draft.edit.text, draft.problem.as_deref()), ("hello", Some("Your message wasn't sent: No room.")));
 }
 
 /// Another version of the program may have written it.
@@ -2598,8 +2715,34 @@ fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
     };
     hear(&mut stage, Vec::new());
     let mut drawn = on(stage);
+    // While the server starts, its first list can be empty.
+    let later = |drawn: &mut Drawn, seconds: f64| {
+        drawn.state.clock += seconds;
+        drawn.update(|s, tx| _ = crate::poll(s, tx));
+        drawn.frame(0.1);
+    };
+    later(&mut drawn, 0.0);
+    later(&mut drawn, 1.5);
+    assert!(!words(&mut drawn).contains("no model provider is connected"));
+    // Whoever wants to send something is told at once.
+    let mut sends = with(Look::dark(), SESSION, "Light the harbor.");
+    hear(&mut sends, Vec::new());
+    let mut sends = on(sends);
+    press(&mut sends, Key::Enter);
+    assert!(words(&mut sends).contains("no model provider is connected") && text(&sends) == "Light the harbor.");
+    later(&mut sends, 0.0);
+    assert!(words(&mut sends).contains("no model provider is connected"));
+    later(&mut drawn, 1.0);
+    assert!(words(&mut drawn).contains("no model provider is connected"));
+    // They were there, and are gone for a moment.
+    drawn.update(|s, _| hear(s, known.models.clone()));
+    later(&mut drawn, 1.0);
+    drawn.update(|s, _| hear(s, Vec::new()));
+    later(&mut drawn, 1.0);
+    assert!(!words(&mut drawn).contains("no model provider is connected"));
+    later(&mut drawn, 2.5);
     let shown = words(&mut drawn);
-    assert!(shown.contains("no model provider is connected") && shown.contains("start.ts connect"), "{shown}");
+    assert!(shown.contains("no model provider is connected"), "{shown}");
     press(&mut drawn, Key::Enter);
     assert_eq!(draft(&drawn).edit.text, "Light the harbor.");
     assert!(
@@ -2607,14 +2750,13 @@ fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
         "somebody may have connected one: {:?}",
         last(&drawn)
     );
-    click(&mut drawn, "copy-connect-ses_lighthouse");
-    assert_eq!(drawn.take_copy_request().unwrap().to_string(), "bun /home/me/team/start.ts connect");
-    drawn.frame(0.1);
-    assert!(words(&mut drawn).contains("Copied"));
-    drawn.state.clock += 3.0;
-    drawn.update(|s, tx| assert!(crate::poll(s, tx)));
-    drawn.frame(0.1);
-    assert!(!words(&mut drawn).contains("Copied"));
+    click(&mut drawn, "connect-ses_lighthouse");
+    let went = |drawn: &Runtime<Window>| {
+        drawn.state.done.iter().filter(|done| **done == Done::Went(Place::Accounts(None))).count()
+    };
+    assert_eq!(went(&drawn), 1);
+    drawn.update(|s, _| s.place = Place::Session(SESSION.into()));
+    drawn.frame(1.0);
 
     // The list has only the row that leads to a provider, and the arrows have nowhere else to go.
     click(&mut drawn, "model-ses_lighthouse");
@@ -2622,12 +2764,9 @@ fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
     press(&mut drawn, Key::Down);
     press(&mut drawn, Key::Up);
     press(&mut drawn, Key::Enter);
-    assert_eq!(drawn.take_copy_request().unwrap().to_string(), "bun /home/me/team/start.ts connect");
+    assert_eq!(went(&drawn), 2);
+    drawn.update(|s, _| s.place = Place::Session(SESSION.into()));
     assert_eq!(draft(&drawn).edit.text, "Light the harbor.");
-    assert!(
-        draft(&drawn).notice.as_ref().is_some_and(|says| says.contains("copied")),
-        "the list is closed, so it's said"
-    );
 
     drawn.update(|s, _| hear(s, known.models.clone()));
     drawn.frame(0.1);
@@ -2918,7 +3057,8 @@ fn what_comes_in_for_a_deleted_conversation_goes_to_the_one_in_its_place() {
     hears(&mut drawn, Heard::SoFar("light".into()));
     drawn.update(|s, tx| {
         s.part.reading = crate::files::Reading::stuck(SESSION);
-        let moved = s.part.draft(SESSION).unwrap().moved_to("ses_new".into());
+        let moved =
+            s.part.draft(SESSION).unwrap().moved_to("ses_new".into(), "/work".into(), Some(types::Deleted::default()));
         s.part.insert(moved);
         crate::hear(s, &Update::Gone(SESSION.into()), tx);
         s.part.remove(SESSION);
@@ -3133,4 +3273,69 @@ fn two_quick_clicks_take_off_one_file() {
         let left: Vec<&str> = draft(&drawn).files.iter().map(|file| &*file.name).collect();
         assert_eq!(left, &["b.png"][..count - 1]);
     }
+}
+
+/// It stays until the words are gone from here or the user read it, also in the next window.
+#[test]
+fn a_line_says_where_the_words_of_a_deleted_conversation_come_from() {
+    const SAYS: &str = "These words were in #rose-bed, which was deleted.";
+    let there = |drawn: &mut Drawn| {
+        drawn.update(|s, tx| _ = crate::poll(s, tx));
+        drawn.frame(FRAME);
+        words(drawn).contains(SAYS)
+    };
+    let new = || {
+        let mut drawn = on(crate::scenes::was_in(Look::dark()));
+        assert!(there(&mut drawn));
+        drawn
+    };
+    let mut drawn = new();
+    type_in(&mut drawn, "!");
+    assert!(there(&mut drawn));
+    // What is kept for the next window has it as well, and one without it is read too.
+    let saved = draft(&drawn).to_save().unwrap();
+    let mut kept = serde_json::to_value(&saved).unwrap();
+    let load = |kept: serde_json::Value| {
+        let mut next = Draft::new("ses_new".into(), "/work".into());
+        next.load(serde_json::from_value(kept).unwrap(), Comes::First);
+        next.summary().was_in
+    };
+    assert_eq!(load(kept.clone()), Some(types::Deleted { name: Some("rose-bed".into()) }));
+    kept.as_object_mut().unwrap().remove("was_in").unwrap();
+    assert_eq!(load(kept), None);
+
+    click(&mut drawn, "was-in-close-ses_new");
+    assert!(!there(&mut drawn) && text(&drawn).starts_with("Plant the roses"), "only the line goes");
+    let saved = serde_json::to_value(draft(&drawn).to_save().unwrap()).unwrap();
+    let mut next = Draft::new("ses_new".into(), "/work".into());
+    next.load(serde_json::from_value(saved).unwrap(), Comes::First);
+    assert!(draft(&drawn).summary().replaces && next.summary().replaces, "it still begins in the place of that one");
+    assert_eq!(draft(&drawn).to_save().map(|saved| load(serde_json::to_value(saved).unwrap())), Some(None));
+
+    // The words go out, or the user takes them away. Others that are written after that are not from there.
+    for sends in [true, false] {
+        let mut drawn = new();
+        if sends {
+            press(&mut drawn, Key::Enter);
+        } else {
+            change(&mut drawn, |draft| draft.edit = TextEdit::new(""));
+        }
+        drawn.update(|s, tx| _ = crate::poll(s, tx));
+        change(&mut drawn, |draft| draft.edit = TextEdit::new("Something else"));
+        assert!(!there(&mut drawn), "sent: {sends}");
+    }
+}
+
+/// A message that came back is from there as well, and the line stays while it is here.
+#[test]
+fn the_line_stays_while_a_message_of_the_deleted_conversation_is_here() {
+    let mut stage = with(Look::dark(), SESSION, "First");
+    crate::submit::send(&mut stage, SESSION, When::Now, &mut Tx::default()).expect("something to send");
+    stage.part.draft_mut(SESSION).unwrap().edit = TextEdit::new("Second");
+    let was = types::Deleted { name: None };
+    let mut moved = stage.part.draft(SESSION).unwrap().moved_to("ses_new".into(), "/work".into(), Some(was.clone()));
+    assert_eq!(moved.unarrived_text(), "First\n\nSecond");
+    moved.edit = TextEdit::new("");
+    assert!(!moved.forget_deleted());
+    assert_eq!(moved.summary().was_in, Some(was));
 }
