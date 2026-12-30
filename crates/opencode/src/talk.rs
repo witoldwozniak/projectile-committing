@@ -76,8 +76,6 @@ pub struct Talk {
     accepted: HashMap<String, u64>,
     /// Those of them that the last page didn't name, and the number that it was asked for with.
     unnamed: (u64, Vec<String>),
-    /// The number of the last page that goes back to what was known before it, so that nothing between them is missing.
-    reaches: u64,
     /// Where the server cut the conversation, each with the number of the last page that was asked for before that.
     cuts: Vec<(String, u64)>,
     /// Messages that a resting agent got. It reads them at once, so they never wait.
@@ -130,7 +128,6 @@ impl Talk {
             delivered: HashSet::new(),
             accepted: HashMap::new(),
             unnamed: (0, Vec::new()),
-            reaches: 0,
             cuts: Vec::new(),
             direct: HashSet::new(),
             asked: 0,
@@ -232,9 +229,6 @@ impl Talk {
         let known = |message: &Message| self.talk.contains_id(message.id());
         let sent = |message: &Message| self.outbox.contains_key(message.id());
         let had_some = self.talk.messages.iter().any(|message| !sent(message));
-        if older.is_none() || messages.iter().any(known) {
-            self.reaches = asked;
-        }
         if older.is_some() && had_some && !messages.iter().any(known) {
             // So many are new that some between them and the known ones are missing. They can be asked for again.
             let kept = self.talk.messages.iter().filter(|message| sent(message)).cloned().collect();
@@ -415,7 +409,7 @@ impl Talk {
     }
 
     /// The server's list of the messages that wait arrived, asked for with the number `asked`. Returns those of this window
-    /// that the server took and lost.
+    /// that the server took and may have lost. Only the server can say it, and is to be asked once.
     pub fn waits(&mut self, mut waiting: Vec<Waiting>, asked: u64) -> Vec<UserMessage> {
         if asked < self.answered {
             return Vec::new();
@@ -429,8 +423,8 @@ impl Talk {
         let listed = |posted: &Posted| waiting.iter().any(|known| known.message.id == posted.waiting.message.id);
         self.posted.retain(|posted| !listed(posted) && posted.taken.is_none_or(|taken| asked <= taken));
         let mut lost = Vec::new();
-        if self.reaches == asked && self.changing.is_none() {
-            // The page was asked for right after this list, and what it has isn't unread any more.
+        if self.unnamed.0 == asked && self.changing.is_none() {
+            // The page was asked for right after this list, and what it has isn't unread any more. It may stand further up.
             let is_lost = |unread: &mut Unread| {
                 !unread.is_shortcut
                     && !unread.taken_back

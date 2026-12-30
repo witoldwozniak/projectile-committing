@@ -1464,24 +1464,22 @@ fn what_a_server_loses_without_a_word_comes_back() {
     assert!(!code.runs.on(ROOT));
 
     let lists = |code: &mut Opencode, page: Vec<theirs::Message>, older: Option<&str>| {
-        let asked = code.talks.get_mut(ROOT).unwrap().ask_page();
+        let number = code.talks.get_mut(ROOT).unwrap().ask_page();
         let messages = page_of(page, older.map(str::to_owned));
-        code.hear_call(Heard::Page { session: ROOT.into(), asked, messages });
-        code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(Vec::new()) });
-        let lost = code.poll().into_iter().filter_map(|news| match news {
-            Update::NotSent { message, text, why: Refusal::Failed(_), .. } => Some((message, text)),
-            _ => None,
-        });
-        lost.collect::<Vec<_>>()
+        code.hear_call(Heard::Page { session: ROOT.into(), asked: number, messages });
+        code.hear_call(Heard::Queue { session: ROOT.into(), asked: number, waiting: Ok(Vec::new()) });
+        let asked = asked.take(code).into_iter().filter(|asked| asked.starts_with("lost"));
+        asked.collect::<Vec<_>>()
     };
     let user = |id: &str| theirs::Message::User { id: id.into(), text: "x".into() };
-    // Between such a page and what was known there may be more, and with it the messages.
-    code.talks.get_mut(ROOT).unwrap().talk.merge(vec![user("msg_old")]);
-    assert_eq!(lists(&mut code, vec![user("msg_far")], Some("more")), []);
-    // The first one is in the conversation.
-    let lost = lists(&mut code, vec![user(&ids[0])], None);
-    assert_eq!(lost, [(ids[1].clone(), "Paint it".to_owned())]);
-    assert_eq!(lists(&mut code, vec![user(&ids[0])], None), [], "it comes back once");
+    // The first one is in the conversation. The other one can stand further up, so the server is asked, once.
+    let page = vec![user("msg_far"), user(&ids[0])];
+    assert_eq!(lists(&mut code, page.clone(), Some("more")), [format!("lost {}", ids[1])]);
+    assert_eq!(lists(&mut code, page, Some("more")), [""; 0]);
+    let message = UserMessage { id: ids[1].clone(), text: "Paint it".into(), ..UserMessage::default() };
+    code.hear_call(Heard::Lost { session: ROOT.into(), message, why: Refusal::Failed("Gone.".into()) });
+    let back = |news: &Update| matches!(news, Update::NotSent { message, text, .. } if *message == ids[1] && text == "Paint it");
+    assert!(code.poll().iter().any(back));
 }
 
 /// Another window can delete it at any time, and only this one knows what was written here.

@@ -45,8 +45,6 @@ use crate::work;
 
 /// How long to wait before asking the server again for something it didn't answer.
 const ASK_AGAIN: Duration = Duration::from_secs(3);
-/// Why a message comes back that the server took and doesn't have.
-const LOST: &str = "No agent has read it, and it isn't in the conversation any more. The computer's disk may be full.";
 /// How often to ask what runs while something does. The server doesn't say that a run ended when its disk is full.
 const STILL_RUNS: Duration = Duration::from_secs(20);
 /// How often the server is asked whether it is known by now who answers in a folder. Longer than one such question takes.
@@ -1433,15 +1431,17 @@ impl Opencode {
             }
             Heard::Queue { session, asked, waiting } => match (self.talks.get_mut(&session), waiting) {
                 (Some(talk), Ok(waiting)) => {
-                    for UserMessage { id, text, files, .. } in talk.waits(waiting, asked) {
-                        self.returned.insert(id.clone());
-                        let why = Refusal::Failed(LOST.into());
-                        self.news.push(Update::NotSent { session: session.clone(), message: id, text, files, why });
+                    for message in talk.waits(waiting, asked) {
+                        self.call(None, What::Lost { session: session.clone(), message });
                     }
                 }
                 // One that is gone or closed has none, and a lost connection asks again.
                 (None, _) | (_, Err(_)) => {}
             },
+            Heard::Lost { session, message: UserMessage { id, text, files, .. }, why } => {
+                self.returned.insert(id.clone());
+                self.news.push(Update::NotSent { session, message: id, text, files, why });
+            }
             Heard::Context { session, context } => {
                 if let Ok(context) = context
                     && self.talks.contains_key(&session)
