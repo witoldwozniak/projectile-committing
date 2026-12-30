@@ -63,6 +63,8 @@ pub struct Asks {
     pub all_reports: bool,
     /// Whether the end of what scrolls in a thread is in sight, for each that didn't fit.
     ends: HashMap<String, bool>,
+    /// Those whose end was in sight at least once.
+    ended: HashSet<String>,
     /// The tasks on whose card all is shown that an agent says about it, and the heads of threads that show all.
     unfolded: HashSet<String>,
     /// The conversations that waiting tasks name and the window didn't know, which the server was asked for.
@@ -113,6 +115,11 @@ impl Asks {
     /// Whether all of `what` is shown, a task or the head of its thread.
     pub fn is_unfolded(&self, what: &str) -> bool {
         self.unfolded.contains(what)
+    }
+
+    /// Whether all of what scrolls as `key` was in sight, down to its end. What fits is that from the start.
+    pub fn is_read(&self, key: &str) -> bool {
+        !self.ends.contains_key(key) || self.ended.contains(key)
     }
 
     pub fn turn(&mut self, what: &str) {
@@ -1145,7 +1152,7 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
     let first = rights.into_iter().chain(changed).chain([goal]);
     let said = asked(s, record, task).map(|words| said(s, &record.id, words));
     let all = col().w_full().shrink_by(0.0).gap(space::XS).children(first).children(gives).children(said);
-    let all = if in_thread { scrolls(s, format!("gives-{}", record.id), all) } else { all };
+    let all = if in_thread { scrolls(s, format!("gives-{}", record.id), QUESTION, all) } else { all };
     col()
         .key(format!("waits-{}", record.id))
         .role("group")
@@ -1277,18 +1284,21 @@ fn said<H: ProjectsHost>(s: &H, id: &str, words: String) -> El {
 }
 
 /// `what` with a line under it that says so while not all of it is in sight.
-fn scrolls<H: ProjectsHost>(s: &H, key: String, what: El) -> El {
+pub fn scrolls<H: ProjectsHost>(s: &H, key: String, most: f32, what: El) -> El {
     let look = s.look();
     let more = s.projects().asks.ends.get(&key).map(|end| match end {
         true => bits::note(look, "The end"),
         false => bits::note(look, "More below, scroll to read it").color(look.waits),
     });
-    let area = col().key(key.clone()).w_full().max_h(QUESTION).min_h(0.0).shrink().scroll(rune::ScrollSpec::default());
+    let area = col().key(key.clone()).w_full().max_h(most).min_h(0.0).shrink().scroll(rune::ScrollSpec::default());
     let area = area.on_at_bottom(move |s: &mut H, end| {
-        let ends = &mut s.projects_mut().asks.ends;
+        let asks = &mut s.projects_mut().asks;
         // What fits is at its end from the start, and has no line under it.
-        if !end || ends.contains_key(&key) {
-            ends.insert(key.clone(), end);
+        if !end || asks.ends.contains_key(&key) {
+            asks.ends.insert(key.clone(), end);
+            if end {
+                asks.ended.insert(key.clone());
+            }
         }
     });
     let more = more.map(|line| line.shrink_by(0.0));
@@ -1327,6 +1337,20 @@ pub fn starts_as(task: &Task) -> &'static str {
         TaskState::NeedsUser if task.session.is_some() => "Continue",
         _ => "Start",
     }
+}
+
+/// The button that starts the task, whose words scroll as `key`. An agent can write them, so the user agrees to them only once
+/// their end was in sight.
+pub fn start_once_read<H: ProjectsHost>(s: &H, record: &Record, task: &Task, key: &str) -> El {
+    if s.projects().asks.is_read(key) {
+        return start(s, record, task);
+    }
+    let name = starts_as(task);
+    small(s.look(), &format!("unread-{}", record.id), name)
+        .label(format!("{name}, after you have read all of it: {}", task.goal))
+        .help("Scroll to the end of the task first")
+        .opacity(0.5)
+        .on_press(|s: &mut H, _: &mut Tx| s.say("Read the task to its end first: there is more below.".into()))
 }
 
 /// Whether the user has seen all that the task gives now: they made it or agreed to it, and nobody changed it since.

@@ -61,6 +61,8 @@ pub fn view(s: &App, session: &str, header: Option<El>) -> El {
     let messages = ::conversation::view(s, session);
     // On the display they come with their tab.
     let messages = if header.is_some() { ::projects::messages_come(s, messages) } else { messages };
+    // On their way they don't lie over the heading, or over what stands above the text box.
+    let messages = col().key(format!("room-of-{session}")).grow(1.0).min_h(0.0).w_full().clip_y().child(messages);
     col()
         .key(format!("chat-of-{session}"))
         .grow(1.0)
@@ -351,6 +353,23 @@ mod tests {
             let same = |((one, was), (other, is)): (&(i32, f32), &(i32, f32))| one == other && (was - is).abs() < 1.0;
             assert!(was.len() == is.len() && was.iter().zip(&is).all(same), "{far}: {was:?}, {is:?}");
         }
+        // While they glide in they come nearer to that place in each frame, and are never anywhere else.
+        drawn.update(move |_, tx| tx.scroll_to_y(format!("messages-{HERE}"), 1234.0));
+        run(&mut drawn, 90);
+        let (at, rests) = in_sight(&drawn)[0];
+        go(&mut drawn, OTHER);
+        host::click(&mut drawn, &format!("channel-{HERE}"));
+        let key = format!("message-msg_{at:03}");
+        let far: Vec<f32> = (0..30)
+            .map(|_| {
+                let far = drawn.presented(&key).map_or(f32::INFINITY, |(rect, _)| rect[1] - rests);
+                run(&mut drawn, 1);
+                far.abs()
+            })
+            .collect();
+        assert!(far[0] > 1.0 && far[0] <= look::motion::COME_FROM, "it comes from beside its place: {far:?}");
+        assert!(far.windows(2).all(|two| two[1] <= two[0] + 0.5), "{far:?}");
+        assert!(far.last().unwrap() < &1.0, "{far:?}");
         for at in 0..2 {
             go(&mut drawn, OTHER);
             drawn.update(|s, tx| {

@@ -1015,7 +1015,8 @@ pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
             };
             let alone = room < BOTH;
             let to_display = alone.then_some((|_, _| {}) as fn(&mut Window, &mut Tx));
-            let above = col().w_full().child(heading(s, &session, to_display)).children(crate::head(s, &session));
+            let above =
+                col().w_full().child(heading(s, &session, to_display, !alone)).children(crate::head(s, &session));
             let chat = col().child(above).child(empty("The chat"));
             let chat = chat.children(next_line(s, &session)).child(foot);
             let chat = chat.h_full();

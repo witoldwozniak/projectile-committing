@@ -57,19 +57,20 @@ pub fn view<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
         asks::leaves(s, task).filter(|_| open && task.state != TaskState::Working).map(|words| line("Files", &words)),
     );
     let lines = col().w_full().gap(space::XS).children(lines);
-    let lines = if open {
-        let all = col().key(format!("{fold}-all")).w_full().max_h(MOST).scroll(rune::ScrollSpec::default());
-        all.child(lines)
-    } else {
-        lines
-    };
+    // Somebody can change the task while it is read.
+    let all = format!("{fold}-all-{}", record.revision);
+    let lines = if open { asks::scrolls(s, all.clone(), MOST, lines.shrink_by(0.0)) } else { lines };
 
     let buttons = has_buttons(s, record, task);
     let stop = (buttons && asks::can_stop(s, record, task)).then(|| asks::stop(s, record, task));
     let starts = buttons && asks::can_start(s, record, task);
     // Whoever starts it has to see what it gives, and the whole goal, unless they know that.
     let ready = open || asks::knows(s, record, task);
-    let start = starts.then(|| if ready { asks::start(s, record, task) } else { first(s, record, task, &fold) });
+    let start = starts.then(|| match ready {
+        true if open => asks::start_once_read(s, record, task, &all),
+        true => asks::start(s, record, task),
+        false => first(s, record, task, &fold),
+    });
     let gives = (starts && open).then(|| asks::gives_line(s, task));
     let changed = asks::changed_since(s, record, task).filter(|_| starts || stop.is_some());
     let changed = changed.map(|words| bits::note(look, words).color(look.waits).wrap_anywhere());

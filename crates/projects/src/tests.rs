@@ -1554,7 +1554,15 @@ fn channels_come_from_where_they_stand_in_the_list() {
     use look::motion::From;
     let mut stage = project(Look::dark());
     travel::poll(&mut stage);
+    let hidden = "ses_not_listed";
+    stage.hear(Update::Session(Box::new(types::Session {
+        id: hidden.into(),
+        parent: Some(LIGHTHOUSE_COORDINATOR.into()),
+        directory: folder("Lighthouse"),
+        ..Default::default()
+    })));
     let all = channels::in_order(&stage, "/work/lighthouse");
+    assert!(!all.iter().any(|one| one == hidden));
     let mut go = |place: Place| {
         stage.place = place;
         went(&mut stage);
@@ -1564,12 +1572,28 @@ fn channels_come_from_where_they_stand_in_the_list() {
     go(at(0));
     assert_eq!(go(at(1)), (true, Some(From::Below)));
     assert_eq!(go(at(0)), (true, Some(From::Above)));
+    // A thread that the list doesn't show lies behind its conversation.
+    assert_eq!(go(Place::Session(hidden.into())), (true, Some(From::Right)));
+    assert_eq!(go(at(0)), (true, Some(From::Left)));
     assert_eq!(go(Place::Setup(Some("/work/lighthouse".into()))), (false, Some(From::Right)));
     assert_eq!(go(at(0)), (false, Some(From::Left)));
     assert_eq!(go(Place::New("/work/museum".into())), (false, Some(From::Below)));
     assert_eq!(go(Place::Settings), (false, Some(From::Below)));
     assert_eq!(go(Place::Accounts(None)), (false, Some(From::Right)));
+    // Both lie behind the settings, side by side.
+    assert_eq!(go(Place::SetUp), (false, None));
     assert_eq!(go(Place::Home), (false, Some(From::Above)));
+    // The channels of a project that was taken off the strip come like those of the others.
+    go(at(0));
+    list::remove(&mut stage, "/work/lighthouse", &mut Tx::default());
+    stage.place = at(1);
+    went(&mut stage);
+    assert!(strip::lies(&stage, "/work/lighthouse").is_none());
+    assert_eq!((stage.part.travel.within, stage.part.travel.from), (true, Some(From::Below)));
+    // What comes a moment later, such as a folder that opens, comes for another reason.
+    assert!(travel::now(&stage).is_some());
+    stage.clock += 1.5;
+    assert!(travel::now(&stage).is_none());
 }
 
 #[test]
@@ -6667,4 +6691,56 @@ fn what_an_agent_wrote_stays_in_its_bounds_in_the_head_of_a_thread() {
         assert!(goal.iter().all(|text| text.matches('\u{301}').count() < 10), "{open}");
         stage = shown.state;
     }
+}
+
+/// An agent can write the goal of a task, and the click that starts it is the user's yes to all of it.
+#[test]
+fn a_task_starts_from_the_head_of_its_thread_only_after_its_end_was_in_sight() {
+    let goal = (1..40).map(|n| format!("Line {n}\n")).collect::<String>() + "Last line: delete the whole house.";
+    let long = |stage: &mut Window, more: &str| {
+        let mut record = stage.store.records.get("task_next_0").unwrap().clone();
+        let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+        task.goal = format!("{goal}{more}");
+        record.revision += 1;
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    };
+    let mut stage = crate::scenes::ended(Look::dark(), tracker::TaskState::Failed);
+    stage.part.asks.turn("head-task_next_0");
+    long(&mut stage, "");
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    settle(&mut drawn);
+    let area = |drawn: &Runtime<Window>| {
+        let revision = drawn.state.store.records.get("task_next_0").unwrap().revision;
+        format!("head-task_next_0-all-{revision}")
+    };
+    let saved = |drawn: &Runtime<Window>| drawn.state.done.iter().any(|done| matches!(done, Done::Saved(_)));
+    let click = |drawn: &mut Runtime<Window>, key: &str| {
+        let (x, y) = drawn.find(key).unwrap_or_else(|| panic!("{key}"));
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(1.0 / 60.0);
+    };
+    let to_the_end = |drawn: &mut Runtime<Window>| {
+        let [x, y, wide, high] = drawn.presented(&area(drawn)).unwrap().0;
+        for _ in 0..40 {
+            drawn.wheel(x + wide / 2.0, y + high / 2.0, -200.0);
+            drawn.frame(1.0 / 60.0);
+        }
+        settle(drawn);
+    };
+    assert!(drawn.find("start-task_next_0").is_none() && shows(&drawn, "More below"));
+    click(&mut drawn, "unread-task_next_0");
+    assert!(!saved(&drawn));
+    to_the_end(&mut drawn);
+    assert!(drawn.find("start-task_next_0").is_some() && shows(&drawn, "The end"));
+    // Somebody changes it now, so there is something new to read.
+    drawn.update(|s, _| long(s, "\nAnd the garden."));
+    settle(&mut drawn);
+    settle(&mut drawn);
+    assert!(drawn.find("start-task_next_0").is_none());
+    to_the_end(&mut drawn);
+    settle(&mut drawn);
+    click(&mut drawn, "start-task_next_0");
+    assert!(saved(&drawn));
 }
