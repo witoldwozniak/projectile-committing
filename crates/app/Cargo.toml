@@ -35,7 +35,7 @@ rune-core.workspace = true
 rune-kit = { workspace = true, features = ["menu"] }
 rune-theme-opencode.workspace = true
 
-[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]

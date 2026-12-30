@@ -47,11 +47,31 @@ pub struct Attached {
     /// Where it is on this computer, when it was read from there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Stored::is_nowhere")]
+    pub(crate) stored: Stored,
+}
+
+/// The file of its own that the window keeps the content in, by its name (`keep.rs`). Two files are the same wherever their
+/// content is.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Stored(pub Option<String>);
+
+impl Stored {
+    fn is_nowhere(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl PartialEq for Stored {
+    fn eq(&self, _: &Stored) -> bool {
+        true
+    }
 }
 
 impl From<Attachment> for Attached {
     fn from(file: Attachment) -> Attached {
-        Attached { file, path: None }
+        Attached { file, path: None, stored: Stored::default() }
     }
 }
 
