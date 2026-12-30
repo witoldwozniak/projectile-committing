@@ -29,13 +29,22 @@ pub const HOME: &str = "/work/lighthouse";
 #[derive(Clone, Debug, PartialEq)]
 pub enum Did {
     Sent(Ticket, Command),
-    Shown { key: String, title: String, text: String, choices: Vec<String> },
+    Shown {
+        key: String,
+        title: String,
+        text: String,
+        choices: Vec<String>,
+    },
     Closed(String),
     Played(Sound),
     Awake(bool),
     Saved(String, Content),
     Told(Who, Told),
     Started,
+    /// The team was asked to start the server again, or to show `why` it doesn't.
+    Server {
+        why: bool,
+    },
     Phones(Asked),
 }
 
@@ -122,6 +131,11 @@ impl Windows for Outer {
 
     fn start(&mut self, _: Option<&str>) -> Result<(), String> {
         self.did(Did::Started);
+        Ok(())
+    }
+
+    fn server(&mut self, why: bool) -> Result<(), String> {
+        self.did(Did::Server { why });
         Ok(())
     }
 }

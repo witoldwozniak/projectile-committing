@@ -324,10 +324,14 @@ pub fn trouble(s: &App, no_tracker: bool) -> Vec<String> {
     let same = |problem: &&Problem| {
         s.store.offline.as_ref() == Some(&problem.words) || no_tracker && matches!(problem.about, About::Tracker | About::NoTracker)
             // Its note says it in the same words, and can be answered.
-            || problem.about == About::Held && projects::asks_in_a_note(s, &problem.words)
+            || matches!(problem.about, About::Held | About::NoServer) && projects::asks_in_a_note(s, &problem.words)
     };
     let problems = link.problems.iter().filter(|problem| !same(problem));
     let words = |problem: &Problem| {
+        // The team says this one, through that program.
+        if matches!(problem.about, About::NoServer | About::NewServer) {
+            return problem.words.clone();
+        }
         // What it couldn't pass on says so itself.
         let about = match problem.about {
             About::Agents | About::Tracker | About::NoTracker => "Reactions and replies may not reach the agents. ",
@@ -336,6 +340,11 @@ pub fn trouble(s: &App, no_tracker: bool) -> Vec<String> {
         format!("{about}The program that delivers to agents says: {}", problem.words)
     };
     problems.map(words).collect()
+}
+
+/// Whether it says why nothing is heard of the harness.
+pub fn knows_why(s: &App) -> bool {
+    s.projects.delivery.problems.iter().any(|problem| problem.about == About::NoServer)
 }
 
 fn place(opens: Opens) -> Place {
