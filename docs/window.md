@@ -118,7 +118,9 @@ become in the [plan](plan.md).
   waits on Home too until it is answered. When nothing is heard of that program for ten seconds, the window says that
   reactions, replies and the like reach no agent.
 - **Agent, model and effort** are picked in the text box, also in the middle of a conversation, and the list keeps your
-  favorite models. A new choice goes to the server with the next message.
+  favorite models. A new choice goes to the server with the next message. While you chose no model, the button names the
+  one that answers, with "(default)" behind it: the agent's own, otherwise the one that answered last in the conversation,
+  otherwise OpenCode's default. It says "Model" only until that is known.
 - **Approvals and questions** take the text box's place until they're answered. The requests of threads also show up in
   the conversation that started them.
 - **When something fails,** the window says so. If the server goes away, it reconnects by itself, and a message that

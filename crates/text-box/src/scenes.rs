@@ -76,6 +76,21 @@ pub(crate) fn all() -> Vec<Made> {
         ),
         scene("text-box/written", "A draft in it", (760.0, 80.0), written),
         scene(
+            "text-box/model-default",
+            "Nobody chose a model: the button names the one that answers",
+            (760.0, 80.0),
+            model_default,
+        ),
+        scene("text-box/model-default-touch", "The same for fingers", (390.0, 110.0), |look| {
+            model_default(look.for_touch())
+        }),
+        scene(
+            "text-box/model-unknown",
+            "Nobody chose a model, and which one answers isn't known yet",
+            (760.0, 80.0),
+            model_unknown,
+        ),
+        scene(
             "text-box/markdown",
             "Markdown as it is written, with the caret in the bold word",
             (760.0, 330.0),
@@ -161,6 +176,7 @@ pub(crate) fn catalog() -> Catalog {
         name: choice::capital(id),
         description: description.into(),
         for_people,
+        model: None,
     };
     let (command, skill) = (ShortcutKind::Command, ShortcutKind::Skill);
     let all = &["low", "medium", "high"];
@@ -177,7 +193,7 @@ pub(crate) fn catalog() -> Catalog {
             model("garden", "Garden API", "large", all, 1_000_000),
             model("garden", "Garden API", "wide", &["low", "high"], 200_000),
         ],
-        default_model: Some(ModelChoice { effort: Some("high".into()), ..self::model("harbor", "large") }),
+        default_model: Some(self::model("harbor", "large")),
         shortcuts: vec![
             shortcut("command:review", "review", "Reviews the changes on this branch", command, ShortcutFrom::Project),
             shortcut("skill:review", "review", "Reads a text and says what is unclear", skill, ShortcutFrom::User),
@@ -235,6 +251,22 @@ fn alone(look: Look) -> Window {
 
 fn empty(look: Look) -> Window {
     window(look, SESSION)
+}
+
+/// A conversation that has no model of its own.
+pub(crate) fn model_default(look: Look) -> Window {
+    let mut stage = window(look, SESSION);
+    let runs = stage.store.session(SESSION).expect("it is in the recording").clone();
+    stage.hear(Update::Session(Box::new(Session { model: None, ..runs })));
+    stage
+}
+
+/// The same just after the start, before the lists are there.
+pub(crate) fn model_unknown(look: Look) -> Window {
+    let mut stage = model_default(look);
+    let catalog = Catalog { models: Vec::new(), default_model: None, ..catalog() };
+    stage.hear(Update::Catalog { directory: FOLDER.into(), catalog: Ok(catalog) });
+    stage
 }
 
 fn written(look: Look) -> Window {

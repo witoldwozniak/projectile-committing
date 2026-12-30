@@ -1844,6 +1844,12 @@ impl Opencode {
             self.call(None, What::Details { session: session.to_owned() });
         }
         self.halts_event(session, ty, data);
+        // Without a model in the settings, the server's default one is that of the conversation that was used last.
+        let used = ["model.selected", "archived", "unarchived", "deleted", "execution.started"];
+        let used = used.iter().chain(&["execution.succeeded", "execution.failed", "execution.interrupted"]);
+        if ty.strip_prefix("session.").is_some_and(|what| used.clone().any(|one| *one == what)) {
+            self.readers.iter().for_each(|(directory, reader)| reader.request(&self.server, directory));
+        }
         if matches!(ty, "session.step.ended" | "session.compaction.ended" | "session.revert.committed") {
             self.read_context(session);
         }

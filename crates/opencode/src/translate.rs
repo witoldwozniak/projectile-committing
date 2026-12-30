@@ -480,6 +480,7 @@ pub fn catalog(answers: &Answers) -> Catalog {
         name: some(row["name"].as_str().unwrap_or_default()).unwrap_or_else(|| text(&row, "id")),
         description: text(&row, "description"),
         for_people: row["mode"] != json!("subagent"),
+        model: model_in(&row["model"]),
     });
     let models = rows(&answers.models).into_iter().filter(|row| row["enabled"] != json!(false)).map(|row| {
         let provider = text(&row, "providerID");
@@ -494,14 +495,15 @@ pub fn catalog(answers: &Answers) -> Catalog {
             provider,
         }
     });
-    // The last document that names one decides.
-    let configured = rows(&answers.config).iter().rev().find_map(|document| model_in(&document["info"]["model"]));
+    // The server says which one it takes: the one of the settings, otherwise the one of the conversation that was used
+    // last, otherwise the first that it has. The settings alone may name one that isn't there.
+    let default_model = model_in(&answers.default_model);
     let models: Vec<Model> = models.collect();
     Catalog {
         agents: agents.collect(),
         providers: self::providers(&providers, &answers.integrations),
         models,
-        default_model: configured,
+        default_model,
         shortcuts: shortcuts(answers),
     }
 }
@@ -691,9 +693,12 @@ mod tests {
     fn what_can_be_picked_is_read_from_the_servers_lists() {
         let answers = Answers {
             providers: json!([{"id": "p", "name": "Provider"}]),
-            config: json!([{"info": {"model": "p/old"}}, {"info": {"model": "p/family/new"}}, {"info": {}}]),
             models: json!([{"id": "m", "providerID": "p", "name": "M", "variants": [{"id": "low"}, {"id": "high"}]}]),
-            agents: json!([{"id": "build", "mode": "primary"}, {"id": "helper", "mode": "subagent"}]),
+            default_model: json!({"id": "family/new", "providerID": "p", "name": "New"}),
+            agents: json!([
+                {"id": "build", "mode": "primary", "model": {"id": "m", "providerID": "p", "variant": "high"}},
+                {"id": "helper", "mode": "subagent"},
+            ]),
             integrations: json!([{"id": "q", "name": "Other", "connections": []}, {"id": "p", "name": "Provider"}]),
             commands: json!([{"name": "review"}, {"name": "ship"}, {"name": "mine"}]),
             skills: json!([
@@ -705,7 +710,15 @@ mod tests {
             directory: "/work".into(),
         };
         let catalog = catalog(&answers);
-        assert_eq!(catalog.default_model.unwrap().id, "family/new");
+        // What the settings name is one of the things that the server goes by, so only its own answer counts.
+        assert_eq!(
+            catalog.default_model,
+            Some(ModelChoice { provider: "p".into(), id: "family/new".into(), effort: None })
+        );
+        let high = ModelChoice { provider: "p".into(), id: "m".into(), effort: Some("high".into()) };
+        assert_eq!(catalog.agents.iter().map(|agent| agent.model.clone()).collect::<Vec<_>>(), [Some(high), None]);
+        let nothing = super::catalog(&Answers { default_model: Value::Null, ..answers });
+        assert_eq!(nothing.default_model, None, "a server that has no model yet");
         assert_eq!((&*catalog.models[0].provider_name, catalog.models[0].efforts.len()), ("Provider", 2));
         assert_eq!(catalog.agents.iter().map(|agent| agent.for_people).collect::<Vec<_>>(), [true, false]);
         let signed_in: Vec<_> = catalog.providers.iter().map(|one| (one.id.as_str(), one.signed_in)).collect();

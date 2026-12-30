@@ -41,8 +41,9 @@ impl Shared {
 /// The server's lists.
 pub struct Answers {
     pub providers: Value,
-    pub config: Value,
     pub models: Value,
+    /// The model that answers where neither a session nor its agent has one. `null` while the server has none.
+    pub default_model: Value,
     pub agents: Value,
     /// Who can be signed in to, and who is.
     pub integrations: Value,
@@ -102,10 +103,15 @@ async fn fetch(server: &Server, directory: &str) -> Result<Answers, String> {
         let names = paths.filter_map(|path| path.rsplit('/').next()?.strip_suffix(".md"));
         own_commands.extend(names.map(str::to_owned));
     }
+    // This one is no list: the server leaves `data` out while it has no model.
+    let default_model =
+        server.get_ready(&format!("/api/model/default{query}")).await.map(|mut answer| answer["data"].take());
+    let default_model =
+        default_model.map_err(|e| format!("The default model didn't load: {}", plain_text(&e.to_string())));
     Ok(Answers {
         providers: get("provider").await?,
-        config: get("config").await?,
         models: get("model").await?,
+        default_model: default_model?,
         agents: get("agent").await?,
         integrations: get("integration").await?,
         commands: get("command").await?,
@@ -115,7 +121,7 @@ async fn fetch(server: &Server, directory: &str) -> Result<Answers, String> {
     })
 }
 
-/// The rows of a list. The server sends most lists as `{ "location": …, "data": […] }` and the config as a bare `[…]`.
+/// The rows of a list. The server sends most lists as `{ "location": …, "data": […] }`, and some as a bare `[…]`.
 /// Anything else is an error: the pickers would take it for an empty list.
 fn rows(text: &str) -> Result<Value, String> {
     let mut answer: Value = serde_json::from_str(text).map_err(|e| {

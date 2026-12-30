@@ -20,7 +20,7 @@ pub struct Catalog {
     pub providers: Vec<Provider>,
     /// Only those that can be used now.
     pub models: Vec<Model>,
-    /// The model that the settings name for new conversations.
+    /// The model that answers where neither the conversation nor its agent has one. `None`: the harness has none yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_model: Option<ModelChoice>,
     /// What a `/` in the text box offers.
@@ -36,6 +36,9 @@ pub struct Agent {
     pub description: String,
     /// Whether a person can talk to it. The others only work for agents.
     pub for_people: bool,
+    /// The model that it answers with in a conversation that has none of its own. `None`: the harness's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelChoice>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
