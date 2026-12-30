@@ -94,6 +94,7 @@ function world({ secrets = [LAMP], agents = {} as Record<string, Agent>, token =
 		home,
 		computer: { ...computer, which: (program) => `/usr/bin/${program}` },
 		read: here.read,
+		real: (path) => path,
 		write: here.write,
 		setups: (): Setups => ({ agents_token: AGENTS_TOKEN, general: empty, projects: { "/work/a": { ...empty, secrets: Object.fromEntries(w.secrets.map((one, at) => [`S${at}`, one])) } } }),
 		server: { url: "http://127.0.0.1:1", password: "the-password" },
