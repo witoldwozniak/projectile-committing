@@ -16,6 +16,8 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   instructions such as `AGENTS.md` count as any other file ([more](../team/config/links/README.md#what-an-always-doesnt-free)).
 - What agents may use is changed only in the window. When a program changes the file while the app is off, the app asks at the next start,
   and the stricter of both counts until then. A program that also changes OpenCode's database while the app is off isn't noticed.
+- A command from your own settings can name an agent. In a project's main channel the Coordinator gets the conversation back at
+  once, but the command's first step may still be done by the agent that it names.
 - An `.envrc` counts only once you allowed it on the project's page, also when you ran `direnv allow` in a terminal before.
 - A secret is hidden in what commands and tools print as it is, reversed, as hex, with percent or JSON escapes, and as Base64 or
   Base32. In any other form it shows, also in pieces with something between them. Of one that a hex dump breaks into lines, a piece of up to five letters at the beginning
