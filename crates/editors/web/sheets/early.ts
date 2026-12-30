@@ -15,6 +15,16 @@ let givesBack = false
 /** Set by `keepsWhatIsEarly`. */
 let start: () => void
 
+/**
+ * Whether the user came to these cells: the window gave them the keyboard, or they were clicked. A click before there was a
+ * page is heard by nobody, and what is typed after it would replace what the first cell has.
+ */
+let meant = false
+
+export function mayWrite() {
+  meant = true
+}
+
 const pause = () => new Promise<void>((done) => setTimeout(done))
 
 function hold(what: string | KeyboardEvent | MouseEvent) {
@@ -24,11 +34,13 @@ function hold(what: string | KeyboardEvent | MouseEvent) {
   void giveBack()
 }
 
-function click({ clientX, clientY }: MouseEvent) {
-  const mouse = { clientX, clientY, bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true }
+function click({ clientX, clientY, shiftKey }: MouseEvent) {
+  const mouse = { clientX, clientY, shiftKey, bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true }
   const cells = document.elementsFromPoint(clientX, clientY).find((one) => one.matches("canvas"))
-  cells?.dispatchEvent(new PointerEvent("pointerdown", { ...mouse, buttons: 1 }))
-  cells?.dispatchEvent(new PointerEvent("pointerup", mouse))
+  if (!cells) return
+  cells.dispatchEvent(new PointerEvent("pointerdown", { ...mouse, buttons: 1 }))
+  cells.dispatchEvent(new PointerEvent("pointerup", mouse))
+  mayWrite()
 }
 
 function press(what: string | KeyboardEvent) {
@@ -45,10 +57,16 @@ async function giveBack() {
   givesBack = true
   // The cells are there before the gray picture over them is gone.
   while (!document.documentElement.dataset.ready || !document.querySelector("canvas")) await new Promise((done) => setTimeout(done, 10))
+  let lost: string | undefined
   for (let next = held.shift(); next !== undefined; next = held.shift()) {
     if (next instanceof MouseEvent) click(next)
-    else press(next)
+    else if (meant) press(next)
+    else lost = (lost ?? "") + (typeof next === "string" ? next : next.key === "Enter" || next.key === "Tab" ? " " : "")
     await pause()
+  }
+  if (lost !== undefined) {
+    const words = lost.trim() && `: ${lost.trim()}`
+    void tell({ say: `What you typed is lost, because the sheet wasn't there yet${words}` })
   }
   givesBack = false
 }

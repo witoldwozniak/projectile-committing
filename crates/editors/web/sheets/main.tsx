@@ -4,7 +4,7 @@ import english from "@univerjs/preset-sheets-core/locales/en-US"
 import { CommandType, LocaleType, createUniver } from "@univerjs/presets"
 import type { ICellData, IWorkbookData } from "@univerjs/presets"
 import { connect, redoWithBoth, stay, tell } from "../frame"
-import { COVER, keepsWhatIsEarly } from "./early"
+import { COVER, keepsWhatIsEarly, mayWrite } from "./early"
 import { type Book, type Move, Stored } from "./stored"
 import "./style.css"
 
@@ -77,6 +77,7 @@ const changed = connect({
   },
   busy: () => !!api.getActiveWorkbook()?.isCellEditing(),
   async begin() {
+    mayWrite()
     // Nothing hears a key before the cells are drawn.
     while (!document.documentElement.dataset.ready) await new Promise((done) => setTimeout(done, 10))
     begins()

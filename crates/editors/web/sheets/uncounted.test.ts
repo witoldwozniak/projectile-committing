@@ -189,6 +189,30 @@ test("what is typed between two clicks on a loading sheet stays in the first cel
   await is([3, "one"], [1, "two"])
 })
 
+test("a click with Shift on a loading sheet picks the cells between", async () => {
+  const is = await early(async (page) => {
+    await page.keyboard.down("Shift")
+    await page.mouse.click(...place(1, 0))
+    await page.keyboard.up("Shift")
+    await page.keyboard.press("Delete")
+  })
+  await is([1, undefined], [2, undefined], [3, undefined])
+})
+
+test("what is typed for a loading sheet that nobody gave the keyboard replaces nothing, and the window says so", async () => {
+  const it = await open("early.sheet.json", text)
+  await it.page.reload({ waitUntil: "commit" })
+  await it.page.locator("[aria-busy=true]").first().waitFor()
+  // As after a click that came before the page.
+  await it.page.keyboard.type("two words")
+  await it.page.keyboard.press("Enter")
+  await until(() => it.heard.some((one) => one.said), "the window says it")
+  expect(it.heard).toEqual([{ said: "What you typed is lost, because the sheet wasn't there yet: two words" }])
+  await sleep(1500)
+  expect(it.text()).toBe(text)
+  await it.close()
+})
+
 test("a right click on a loading sheet picks its cell too", async () => {
   const is = await early(async (page) => {
     await page.keyboard.type("new")
