@@ -1,6 +1,8 @@
 //! What the view keeps for itself, and how it changes with what the harness says.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use host::{Field, Insert, Place};
@@ -11,6 +13,7 @@ use types::tracker::{self, MessageRef, RuleState};
 use types::{Attachment, Command, Item, Message, Part, Refusal, Store, Talk, Ticket, Time, Update};
 
 use crate::actions::{agent_reads, corrected, remove};
+use crate::files::Files;
 use crate::links::Leads;
 use crate::pace::Pace;
 use crate::page::{Page, Source, is_after, is_older, is_quiet, place as place_of, running};
@@ -24,6 +27,8 @@ const FLASH: f64 = 1.5;
 const READ: f64 = motion::TOO_SOON.as_secs_f64();
 /// How long a sent message is on its way at most.
 const FLIGHT: f64 = 0.8;
+/// How long a button says that it copied, in seconds.
+const COPIED: f64 = 2.0;
 /// A second click on a file this soon belongs to the first one.
 const DOUBLE_CLICK: f64 = 0.5;
 
@@ -35,6 +40,9 @@ pub struct State {
     blank: Room,
     no_diff: DiffState,
     pub(crate) menu: Option<Menu>,
+    /// The files that the agents worked with, by the session, until its messages change. The view is made for each letter
+    /// that somebody types, and a long day has many steps.
+    files: RefCell<HashMap<String, Rc<Files>>>,
     /// Where the window was at the last frame.
     place: Option<Place>,
     /// Replies that the agent may not have read, by their ids.
@@ -92,6 +100,8 @@ pub(crate) struct Room {
     seek: Option<String>,
     /// The message that somebody jumped to, and since when.
     pub flash: Option<(String, f64)>,
+    /// The key of the button that code was copied with, and when.
+    pub copied: Option<(String, f64)>,
     /// The message before the turn that the agent works on.
     live: Option<String>,
     /// The newest message that was seen.
@@ -263,6 +273,18 @@ pub(crate) enum Kind {
 }
 
 impl State {
+    /// The files that the agent of `session` worked with.
+    pub(crate) fn files(&self, store: &Store, session: &str, directory: &str) -> Rc<Files> {
+        let Some(talk) = store.talk(session) else { return Rc::default() };
+        let mut known = self.files.borrow_mut();
+        if let Some(files) = known.get(session).filter(|files| files.are_in(directory)) {
+            return Rc::clone(files);
+        }
+        let files = Rc::new(Files::of(talk, directory));
+        known.insert(session.to_owned(), Rc::clone(&files));
+        files
+    }
+
     pub(crate) fn room(&self, session: &str) -> &Room {
         self.rooms.get(session).unwrap_or(&self.blank)
     }
@@ -382,6 +404,11 @@ impl Room {
 /// The fold of what a program wrote.
 pub(crate) fn program_fold(message: &str) -> String {
     format!("program-{message}")
+}
+
+/// The key of a long message of the person, which is open when all of it is drawn.
+pub(crate) fn long_fold(message: &str) -> String {
+    format!("long-{message}")
 }
 
 /// The fold of the reply thread on the message `root`.
@@ -558,6 +585,15 @@ fn give_up<H: ConversationHost>(s: &mut H, session: &str) {
 /// Takes in what the store doesn't keep, such as the answer to a command of this part.
 pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     let clock = s.clock();
+    if let Update::Messages { session, .. }
+    | Update::Older { session, .. }
+    | Update::Message { session, .. }
+    | Update::Part { session, .. }
+    | Update::MessageGone { session, .. }
+    | Update::Gone(session) = update
+    {
+        s.conversation_mut().files.get_mut().remove(session);
+    }
     match update {
         Update::Messages { session, .. } => {
             let newest = newest(s.store(), session);
@@ -826,7 +862,7 @@ fn fly<H: ConversationHost>(s: &mut H, tx: &mut Tx) {
 }
 
 /// About how high `words` are among messages that are `width` wide: a letter is about half as wide as it is high.
-fn height(words: &str, width: f32) -> f32 {
+pub(crate) fn height(words: &str, width: f32) -> f32 {
     let beside = 2.0 * space::L + size::PICTURE + space::L;
     let letters = ((width - beside) / (text::BODY.size / 2.0)).max(1.0) as usize;
     let lines: usize = words.lines().map(|line| line.chars().count().div_ceil(letters).max(1)).sum();
@@ -942,6 +978,7 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     room.flying.retain(|_, since| clock - *since <= FLIGHT);
     changed |= room.flying.len() != fly;
     changed |= room.flash.take_if(|(_, since)| clock - *since > FLASH).is_some();
+    changed |= room.copied.take_if(|(_, since)| clock - *since > COPIED).is_some();
     match room.older {
         Older::Arrived => (room.older, changed) = (Older::Idle, true),
         // What the user went back over has to be there, to be counted and brought back.
@@ -952,6 +989,13 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
         _ => {}
     }
     changed | watch(s, session, tx) | sought(s, session, tx) | returns(s, session, tx)
+}
+
+/// The button with the key `button` copied something, and says so for a moment.
+pub(crate) fn copied<H: ConversationHost>(s: &mut H, session: &str, button: &str, tx: &mut Tx) {
+    let clock = s.clock();
+    s.conversation_mut().room_mut(session).copied = Some((button.to_owned(), clock));
+    tx.wake_after(std::time::Duration::from_secs_f64(COPIED + 0.1));
 }
 
 /// Notes the row at the top while the person scrolls. Once they are elsewhere, nobody knows it any more.
@@ -1006,7 +1050,8 @@ fn sought<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     };
     // In a reply thread, the row of the main chat is the one that the thread is on.
     let around = thread.and_then(|root| page.find(talk, root)).map_or(row, |(row, _)| row);
-    let mut folds: Vec<String> = thread.map(thread_fold).into_iter().collect();
+    // It can be in the part of a long message that isn't drawn.
+    let mut folds: Vec<String> = thread.map(thread_fold).into_iter().chain([long_fold(&message)]).collect();
     if let crate::page::What::Turn(turn) = &row.what
         && turn.answer(talk).is_none_or(|answer| answer.id != message)
     {
