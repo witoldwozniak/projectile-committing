@@ -731,6 +731,39 @@ fn what_is_known_of_a_conversation_stands_there_at_once() {
     assert!(matches!(session(&stage, "ses_copy"), Whence::From(None, Some(name)) if name == "#copy"));
 }
 
+/// Neither a request without a conversation nor a duel takes a folder for a project while the projects aren't listed.
+#[test]
+fn a_folder_that_is_not_listed_waits_for_the_list() {
+    use crate::whence::{Whence, folder};
+    let mut stage = start(Look::dark());
+    stage.part.unlisted = true;
+    assert!(matches!(folder(&stage, Some("/elsewhere/deep"), None), Whence::Loading));
+    let known = sample::folder("Lighthouse");
+    assert!(matches!(folder(&stage, Some(&known), None), Whence::From(Some(_), None)));
+    stage.part.unlisted = false;
+    assert!(matches!(folder(&stage, Some("/elsewhere/deep"), None), Whence::From(Some("/elsewhere/deep"), None)));
+}
+
+/// The conversation of its agent isn't there, but the task says which project it belongs to.
+#[test]
+fn a_question_about_a_task_says_the_project_of_the_task() {
+    use crate::whence::{Whence, task};
+    let mut drawn = drawn_in(start(Look::dark()), (1300.0, 3000.0));
+    let mut record = drawn.state.store.records.get("task_next_0").unwrap().clone();
+    let tracker::Content::Task(of) = &mut record.content else { unreachable!("it is a task") };
+    (of.state, of.session) = (tracker::TaskState::NeedsUser, Some("ses_nowhere".into()));
+    record.revision += 1;
+    let shown = record.clone();
+    drawn.update(move |s, _| s.hear_tracker(tracker::Update::Record(Box::new(shown))));
+    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    assert!(matches!(task(&drawn.state, &record, "ses_nowhere"), Whence::Loading));
+    (0..300).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let home = folder("Lighthouse");
+    assert!(matches!(task(&drawn.state, &record, "ses_nowhere"), Whence::From(Some(at), None) if at == home));
+    let row = drawn.elements().into_iter().find(|one| one.key.as_deref() == Some("waits-task_next_0")).unwrap();
+    assert!(row.label.unwrap().ends_with("Lighthouse"));
+}
+
 /// Before the projects are listed, a folder inside one looks like a project of its own.
 #[test]
 fn a_request_does_not_take_a_folder_for_a_project_before_the_projects_are_listed() {
@@ -946,6 +979,7 @@ fn the_search_finds_messages_channels_and_what_happened() {
     write(&mut drawn, "write a guide for the first");
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert_eq!(drawn.state.done, [Done::Went(Place::Message(sample::first_message()))]);
+    assert_eq!(drawn.state.kept["marks"], "write a guide for the first", "it is marked there");
     // A message that was deleted isn't found, and a corrected one by its new words.
     let edit = |text: Option<&str>| {
         let edit = tracker::Edit { on: sample::first_message(), text: text.map(str::to_owned) };
@@ -2685,6 +2719,26 @@ fn a_message_is_found_by_words_that_stand_far_apart() {
     write(&mut drawn, "no such words anywhere");
     let said = words(&mut drawn);
     assert!(said.contains("Nothing fits.") && said.contains("since the window started"), "{said}");
+}
+
+/// The marks of Markdown are for the page that draws it, and nobody looks for them.
+#[test]
+fn a_message_that_was_found_reads_as_in_the_chat_and_has_the_words_marked() {
+    let mut stage = start(Look::dark());
+    let says = "## The **zebra**\n\n- See [the map](https://example.com/x) and `lamp.rs`.\n\n| a | b |\n|---|---|\n| c | d |\n\n```rust\nlet a = 1;\n```";
+    let message = types::UserMessage { id: "msg_new".into(), text: says.into(), ..Default::default() };
+    let message = Box::new(types::Message::User(message));
+    stage.hear(Update::Message { session: LIGHTHOUSE_COORDINATOR.into(), message });
+    let found = |words: &str| finder::found(&stage, Mode::Search, words).into_iter().map(|found| found.title);
+    assert_eq!(found("ZEBRA map").next().unwrap(), "The zebra See the map and lamp.rs. a b c d let a = 1;");
+    // Of a pasted log, only what is shown is read as Markdown.
+    let long = format!("{} The **giraffe** and more", "one line\n".repeat(4_000));
+    let message = types::UserMessage { id: "msg_long".into(), text: long, ..Default::default() };
+    let message = Box::new(types::Message::User(message));
+    let mut stage = start(Look::dark());
+    stage.hear(Update::Message { session: LIGHTHOUSE_COORDINATOR.into(), message });
+    let found = finder::found(&stage, Mode::Search, "giraffe").remove(0).title;
+    assert!(found.ends_with("The giraffe and more") && found.starts_with('…'), "{found}");
 }
 
 #[test]
