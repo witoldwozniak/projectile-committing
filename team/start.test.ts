@@ -725,12 +725,17 @@ test("a phone's program that can't be started doesn't end the team, and starts a
 })
 
 /** The programs whose command line has these words. */
-/** What the server was started with. Only root can read that: to all others it is closed. */
+/** What the server was started with. Only who may read everything reads that: to all others it is closed. */
 function startedWith(server: string) {
-	const path = `/proc/${server}/environ`
-	if (process.getuid!() === 0) return readFileSync(path, "utf8")
-	expect(() => readFileSync(path)).toThrow("EACCES")
-	return ""
+	let text: string
+	try {
+		text = readFileSync(`/proc/${server}/environ`, "utf8")
+	} catch (problem) {
+		if ((problem as NodeJS.ErrnoException).code === "EACCES") return ""
+		throw problem
+	}
+	if (process.getuid!() !== 0) throw new Error("Another program of the user can read what the server was started with.")
+	return text
 }
 const running = (...words: string[]) => readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && words.every((word) => commandOf(pid).includes(word)))
 
