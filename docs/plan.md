@@ -113,6 +113,19 @@ Everything runs on the user's computer, so agents could use whatever is installe
 
 These limits stop accidents. They are not a wall: they look at the command's text, and an agent with full access can get around them. An agent can also read every secret that its thread was given.
 
+#### Auto
+
+A fourth permission beside "Ask first", "Accept edits" and "Full access". Agents work without requests, and a small model looks at what could do harm before it runs ([why](decisions/0006-commands-see-everything-and-a-small-model-checks-them.md)).
+
+- **What comes first:** what the setup forbids or asks for. The small model can't lift it, and neither can a word in a message.
+- **What isn't checked:** reading, changes inside the project, and commands that the app knows only to look. Changes to what Git or OpenCode takes programs and settings from are checked.
+- **What it checks:** every other command and tool. It stops deleting what was there before and can't be brought back, sending private things out, running what was just downloaded, force pushes and discarding work that isn't committed, publishing and deploying, changes to the whole computer, and turning a guard off. The list is a file of its own, in words that a person can read and change.
+- **What it is told:** what the user wrote, and what the agent did and is about to do. Not what tools gave back, and not the agent's own reasons, so that a text in a file can't talk it into anything.
+- **When it stops something:** the agent hears why and can go another way. The chat shows it in one line with "Allow it". After three in a row, or twenty in a conversation, the user is asked instead.
+- **When it isn't sure, gives no clear answer or can't be reached:** the user is asked. Nothing runs unchecked.
+- **Which model:** the smallest one of a provider that is connected, and the settings let the user pick. What it uses stands in "Usage" as a line of its own.
+- It lowers the risk and is no wall. The page "Environment" says so.
+
 ### Provider, model and effort
 
 - All three are picked beside the text box, and each task can have its own. The provider is who the model is reached through, so the same model can run on a subscription or on an API key.
@@ -400,7 +413,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 
 - Problem: the window needs conversations, live messages, requests, models and actions without knowing OpenCode.
 - Check: against a real OpenCode server with the stand-in model, tests start a session with a chosen model, stream a reply, queue a message, send one into a running turn, stop, answer an approval and a question, fork, go back to an earlier message and undo that, load a conversation of more than 80 messages in pages, start a session in each permission mode, go back with and without restoring files, add a message that the user didn't type with and without starting the agent, read usage, limits and how full a context is, tell a used-up limit from other failures and go on after it with the same or another provider, read the limits of a Claude and a ChatGPT subscription and the banked resets of the second from recorded answers, list new versions, and go on with an interrupted conversation after a server restart, also when that is switched off, in which case it waits for the user.
-- Scope: OpenCode only. No second harness. Each permission mode is a set of OpenCode's permission rules: ask first (before commands and changes), accept edits, or full access. There is no "Auto", because OpenCode has nothing like it.
+- Scope: OpenCode only. No second harness. Each permission mode is a set of OpenCode's permission rules: ask first (before commands and changes), accept edits, or full access. OpenCode has nothing like "Auto", so a plugin of ours does its checks.
 - Pointers: `opencode-kit`'s `client/wire.rs`; `crates/types/src/agents.rs` for the interface; `crates/opencode/README.md` for what is still refused; `crates/opencode/tests/live.rs`.
 - Carries out: OpenCode Server runs the agents.
 - Order: after Foundation.
