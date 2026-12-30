@@ -19,6 +19,9 @@ pub const REACHES: [(Reach, &str, &str); 4] = [
     (Reach::Never, "never", "Not at all"),
 ];
 
+/// The least room of what a tool is called and how it is, beside how far agents may go with it.
+const NAMED: f32 = 280.0;
+
 /// What the limits are worth, in plain words. The judge in `team/config/setups/judge.ts` is what they describe.
 const LIMITS: &[&str] = &[
     "Reading a command's text is a help against mistakes, not a wall. Two limits are firm. A tool that is set to \"Not at all\" is replaced by a program that only says no, wherever a command calls it by its name. And a secret that isn't set here isn't handed over.",
@@ -281,14 +284,19 @@ impl<H: ToolsHost> Page<'_, H> {
         }
         let from = self.from(|own| own.tools.contains_key(name));
         let about = known.map_or("Added by you", |known| known.about.as_str());
-        let first = row()
-            .w_full()
+        let what = row()
+            .grow(1.0)
+            .flex_basis(NAMED)
+            .min_w(0.0)
             .items_center()
             .gap(space::S)
             .child(words(name.to_owned(), text::CODE, look.text).nowrap())
             .child(words(about.to_owned(), text::SMALL, look.muted).truncate().shrink())
-            .child(state)
-            .child(spacer())
+            .child(state);
+        let reaches = row()
+            .max_w_full()
+            .items_center()
+            .gap(space::S)
             .children(self.origin(from, &format!("tool-{name}"), {
                 let name = name.to_owned();
                 move |setup: &mut Setup| {
@@ -296,6 +304,9 @@ impl<H: ToolsHost> Page<'_, H> {
                 }
             }))
             .child(self.reaches(name, reach));
+        // In a narrow column how far agents may go stands below the name.
+        let first = row().w_full().flex_wrap().items_center().gaps(space::XS, space::S).child(what);
+        let first = first.child(spacer()).child(reaches);
         let more = match (reach, known) {
             (Reach::LookOnly, Some(known)) => Some(format!("Looks: {}", known.looks())),
             (Reach::LookOnly, None) => {
@@ -402,7 +413,7 @@ impl<H: ToolsHost> Page<'_, H> {
         let line = self
             .line("envrc")
             .child(words(file.rsplit('/').next().unwrap_or_default().to_owned(), text::CODE, look.text).nowrap())
-            .child(look::mark(look, mark, says))
+            .child(look::mark(look, mark, says).wrap().shrink().min_w(0.0))
             .child(spacer());
         Some(if envrc.state == EnvrcState::Blocked {
             let folder = file.rsplit_once('/').map_or(".", |(folder, _)| folder);

@@ -12,6 +12,7 @@ use crate::{ProjectsHost, bits, keep, work};
 
 mod page;
 
+pub(crate) use page::look_for;
 pub use page::{More, Page, hits, leave, poll as poll_page, search, show, view};
 
 fn change<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Settings)) {

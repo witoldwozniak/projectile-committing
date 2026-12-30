@@ -11,7 +11,7 @@ use rune::{El, ScrollSpec, Tx, col, row};
 use crate::{Look, space};
 
 /// A page narrower than the first has one column, and narrower than the second two.
-const COLUMNS: [f32; 2] = [980.0, 1500.0];
+const COLUMNS: [f32; 2] = [980.0, 1600.0];
 /// The widest that a column gets beside others, and alone.
 const WIDEST: f32 = 640.0;
 const ALONE: f32 = 760.0;

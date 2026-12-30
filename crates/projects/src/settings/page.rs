@@ -524,6 +524,11 @@ pub fn show<H: ProjectsHost>(s: &mut H, key: String) {
     (page.marked, page.leads) = (Some((key, until)), true);
 }
 
+/// Writes `words` into the search, for a scene.
+pub(crate) fn look_for<H: ProjectsHost>(s: &mut H, words: &str) {
+    s.projects_mut().settings.query = TextEdit::new(words);
+}
+
 /// Puts the keyboard into the search.
 pub fn search(tx: &mut Tx) {
     tx.focus(FIELD, true);

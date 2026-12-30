@@ -141,7 +141,8 @@ fn token(look: Look) -> Window {
     s
 }
 
-pub(crate) fn draw(s: &Window, _: &mut Cx<Window>) -> El {
+pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
+    s.pages.room(cx.window_size().0);
     view(s)
 }
 

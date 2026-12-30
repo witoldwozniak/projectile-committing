@@ -139,6 +139,9 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/usage", "Limits, banked resets, tokens and cost", (1300.0, 900.0), usage, draw),
         Scene::new("projects/old-limits", "Limits that couldn't be read again", (1300.0, 500.0), old_limits, draw),
         Scene::new("projects/settings", "The settings", (1300.0, 1500.0), settings, draw),
+        Scene::new("projects/settings-wide", "The settings in three columns", (2400.0, 1000.0), settings, draw),
+        Scene::new("projects/settings-narrow", "The settings in one column", (700.0, 1000.0), settings, draw),
+        Scene::new("projects/settings-found", "What fits the words of a search", (1300.0, 500.0), found, draw),
         Scene::new("projects/palette", "The command palette", (1300.0, 800.0), palette, draw),
         Scene::new("projects/waiting", "The palette while a question waits", (1300.0, 600.0), waiting, draw),
         Scene::new("projects/search", "The search", (1300.0, 800.0), search, draw),
@@ -296,6 +299,12 @@ pub(crate) fn settings(look: Look) -> Window {
     turn_to(&mut stage, Place::Settings);
     stage.place = Place::Settings;
     poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+fn found(look: Look) -> Window {
+    let mut stage = settings(look);
+    settings::look_for(&mut stage, "sound");
     stage
 }
 
@@ -563,6 +572,7 @@ fn notes(look: Look) -> Window {
 
 pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
     s.part.less_motion(cx.is_reduced_motion());
+    s.pages.room(cx.window_size().0 - look::size::STRIP - look::size::LINE);
     let room = crate::beside(s, cx.window_size().0);
     let look = &s.look;
     let empty = |words: &str| {

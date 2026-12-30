@@ -243,15 +243,18 @@ fn secrets_alone(s: &Window, _: &mut Cx<Window>) -> El {
     col().w_full().h_full().padding(look::space::L).fill(s.look().chat).child(list)
 }
 
-pub(crate) fn general(s: &Window, _: &mut Cx<Window>) -> El {
+pub(crate) fn general(s: &Window, cx: &mut Cx<Window>) -> El {
+    s.pages.room(cx.window_size().0);
     view(s, None)
 }
 
-pub(crate) fn project(s: &Window, _: &mut Cx<Window>) -> El {
+pub(crate) fn project(s: &Window, cx: &mut Cx<Window>) -> El {
+    s.pages.room(cx.window_size().0);
     view(s, Some(LIGHTHOUSE))
 }
 
-fn rules_alone(s: &Window, _: &mut Cx<Window>) -> El {
+fn rules_alone(s: &Window, cx: &mut Cx<Window>) -> El {
+    s.pages.room(cx.window_size().0);
     let list = section_of(s, Some(LIGHTHOUSE));
     col().w_full().h_full().padding(look::space::L).fill(s.look().chat).child(list)
 }

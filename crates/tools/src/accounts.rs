@@ -535,7 +535,7 @@ fn signed_in<H: ToolsHost>(s: &H, all: &[Service]) -> El {
     let mut rows: Vec<El> =
         with.flat_map(|one| one.accounts.iter().enumerate().map(|(at, by)| account(s, one, by, at))).collect();
     if rows.is_empty() {
-        let none = "Nobody is signed in anywhere, so no agent can answer yet. Pick one below.";
+        let none = "Nobody is signed in anywhere, so no agent can answer yet. Connect one.";
         rows.push(words(none.into(), text::BODY, look.waits).w_full().wrap());
     }
     let about = "Agents answer with the models of these services. Signing in and out works at any time, also while agents work.";
@@ -972,7 +972,8 @@ fn went_wrong(look: Look) -> Window {
     stage
 }
 
-pub(crate) fn drawn(s: &Window, _: &mut rune::Cx<Window>) -> El {
+pub(crate) fn drawn(s: &Window, cx: &mut rune::Cx<Window>) -> El {
+    s.pages.room(cx.window_size().0);
     view(s)
 }
 
