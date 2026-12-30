@@ -167,6 +167,29 @@ fn a_question_where_somebody_types_loses_no_word_and_answers_nothing() {
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello \nto\nall of you".into()));
 }
 
+/// They click "Send" just as the request comes, and go on writing.
+#[test]
+fn a_click_on_a_request_that_has_just_come_costs_no_letter_and_allows_nothing() {
+    for count in 1..6 {
+        for chat in [HERE, THERE] {
+            let mut drawn = as_it_runs(THERE);
+            clicks(&mut drawn, &in_text_box(chat));
+            types(&mut drawn, "wri");
+            hears(&mut drawn, chat, "permission.asked", approval(chat));
+            for _ in 0..count {
+                clicks(&mut drawn, &format!("once-per_{chat}"));
+            }
+            drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+            for word in ["ting", " ", "on"] {
+                types(&mut drawn, word);
+                drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+            }
+            assert!(!drawn.state.store.answering(&format!("per_{chat}")), "{count} clicks");
+            assert_eq!(text(&drawn, chat), "writing on", "{count} clicks");
+        }
+    }
+}
+
 /// The request came behind it, so nothing had the keyboard when it closed.
 #[test]
 fn when_the_search_closes_over_a_request_words_go_on_in_the_draft() {
@@ -2199,7 +2222,7 @@ fn a_request_that_comes_back_takes_no_place_from_an_answer() {
     assert!(drawn.find(&format!("once-per_{THREAD}")).is_some(), "then it is its turn");
 }
 
-/// Where they typed before they answered has a card by now, so they go on in the main chat. That card goes later.
+/// They answer in the main chat and go on writing there, while a card stands where they typed before. That card goes later.
 #[test]
 fn a_text_box_that_got_no_keyboard_takes_none_when_its_card_goes() {
     let mut drawn = as_it_runs(THERE);
@@ -2216,6 +2239,8 @@ fn a_text_box_that_got_no_keyboard_takes_none_when_its_card_goes() {
         crate::parts::approvals::hear(s, &over, tx);
     });
     frames(&mut drawn);
+    // The clicks on the card left the keyboard where it was.
+    clicks(&mut drawn, &in_text_box(HERE));
     types(&mut drawn, "one");
     let there = text(&drawn, THERE);
     hears(&mut drawn, THERE, "form.replied", json!({"id": "frm_1"}));
@@ -2895,6 +2920,11 @@ fn the_keys_of_the_window_write_nothing() {
         "{:?}",
         has_keyboard(&drawn)
     );
+    // Nobody closes a tab that they don't see.
+    clicks(&mut drawn, "display-hide");
+    assert_eq!(says(&asked, &mut drawn, keys::CLOSE), Vec::<String>::new());
+    clicks(&mut drawn, "show-display");
+    assert!(says(&asked, &mut drawn, keys::CLOSE).iter().any(|one| one.contains(" close ")));
     // On Home there is no display, and nothing is taken from anybody.
     drawn.update(|s, tx| s.open_start(tx));
     frames(&mut drawn);
@@ -2912,4 +2942,32 @@ fn the_keys_are_written_down() {
         let shown = key.shown();
         assert!(docs.contains(&format!("`{shown}`")) || docs.contains(&format!("``{shown} ``")), "{shown} ({says})");
     }
+}
+
+/// The display gets the whole window or goes, and comes back beside the chat. Nothing on it is lost, and no letter.
+#[test]
+fn the_display_takes_all_the_room_and_goes() {
+    let mut drawn = as_it_runs(THERE);
+    let shows = |drawn: &Runtime<App>| (drawn.find("chat").is_some(), drawn.find("tab-1").is_some());
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "one");
+    assert_eq!(shows(&drawn), (true, true));
+    clicks(&mut drawn, "display-whole");
+    assert_eq!(shows(&drawn), (false, true));
+    clicks(&mut drawn, "show-chat");
+    assert_eq!(shows(&drawn), (true, true));
+    clicks(&mut drawn, "display-hide");
+    assert_eq!(shows(&drawn), (true, false));
+    types(&mut drawn, "two");
+    assert_eq!(text(&drawn, HERE), "onetwo", "{:?}", has_keyboard(&drawn));
+    clicks(&mut drawn, "show-display");
+    assert_eq!(shows(&drawn), (true, true));
+    // What the user opens brings it back.
+    clicks(&mut drawn, "display-hide");
+    shortcut(&mut drawn, host::keys::FILES);
+    assert_eq!(shows(&drawn), (true, true));
+    // A narrow window has its own button.
+    drawn.set_viewport((700.0, 900.0), 1.0);
+    frames(&mut drawn);
+    assert!(drawn.find("display-whole").is_none());
 }

@@ -17,6 +17,9 @@ impl ProjectsHost for Window {
     fn sum_up(&mut self, on: bool) {
         self.kept.insert("overview".into(), serde_json::json!({ "only_on_click": !on }));
     }
+    fn stands_on(&self, place: &Place) -> String {
+        if matches!(place, Place::Accounts(_)) { "Harbor Garden Orchard".into() } else { String::new() }
+    }
     fn arrange(&mut self) {
         // What a scene opened without a conversation stays, unless it was taken off the list.
         let open = self.store.projects.order().to_vec();
@@ -47,6 +50,12 @@ impl ProjectsHost for Window {
     }
     fn same_folders(&self) -> bool {
         true
+    }
+    fn leads(&self, session: &str) -> Option<bool> {
+        let store = &self.store;
+        let main = doing::home_of(self, session).and_then(|home| store.coordinator(home)).map(|main| &*main.id);
+        let afresh = store.session(session).is_none() && self.draft(session).is_some_and(|draft| draft.afresh);
+        main.map(|main| afresh || main == session)
     }
     fn written_in(&self, home: &str) -> Vec<&str> {
         let ours = |draft: &&types::Draft| {
@@ -135,6 +144,13 @@ pub fn scenes() -> Vec<Scene> {
         ),
         Scene::new("projects/renaming", "The name of a thread is written in place", (1300.0, 520.0), renaming, draw),
         Scene::new("projects/channel-menu", "The menu of a thread", (1300.0, 520.0), channel_menu, draw),
+        Scene::new(
+            "projects/afresh",
+            "The main channel can't start afresh while threads need it",
+            (1300.0, 620.0),
+            afresh,
+            draw,
+        ),
         Scene::new("projects/moved", "Words of a conversation that was deleted", (1300.0, 700.0), moved, draw),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
         Scene::new("projects/away", "Home while the work tracker is away", (1300.0, 700.0), away, draw),
@@ -150,6 +166,9 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/usage-phone", "The same on a phone", (375.0, 1100.0), usage_on_a_phone, page),
         Scene::new("projects/old-limits", "Limits that couldn't be read again", (1300.0, 500.0), old_limits, draw),
         Scene::new("projects/settings", "The settings", (1300.0, 1500.0), settings, draw),
+        Scene::new("projects/settings-wide", "The settings in three columns", (2400.0, 1000.0), settings, draw),
+        Scene::new("projects/settings-narrow", "The settings in one column", (700.0, 1000.0), settings, draw),
+        Scene::new("projects/settings-found", "What fits the words of a search", (1300.0, 500.0), found, draw),
         Scene::new("projects/palette", "The command palette", (1300.0, 800.0), palette, draw),
         Scene::new("projects/waiting", "The palette while a question waits", (1300.0, 600.0), waiting, draw),
         Scene::new("projects/search", "The search", (1300.0, 800.0), search, draw),
@@ -269,6 +288,16 @@ fn renaming(look: Look) -> Window {
     stage
 }
 
+fn afresh(look: Look) -> Window {
+    let mut stage = project(look);
+    let tx = &mut Tx::default();
+    stage.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+    assert!(!general::may_begin_afresh(&mut stage, &sample::folder("Lighthouse"), tx));
+    let from = format!("channel-{LIGHTHOUSE_COORDINATOR}");
+    menu::open(&mut stage, menu::Of::Channel(LIGHTHOUSE_COORDINATOR.into()), from, rune::Side::Bottom, tx);
+    stage
+}
+
 fn channel_menu(look: Look) -> Window {
     let mut stage = project(look);
     let of = crate::menu::Of::Channel("ses_player_guide".into());
@@ -285,6 +314,7 @@ pub(crate) fn moved(look: Look) -> Window {
         unsent: false,
         was_in: Some(types::Deleted { name: Some("rose-bed".into()) }),
         replaces: true,
+        afresh: false,
     });
     stage
 }
@@ -368,6 +398,12 @@ pub(crate) fn settings(look: Look) -> Window {
     turn_to(&mut stage, Place::Settings);
     stage.place = Place::Settings;
     poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+fn found(look: Look) -> Window {
+    let mut stage = settings(look);
+    settings::look_for(&mut stage, "sound");
     stage
 }
 
@@ -700,6 +736,7 @@ fn notes(look: Look) -> Window {
 
 pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
     s.part.less_motion(cx.is_reduced_motion());
+    s.pages.room(cx.window_size().0 - look::size::STRIP - look::size::LINE);
     let room = crate::beside(s, cx.window_size().0);
     let look = &s.look;
     let empty = |words: &str| {

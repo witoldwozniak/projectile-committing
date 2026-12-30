@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use host::Place;
-use look::{corner, motion, size, space, text};
+use look::{Part, corner, motion, size, space, text};
 use rune::{Color, El, Tx, col, el, row, spacer};
 use types::tracker::{Change, Content, Happened, MessageRef, Record, Reminder, Task, TaskState};
 use types::{Message, State as Doing, Waits};
@@ -29,7 +29,9 @@ const MANY: usize = 6;
 pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     let look = s.look();
     let section = |key: &str, words: &str, content: Vec<El>| {
-        col().key(key.to_owned()).w_full().gap(space::S).child(bits::title(look, words)).children(content)
+        let about = 80.0 + 90.0 * content.len() as f32;
+        let content = col().gap(space::S).child(bits::title(look, words)).children(content);
+        Part { key: key.to_owned(), about, content }
     };
     // What waits is seen even before the first message.
     let first = first::begins(s) && waits::all(s).is_empty();
@@ -68,7 +70,8 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
         let places = places.into_iter().map(|(key, title, content)| {
             let Some(action) = action.take_if(|_| key == "overview") else { return section(key, title, vec![content]) };
             let head = row().w_full().items_center().gap(space::S).child(bits::title(look, title)).child(spacer());
-            col().key(key).w_full().gap(space::S).child(head.child(action)).child(content)
+            let content = col().gap(space::S).child(head.child(action)).child(content);
+            Part { key: key.to_owned(), about: 200.0, content }
         });
         places.collect::<Vec<_>>()
     };
@@ -80,8 +83,9 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     // It comes and goes in the first seconds, and moves nothing down here.
     // Whoever has no project yet has no task either, and needn't hear that it is looked for.
     let looks = s.store().records.offline.is_some() || !s.store().projects.order().is_empty();
-    all.extend(asks::unsure(s).filter(|_| first && looks).map(|words| bits::note(look, words).wrap()));
-    timeline::watch(s, bits::page(look, "home", all))
+    let unsure = asks::unsure(s).filter(|_| first && looks).map(|words| bits::note(look, words).wrap());
+    all.extend(unsure.map(|words| Part { key: "unsure".into(), about: 20.0, content: col().child(words) }));
+    timeline::watch(s, look::page(look, s.pages(), H::pages, "home", None, None, all))
 }
 
 fn card(look: &look::Look) -> El {
@@ -149,7 +153,7 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
     }
     let named = pressing(s, home, goings);
     let none = named.is_empty().then(|| {
-        let words = if s.store().is_loading(home) { "Loading\u{2026}" } else { "No conversations yet" };
+        let words = if s.store().is_loading(home) { "Loading\u{2026}" } else { "No channels yet" };
         row().px(space::S).child(bits::note(look, words))
     });
     let rows = named.into_iter().take(NAMED).map(|(id, state)| {
@@ -510,7 +514,7 @@ fn reminders<H: ProjectsHost>(s: &H) -> Option<El> {
             content: Content::Reminder(Reminder { done: true, ..(*reminder).clone() }),
             revision: record.revision,
         };
-        let button = look::icon_button(look, &format!("done-{}", record.id), "Done", &bits::PUT_AWAY);
+        let button = look::icon_button(look, &format!("done-{}", record.id), "Done", &bits::DONE);
         let done = goes_away::<H>(button, format!("done-{}", record.id), &record.id, done);
         let due = reminder.at <= s.now();
         let words = bits::when(s.now(), reminder.at);
