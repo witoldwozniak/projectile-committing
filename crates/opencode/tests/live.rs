@@ -730,8 +730,12 @@ fn going_back_says_which_files_stay_as_they_are() {
     let mut live = start(&rules);
     let file = |live: &Live, name: &str| live.project.join(name);
     std::fs::create_dir(file(&live, "inner")).unwrap();
-    let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(file(&live, "inner")).status();
-    assert!(git.unwrap().success());
+    // Without a commit in it, the server can't look at the project at all, and then no file goes back.
+    for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "Start"]] {
+        let name = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
+        let git = std::process::Command::new("git").args(name).args(args).current_dir(file(&live, "inner")).status();
+        assert!(git.unwrap().success(), "git {args:?}");
+    }
     for (name, text) in [(".gitignore", "local.env\n"), ("local.env", "old\n"), ("inner/b.txt", "old\n")] {
         std::fs::write(file(&live, name), text).unwrap();
     }
