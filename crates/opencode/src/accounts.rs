@@ -65,6 +65,27 @@ pub(crate) async fn answer(server: &Server, ask: Ask) -> Result<Option<Told>, St
             server.credential_remove(&account).await.map_err(said)?;
             None
         }
+        Ask::Again { service, account } => {
+            // OpenCode looks when it is connected, and activating the one that is active does nothing.
+            let of = |why: String| plain_text(&why);
+            let before = server.integration(&service, None).await.map_err(of)?;
+            let label = before.connections.iter().find(|one| one.id == account).map(|one| one.label.clone());
+            let label = label.ok_or("This account isn't there any more.")?;
+            let method =
+                before.methods.iter().find(|one| one.kind == MethodKind::External).and_then(|one| one.id.clone());
+            let method = method.ok_or("This account doesn't use another program.")?;
+            server.connect_external(&service, None, &method, None).await.map_err(of)?;
+            server.credential_remove(&account).await.map_err(of)?;
+            let now = server.integration(&service, None).await.map_err(of)?;
+            if let Some(new) = now
+                .connections
+                .iter()
+                .find(|one| one.credential && !before.connections.iter().any(|old| old.id == one.id))
+            {
+                server.credential_rename(&new.id, &label).await.map_err(of)?;
+            }
+            None
+        }
         Ask::Prefer { account } => {
             server.credential_activate(&account).await.map_err(said)?;
             None

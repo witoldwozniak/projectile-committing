@@ -136,6 +136,8 @@ pub enum Ask {
     Remove { account: String },
     /// Uses this account from now on, when there are several.
     Prefer { account: String },
+    /// Looks anew who is signed in to the other program that `account` of `service` uses, and which models it has.
+    Again { service: String, account: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
