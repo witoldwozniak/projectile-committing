@@ -1,20 +1,22 @@
 // Takes a file back to its last committed version, and undoes that. This Git starts no program that the repository names
-// (../../front/README.md).
+// (../../front/README.md), also in a server of the user's own, which has another one.
 
 import { createHash } from "node:crypto"
 import { lstat, readFile, readlink } from "node:fs/promises"
 import { join } from "node:path"
+import { inFront, OURS } from "../../front/front.ts"
 import { run } from "../setups/run.ts"
 import { Refusal } from "./layout.ts"
 
 const LIMIT_MS = 10_000
+const env = () => ({ ...inFront(process.env), ...OURS, LC_ALL: "C" })
 
 export class Repository {
 	constructor(readonly directory: string) {}
 
 	async #git(words: string[], cwd = this.directory) {
 		// No path is a pattern here.
-		const ran = await run(["git", "--literal-pathspecs", ...words], { cwd, env: { ...process.env, LC_ALL: "C" }, limit: LIMIT_MS })
+		const ran = await run(["git", "--literal-pathspecs", ...words], { cwd, env: env(), limit: LIMIT_MS })
 		if (ran.exit !== 0) throw new Refusal(ran.late ? "Git didn't answer." : `Git couldn't do it. It says: ${ran.errors.trim().slice(0, 500)}`)
 		return ran.out
 	}
@@ -26,7 +28,7 @@ export class Repository {
 	/** Whether the last commit has a file there. */
 	async committed(path: string): Promise<boolean> {
 		const root = await this.root()
-		const known = await run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], { cwd: root, env: process.env, limit: LIMIT_MS })
+		const known = await run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], { cwd: root, env: env(), limit: LIMIT_MS })
 		// Before the first commit there is none.
 		if (known.exit === 1) return false
 		const entry = await this.#git(["ls-tree", "-z", "HEAD", "--", path], root)

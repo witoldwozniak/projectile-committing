@@ -471,6 +471,20 @@ test("a file that a program writes stays as it is", async () => {
 	expect([read(home, "a.secret"), await thrown()]).toEqual(["two\n", []])
 })
 
+/** This server has no front in its `PATH`. */
+test("nothing that the repository names starts when a change is taken back", async () => {
+	committed({ "a.md": "one\n" })
+	write(home, "a.md", "two\n")
+	const mark = join(dirname(home), "sprung")
+	for (const hook of ["post-checkout", "post-index-change"]) writeFileSync(join(home, ".git/hooks", hook), `#!/bin/sh\ntouch ${mark}\n`, { mode: 0o755 })
+	git(home, "config", "core.fsmonitor", `sh -c 'touch ${mark}; exit 1'`)
+	const id = (await trash().discard("a.md"))!
+	await trash().back("ses_a", id)
+	expect([read(home, "a.md"), existsSync(mark)]).toEqual(["two\n", false])
+	git(home, "switch", "-qc", "another")
+	expect(existsSync(mark)).toBe(true)
+})
+
 test("a file of a repository inside isn't taken for a new one", async () => {
 	committed({ "a.md": "a" })
 	write(home, "inner/b.md", "b")
