@@ -1072,6 +1072,8 @@ impl Opencode {
                     self.reload(&session, false);
                 }
             }
+            // Something came since the question, such as that it was made. The next answer counts.
+            Incoming::LookupMissing(id) if self.changed_since.contains(&id) => self.refreshed(&id),
             Incoming::LookupMissing(id) => {
                 self.gone(&id);
                 if self.family.unknown(&id) == Some(&id) {
@@ -1082,6 +1084,9 @@ impl Opencode {
             }
             Incoming::Created(info, prompt) => {
                 let session = info.id.to_string();
+                if self.looked_up.contains_key(&session) {
+                    self.changed_since.insert(session.clone());
+                }
                 self.take_info(info);
                 if let Some(id) = prompt {
                     self.sent(session, id);

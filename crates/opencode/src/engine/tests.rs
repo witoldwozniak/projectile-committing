@@ -2065,6 +2065,24 @@ fn a_conversation_that_is_not_on_the_list_is_looked_up() {
     assert!(asked.has(&code, "lookup ses_older"));
 }
 
+/// The question about a new conversation can be on its way when its first message is sent.
+#[test]
+fn an_answer_from_before_a_conversation_was_made_does_not_take_it_away() {
+    let (mut code, asked) = asking();
+    code.send(Command::LookUp { session: ROOT.into() });
+    say(&mut code, "Hello");
+    asked.take(&code);
+    code.hear(Incoming::Created(session(ROOT, None, "/work", 1), None));
+    code.hear(Incoming::LookupMissing(ROOT.into()));
+    let news = code.poll();
+    let lost = |update: &Update| matches!(update, Update::Gone(_) | Update::NotSent { .. });
+    assert!(!news.iter().any(lost), "{news:?}");
+    assert!(asked.has(&code, "lookup ses_root"), "the server is asked again");
+    // The newer answer counts.
+    code.hear(Incoming::LookupMissing(ROOT.into()));
+    assert!(code.poll().contains(&Update::Gone(ROOT.into())));
+}
+
 /// Hundreds can rest, and each look takes a while.
 #[test]
 fn a_new_thread_does_not_wait_behind_those_that_rest() {
