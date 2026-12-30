@@ -124,7 +124,7 @@ pub(crate) fn model(provider: &str, id: &str) -> ModelChoice {
     ModelChoice { provider: provider.into(), id: id.into(), effort: None }
 }
 
-fn catalog() -> Catalog {
+pub(crate) fn catalog() -> Catalog {
     let provider = |id: &str, name: &str, signed_in, subscription| Provider {
         id: id.into(),
         name: name.into(),

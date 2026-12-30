@@ -14,11 +14,12 @@
 //! | `files.rs`, `dictation.rs`, `markdown.rs` | Files, Hex, and how Markdown is drawn |
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use host::{Host, Insert, Place, Scene};
 use look::{Look, Ringed, corner, size, space, text};
 use rune::{ClipboardContent, Color, El, Icon, KeyEvent, Mark, MarkRange, Tx, Waker, col, el, icon, row};
-use rune_kit::TextArea;
+use rune_kit::{TextArea, TextAreaMetrics};
 use rune_theme_opencode::icons;
 use types::agents::When;
 use types::{Ticket, Update, tracker};
@@ -319,17 +320,24 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         return el().w_full();
     };
     // A list grows up from the top of the text box, over the messages.
-    let menu = menu::view(s, session).map(|menu| {
-        el().key(format!("list-{session}")).w_full().h(0.0).child(menu.pin(Some(0.0), None, Some(0.0), Some(space::XS)))
-    });
+    let menu = menu::view(s, session).map(|menu| el().key(format!("list-{session}")).w_full().h(0.0).child(menu));
     let (dropped, pressed) = (session.to_owned(), session.to_owned());
-    let field = row()
+    // Always the same two lines: the words with what sends them, and below them who answers. So nothing changes its place
+    // with the length of a name or with the first letter.
+    let words = row().w_full().items_end().gap(space::XS).child(area(s, draft)).child(buttons(s, draft));
+    let who = row()
+        .w_full()
+        .items_center()
+        .gap(2.0)
+        .pb(space::XS)
+        .child(add_button::<H>(look, session))
+        .child(picked(s, draft))
+        .children(fullness(s, session));
+    let field = col()
         .key(format!("text-box-{session}"))
         .role("form")
         .label(format!("Message #{}", s.name(session)))
         .w_full()
-        .flex_wrap()
-        .items_end()
         .px(space::S)
         .radius(corner::ROW)
         .border(size::LINE, look.line)
@@ -340,10 +348,8 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         // What a button or the text itself doesn't take. The cursor comes back to where it was last.
         .on_press(move |_: &mut H, tx: &mut Tx| focus(&pressed, tx))
         .children(attached::<H>(s, draft))
-        .child(add_button::<H>(look, session))
-        .child(area(s, draft))
-        .child(picked(s, draft))
-        .child(buttons(s, draft));
+        .child(words)
+        .child(who);
     let above: Vec<El> = copy(s, session)
         .into_iter()
         .chain(queue::unsent(s, session))
@@ -425,10 +431,13 @@ fn area<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
         (Some(_), _) => "Edit the queued message".to_owned(),
         _ => format!("Message #{}", s.name(session)),
     };
+    // In the letters of the chat, so that a message keeps its size when it goes out.
+    let mut kit = Arc::unwrap_or_clone(look.kit());
+    kit.metrics.text_area = Some(TextAreaMetrics { style: text::BODY, padding: space::S });
     let [edits, submits, changes, keys, pastes] = [(); 5].map(|()| session.clone());
     let area = TextArea::new(struck.as_ref().unwrap_or(&draft.edit))
         .plain()
-        .auto_grow(1, 10)
+        .auto_grow(1, most_lines())
         .scroll_bar(true)
         .width(None)
         .label(placeholder.clone())
@@ -442,11 +451,17 @@ fn area<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
         .on_change(move |s: &mut H, _: &mut Tx| submit::changed(s, &changes))
         .on_key_preview(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| submit::preview(s, &keys, ev, tx))
         .on_input_paste(move |s: &mut H, pasted: &ClipboardContent, _: &mut Tx| files::paste(s, &pastes, pasted))
-        .build(&look.kit());
+        .build(&kit);
     // F6 leads here. The text area can't be marked itself, but a group of only it can.
     let area = area.key(PROMPT).focus_group().landmark_entry();
-    // Below this width the buttons go to a line of their own.
-    area.min_h(line(look)).justify_center().grow(1000.0).flex_basis(220.0).min_w(0.0)
+    area.min_h(line(look)).justify_center().grow(1.0).shrink().min_w(0.0)
+}
+
+/// How many lines the text box grows to: a third of the window, and never so few that nobody can read what they write.
+fn most_lines() -> usize {
+    const FEWEST: usize = 4;
+    let high = rune::memo::window_size().map_or(800.0, |(_, high)| high);
+    ((high / 3.0 / text::BODY.line_px()) as usize).max(FEWEST)
 }
 
 fn add_button<H: TextBoxHost>(look: &Look, session: &str) -> El {
@@ -454,7 +469,7 @@ fn add_button<H: TextBoxHost>(look: &Look, session: &str) -> El {
     let add = look::icon_button(look, &format!("add-{session}"), "Add files or a draft", &icons::PLUS)
         .press_scale(look::motion::PRESSED)
         .on_press(move |s: &mut H, tx: &mut Tx| menu::open(s, &here, Kind::Add, tx));
-    row().key(format!("add-line-{session}")).h(line(look)).shrink_by(0.0).items_center().child(add)
+    row().key(format!("add-line-{session}")).shrink_by(0.0).items_center().child(add)
 }
 
 /// The files that go out with the message.
@@ -516,31 +531,39 @@ fn buttons<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
         .children(s.beside_microphone(&draft.session))
         .child(microphone(s, &draft.session))
         .children(other_button(s, draft))
-        .children(send_button(s, draft))
+        .child(send_button(s, draft))
 }
 
-/// Things that stay together at the end of a line of the text box.
+/// Things that stay together in a line of the text box.
 fn group(look: &Look, key: String) -> El {
-    // Beside the text it takes what it needs, and alone on a line it fills it.
-    row().key(key).grow(1.0).max_w_full().justify_end().min_h(line(look)).items_center().gap(2.0)
+    row().key(key).min_h(line(look)).items_center().gap(2.0)
 }
 
-/// Who answers, and how full the conversation is.
+/// Who answers, and with what.
 fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let look = s.look();
     let session = &draft.session;
     if s.only_answers(session) {
-        return group(look, format!("picked-{session}")).children(fullness(s, session));
+        return row().grow(1.0);
     }
     let now = choice::now(s, session);
     let picks = |kind: Kind, name: &str, says: String, help: String| {
         let here = session.clone();
         let expanded = s.text_box().menu.as_ref().is_some_and(|open| open.session == here && open.kind == kind);
-        small_button(look, &format!("{name}-{here}"), &says)
+        let words = rune::text(says.clone()).font(text::SMALL).color(look.text).truncate().min_w(0.0).shrink();
+        let arrow = icon(&icons::CHEVRON_DOWN, 12.0).color(look.muted).shrink_by(0.0);
+        pressable(look, &format!("{name}-{here}"))
+            .h(look.icon)
+            .px(space::S)
+            .gap(2.0)
+            .min_w(0.0)
+            .shrink()
+            .fill(if expanded { look.selected } else { look.raised })
+            .child(words)
+            .child(arrow)
             .label(format!("{help}: {says}"))
             .help(help)
             .expanded(expanded)
-            .shrink_by(0.0)
             .on_press(move |s: &mut H, tx: &mut Tx| open(s, &here, kind.clone(), tx))
     };
     let agents = choice::agents(s, session);
@@ -555,15 +578,17 @@ fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
         let effort = now.model.and_then(|model| model.effort).unwrap_or_else(|| "default effort".into());
         picks(Kind::Effort, "effort", effort, format!("Effort ({})", keyboard::EFFORT.shown()))
     });
-    let mode = now.permissions.map_or("Permissions", choice::mode_name).to_owned();
+    let mode = now.permissions.map_or(choice::DEFAULT_PERMISSIONS, choice::mode_name).to_owned();
     let help = format!("Permissions: what the agent may do without asking ({})", keyboard::PERMISSIONS.shown());
     let mode = picks(Kind::Permissions, "permissions", mode, help);
     group(look, format!("picked-{session}"))
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
         .children(agent)
-        .child(model.shrink_by(1.0).min_w(0.0))
+        .child(model)
         .children(effort)
         .child(mode)
-        .children(fullness(s, session))
 }
 
 fn small_button(look: &Look, key: &str, words: &str) -> El {
@@ -617,7 +642,12 @@ fn fullness<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     let look = s.look();
     let (used, holds) = context(s, session)?;
     let percent = holds.map(|holds| used * 100 / holds);
-    let words = percent.map_or(format!("{} used", choice::tokens(used)), |percent| format!("{percent}% of context"));
+    let words = match percent {
+        // On a phone the names beside it need the room.
+        Some(percent) if for_touch(look) => format!("{percent}%"),
+        Some(percent) => format!("{percent}% of context"),
+        None => format!("{} used", choice::tokens(used)),
+    };
     let color = if percent.is_some_and(|percent| percent >= 80) { look.waits } else { look.muted };
     // OpenCode does that by itself, unless its settings say otherwise.
     let says = format!("{}. When it's nearly full, older messages are summed up", fullness_words(s, session)?);
@@ -686,8 +716,9 @@ fn other_button<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     Some(button.on_press(move |s: &mut H, tx: &mut Tx| submit::submit(s, &session, true, tx)))
 }
 
-/// Sends when there is something to send. Otherwise it stops the agent while that works.
-fn send_button<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
+/// Sends when there is something to send. Otherwise it stops the agent while that works, and else it is dim and waits for the
+/// first letter in its place.
+fn send_button<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let look = s.look();
     let session = draft.session.clone();
     if !draft.box_is_empty() {
@@ -698,13 +729,16 @@ fn send_button<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
         };
         let send = glyph_button(look, &format!("send-{session}"), says, &icons::ARROW_UP, look.on_fill);
         let send = send.fill(look.accent).hover(look.accent);
-        return Some(send.on_press(move |s: &mut H, tx: &mut Tx| submit::submit(s, &session, false, tx)));
+        return send.on_press(move |s: &mut H, tx: &mut Tx| submit::submit(s, &session, false, tx));
     }
-    let stop = s.store().works(&session).then(|| {
-        glyph_button(look, &format!("stop-{session}"), "Stop the agent (Escape)", &icons::STOP, look.text)
-            .fill(look.selected)
-    })?;
-    Some(stop.on_press(move |s: &mut H, _: &mut Tx| _ = submit::stop(s, &session)))
+    if s.store().works(&session) {
+        let stop = glyph_button(look, &format!("stop-{session}"), "Stop the agent (Escape)", &icons::STOP, look.text);
+        return stop.fill(look.selected).on_press(move |s: &mut H, _: &mut Tx| _ = submit::stop(s, &session));
+    }
+    let glyph = icon(&icons::ARROW_UP, 16.0).color(look.muted);
+    let place = row().key(format!("no-send-{session}")).role("button").label("Send").disabled(true);
+    let place = place.size(look.icon, look.icon).shrink_by(0.0).center().radius(corner::ROW);
+    place.fill(look.selected).opacity(0.6).child(glyph)
 }
 
 /// What there is to say under the text box: what the microphone does, or what Enter does.

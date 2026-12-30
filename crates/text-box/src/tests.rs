@@ -1578,8 +1578,8 @@ fn going_back_asks_before_it_overwrites_files() {
     assert!(at("You changed these since") < at("src/lamp.rs"), "{shown}");
     assert!(at("src/lamp.rs") < at("You or the agent changed these since"), "{shown}");
     assert!(at("You or the agent changed these since") < at("notes.md"), "{shown}");
-    // With Shift and Tab the keyboard goes over the + to the last answer, and on to the one before it.
-    for (tabs, key, wanted) in [(2, Key::Escape, None), (4, Key::Enter, None), (3, Key::Enter, Some(false))] {
+    // With Shift and Tab the keyboard goes to the last answer, and on to the one before it.
+    for (tabs, key, wanted) in [(1, Key::Escape, None), (3, Key::Enter, None), (2, Key::Enter, Some(false))] {
         let mut drawn = still();
         for _ in 0..tabs {
             press_with(&mut drawn, Key::Tab, Mods { shift: true, ..Mods::NONE });
@@ -2789,7 +2789,7 @@ fn a_running_thread_gets_another_model_effort_and_permissions_with_the_next_mess
     works(&mut drawn);
     press_with(&mut drawn, Key::Command('m'), CTRL_SHIFT);
     let shown = words(&mut drawn);
-    assert!(shown.contains("Small Too small for this conversation (148k of 100k)"), "{shown}");
+    assert!(shown.contains("Small Too small (148k of 100k)"), "{shown}");
     type_in(&mut drawn, "wide");
     press(&mut drawn, Key::Enter);
     drawn.frame(1.0);
@@ -3345,4 +3345,184 @@ fn the_line_stays_while_a_message_of_the_deleted_conversation_is_here() {
     moved.edit = TextEdit::new("");
     assert!(!moved.forget_deleted());
     assert_eq!(moved.summary().was_in, Some(was));
+}
+
+// Who answers, and with what
+
+/// A new conversation in the folder of the lighthouse, with Build among the agents.
+fn new_one(mut stage: Window, session: &str) -> Drawn {
+    let mut catalog = crate::scenes::catalog();
+    let known = |id: &str, name: &str| types::Agent {
+        id: id.into(),
+        name: name.into(),
+        description: "The default agent. Executes tools.".into(),
+        for_people: true,
+    };
+    catalog.agents.push(known("build", "Build"));
+    stage.hear(Update::Catalog { directory: "/work/lighthouse".into(), catalog: Ok(catalog) });
+    let mut draft = Draft::new(session.into(), "/work/lighthouse".into());
+    draft.edit = TextEdit::new("Hello");
+    stage.part.insert(draft);
+    stage.place = Place::Session(session.into());
+    on(stage)
+}
+
+/// Until nothing moves any more.
+fn rest(drawn: &mut Drawn) {
+    (0..60).for_each(|_| _ = drawn.frame(FRAME));
+}
+
+fn picks(drawn: &mut Drawn, button: &str, row: &str) {
+    let session = here(drawn);
+    click(drawn, &format!("{button}-{session}"));
+    rest(drawn);
+    click(drawn, &format!("pick-{session}-{row}"));
+}
+
+/// What a new conversation starts with.
+fn begins_with(drawn: &mut Drawn) -> Picked {
+    press(drawn, Key::Enter);
+    let asked = asked(drawn);
+    let Some(Ask::Start(start)) = asked.last() else { panic!("{asked:?}") };
+    Picked { agent: start.prompt.agent.clone(), model: start.prompt.model.clone(), permissions: start.permissions }
+}
+
+/// Another window, which has only what was kept.
+fn later(drawn: &Drawn, settings: Settings) -> Drawn {
+    let mut stage = window(Look::dark(), SESSION);
+    (stage.kept, stage.settings) = (drawn.state.kept.clone(), settings);
+    new_one(stage, "ses_later")
+}
+
+#[test]
+fn a_new_conversation_starts_with_what_was_picked_last_in_its_project() {
+    let mut drawn = new_one(window(Look::dark(), SESSION), "ses_new");
+    assert_eq!(crate::choice::now(&drawn.state, "ses_new").permissions, None, "nothing was picked in this project");
+    picks(&mut drawn, "agent", "build");
+    picks(&mut drawn, "model", "all:garden/wide");
+    picks(&mut drawn, "effort", "Low");
+    picks(&mut drawn, "permissions", "Accept edits");
+    let low = ModelChoice { effort: Some("low".into()), ..model("garden", "wide") };
+    let all = |permissions| Picked { agent: Some("build".into()), model: Some(low.clone()), permissions };
+    let mode = Some(PermissionMode::AcceptEdits);
+    assert_eq!(begins_with(&mut later(&drawn, Settings::default())), all(mode));
+    // What the settings say after that is newer.
+    let settings = Settings { model: Some(model("harbor", "small")), ..Settings::default() };
+    assert_eq!(begins_with(&mut later(&drawn, settings)).model, Some(model("harbor", "small")));
+    // All rights are given to one conversation, and never go over to the next.
+    picks(&mut drawn, "permissions", "Full access");
+    assert_eq!(crate::choice::now(&drawn.state, "ses_new").permissions, Some(PermissionMode::FullAccess));
+    assert_eq!(begins_with(&mut later(&drawn, Settings::default())), all(Some(PermissionMode::AskFirst)));
+    picks(&mut drawn, "permissions", "default");
+    assert_eq!(crate::choice::now(&drawn.state, "ses_new").permissions, None);
+    assert_eq!(begins_with(&mut later(&drawn, Settings::default())), all(None));
+}
+
+/// Whoever writes the file of the window can't give the next agent all rights with it.
+#[test]
+fn full_access_that_was_kept_is_ask_first() {
+    let mut stage = window(Look::dark(), SESSION);
+    let last = r#"{"permissions":"full_access","model":{"provider":"gone","id":"gone"},"agent":"gone"}"#;
+    let kept = serde_json::json!({"picked": {"/work/lighthouse": last}});
+    stage.kept.insert("text-box".into(), kept);
+    let mut drawn = new_one(stage, "ses_new");
+    let wanted = Picked { permissions: Some(PermissionMode::AskFirst), ..Picked::default() };
+    assert_eq!(begins_with(&mut drawn), wanted, "and nobody has that agent or that model");
+}
+
+#[test]
+fn the_permissions_that_hold_are_named_and_marked() {
+    let mut drawn = new_one(window(Look::dark(), SESSION), "ses_new");
+    assert!(words(&mut drawn).contains("without asking (Ctrl+Shift+A): Default permissions"));
+    click(&mut drawn, "permissions-ses_new");
+    let marked = |drawn: &Drawn| {
+        let rows = crate::choice::permissions(&drawn.state, &here(drawn));
+        rows.into_iter().filter(|row| row.checked).map(|row| row.title).collect::<Vec<_>>()
+    };
+    assert_eq!(marked(&drawn), ["Default permissions"]);
+    click(&mut drawn, "pick-ses_new-Ask first");
+    assert_eq!(marked(&drawn), ["Ask first"]);
+    // Nobody can take away again which mode a conversation has.
+    let running = on(window(Look::dark(), SESSION));
+    assert_eq!(crate::choice::permissions(&running.state, SESSION).len(), 3);
+}
+
+#[test]
+fn build_is_not_called_the_default_agent() {
+    let mut drawn = new_one(window(Look::dark(), SESSION), "ses_new");
+    click(&mut drawn, "agent-ses_new");
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Build Does the work itself") && !shown.contains("The default agent"), "{shown}");
+}
+
+/// A list stands above its own button, in sight of what holds now.
+#[test]
+fn a_list_opens_above_its_button_at_what_is_picked() {
+    let mut stage = window(Look::dark(), SESSION);
+    let mut catalog = crate::scenes::catalog();
+    let one = catalog.models[0].clone();
+    catalog.models =
+        (0..60).map(|at| types::Model { id: format!("m{at}"), name: format!("M {at}"), ..one.clone() }).collect();
+    stage.hear(Update::Catalog { directory: "/work/lighthouse".into(), catalog: Ok(catalog) });
+    stage.part.draft_mut(SESSION).unwrap().pick.model = Some(model("harbor", "m47"));
+    let mut drawn = on(stage);
+    for (button, row) in [("model", "all:harbor/m47"), ("permissions", "Ask first")] {
+        click(&mut drawn, &format!("{button}-{SESSION}"));
+        rest(&mut drawn);
+        let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} is missing")).0;
+        let [left, top, wide, high] = place(&format!("menu-{SESSION}"));
+        let [x, y, ..] = place(&format!("{button}-{SESSION}"));
+        assert!((left - x).abs() < 2.0 && (wide - 360.0).abs() < 2.0, "{button}: {left}, {wide}, and it is at {x}");
+        assert!(top + high <= y && y - (top + high) < 10.0, "{button}: {top} and {high}, and it is at {y}");
+        let [_, at, _, tall] = place(&format!("pick-{SESSION}-{row}"));
+        assert!(at >= top && at + tall <= top + high, "{row} is at {at} in {top} and {high}");
+        press(&mut drawn, Key::Escape);
+        rest(&mut drawn);
+    }
+}
+
+/// Whatever is written or picked, nothing else changes its place, and nothing sticks out.
+#[test]
+fn the_text_box_has_the_same_two_lines_whatever_is_in_it() {
+    for width in [320.0, 480.0, 760.0, 1400.0] {
+        for name in ["a", "A model with a name that nobody can read in one breath, and that goes on"] {
+            let mut stage = window(Look::dark(), SESSION);
+            let mut catalog = crate::scenes::catalog();
+            catalog.models[0].name = name.into();
+            stage.hear(Update::Catalog { directory: "/work/lighthouse".into(), catalog: Ok(catalog) });
+            let mut drawn = draw(stage, (width, 700.0), crate::scenes::draw);
+            let places = |drawn: &Drawn| {
+                let keys = ["add", "model", "effort", "permissions", "dictate"].map(|key| format!("{key}-{SESSION}"));
+                keys.map(|key| drawn.presented(&key).unwrap_or_else(|| panic!("{key} at {width}")).0)
+            };
+            rest(&mut drawn);
+            let before = places(&drawn);
+            let send = drawn.presented(&format!("no-send-{SESSION}")).expect("its place is there").0;
+            click(&mut drawn, &format!("text-box-{SESSION}/prompt"));
+            type_in(&mut drawn, "H");
+            rest(&mut drawn);
+            assert_eq!(places(&drawn), before, "{width}, {name}: the first letter moves nothing");
+            assert_eq!(drawn.presented(&format!("send-{SESSION}")).unwrap().0, send);
+            let [add, model, effort, permissions, dictate] = before;
+            for one in [model, effort, permissions] {
+                assert_eq!(one[1], add[1], "{width}, {name}: the pickers are in one line");
+                assert!(one[0] + one[2] <= width && one[2] > 20.0, "{width}, {name}: {one:?}");
+            }
+            assert!(dictate[1] + dictate[3] <= add[1], "and what sends is above them");
+        }
+    }
+}
+
+#[test]
+fn a_long_message_gets_a_third_of_the_window() {
+    let high = |window_high: f32| {
+        let text = "A line.\n".repeat(100);
+        let mut drawn = draw(with(Look::dark(), SESSION, &text), (760.0, window_high), crate::scenes::draw);
+        rest(&mut drawn);
+        drawn.presented(&format!("text-box-{SESSION}/prompt")).unwrap().0[3]
+    };
+    for window_high in [600.0, 900.0, 1500.0] {
+        let part = high(window_high) / window_high;
+        assert!((0.28..0.38).contains(&part), "{part} of {window_high}");
+    }
 }
