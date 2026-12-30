@@ -27,7 +27,8 @@ pub use ::projects::{is_ours, page as start_page, shows_itself, turn_to};
 
 #[derive(Default)]
 pub struct Part {
-    state: projects::State,
+    /// Boxed, because it is large and the window's state is moved as one piece.
+    state: Box<projects::State>,
     /// Whether a window too narrow for both shows the display instead of the chat.
     pub canvas_first: bool,
     /// The user wants only one of the two, also where there is room for both.
@@ -294,7 +295,13 @@ pub fn home(s: &App, places: Places) -> El {
     let places = Places { provider: provider(s), ..places };
     let page = ::projects::view_page(s, places).grow(1.0).min_h(0.0);
     // Below the page: what goes wrong is said in the first seconds too, and would push away what the user is about to click.
-    col().key("start").child(page).children(troubles(s, s.trouble()))
+    // Each is a page of its own, though they stand in the same place.
+    let key = match s.place() {
+        host::Place::Usage => "start-usage",
+        host::Place::Settings => "start-settings",
+        _ => "start",
+    };
+    col().key(key).child(page).children(troubles(s, s.trouble()))
 }
 
 /// The chat and the display, or one of them when `room` is too narrow for both. `chat` is told whether it stands alone.
