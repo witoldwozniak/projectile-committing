@@ -172,7 +172,7 @@ Every letter is another one, and after each step these rules hold:
 
 It says how often each thing happened, and fails when one never did. It runs only by hand, for the
 same reason as the second one. It doesn't cover: taking back letters, the place of the cursor in a text, pasting, files
-and chips, text files, tables and web pages on the display, terminals, dictation, more than one window, and answers given
+and chips, text files, tables and web pages on the display, what is typed while a terminal or an editor opens (`crates/display/src/tests.rs` does), terminals, dictation, more than one window, and answers given
 with the keyboard. Of the page "Accounts", it doesn't cover a sign-in in the browser, its code, what else a service asks, and
 what a real server keeps or logs of a key. Of the page "Set up", it plays the program behind it, with rows for Git and for the
 token only.
