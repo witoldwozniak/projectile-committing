@@ -136,10 +136,11 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec
         loud(&home).then(|| note(about, home, title.into(), session.title.clone(), format!("session/{}", session.id)))
     });
 
-    // The user asked for these, so a muted project doesn't keep them back. The program that delivers marks one as done
-    // when it told the user on the computer, which says nothing about the phone.
+    // The user asked for these, so a muted project doesn't keep them back.
     let reminders = store.records.iter().filter_map(|record| match &record.content {
-        Content::Reminder(reminder) if (since..=now).contains(&reminder.at) => Some((record, reminder)),
+        Content::Reminder(reminder) if !reminder.done && (since..=now).contains(&reminder.at) => {
+            Some((record, reminder))
+        }
         _ => None,
     });
     let reminders = reminders.map(|(record, reminder)| {
@@ -381,17 +382,19 @@ mod tests {
         use types::tracker::{self, Author, Mark, MessageRef, Record, Reminder};
         let mark = Mark { by: Author::User, at: 1 };
         let on = MessageRef { session: "ses_a".into(), message: "msg_b".into() };
-        let content = Content::Reminder(Reminder { on, at: 50, note: "Look at the lamp".into(), done: true });
-        let record = Record {
-            id: "reminder_1".into(),
-            revision: 1,
-            changed_from: None,
-            made: mark.clone(),
-            changed: mark,
-            content,
+        let record = |revision, done| {
+            let on = on.clone();
+            Record {
+                id: "reminder_1".into(),
+                revision,
+                changed_from: None,
+                made: mark.clone(),
+                changed: mark.clone(),
+                content: Content::Reminder(Reminder { on, at: 50, note: "Look at the lamp".into(), done }),
+            }
         };
         let mut store = Store::default();
-        store.records.apply(tracker::Update::Record(Box::new(record)));
+        store.records.apply(tracker::Update::Record(Box::new(record(1, false))));
         let mut settings = Settings::default();
         assert!(wanted(&store, &settings, 2, 49).is_empty());
         let told = wanted(&store, &settings, 2, 50);
@@ -399,6 +402,9 @@ mod tests {
         assert!(wanted(&store, &settings, 51, 60).is_empty(), "it was due before the phone listened");
         settings.notifications = Notifications::Off;
         assert!(wanted(&store, &settings, 2, 50).is_empty());
+        settings = Settings::default();
+        store.records.apply(tracker::Update::Record(Box::new(record(2, true))));
+        assert!(wanted(&store, &settings, 2, 50).is_empty(), "the user ticked it off");
     }
 
     #[test]

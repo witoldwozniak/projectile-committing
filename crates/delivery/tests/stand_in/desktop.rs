@@ -14,6 +14,8 @@ use rune_dbus::{
 
 pub const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 pub const PATH: &str = "/org/freedesktop/Notifications";
+/// It doesn't show one with this title.
+pub const REFUSED: &str = "Refused";
 pub const LONG: Duration = Duration::from_secs(10);
 
 /// A bus of our own.
@@ -69,6 +71,9 @@ impl Interface for Server {
                 let hints = VarDict::decode(args).map_err(wrong)?;
                 assert_eq!(hints["suppress-sound"], Value::Bool(true));
                 assert_eq!(i32::decode(args).map_err(wrong)?, -1);
+                if title == REFUSED {
+                    return Err(MethodError::failed("too many notifications"));
+                }
                 got.send(Got::Shown { replaces, title, text, actions }).unwrap();
                 let mut next = self.next.lock().unwrap();
                 *next += 1;
