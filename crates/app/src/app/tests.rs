@@ -1586,6 +1586,50 @@ fn what_is_wrong_is_said_once_and_begins_with_what_is_lost() {
     );
 }
 
+/// Each time looks at all of them, so thousands that arrive together froze the window.
+#[test]
+fn conversations_that_arrive_together_are_arranged_together() {
+    let mut app = app();
+    app.lists = (true, true);
+    listen(&mut app);
+    let before = app.arranged;
+    let one = |at: usize| {
+        Update::Session(Box::new(types::Session {
+            id: format!("ses_{at}"),
+            directory: format!("/lamp{}", at % 3),
+            ..types::Session::default()
+        }))
+    };
+    (0..1000).for_each(|at| app.know(one(at)));
+    app.hear_news(&mut Tx::default());
+    assert!((1..=2).contains(&(app.arranged - before)), "{}", app.arranged - before);
+    let mut order = app.store.projects.order().to_vec();
+    order.sort();
+    assert_eq!(order, ["/lamp0", "/lamp1", "/lamp2", "/work"]);
+}
+
+/// The older ones can take a while, or never load.
+#[test]
+fn the_projects_of_the_newest_conversations_do_not_wait_for_the_older_ones() {
+    let shown = |app: &App| {
+        let mut order = app.store.projects.order().to_vec();
+        order.sort();
+        order
+    };
+    let mut app = app();
+    let row = |at: usize, directory: &str| session(&format!("ses_{at}"), None, directory, 1);
+    app.agents.hear(Incoming::Projects(Vec::new()));
+    let newest = (0..500).map(|at| row(at, ["/lamp", "/boat"][at % 2])).collect();
+    hear(&mut app, Incoming::Sessions { sessions: newest, epoch: 0 });
+    assert_eq!(app.lists, (true, false), "these aren't all");
+    assert_eq!(shown(&app), ["/boat", "/lamp", "/work"]);
+    // One that is heard of meanwhile brings its project, and takes it along when it goes.
+    knows(&mut app, row(900, "/bell"));
+    assert_eq!(shown(&app), ["/bell", "/boat", "/lamp", "/work"]);
+    event(&mut app, "session.deleted", json!({"sessionID": "ses_900"}));
+    assert_eq!(shown(&app), ["/boat", "/lamp", "/work"]);
+}
+
 #[test]
 fn a_home_folder_that_nobody_named_is_no_project() {
     let shown = |by_chance: bool| {
