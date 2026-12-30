@@ -570,6 +570,103 @@ fn whoever_opens_a_file_from_the_tree_goes_on_there_with_the_arrow_keys() {
     assert_eq!(opened(&drawn.state).last().map(String::as_str), Some("ZZ.md"));
 }
 
+/// What the menu does with "src/lamp.rs", and what the window asks for then.
+#[test]
+fn the_menu_of_a_file_names_makes_and_throws_away() {
+    let of = filing::Of {
+        session: ROOT.into(),
+        directory: "/work/lighthouse".into(),
+        path: "src/lamp.rs".into(),
+        is_folder: false,
+    };
+    let does = |drawn: &mut Runtime<Window>, key: &str| {
+        drawn.update(|s, _| filing::open(s, of.clone(), [100.0, 100.0]));
+        drawn.frame(1.0 / 60.0);
+        click(drawn, key);
+        drawn.frame(1.0 / 60.0);
+        drawn.frame(1.0 / 60.0);
+    };
+    let types = |drawn: &mut Runtime<Window>, words: &str| {
+        for key in [rune::Key::Text(words.into()), rune::Key::Enter] {
+            drawn.key(KeyEvent { key, mods: rune::Mods::NONE });
+            drawn.frame(1.0 / 60.0);
+        }
+    };
+    let last = |s: &Window| {
+        let sent = s.done.iter().enumerate().rev().find_map(|(at, done)| match done {
+            Done::Sent(Command::Display { method, input, .. }) => {
+                Some((Ticket(at as u64 + 1), method.clone(), input.clone()))
+            }
+            _ => None,
+        });
+        sent.expect("a question")
+    };
+    let example = |name: &str| -> Value {
+        let path = format!("{}/../../format/display/{name}.json", env!("CARGO_MANIFEST_DIR"));
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let mut drawn = with_files();
+    // Only what stands before the ending is replaced.
+    does(&mut drawn, "files-rename");
+    types(&mut drawn, "light");
+    let (_, method, input) = last(&drawn.state);
+    assert_eq!((&*method, &input), ("rename", &json!({"session": ROOT, "path": "src/lamp.rs", "name": "light.rs"})));
+    let keys = |value: &Value| value.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&input), keys(&example("rename")["request"]["body"]["input"]));
+
+    does(&mut drawn, "files-new-folder");
+    types(&mut drawn, "bulbs");
+    let (_, method, input) = last(&drawn.state);
+    assert_eq!((&*method, &input), ("folder", &json!({"path": "src", "name": "bulbs"})));
+
+    does(&mut drawn, "files-delete");
+    let (ticket, method, input) = last(&drawn.state);
+    assert_eq!((&*method, &input), ("delete", &json!({"path": "src/lamp.rs"})));
+    let answer = Ok(example("delete")["response"]["body"]["output"].clone());
+    drawn.update(|s, tx| hear(s, &Update::Display { ticket: Some(ticket), session: ROOT.into(), answer }, tx));
+    drawn.frame(1.0 / 60.0);
+    assert!(words(&mut drawn).contains("src/lamp.rs went to the trash."));
+    click(&mut drawn, "delete-undo");
+    let (_, method, input) = last(&drawn.state);
+    assert_eq!((&*method, &input), ("back", &json!({"session": ROOT, "id": "2099-12-31-0a1b2c3d4e5f"})));
+
+    does(&mut drawn, "files-new-file");
+    types(&mut drawn, "door.rs");
+    let write = drawn.state.done.iter().rposition(|done| match done {
+        Done::Sent(Command::Write { path, text, from, .. }) => {
+            path == "src/door.rs" && text.is_empty() && from.is_none()
+        }
+        _ => false,
+    });
+    let ticket = Ticket(write.expect("a new file, and never over another one") as u64 + 1);
+    let why = Refusal::Changed("It is there.".into());
+    drawn.update(|s, tx| hear(s, &Update::Refused { ticket, why }, tx));
+    drawn.frame(1.0 / 60.0);
+    assert!(words(&mut drawn).contains("There is a \u{201c}door.rs\u{201d} already."));
+}
+
+/// The old name would come back with what is still to be saved.
+#[test]
+fn a_file_with_something_unsaved_keeps_its_name() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    files::typed(&mut stage, &id("src/lamp.rs"), "Something new");
+    let mut drawn = drawn(stage, (900.0, 600.0));
+    for path in ["src/lamp.rs", "src"] {
+        let (session, directory) = (ROOT.to_owned(), "/work/lighthouse".to_owned());
+        let of = filing::Of { session, directory, path: path.into(), is_folder: path == "src" };
+        drawn.update(|s, _| filing::open(s, of, [100.0, 100.0]));
+        drawn.frame(1.0 / 60.0);
+        click(&mut drawn, "files-rename");
+        drawn.frame(1.0 / 60.0);
+        drawn.frame(1.0 / 60.0);
+        for key in [rune::Key::Text("x".into()), rune::Key::Enter] {
+            drawn.key(KeyEvent { key, mods: rune::Mods::NONE });
+            drawn.frame(1.0 / 60.0);
+        }
+        assert!(asked(&drawn.state).iter().all(|(method, _)| method != "rename"), "{path}");
+    }
+}
+
 #[test]
 fn the_files_stand_beside_a_file_only_where_there_is_room_and_until_they_are_folded() {
     let there = |drawn: &mut Runtime<Window>| words(drawn).contains("Find a file");

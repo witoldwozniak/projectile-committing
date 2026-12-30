@@ -1,0 +1,22 @@
+{
+  "about": "The user gives a file or a folder another name, in the same folder. Its tabs go with it.",
+  "request": {
+    "method": "POST",
+    "path": "/api/rpc/command-center.canvas/rename?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
+    "body": {
+      "input": {
+        "session": "ses_lighthouse",
+        "path": "docs/bells/ring.md",
+        "name": "ding.md"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "output": {
+        "path": "docs/bells/ding.md"
+      }
+    }
+  }
+}

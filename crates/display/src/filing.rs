@@ -2,8 +2,8 @@
 //! "Undo" brings a file back. The display's plugin does it (`team/config/canvas/trash.ts`), and nothing ever takes the place of
 //! something that is there.
 
-use look::{Look, corner, motion, size, space, text};
-use rune::{Align, El, ScrollSpec, Side, TextEdit, Tx, col};
+use look::{Look, Ringed, corner, motion, size, space, text};
+use rune::{Align, El, ScrollSpec, Side, TextEdit, Tx, col, row};
 use rune_kit::TextInput;
 use serde_json::{Value, json};
 use types::agents::Refusal;
@@ -220,7 +220,10 @@ fn choices<H: DisplayHost>(s: &H, of: &Of) -> Vec<El> {
     let look: &Look = s.look();
     let mut rows = Vec::new();
     let mut item = |key: &str, words: &str, act: Box<dyn Fn(&mut H, &mut Tx)>| {
-        let entry = look::quiet_entry(look, &format!("files-{key}"), words, words).role("menuitem");
+        let name = rune::text(words.to_owned()).font(text::BODY).color(look.text).nowrap();
+        let entry = row().key(format!("files-{key}")).role("menuitem").label(words.to_owned()).focusable(true);
+        let entry = entry.w_full().h(look.row).shrink_by(0.0).items_center().px(space::S).radius(corner::ROW);
+        let entry = entry.hover(look.hover).press(look.selected).ring_inside(look).child(name);
         rows.push(entry.on_press(move |s: &mut H, tx: &mut Tx| act(s, tx)));
     };
     let is_root = of.path.is_empty();
@@ -250,7 +253,7 @@ fn choices<H: DisplayHost>(s: &H, of: &Of) -> Vec<El> {
             close(s);
             ask(s, &of, "delete", json!({ "path": of.path }), Ask::Delete);
         };
-        item("delete", "Delete", Box::new(delete));
+        item("delete", "Move to trash", Box::new(delete));
     }
     rows
 }
