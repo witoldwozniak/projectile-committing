@@ -149,7 +149,7 @@ fn fits<H: ProjectsHost>(s: &H, entry: &Entry) -> bool {
     filter.project.as_ref().is_none_or(|project| project == entry.project) && entry.events.iter().any(|e| fits(&e))
 }
 
-/// "4 merged, 1 failed, 2 wait for you": how the tasks since `line` stand, and what waits now.
+/// "4 merged, 1 failed, 2 need you": how the tasks since `line` stand, and what waits now.
 pub fn summary<H: ProjectsHost>(s: &H, entries: &[Entry], line: Time) -> String {
     let how = |wanted: &str| {
         entries.iter().filter(|entry| entry.at() > line && entry.ends().map(word) == Some(wanted)).count()
@@ -160,9 +160,9 @@ pub fn summary<H: ProjectsHost>(s: &H, entries: &[Entry], line: Time) -> String 
         (how("finished"), "finished"),
         (how("failed"), "failed"),
         (how("stopped"), "stopped"),
-        (how("taken back"), "taken back"),
+        (how("undone"), "undone"),
         (how("started"), "still going"),
-        (waits, if waits == 1 { "waits for you" } else { "wait for you" }),
+        (waits, if waits == 1 { "needs you" } else { "need you" }),
     ];
     let said: Vec<String> = said.iter().filter(|(n, _)| *n > 0).map(|(n, words)| format!("{n} {words}")).collect();
     if said.is_empty() { "Nothing new since you looked".to_owned() } else { said.join(", ") }
@@ -346,7 +346,7 @@ fn word(event: &Event) -> &'static str {
         Happened::Finished => "finished",
         Happened::Failed => "failed",
         Happened::Merged => "merged",
-        Happened::Undone => "taken back",
+        Happened::Undone => "undone",
         Happened::Decided => "decided",
         Happened::Wrote => "wrote",
         Happened::Asked => "asked",
@@ -366,7 +366,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     let summary = rune::text(summary(s, &all, line)).font(text::NAME).color(look.text).wrap().grow(1.0).min_w(0.0);
     let before = earliest(s).map(|before| {
         chip(s, "earlier".into(), &format!("Since {}", bits::when(now, before)), state.earlier)
-            .help("Everything since you were here first within the last day")
+            .help("Show everything since your first visit in the last 24 hours")
             .on_press(|s: &mut H, _: &mut Tx| {
                 let timeline = &mut s.projects_mut().timeline;
                 timeline.earlier = !timeline.earlier;
@@ -396,9 +396,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .gap(space::S)
         .py(space::XS)
         .child(rule())
-        .child(rune::text("You left off here").font(text::SMALL).color(look.text).nowrap())
+        .child(rune::text("New since your last visit").font(text::SMALL).color(look.text).nowrap())
         .child(rule());
-    let nothing = fitting.is_empty().then(|| bits::note(look, "Nothing fits."));
+    let nothing = fitting.is_empty().then(|| bits::note(look, "Nothing found."));
     let list = col()
         .key("timeline")
         .role("list")

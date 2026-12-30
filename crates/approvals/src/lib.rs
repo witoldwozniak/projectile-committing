@@ -108,8 +108,8 @@ struct New {
 
 /// Nothing that a duel holds back should take as long as this. Then it can be refused.
 const LASTS: Duration = Duration::from_secs(10);
-const MORE: &str = "This card changed: more is known now. Read it again.";
-const OTHER: &str = "This card changed: it asks for something else now. Read it again.";
+const MORE: &str = "This request has changed: more is known now. Read it again.";
+const OTHER: &str = "This request has changed: it asks for something else now. Read it again.";
 
 /// Files that somebody changed after an agent asked to change them.
 #[derive(Clone, Default, PartialEq)]
@@ -369,7 +369,8 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<E
         let who = next.session.as_deref().map_or_else(|| "a tool".to_owned(), |asker| s.name(asker));
         format!("Next, {who}: {}", next.words())
     });
-    let after = after.or_else(|| limits.get(usize::from(requests.is_empty())).map(|_| "Next: a used-up limit".into()));
+    let after =
+        after.or_else(|| limits.get(usize::from(requests.is_empty())).map(|_| "Next: a limit is used up".into()));
     let more = requests.len() + limits.len() - 1;
     let line = after.map(|next| {
         let count = rune::text(format!("{more} more")).font(text::SMALL).color(look.waits).nowrap().shrink_by(0.0);
@@ -608,13 +609,13 @@ fn give_back<H: ApprovalsHost>(s: &mut H, typed: Typed, tx: &mut Tx) {
     match text_box_of(s, session.as_deref()) {
         Some(root) => {
             s.insert(&root, Insert::Text(words), tx);
-            let whose = if here.as_ref() == Some(&root) { "the text box" } else { "the text box of its conversation" };
+            let whose = if here.as_ref() == Some(&root) { "the text box" } else { "the text box of its channel" };
             s.say(format!(
-                "The question is gone: it was answered elsewhere or taken back. What you wrote is in {whose}."
+                "The question is gone: it was answered elsewhere or withdrawn. What you wrote is in {whose}."
             ));
         }
         None => {
-            s.say(format!("The question is gone: it was answered elsewhere or taken back. You wrote: {words}"));
+            s.say(format!("The question is gone: it was answered elsewhere or withdrawn. You wrote: {words}"));
         }
     }
 }
