@@ -311,7 +311,7 @@ fn deliver<H: VoiceHost>(s: &mut H, session: &str, said: Said, tx: &mut Tx) {
     } else if let Some(later) = s.voice_mut().starting.get_mut(session) {
         later.push(said);
     } else {
-        start(s, session, said.text);
+        start(s, session, said.text, tx);
     }
 }
 
@@ -409,10 +409,14 @@ fn remember<H: VoiceHost>(s: &mut H, session: &str, prompt: &Prompt) {
 
 /// The first words of a new conversation. There is none yet that the agent could be told anything in, so it stands in
 /// front of them.
-fn start<H: VoiceHost>(s: &mut H, session: &str, text: String) {
+fn start<H: VoiceHost>(s: &mut H, session: &str, text: String, tx: &mut Tx) {
     let Some(draft) = s.draft(session) else {
         return s.say(format!("This conversation is gone, so what you said wasn't sent: {text}"));
     };
+    if !s.may_begin(session, tx) {
+        // The window says why.
+        return insert(s, session, text, tx);
+    }
     let voice = s.voice_mut();
     voice.agent_knows = true;
     voice.starting.insert(session.to_owned(), Vec::new());

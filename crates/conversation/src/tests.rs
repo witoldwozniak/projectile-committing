@@ -406,6 +406,15 @@ fn no_message_covers_another_or_leaves_the_window() {
     assert!(x < SIZE.0 / 2.0 && width > 60.0, "{x}, {width} wide");
 }
 
+/// Rune takes a time that grows with the square of their number: without a gap, these take more than ten seconds.
+#[test]
+fn many_joined_emoji_dont_hold_up_the_window() {
+    let messages = vec![user("m01", 1, "x"), reply("m02", 2, 9, vec![text(&"👩‍👩‍👧‍👦🏽🇵🇱".repeat(20_000))])];
+    let begun = std::time::Instant::now();
+    run(&mut open(with(Look::dark(), messages, Vec::new())), 2);
+    assert!(begun.elapsed().as_secs_f64() < 5.0, "{:?}", begun.elapsed());
+}
+
 /// A table opens downward, and must not fall behind its rows.
 #[test]
 fn a_fast_table_is_never_far_behind() {
@@ -1501,6 +1510,17 @@ fn a_step_that_returned_only_a_picture_names_it() {
 }
 
 #[test]
+fn what_a_step_said_covers_nothing_else() {
+    let piled = format!("Z{}algo", "\u{301}".repeat(180));
+    let said = types::Step { output: piled, ..step("a", "light_lamp", "", StepState::Done) };
+    let messages = vec![user("m1", 1, "Read."), reply("m2", 1, 1, vec![Part::Step(Box::new(said))])];
+    let mut s = with(Look::dark(), messages, Vec::new());
+    s.part.room_mut(ROOM).open.extend(["turn-m1".to_owned(), format!("step-{ROOM}-a")]);
+    let shown = words(&mut open(s));
+    assert!(shown.contains("algo") && !shown.contains(&"\u{301}".repeat(5)), "{shown}");
+}
+
+#[test]
 fn a_closed_thread_shows_that_something_new_is_in_it() {
     let mut s = chat(Look::dark());
     s.part.room_mut(ROOM).news = None;
@@ -2377,7 +2397,7 @@ fn a_program_and_an_unknown_agent_do_not_pass_for_somebody_else() {
         assert!(shown(By::Program(name.into())).contains("Sent from another program"));
     }
     let agent = shown(By::Agent("ses_nobody_knows".into()));
-    assert!(agent.lines().any(|line| line == "An agent") && !agent.contains("New conversation"), "{agent}");
+    assert!(agent.lines().any(|line| line == "An agent") && !agent.contains("New channel"), "{agent}");
     // Where only words name it, they say what it is.
     let by = Author::Program("you".into());
     let s = with(Look::dark(), vec![user("m1", 1, "Hello.")], vec![reaction("r1", by, "m1", "👍")]);

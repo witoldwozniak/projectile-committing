@@ -576,6 +576,7 @@ mod tests {
                 unsent: false,
                 was_in: None,
                 replaces: false,
+                afresh: false,
             }];
             tell(&mut s, setup(true));
             switch(&mut s, new, &mut Tx::default());
@@ -621,6 +622,7 @@ mod tests {
             unsent: false,
             was_in: None,
             replaces: false,
+            afresh: false,
         };
         s.drafts = vec![draft("ses_a"), draft("ses_b")];
         tell(&mut s, setup(true));

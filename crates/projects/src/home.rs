@@ -149,7 +149,7 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
     }
     let named = pressing(s, home, goings);
     let none = named.is_empty().then(|| {
-        let words = if s.store().is_loading(home) { "Loading\u{2026}" } else { "No conversations yet" };
+        let words = if s.store().is_loading(home) { "Loading\u{2026}" } else { "No channels yet" };
         row().px(space::S).child(bits::note(look, words))
     });
     let rows = named.into_iter().take(NAMED).map(|(id, state)| {
@@ -510,7 +510,7 @@ fn reminders<H: ProjectsHost>(s: &H) -> Option<El> {
             content: Content::Reminder(Reminder { done: true, ..(*reminder).clone() }),
             revision: record.revision,
         };
-        let button = look::icon_button(look, &format!("done-{}", record.id), "Done", &bits::PUT_AWAY);
+        let button = look::icon_button(look, &format!("done-{}", record.id), "Done", &bits::DONE);
         let done = goes_away::<H>(button, format!("done-{}", record.id), &record.id, done);
         let due = reminder.at <= s.now();
         let words = bits::when(s.now(), reminder.at);

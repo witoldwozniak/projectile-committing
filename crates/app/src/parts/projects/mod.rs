@@ -73,6 +73,9 @@ impl ProjectsHost for App {
     fn same_folders(&self) -> bool {
         self.agents.is_here()
     }
+    fn leads(&self, session: &str) -> Option<bool> {
+        ::text_box::leads(self, session)
+    }
     fn written_in(&self, home: &str) -> Vec<&str> {
         self.drafts_in(home).into_iter().map(|draft| &*draft.session).collect()
     }
