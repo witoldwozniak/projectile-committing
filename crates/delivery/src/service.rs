@@ -955,11 +955,14 @@ impl Service {
         };
         let text = match sessions {
             [from] => {
-                format!("{} started other agents {most} times within an hour, without anything from you.", title(from))
+                format!(
+                    "{} set other agents to work {most} times within an hour, without a word from you.",
+                    title(from)
+                )
             }
             both => {
                 let both = both.iter().map(title).collect::<Vec<_>>().join(" and ");
-                format!("{both} started each other {most} times within an hour, without anything from you.")
+                format!("{both} set each other to work {most} times within an hour, without a word from you.")
             }
         };
         let choice = |id: &str, label: &str| Choice { id: id.into(), label: label.into() };
@@ -972,7 +975,7 @@ impl Service {
             opens: Opens::Session(sessions[0].clone()),
             session: None,
             home: self.home(&sessions[0]),
-            choices: vec![choice(GO_ON, "Let them go on"), choice(STOP, "Stop")],
+            choices: vec![choice(GO_ON, "Let them continue"), choice(STOP, "Stop them")],
         };
         eprintln!("{} Their next letters wait for the user.", notice.text);
         let held = Held { since: self.wall, stopped: false, notice: notice.clone() };
@@ -1586,7 +1589,7 @@ impl Service {
         let notice = Notice {
             key: request_key(id),
             kind: Kind::Question,
-            title: format!("Waits for you{}", self.place(home.as_deref())),
+            title: format!("Needs you{}", self.place(home.as_deref())),
             text: format!("{of}\n{}", shorten(&line(&request.words()), policy::BODY)).trim().to_owned(),
             text_when_locked: of,
             opens: request.session.clone().map_or(Opens::Home, Opens::Session),
@@ -1700,7 +1703,7 @@ impl Service {
                 let notice = Notice {
                     key: halted_key(id),
                     kind: Kind::Question,
-                    title: format!("Stands still after a restart{}", self.place(home.as_deref())),
+                    title: format!("Stopped by a restart{}", self.place(home.as_deref())),
                     text_when_locked: title.clone(),
                     text: title,
                     opens: Opens::Session(id.to_owned()),
@@ -1741,7 +1744,7 @@ impl Service {
         let what = match kind {
             Kind::Merge => "Merged",
             Kind::Finished => "Finished",
-            Kind::Question => "Waits for you",
+            Kind::Question => "Needs you",
             _ => "Failed",
         };
         let opens = match (&event.leads_to, &session) {
@@ -1972,15 +1975,15 @@ impl Service {
             if !self.known().used_up.insert(key.clone()) {
                 continue;
             }
-            let waits = if sessions == 1 { "One thread waits".into() } else { format!("{sessions} threads wait") };
+            let waits = if sessions == 1 { "One thread stopped".into() } else { format!("{sessions} threads stopped") };
             let banked =
                 self.resets().iter().any(|(provider, reset)| *provider == limit.provider && reset.until > self.wall);
-            let banked = if banked { " A banked reset could be used." } else { "" };
+            let banked = if banked { " You have a saved reset for it." } else { "" };
             let title = match &limit.limit {
                 Some(name) => format!("{}: the limit \"{name}\" is used up", self.plan_name(&limit.provider)),
                 None => format!("{}: a limit is used up", self.plan_name(&limit.provider)),
             };
-            let text = format!("{waits} for you to say how to go on.{banked}");
+            let text = format!("{waits}. Say how to continue.{banked}");
             self.usage(format!("used up {key}"), Kind::Question, title, text, now);
         }
 
@@ -2021,7 +2024,7 @@ impl Service {
                 continue;
             }
             let plan = self.plan_name(&provider);
-            let what = if count == 1 { "a banked reset ends".into() } else { format!("{count} banked resets end") };
+            let what = if count == 1 { "a saved reset ends".into() } else { format!("{count} saved resets end") };
             let text = format!("{} left to use it. The app never uses one by itself.", left(until - wall));
             self.usage(format!("reset {provider} {until}"), Kind::Usage, format!("{plan}: {what} soon"), text, now);
         }
