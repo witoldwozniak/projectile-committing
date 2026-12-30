@@ -554,7 +554,9 @@ fn below_messages(s: &Window, _: &mut Cx<Window>) -> El {
     let messages = rune::el().w_full().h(3000.0).shrink_by(0.0);
     let messages = col().key("messages").w_full().grow(1.0).shrink().min_h(0.0).child(messages);
     let messages = messages.scroll(rune::ScrollSpec::default());
-    col().w_full().h_full().child(messages).children(view(s, session, FOLDER))
+    let foot = view(s, session, FOLDER).unwrap_or_else(|| text_box(&s.look));
+    let foot = col().w_full().min_h(0.0).shrink().instant_changes().children(threads(s, session, FOLDER)).child(foot);
+    col().w_full().h_full().child(messages).child(foot)
 }
 
 fn settle(drawn: &mut Runtime<Window>) {
@@ -590,7 +592,7 @@ fn visible(drawn: &Runtime<Window>, key: &str, bottom: f32) -> f32 {
 
 #[test]
 fn in_a_low_window_the_buttons_stay_and_the_rest_scrolls() {
-    for (make, height) in [(long as fn(Look) -> Window, 300.0), (long, 240.0), (question, 240.0), (used_up, 330.0)] {
+    for (make, height) in [(long as fn(Look) -> Window, 300.0), (long, 240.0), (question, 240.0), (used_up, 390.0)] {
         let mut drawn = in_window(make(Look::dark()), (760.0, height));
         let (button, about) = main_button(&drawn.state);
         assert!(visible(&drawn, &button, height) >= size::ROW, "{button} at {height}");
@@ -689,7 +691,7 @@ fn the_next_request_in_a_low_window_scrolls_too() {
     let request = first(&drawn.state);
     drawn.update(|s, _| s.hear(Update::Answered(request)));
     settle(&mut drawn);
-    assert_eq!(visible(&drawn, "once-per_thread", 160.0), 0.0);
+    assert_eq!(visible(&drawn, "once-per_next", 160.0), 0.0);
     assert!(host::words(&mut drawn).contains("the buttons are at the end"));
 }
 
@@ -729,12 +731,12 @@ fn the_second_click_of_a_double_click_does_not_answer_the_next_request() {
         poll(s, tx);
     });
     drawn.frame(FRAME);
-    assert_eq!(drawn.find("once-per_thread"), Some((x, y)), "it is in the same place");
+    assert_eq!(drawn.find("once-per_next"), Some((x, y)), "it is in the same place");
     click(&mut drawn);
     assert_eq!(answered(&drawn), [(request.clone(), Answer::Once)]);
     drawn.state.part.shown_for(TOO_SOON);
     click(&mut drawn);
-    assert_eq!(answered(&drawn), [(request, Answer::Once), ("per_thread".into(), Answer::Once)]);
+    assert_eq!(answered(&drawn), [(request, Answer::Once), ("per_next".into(), Answer::Once)]);
 }
 
 /// Whoever goes on writing after a click that came too soon must not press the button with their next space.
@@ -744,7 +746,8 @@ fn a_click_that_does_not_count_leaves_the_keyboard_where_it_was() {
         for clicks in 1..6 {
             let mut drawn = drawn(make(Look::dark()));
             let card = card(&drawn.state, LIGHTHOUSE_COORDINATOR, FOLDER);
-            let card = card.or_else(|| crate::card(&drawn.state, HARBOR, FOLDER)).expect("something waits");
+            let card =
+                card.or_else(|| crate::card(&drawn.state, &crate::above(HARBOR), FOLDER)).expect("something waits");
             drawn.update(|_, tx| tx.focus(card.clone(), false));
             drawn.frame(FRAME);
             let mut buttons: Vec<String> = drawn
@@ -754,8 +757,8 @@ fn a_click_that_does_not_count_leaves_the_keyboard_where_it_was() {
                 .filter_map(|one| one.key.map(|key| key.to_string()))
                 .collect();
             buttons.retain(|key| drawn.find(key).is_some());
-            // The frame around a field is there to be written in.
-            buttons.retain(|key| !key.starts_with("around-"));
+            // The frame around a field is there to be written in, and the line above a card only closes it.
+            buttons.retain(|key| !key.starts_with("around-") && !key.starts_with("thread-waits-"));
             assert!(!buttons.is_empty());
             for button in buttons {
                 drawn.state.part.shown_for(Duration::ZERO);
@@ -802,7 +805,7 @@ fn a_row_of_fast_clicks_answers_only_the_first_of_several_requests() {
     // How long after each other, in milliseconds. The harness needs a moment to take an answer.
     for (between, takes) in [(200, 0), (200, 1), (90, 3), (450, 0), (499, 2)] {
         let mut stage = two(Look::dark());
-        let mut third = stage.store().request("per_thread").unwrap().clone();
+        let mut third = stage.store().request("per_next").unwrap().clone();
         third.id = "per_third".into();
         stage.hear(Update::Asked(third));
         let mut drawn = drawn(stage);
@@ -823,11 +826,11 @@ fn a_row_of_fast_clicks_answers_only_the_first_of_several_requests() {
             click(&mut drawn);
             assert_eq!(answered(&drawn), [(request.clone(), Answer::Once)], "{between} ms, click {step}");
         }
-        assert_eq!(drawn.find("once-per_thread"), Some((x, y)), "it is in the same place");
+        assert_eq!(drawn.find("once-per_next"), Some((x, y)), "it is in the same place");
         // They stop, and read it.
         drawn.state.part.pass(TOO_SOON);
         click(&mut drawn);
-        assert_eq!(answered(&drawn), [(request, Answer::Once), ("per_thread".into(), Answer::Once)]);
+        assert_eq!(answered(&drawn), [(request, Answer::Once), ("per_next".into(), Answer::Once)]);
     }
 }
 
@@ -920,8 +923,7 @@ fn another_request_that_joins_moves_no_button() {
     };
     let before = places(&mut drawn);
     drawn.update(|s, tx| {
-        s.hear(Update::Session(Box::new(thread())));
-        s.hear(Update::Asked(of_thread()));
+        s.hear(Update::Asked(second()));
         poll(s, tx);
     });
     for _ in 0..30 {
@@ -933,10 +935,7 @@ fn another_request_that_joins_moves_no_button() {
 
 #[test]
 fn a_thread_is_named_with_its_own_folder() {
-    let mut stage = two(Look::dark());
-    let request = first(&stage);
-    stage.hear(Update::Answered(request));
-    let words = host::words(&mut drawn(ready(stage)));
+    let words = host::words(&mut drawn(of_a_thread_opened(Look::dark())));
     assert!(words.contains("# measure-the-wind"), "{words}");
     assert!(words.lines().any(|line| line == "/work/lighthouse-wind"), "{words}");
     assert!(!words.lines().any(|line| line == FOLDER || line == "coordinator"), "{words}");
@@ -1370,6 +1369,8 @@ fn each_thread_can_go_on_in_its_own_way() {
     let mut drawn = drawn(used_up_each(Look::dark()));
     let words = host::words(&mut drawn);
     assert!(words.contains("1 thread waits for the limit, 2 threads continue now. 1 thread costs money"), "{words}");
+    // The scene was made in a window of another height.
+    drawn.state.part.shown_for(TOO_SOON);
     host::click(&mut drawn, &format!("go-on-{LIMIT}"));
     let expected = [
         ("ses_maps".to_owned(), None, true),
@@ -2121,4 +2122,53 @@ fn less_indentation_than_the_agent_wrote_is_always_said() {
         whole += usize::from(!says);
     }
     assert!(left_out > 500 && whole > 500, "{left_out} with less, {whole} where nothing was said");
+}
+
+/// Somebody may be writing to the conversation while a thread of it waits.
+#[test]
+fn what_a_thread_waits_for_leaves_the_text_box_alone() {
+    let mut drawn = drawn(of_a_thread(Look::dark()));
+    let place = |drawn: &Runtime<Window>| drawn.presented("text-box").expect("it is there").0;
+    let line = format!("thread-waits-{LIGHTHOUSE_COORDINATOR}-{THREAD}");
+    assert!(card(&drawn.state, LIGHTHOUSE_COORDINATOR, FOLDER).is_none(), "nothing takes the keyboard");
+    assert!(drawn.find("once-per_thread").is_none());
+    assert!(host::words(&mut drawn).contains("# measure-the-wind"));
+    let before = place(&drawn);
+    host::click(&mut drawn, &line);
+    show(&mut drawn);
+    assert_eq!(place(&drawn), before, "it stays where it is");
+    // The click that opened it isn't one on what stands there now.
+    host::click(&mut drawn, "once-per_thread");
+    assert_eq!(answered(&drawn), []);
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, "once-per_thread");
+    assert_eq!(answered(&drawn), [("per_thread".into(), Answer::Once)]);
+    drawn.update(|s, tx| {
+        s.hear(Update::Answered("per_thread".into()));
+        poll(s, tx);
+    });
+    drawn.frame(FRAME);
+    assert!(drawn.find(&line).is_none() && drawn.state.part.opened.is_empty());
+}
+
+#[test]
+fn a_thread_that_waits_can_be_folded_again_and_takes_no_place_of_the_conversations_own() {
+    let mut stage = approval(Look::dark());
+    let own = first(&stage);
+    stage.hear(Update::Session(Box::new(thread())));
+    stage.hear(Update::Asked(of_thread()));
+    let mut drawn = drawn(ready(stage));
+    let line = format!("thread-waits-{LIGHTHOUSE_COORDINATOR}-{THREAD}");
+    for open in [true, false, true] {
+        host::click(&mut drawn, &line);
+        show(&mut drawn);
+        assert_eq!(drawn.find("once-per_thread").is_some(), open);
+        assert!(drawn.find(&format!("once-{own}")).is_some());
+    }
+    // Each answers its own.
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, "reject-per_thread");
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &format!("once-{own}"));
+    assert_eq!(answered(&drawn), [("per_thread".into(), Answer::Reject), (own, Answer::Once)]);
 }
