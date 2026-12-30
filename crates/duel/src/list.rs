@@ -152,7 +152,7 @@ fn suggested<H: DuelHost>(s: &H, record: &Record, duel: &Duel) -> Option<El> {
     let name = format!("suggested-{}", record.id);
     let about = format!("An agent suggests a duel of {} models. Nothing has started.", duel.attempts.len());
     let (look_at, drop, seen) = (record.id.clone(), record.id.clone(), name.clone());
-    let see = look::button(look, &format!("duel-see-{}", record.id), "Look at it").fill(look.accent);
+    let see = look::main(look, look::button(look, &format!("duel-see-{}", record.id), "Look at it"));
     let see = see.on_press(move |s: &mut H, _: &mut Tx| start::from_suggestion(s, &look_at));
     let no = look::button(look, &format!("duel-no-{}", record.id), "Dismiss").on_press(move |s: &mut H, _: &mut Tx| {
         if was_read(s, &seen) {

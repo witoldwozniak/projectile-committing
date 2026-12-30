@@ -12,6 +12,11 @@ export type Request =
 	| { kind: "stop"; asks?: boolean; token?: string }
 	/** The team has given up on OpenCode's server: try again, or show `why`. The program that delivers asks it for the user. */
 	| { kind: "again" | "why" }
+	/** The team stops and asked its windows to close, and the user keeps the one with this process open (`crates/app/src/team.rs`). */
+	| { kind: "stays"; window: number }
+	/** The app starts anew once all its windows have closed. The one with this process asked the user already about what runs. When
+	 * another one stays open, it reads `goes on` where it is asked to close. */
+	| { kind: "restart"; window: number }
 
 /** Asks for the {@link Work}. */
 const WORKS = { kind: "works" } as const
@@ -19,7 +24,9 @@ const WORKS = { kind: "works" } as const
 /** The window with this process asks whether the team, and all that runs in terminals, ends once it is closed
  * (`crates/app/src/team.rs`). */
 type Ends = { kind: "ends"; window: number }
-type Question = typeof WORKS | Ends
+/** Asks whether the team is stopping, which can take long: its windows may ask the user something first. */
+const STOPS = { kind: "stops" } as const
+type Question = typeof WORKS | typeof STOPS | Ends
 
 /** Whether agents, or the commands that they left running, are at work. */
 export type Work = "works" | "rests" | "unknown"
@@ -92,7 +99,7 @@ export interface Claim {
 
 /** Makes this the running team, which takes the requests of later starts. When another team is running, that one gets
  * `request` and this returns nothing. */
-export async function claim(path: string, request: Request, take: (request: Request) => void, works: () => Promise<Work> = async () => "unknown", ends: (window: number) => boolean = () => true): Promise<Claim | undefined> {
+export async function claim(path: string, request: Request, take: (request: Request) => void, works: () => Promise<Work> = async () => "unknown", ends: (window: number) => boolean = () => true, stops: () => boolean = () => true): Promise<Claim | undefined> {
 	const end = Date.now() + PATIENCE_MS
 	while (Date.now() < end) {
 		if (await send(path, request)) return undefined
@@ -102,7 +109,7 @@ export async function claim(path: string, request: Request, take: (request: Requ
 			try {
 				// Whatever is there belongs to a team that has ended.
 				rmSync(path, { force: true })
-				const server = await listen(createServer((socket) => answer(socket, take, works, ends)), near)
+				const server = await listen(createServer((socket) => answer(socket, take, works, ends, stops)), near)
 				chmodSync(path, 0o600)
 				// The end removes the socket by the name that it was opened with.
 				server.on("close", close)
@@ -120,10 +127,24 @@ export async function claim(path: string, request: Request, take: (request: Requ
 	throw new Problem("The last team is still stopping. Try again in a moment. If that doesn't help, signing out of the desktop ends it.")
 }
 
-/** Waits until the team that was asked to stop has ended. */
+/** Whether the team that was asked to stop still waits for its windows after this long. */
+export async function asksFor(path: string, ms: number) {
+	for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(50)) if ((await ask(path, STOPS)) !== "yes\n") return false
+	return true
+}
+
+/** Waits until the team that was asked to stop has ended. As long as a window asks the user something, that is up to them. */
 export async function ended(path: string) {
-	const end = Date.now() + PATIENCE_MS
+	let end = Date.now() + PATIENCE_MS
+	let said = Date.now() + 1500
 	while (await busy(path)) {
+		const stops = await ask(path, STOPS)
+		if (stops === "no\n") throw new Problem("The app stays open, because you kept one of its windows. Close them, then try again.")
+		if (stops === "yes\n") end = Date.now() + PATIENCE_MS
+		if (stops === "yes\n" && Date.now() >= said) {
+			console.log("A window of the app asks before it closes. Answer there.")
+			said = Infinity
+		}
 		if (Date.now() >= end) throw new Problem("The team is still stopping. Try again in a moment. If that doesn't help, signing out of the desktop ends it.")
 		await Bun.sleep(50)
 	}
@@ -165,12 +186,14 @@ function read(text: string): Request | Question {
 	const isToken = token === undefined || typeof token === "string"
 	if (kind === "stop" && isToken && (asks === undefined || typeof asks === "boolean")) return { kind, asks, token }
 	if (kind === "again" || kind === "why") return { kind }
+	if (kind === "stops") return STOPS
+	if ((kind === "stays" || kind === "restart") && typeof window === "number") return { kind, window }
 	if (kind === "ends" && typeof window === "number") return { kind, window }
 	if (kind === "open" && typeof fresh === "boolean" && isToken) return { kind, fresh, token }
 	throw new Error("it asks neither for a window, nor for a stop, nor for whether there is work, nor for whether it ends, nor for the server")
 }
 
-function answer(socket: Socket, take: (request: Request) => void, works: () => Promise<Work>, ends: (window: number) => boolean) {
+function answer(socket: Socket, take: (request: Request) => void, works: () => Promise<Work>, ends: (window: number) => boolean, stops: () => boolean) {
 	let text = ""
 	socket.on("error", (problem) => console.error(problem))
 	socket.on("data", (data) => {
@@ -192,6 +215,10 @@ function answer(socket: Socket, take: (request: Request) => void, works: () => P
 		}
 		if (request.kind === "ends") {
 			socket.end(ends(request.window) ? "yes\n" : "no\n")
+			return
+		}
+		if (request.kind === "stops") {
+			socket.end(stops() ? "yes\n" : "no\n")
 			return
 		}
 		take(request)

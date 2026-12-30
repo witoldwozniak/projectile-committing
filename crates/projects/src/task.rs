@@ -438,24 +438,24 @@ pub fn layer<H: ProjectsHost>(s: &H) -> Option<El> {
     if is_new && homes.len() > 1 {
         let options = homes.into_iter().map(|home| {
             let here = *home == form.home;
-            let button = look::button(look, &format!("task-for-{home}"), store.projects.name(home));
-            let button = button.role("radio").checked(here);
-            let button = if here { button.fill(look.accent) } else { button };
+            let button = look::choice(look, &format!("task-for-{home}"), store.projects.name(home), here);
             let home = home.clone();
             button.on_press(move |s: &mut H, _: &mut Tx| set(s, |form| form.home = home.clone()))
         });
-        let options = row().w_full().role("radiogroup").flex_wrap().gap(space::XS).children(options);
+        let options = look::choices(look, "task-for", "Project").self_start().children(options);
         fields.push(labeled(look, "Project", options));
     }
     fields.push(labeled(look, "What to do", goal.key("task-goal").w_full()));
     fields.push(labeled(look, "Done when", check.key("task-check").w_full()));
     let places = [(true, "A separate copy (Git worktree)"), (false, "The project's folder")];
-    let places =
-        bits::choice(look, "task-place", &places, form.copy, |s: &mut H, copy, _| set(s, |form| form.copy = copy));
-    fields.push(labeled(look, "Works in", places));
-    let rights =
-        bits::choice(look, "task-rights", &RIGHTS, form.rights, |s: &mut H, to, _| set(s, |form| form.rights = to));
-    fields.push(labeled(look, "Permissions", rights));
+    let places = bits::choice(look, ("task-place", "Works in"), &places, form.copy, |s: &mut H, copy, _| {
+        set(s, |form| form.copy = copy)
+    });
+    fields.push(labeled(look, "Works in", places.self_start()));
+    let rights = bits::choice(look, ("task-rights", "Permissions"), &RIGHTS, form.rights, |s: &mut H, to, _| {
+        set(s, |form| form.rights = to)
+    });
+    fields.push(labeled(look, "Permissions", rights.self_start()));
 
     let saves = form.saves.is_some();
     let ready = !form.goal.text.trim().is_empty() && !saves;
@@ -476,7 +476,7 @@ pub fn layer<H: ProjectsHost>(s: &H) -> Option<El> {
         .child(problem.wrap().grow(1.0).min_w(0.0))
         .child(look::button(look, "task-cancel", "Cancel").on_press(close::<H>))
         .child(press(look::button(look, "task-save", words), false))
-        .child(press(look::button(look, "task-save-start", "Save and start").fill(look.accent), true));
+        .child(press(look::main(look, look::button(look, "task-save-start", "Save and start")), true));
     let about = (!is_new).then(|| bits::note(look, name));
     let content = col()
         .key("task-form")

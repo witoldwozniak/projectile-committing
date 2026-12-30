@@ -10,7 +10,7 @@ use rune::{El, Tx, row};
 use types::tracker::Task;
 
 use crate::waits::{self, Waiting};
-use crate::{ProjectsHost, asks, bits, settled};
+use crate::{ProjectsHost, asks, bits, settled, whence};
 
 /// How long the line stays, in seconds.
 const STAYS: f64 = 30.0;
@@ -57,7 +57,7 @@ fn about<H: ProjectsHost>(s: &H, waiting: &Waiting) -> (String, Option<String>, 
         }
         // They are agreed to on Home, all in one row.
         Waiting::Proposals(agent, tasks) => {
-            let words = format!("#{} proposes {} tasks", s.name(agent), tasks.len());
+            let words = format!("{} proposes {} tasks", whence::agent(s, agent), tasks.len());
             (format!("proposals-{agent}-{}", tasks[0].1.project), None, words, home)
         }
         Waiting::Talk(record, task, session) => {
@@ -125,7 +125,7 @@ pub fn line<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     let name = of.map(|of| {
         let home = s.store().home(&of).filter(|home| Some(*home) != s.store().home(session));
         let project = home.map(|home| format!("{} ", s.store().projects.name(home))).unwrap_or_default();
-        format!("{project}#{}: ", s.name(&of))
+        whence::channel(s, &of).map(|channel| format!("{project}{channel}: ")).unwrap_or_default()
     });
     let name = name.unwrap_or_default();
     let words = format!("{name}{}", bits::flat(&words));

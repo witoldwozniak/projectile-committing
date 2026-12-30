@@ -1,6 +1,7 @@
 //! The window as a whole: which page and which session is open, and what goes between the harness and the parts. What a
 //! part draws and does is in `parts/`.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write as _;
 use std::time::{Duration, Instant};
@@ -118,7 +119,7 @@ pub struct App {
     /// The window's clock at the last frame, and when that was. Without a change nothing is drawn, and it stands still.
     pub frame: (f64, Instant),
     tracker_there: Tracked,
-    team: Option<Team>,
+    pub team: Option<Team>,
     /// When it was looked at the last time, by [`Self::clock`].
     team_looked: f64,
     pub page: Page,
@@ -157,6 +158,11 @@ pub struct App {
     pub focused: bool,
     /// Whether all projects and all conversations were listed once.
     pub lists: (bool, bool),
+    /// Whether the newest conversations are here, which is enough to show projects.
+    newest: bool,
+    /// How often the projects were put in order.
+    #[cfg(test)]
+    arranged: usize,
     /// Sessions that were deleted, and what was said, that the window has yet to act on. The store knows of both.
     gone: Vec<Gone>,
     news: Vec<Update>,
@@ -169,8 +175,12 @@ pub struct App {
     pub closing: Option<Instant>,
     /// What closing the window would end in terminals.
     pub leaves: Option<closing::Leaves>,
+    /// The title of what it asks or says then, and since when that is on screen.
+    pub asks: Cell<Option<(&'static str, Instant)>>,
     /// The menu of the other mouse button on text: `right_click.rs`.
     pub right_click: Option<rune::PopupMenuRequest>,
+    /// Changes to messages that wait. For each, the adapter takes messages out of the queue and puts them back.
+    pub requeues: HashSet<Ticket>,
     /// What was asked of the harness, for a test that answers it.
     #[cfg(test)]
     asked: Vec<(Ticket, Command)>,
@@ -251,6 +261,9 @@ impl App {
             titled: String::new(),
             focused: false,
             lists: (false, false),
+            newest: false,
+            #[cfg(test)]
+            arranged: 0,
             gone: Vec::new(),
             looked_up: HashSet::new(),
             news: Vec::new(),
@@ -258,9 +271,11 @@ impl App {
             waker: None,
             closing: None,
             leaves: None,
+            asks: Cell::default(),
             right_click: None,
             #[cfg(test)]
             asked: Vec::new(),
+            requeues: HashSet::new(),
         };
         let home = std::env::home_dir().filter(|_| app.agents.is_here());
         app.store.projects.at_home_in(home.and_then(|home| home.into_os_string().into_string().ok()));
@@ -413,6 +428,9 @@ impl App {
 
     pub fn attach(&mut self, waker: Waker) {
         self.projects.attach(&waker);
+        if let Some(team) = &mut self.team {
+            team.listen(waker.clone());
+        }
         self.waker = Some(waker);
     }
 
@@ -509,7 +527,13 @@ impl App {
     fn hear_news(&mut self, tx: &mut Tx) -> bool {
         let news = std::mem::take(&mut self.news);
         let changed = !news.is_empty();
-        for update in &news {
+        let is_session = |at: usize| matches!(news.get(at), Some(Update::Session(_)));
+        for (at, update) in news.iter().enumerate() {
+            // The store knows all of them already. There can be thousands in a row, and each looks at all of them.
+            let amid = at > 0 && is_session(at - 1) && is_session(at + 1);
+            if matches!(update, Update::Gone(_)) || is_session(at) && !amid {
+                self.arrange();
+            }
             // Messages that nobody read come back just before this, and move with the rest.
             if let Update::Gone(session) = update
                 && let Some(at) = self.gone.iter().position(|gone| gone.session == *session)
@@ -682,6 +706,9 @@ impl App {
     }
 
     fn hear(&mut self, update: &Update, tx: &mut Tx) {
+        if let Update::Done(ticket) | Update::Refused { ticket, .. } = update {
+            self.requeues.remove(ticket);
+        }
         match update {
             Update::Problem(problem) => self.says(problem.clone()),
             // What a part shows in its place isn't said twice, and doesn't push out what is said already.
@@ -700,11 +727,14 @@ impl App {
                 self.lists.0 = true;
                 self.arrange();
             }
+            Update::NewestSessions => {
+                self.newest = true;
+                self.arrange();
+            }
             Update::AllSessions => {
                 self.lists.1 = true;
                 self.arrange();
             }
-            Update::Session(_) | Update::Gone(_) => self.arrange(),
             _ => {}
         }
         if projects::is_ours(self, update) {
@@ -1323,10 +1353,15 @@ impl App {
         !self.by_chance && self.team.is_none()
     }
 
-    /// Puts the projects in order. That waits until all of them are known: the order stays as it is after that.
+    /// Puts the projects in order. That waits for the newest conversations: the order stays as it is after that, and a
+    /// project with older ones only comes behind the others.
     pub fn arrange(&mut self) {
-        if self.lists != (true, true) {
+        if !self.lists.0 || !(self.lists.1 || self.newest) {
             return;
+        }
+        #[cfg(test)]
+        {
+            self.arranged += 1;
         }
         // Who starts the app in the folder of a project wants to see it, also one that they took off the list before.
         if std::mem::take(&mut self.starts) && self.names_folder() {
@@ -1371,6 +1406,9 @@ impl App {
         #[cfg(test)]
         let asked = command.clone();
         let ticket = self.agents.send(command.clone());
+        if matches!(command, Command::Rewrite { .. } | Command::Order { .. }) {
+            self.requeues.insert(ticket);
+        }
         let more = self.blind.asked(ticket, &command);
         let more: Vec<Ticket> = more.into_iter().map(|command| self.agents.send(command)).collect();
         self.blind.parts(ticket, more);

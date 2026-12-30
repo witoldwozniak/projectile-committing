@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::agents::{Terminal, Unanswered, Waiting};
+use crate::agents::{Background, Terminal, Unanswered, Waiting};
 use crate::session::COORDINATOR;
 use crate::tracker::{Event, Record, Task, TaskState};
 use crate::{
@@ -26,6 +26,8 @@ pub struct Store {
     works: HashSet<String>,
     threads: HashMap<String, ThreadsNote>,
     talks: HashMap<String, Talk>,
+    /// The commands that agents left running, the oldest first.
+    background: Vec<Background>,
     requests: Vec<Request>,
     /// Requests whose answer is on its way.
     answering: HashSet<String>,
@@ -227,6 +229,7 @@ impl Store {
             }
             Update::Queue { session, waiting } => self.talks.entry(session).or_default().waiting = waiting,
             Update::Context { session, context } => self.talks.entry(session).or_default().context = Some(context),
+            Update::Background(commands) => self.background = commands,
             Update::Terminals { session, terminals } => self.talks.entry(session).or_default().terminals = terminals,
             Update::Limits(plans) => {
                 self.plans = Some(plans);
@@ -254,7 +257,8 @@ impl Store {
                 self.catalogs.insert(directory, catalog);
             }
             // These answer whoever asked, and are nothing to keep.
-            Update::AllSessions
+            Update::NewestSessions
+            | Update::AllSessions
             | Update::Ended { .. }
             | Update::Problem(_)
             | Update::Done(_)
@@ -271,6 +275,7 @@ impl Store {
             | Update::AskedChange { .. }
             | Update::Changes { .. }
             | Update::Running { .. }
+            | Update::BackgroundOutput { .. }
             | Update::Usage { .. }
             | Update::FileChanged { .. }
             | Update::Display { .. }
@@ -553,6 +558,11 @@ impl Store {
             _ if self.records.was_stopped(&record.id) => Outcome::Stopped,
             _ => Outcome::Failed,
         })
+    }
+
+    /// The commands that the agent of `session` left running, the oldest first.
+    pub fn background(&self, session: &str) -> impl Iterator<Item = &Background> {
+        self.background.iter().filter(move |command| command.session == session)
     }
 
     /// The state of a session that neither works nor waits.
