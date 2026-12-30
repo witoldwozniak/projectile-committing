@@ -10,6 +10,7 @@ import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
 import { denied, deniedInside, type Rule } from "./denied.ts"
 import { Direnv, type Envrc } from "./direnv.ts"
+import { Forms } from "./forms.ts"
 import { changes, isKept, names, PERHAPS, WHY } from "./guard.ts"
 import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
@@ -69,9 +70,10 @@ const RPC = {
 } as const
 
 /** A copy of `value` with the secrets hidden in every text of it. */
-function without<T>(value: T, hide: string[]): T {
+function without<T>(value: T, hide: Forms): T {
 	if (typeof value === "string") return hidden(value, hide) as T
 	if (Array.isArray(value)) return value.map((one) => without(one, hide)) as T
+	if (value instanceof Error) return { name: value.name, message: hidden(value.message, hide) } as T
 	if (value === null || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return value
 	return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, without(one, hide)])) as T
 }
@@ -270,7 +272,10 @@ const plugin: Plugin.Plugin = {
 				}
 				shells.takeBack(event.status === "completed" ? JSON.stringify(event.result) : event.error.message)
 				// A command may have written a secret to a file, which another tool then reads.
-				if (event.status === "completed") event.result = without(event.result, hiding())
+				const hide = new Forms(hiding())
+				if (event.status === "completed") event.result = without(event.result, hide)
+				// OpenCode makes its own kind of error out of this again.
+				else event.error = without({ ...event.error, message: event.error.message, metadata: event.error.metadata, error: event.error.error }, hide) as typeof event.error
 			}))
 			/** The rules of the agent that acts, with those of the settings and without the session's. */
 			const actor = async (sessionID: string, agent: string | undefined): Promise<{ id: string; rules: readonly Rule[] }> => {

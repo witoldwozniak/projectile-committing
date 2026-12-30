@@ -1,5 +1,7 @@
 // Runs programs for the plugin: with a time limit, without input, and with no secret in what comes back.
 
+import { Forms, merged, type Range } from "./forms.ts"
+
 export type Env = Record<string, string | undefined>
 
 export interface Ran {
@@ -91,12 +93,12 @@ class Output {
 
 	/** What was kept, with the secrets hidden, also one of which only a part was kept. `whole`: the program ended by itself. */
 	without(secrets: string[], whole: boolean) {
-		const text = hidden(this.kept, secrets)
-		const all = secrets.flatMap(shapes)
-		const longest = (part: (shape: string, length: number) => boolean) => Math.max(0, ...all.map((shape) => Array.from({ length: shape.length }, (_, less) => shape.length - less).find((length) => length >= TELLING && part(shape, length)) ?? 0))
-		const before = this.cut ? longest((shape, length) => text.startsWith(shape.slice(-length))) : 0
-		const after = this.closed && whole ? 0 : longest((shape, length) => text.endsWith(shape.slice(0, length)))
-		return (before ? HIDDEN : "") + text.slice(before, Math.max(before, text.length - after)) + (after ? HIDDEN : "")
+		const [bytes, forms] = [Buffer.from(this.kept), new Forms(secrets)]
+		const [before, after] = forms.cut(bytes, TELLING)
+		const ranges = forms.find(bytes, true).ranges
+		if (this.cut && before > 0) ranges.push([0, before])
+		if (!(this.closed && whole) && after > 0) ranges.push([bytes.length - after, bytes.length])
+		return replaced(bytes, merged(ranges)).toString()
 	}
 
 	/** Keeps nothing of what comes from now on. */
@@ -121,31 +123,20 @@ async function through(outputs: readonly Output[]) {
 /** What stands where a secret was. */
 export const HIDDEN = "[hidden]"
 
-/** What has to be hidden for a secret: itself, each line of one with several, and all of these as Base64, which is how a
- * sign-in is sent. Every other changed form of it isn't seen. */
-export function shapes(secret: string): string[] {
-	const lines = secret.split(/\r?\n/).filter((line) => line.trim().length >= 6)
-	const all = [secret, secret.trim(), ...(secret.trim().includes("\n") ? lines : [])]
-	return [...new Set([...all, ...all.flatMap(encoded)])].filter((shape) => shape.length > 0).sort((a, b) => b.length - a.length)
-}
-
-/** Shorter pieces of Base64 could stand in any text. */
-const SHORTEST = 8
-
-/** What a text has in it as Base64, wherever it stands in what was encoded: three bytes become four characters, so there
- * are three ways. The characters at both ends are left out, because they also depend on what stands beside it. */
-function encoded(text: string): string[] {
+/** `text` without the secrets, in all the forms that `forms.ts` knows. For many texts `Forms` is made only once. */
+export function hidden(text: string, secrets: string[] | Forms) {
 	const bytes = Buffer.from(text)
-	const found = [0, 1, 2].map((before) =>
-		Buffer.concat([Buffer.alloc(before), bytes])
-			.toString("base64")
-			.slice(Math.ceil((before * 8) / 6), Math.floor(((before + bytes.length) * 8) / 6)),
-	)
-	// The program `base64` begins a new line after 76 characters.
-	const lines = found[0]!.length > 76 ? found[0]!.match(/.{1,76}/g)! : []
-	return [...found, ...lines].filter((shape) => shape.length >= SHORTEST).flatMap((shape) => [shape, shape.replaceAll("+", "-").replaceAll("/", "_")])
+	const { ranges } = (secrets instanceof Forms ? secrets : new Forms(secrets)).find(bytes, true)
+	return ranges.length === 0 ? text : replaced(bytes, ranges).toString()
 }
 
-export function hidden(text: string, secrets: string[]) {
-	return secrets.flatMap(shapes).sort((a, b) => b.length - a.length).reduce((left, shape) => left.replaceAll(shape, HIDDEN), text)
+/** `bytes` with `[hidden]` in place of the ranges, which are in order. */
+export function replaced(bytes: Buffer, ranges: Range[]) {
+	const pieces: Buffer[] = []
+	let at = 0
+	for (const [from, to] of ranges) {
+		pieces.push(bytes.subarray(at, from), Buffer.from(HIDDEN))
+		at = to
+	}
+	return Buffer.concat([...pieces, bytes.subarray(at)])
 }

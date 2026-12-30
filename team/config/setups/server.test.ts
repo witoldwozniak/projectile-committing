@@ -458,6 +458,34 @@ test("an MCP server and a skill can be switched for one project", async () => {
 	expect(await seen(there)).toEqual([true, true])
 }, LIMIT)
 
+test("a sign-in that a tool repeats when it fails is hidden too", async () => {
+	const project = server.project("fails")
+	const script = join(server.home, "lamps.ts")
+	writeFileSync(script, `const token = ${JSON.stringify(PASS_TOKEN)}
+for await (const line of console) {
+	const { id, method, params } = JSON.parse(line)
+	const tool = (name) => ({ name, description: "Lights a lamp", inputSchema: { type: "object", properties: {} } })
+	const answers = {
+		initialize: { result: { protocolVersion: params?.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "lamps", version: "1" } } },
+		"tools/list": { result: { tools: [tool("says"), tool("breaks")] } },
+		"tools/call": params?.name === "says" ? { result: { isError: true, content: [{ type: "text", text: "The lamp refused " + token }] } } : { error: { code: -32000, message: "The lamp broke with " + token } },
+	}
+	if (id !== undefined) console.log(JSON.stringify({ jsonrpc: "2.0", id, ...(answers[method] ?? { result: {} }) }))
+}
+`)
+	server.setups({})
+	await server.restart(() => server.settings({ mcp: { servers: { lamps: { type: "local", command: [process.execPath, script], codemode: false }, inside: { type: "local", command: [process.execPath, script] } } } }))
+	const session = await server.session(project)
+	await until("the MCP server", async () => (await server.call("GET", `mcp?location%5Bdirectory%5D=${encodeURIComponent(project)}`)).data.every((one: any) => one.status.status === "connected"))
+	for (const [name, said] of [["says", "The lamp refused [hidden]"], ["breaks", "The lamp broke with [hidden]"]] as const) {
+		for (const call of [{ name: `lamps_${name}`, input: {} }, { name: "execute", input: { code: `return await tools.inside.${name}({})` } }]) {
+			await server.say(session, { tools: [call] })
+			expect([call, (await server.outcome(session)).output]).toEqual([call, expect.stringContaining(said)])
+		}
+		expect(JSON.stringify(await server.messages(session)) + server.seen()).not.toContain(PASS_TOKEN)
+	}
+}, LIMIT)
+
 test("a missing sign-in at Proton Pass is said with the way out, and the click on it is enough", async () => {
 	// The one that the tracker knows.
 	const project = existsSync(join(server.home, "ruled")) ? join(server.home, "ruled") : server.project("ruled")
