@@ -3610,6 +3610,46 @@ fn what_a_part_says_is_drawn_at_once() {
     assert!(app.poll(4.0, tx) && !app.poll(5.0, tx), "once is enough");
 }
 
+/// As with a full disk: a folder stands where the new file has to be.
+#[test]
+fn what_can_not_be_kept_is_said_tried_again_and_asked_about_before_the_window_closes() {
+    use host::Host as _;
+    let tx = &mut Tx::default();
+    let mut app = app();
+    exists(&mut app);
+    let folder = app.kept.folder().to_owned();
+    std::fs::create_dir_all(&folder).unwrap();
+    let blocks = ["settings.json", "window.json"].map(|name| folder.join(format!("{name}.{}.new", std::process::id())));
+    blocks.iter().for_each(|block| std::fs::create_dir(block).unwrap());
+    let says =
+        |app: &App| app.chat_trouble().iter().filter(|said| said.contains("isn't kept for the next time")).count();
+    assert_eq!(says(&app), 0);
+    let quiet = types::Settings { sounds: false, ..app.settings().clone() };
+    app.change_settings(quiet);
+    assert_eq!((says(&app), app.settings().sounds), (1, false), "it holds, and stands there");
+    // Whatever else is said and closed meanwhile.
+    app.say("Something else.".into());
+    app.problem = None;
+    assert_eq!(says(&app), 1);
+    text_box::insert(&mut app, ROOT, host::Insert::Text("words that matter".into()), tx);
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    assert!(matches!(app.leaves, Some(closing::Leaves::Unkept(_))) && closing::layer(&app).is_some());
+    app.poll(app.clock() + 60.0, tx);
+    assert!(!closing::ends(&app), "it waits for the person, however long");
+    // A second time means that it may go.
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close);
+    // There is room again. Nobody has to change anything for it.
+    blocks.iter().for_each(|block| std::fs::remove_dir(block).unwrap());
+    app.leaves = None;
+    app.say(format!("{} The disk is full.", text_box::UNKEPT));
+    app.poll(app.clock() + 60.0, tx);
+    app.poll(app.clock() + 1.0, tx);
+    assert_eq!((says(&app), app.problem.clone()), (0, None), "nothing is wrong any more");
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close);
+    let next = Kept::read(folder).unwrap();
+    assert!(!next.settings().sounds && next.part("text-box").unwrap().to_string().contains("words that matter"));
+}
+
 #[test]
 fn a_window_closes_at_once_when_all_is_saved() {
     assert_eq!(closing::asked(&mut app(), &mut Tx::default()), rune::CloseResponse::Close);

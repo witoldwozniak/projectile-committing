@@ -35,6 +35,8 @@ pub const NAME: &str = "Projectile Committing";
 const LAST_WAIT: Duration = Duration::from_secs(2);
 /// Where they are kept when that isn't enough.
 const UNSAVED: &str = "tracker";
+/// Seconds until what couldn't be written is tried again.
+const WRITES_AGAIN: f64 = 10.0;
 /// How many seconds the tracker may be away before the person is told. After a crash it is back sooner.
 const TRACKER_AWAY: f64 = 3.0;
 /// What fills the window beside the taskbar.
@@ -90,6 +92,8 @@ pub struct App {
     pub look: Look,
     /// The settings, and what the parts keep for the next window.
     pub kept: Kept,
+    /// When to try again to write it.
+    writes_again: f64,
     /// What each part keeps.
     pub conversation: conversation::Part,
     pub text_box: text_box_part::Part,
@@ -172,7 +176,8 @@ fn colors(settings: &Settings) -> Look {
 
 impl App {
     pub fn new(launch: Launch) -> App {
-        let problem = launch.kept.problem.clone();
+        let mut kept = launch.kept;
+        let problem = kept.problem.take();
         let page = if launch.start { Page::Start } else { Page::Talk };
         let mut agents = launch.agents;
         let (id, begun) = match launch.conversation {
@@ -191,9 +196,10 @@ impl App {
             unsaved: Unsaved::default(),
             store: Store::default(),
             blind,
-            look: colors(launch.kept.settings()),
-            tools: tools::Part::new(launch.kept.folder()),
-            kept: launch.kept,
+            look: colors(kept.settings()),
+            tools: tools::Part::new(kept.folder()),
+            kept,
+            writes_again: 0.0,
             conversation: conversation::Part::default(),
             text_box: text_box_part::Part::default(),
             approvals: approvals::Part::default(),
@@ -387,7 +393,7 @@ impl App {
         projects::side_in_front(self, tx);
         changed |= display::poll(self, tx) | tools::poll(self, tx);
         ::duel::poll(self, tx);
-        changed |= crash::poll(self, tx);
+        changed |= crash::poll(self, tx) | self.write_again(tx);
         changed |= setting_up::poll(self);
         changed |= pointing::poll(self, tx);
         self.mark_viewed();
@@ -1147,7 +1153,47 @@ impl App {
         }
         let delivery = projects::delivery::trouble(self, self.tracker_away().is_some());
         let harness = self.store.offline.iter().chain(&self.store.trouble).cloned();
-        harness.chain(delivery).chain(self.tools.trouble()).chain(crash::trouble(self)).collect()
+        harness
+            .chain(delivery)
+            .chain(self.tools.trouble())
+            .chain(crash::trouble(self))
+            .chain(self.unwritten())
+            .collect()
+    }
+
+    /// Why settings and the like aren't kept, for as long as that is so.
+    fn unwritten(&self) -> Option<String> {
+        let why = self.kept.failed()?;
+        Some(format!(
+            "What you change in the settings and in the window isn't kept for the next time now. {why}. The app tries again by itself."
+        ))
+    }
+
+    /// Tries now and then to write what couldn't be written. Returns whether there is something else to say.
+    fn write_again(&mut self, tx: &mut Tx) -> bool {
+        // The text box tries by itself, and what it said about that isn't so any more.
+        let works = text_box::unkept(&self.text_box.state).is_none();
+        let over = works && self.problem.take_if(|said| said.starts_with(text_box::UNKEPT)).is_some();
+        let before = self.kept.failed().is_some();
+        if before {
+            let left = self.writes_again - self.clock();
+            if left > 0.0 {
+                tx.wake_after(Duration::from_secs_f64(left));
+                return over;
+            }
+            self.kept.again_what_failed();
+            self.writes_again = self.clock() + WRITES_AGAIN;
+            tx.wake_after(Duration::from_secs_f64(WRITES_AGAIN));
+        }
+        self.say_mended() || over || before != self.kept.failed().is_some()
+    }
+
+    /// Says when a file was broken and had to be put aside.
+    fn say_mended(&mut self) -> bool {
+        let mended = self.kept.problem.take();
+        let any = mended.is_some();
+        mended.into_iter().for_each(|mended| self.say(mended));
+        any
     }
 
     /// Everything to say above the text box.
@@ -1282,16 +1328,14 @@ impl Host for App {
         ticket
     }
     fn change_settings(&mut self, settings: Settings) {
-        let kept = self.kept.change_settings(settings);
+        // What can't be written stands above the text box for as long as that is so, and is tried again.
+        self.said |= self.kept.change_settings(settings).is_err();
         self.look = colors(self.kept.settings());
-        if let Err(problem) = kept {
-            self.say(problem);
-        }
+        self.say_mended();
     }
     fn keep(&mut self, part: &str, what: Value) {
-        if let Err(problem) = self.kept.keep(part, what) {
-            self.say(problem);
-        }
+        self.said |= self.kept.keep(part, what).is_err();
+        self.say_mended();
     }
     fn message_id(&self) -> String {
         self.agents.message_id()
