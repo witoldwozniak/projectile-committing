@@ -58,17 +58,20 @@ test("changes of files are allowed, once and always", async () => {
 	const session = await world.say("Note it")
 	const { page, context } = await world.paired()
 	await open(page, session)
-	const allow = async (how: string, text: string) => {
+	const allow = async (text: string, ...steps: string[]) => {
 		await says(page, "guarded/log.md")
-		await Bun.sleep(600)
-		await touch(page, "button", how)
+		for (const step of steps) {
+			await Bun.sleep(600)
+			await touch(page, "button", step)
+		}
 		await until("the change", () => existsSync(join(world.project, "guarded/log.md")) && readFileSync(join(world.project, "guarded/log.md"), "utf8") === text)
 	}
 	await says(page, "It isn't known whether guarded/log.md is there already.")
-	await allow("Allow once", "It burns.\n")
+	await allow("It burns.\n", "Allow once")
 	await says(page, "Noted.")
 	await world.tell(session, "Note more")
-	await allow("Always", "It burns all night.\n")
+	// The first one shows what it covers.
+	await allow("It burns all night.\n", "Always allow…", "Always allow")
 	await says(page, "Noted too.")
 	await context.close()
 })
