@@ -59,6 +59,8 @@ pub(crate) struct Room {
     pub open: HashSet<String>,
     /// What steps back put into the text box. When the messages come back, it goes: otherwise it would be sent twice.
     given: Vec<Insert>,
+    /// Some messages are hidden, as far as the harness has said.
+    is_rewound: bool,
     /// Those that are closing, and since when. What is in them is drawn until they have closed.
     closing: HashMap<String, f64>,
     /// New rows, and since when: they arrive, while those that are scrolled to are simply there.
@@ -594,6 +596,12 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         Update::Refused { ticket, why } => {
             let state = s.conversation_mut();
             let step = state.steps.remove(ticket);
+            if let Some(Step { session, way: Way::Forth, .. }) = &step
+                && let Some(room) = state.rooms.get_mut(session).filter(|room| !room.is_rewound)
+            {
+                // They went for good while it was asked.
+                room.given.clear();
+            }
             if let Some((step, Refusal::Overwrites { why, files, unclear, stays, nothing })) = step.zip(Some(why))
                 && s.on_screen(&step.session)
             {
@@ -646,6 +654,17 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             }
         }
         // What was hidden is gone then, and the text box is empty.
+        // Another window can do that too. When this one brings them back, that is over once its own step is done.
+        Update::Session(runs) => {
+            let state = s.conversation_mut();
+            let comes_back = state.steps.values().any(|step| step.session == runs.id && matches!(step.way, Way::Forth));
+            if let Some(room) = state.rooms.get_mut(&runs.id) {
+                let was = std::mem::replace(&mut room.is_rewound, runs.rewound_to.is_some());
+                if was && !room.is_rewound && !comes_back {
+                    room.given.clear();
+                }
+            }
+        }
         Update::Sent { session, .. } => {
             if let Some(room) = s.conversation_mut().rooms.get_mut(session) {
                 room.given.clear();
