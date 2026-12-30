@@ -238,7 +238,8 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
         Waiting::Proposals(agent, tasks) => asks::proposals(s, agent, tasks),
         Waiting::Talk(record, task, session) => {
             let place = Place::Session((*session).to_owned());
-            let line = line(s, &record.id, of(session), task.goal.clone(), asks::question(s, record), place);
+            let from = whence::task(s, record, session);
+            let line = line(s, &record.id, from, task.goal.clone(), asks::question(s, record), place);
             let line = line.child(home::more::<H>(s.look(), record, &task.goal));
             menu::opens::<H>(line, menu::Of::Task(record.id.clone()), format!("more-{}", record.id), Side::Bottom)
         }

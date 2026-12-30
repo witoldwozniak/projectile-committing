@@ -47,7 +47,7 @@ impl TextBoxHost for App {
         ::conversation::went_back(self, session, to, files, ticket);
     }
     fn answers_to(&self, session: &str) -> Option<El> {
-        ::projects::asked_here(self, session)
+        ::projects::folder_note(self, session).or_else(|| ::projects::asked_here(self, session))
     }
     fn only_answers(&self, session: &str) -> bool {
         self.store.family.parent(session).is_some()

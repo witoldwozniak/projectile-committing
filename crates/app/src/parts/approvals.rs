@@ -250,7 +250,7 @@ mod tests {
         assert!(drawn.find("prompt").is_some() && drawn.find(CARD).is_none());
         press(&mut drawn, Key::Text("you".into()));
         assert_eq!(drawn.state.writing().edit.text, "Hello you");
-        // From the card, Tab goes to its first button.
+        // From the card, Tab goes to the field for what to do instead, and then to its first button.
         event(
             &mut drawn,
             "permission.asked",
@@ -258,6 +258,9 @@ mod tests {
             "action": "shell", "resources": ["ls"]}),
         );
         drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        press(&mut drawn, Key::Tab);
+        press(&mut drawn, Key::Text(" ".into()));
+        assert!(!drawn.state.store.answering("per_next"));
         press(&mut drawn, Key::Tab);
         press(&mut drawn, Key::Text(" ".into()));
         assert!(drawn.state.store.answering("per_next"));

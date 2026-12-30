@@ -240,6 +240,19 @@ pub fn wants(action: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// The end of what the app tells an agent in the user's place, when `files` were changed after it asked.
+const REDO: &str = " changed since you read it. Read it again before you change it.";
+
+/// What an agent is told that has to begin anew, because somebody changed `files` since it read them.
+pub fn redo(files: &str) -> String {
+    format!("{files}{REDO}")
+}
+
+/// What the user said themselves in a refusal that begins with [`redo`]. `None` when it is another refusal.
+pub fn said_with_redo(said: &str) -> Option<&str> {
+    said.split_once(REDO).map(|(_, rest)| rest.trim())
+}
+
 impl Approval {
     /// The whole line that the agent wrote for its shell. `resources` leave out some of it, such as a `cd` and what stands
     /// behind a `#`. `None` when it isn't known, when it isn't certain that this is what would run, and when it is too long to

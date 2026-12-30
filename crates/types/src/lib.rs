@@ -39,7 +39,8 @@ pub use message::{
 };
 pub use projects::{Decided, Project, Projects, is_own};
 pub use request::{
-    Answer, Approval, Ask, Automation, Choice, Ended, Moved, Question, QuestionKind, Questions, Request, Runs, wants,
+    Answer, Approval, Ask, Automation, Choice, Ended, Moved, Question, QuestionKind, Questions, Request, Runs, redo,
+    said_with_redo, wants,
 };
 pub use session::{COORDINATOR, Checkout, Halt, Halted, Outcome, Session};
 pub use settings::{Colors, FileLinks, Notifications, Settings, Sound, WebLinks};

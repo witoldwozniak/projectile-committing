@@ -14,8 +14,6 @@ pub struct Travel {
     at: Option<Place>,
     /// From where that came into sight.
     pub from: Option<From>,
-    /// Only another conversation of the same project came, so everything around its messages stays.
-    pub within: bool,
     /// How far above its place the bar of the strip was before.
     pub bar: Option<f32>,
     /// When, on the window's clock.
@@ -79,8 +77,7 @@ pub fn went<H: ProjectsHost>(s: &mut H) {
     let Some(from) = s.projects_mut().travel.at.replace(to.clone()).filter(|from| *from != to) else { return };
     let (before, now) = (lies(s, &from), lies(s, &to));
     let mut travel = Travel { at: Some(to.clone()), when: s.clock(), ..Travel::default() };
-    travel.within = project(s, &from).is_some_and(|before| project(s, &to) == Some(before));
-    if travel.within {
+    if project(s, &from).is_some_and(|before| project(s, &to) == Some(before)) {
         travel.from = channel(s, &from, &to);
     } else if let (Some(before), Some(now)) = (before, now) {
         travel.from = if (before.part, before.down) == (now.part, now.down) {

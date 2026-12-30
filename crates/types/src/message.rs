@@ -116,6 +116,9 @@ pub struct Step {
     pub output: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What the person answered to a question, or said when they refused it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
     /// The session of the thread that it started.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
@@ -136,6 +139,10 @@ pub enum StepState {
     Failed,
     /// Somebody stopped the agent while it ran.
     Stopped,
+    /// The person refused it, which is no fault.
+    Refused,
+    /// The rules of the agent's role or of the settings deny it.
+    Denied,
 }
 
 /// A file that a step changed.

@@ -211,6 +211,53 @@ fn what_is_always_allowed_is_not_offered_when_nobody_knows_what_it_covers() {
     }
 }
 
+/// Writes into the field for what to do instead.
+fn write_instead(drawn: &mut Runtime<Window>, words: &str) {
+    let request = first(&drawn.state);
+    host::click(drawn, &crate::question::field_key(&request, "instead"));
+    drawn.key(press(Key::Text(words.into())));
+    drawn.frame(FRAME);
+}
+
+#[test]
+fn what_to_do_instead_goes_to_the_agent_with_the_refusal() {
+    let mut drawn = drawn(approval(Look::dark()));
+    let request = first(&drawn.state);
+    let reject = format!("reject-{request}");
+    write_instead(&mut drawn, "Read the plan first.");
+    let words = host::words(&mut drawn);
+    assert!(words.contains("Reject and send"), "{words}");
+    host::click(&mut drawn, &reject);
+    assert_eq!(answered(&drawn), [(request, Answer::RejectWith("Read the plan first.".into()))]);
+    drawn.update(|s, _| told(s, Update::Answered(first(s))));
+    drawn.frame(FRAME);
+    assert!(
+        !drawn.state.done.iter().any(|done| matches!(done, Done::Said(_) | Done::Inserted(..))),
+        "the agent has it"
+    );
+}
+
+#[test]
+fn what_was_written_is_not_lost_when_it_is_allowed_or_answered_elsewhere() {
+    for elsewhere in [false, true] {
+        let mut drawn = drawn(approval(Look::dark()));
+        let request = first(&drawn.state);
+        write_instead(&mut drawn, "Read the plan.");
+        if elsewhere {
+            let update = Update::Answered(request.clone());
+            drawn.update(|s, _| told(s, update.clone()));
+        } else {
+            host::click(&mut drawn, &format!("once-{request}"));
+            assert_eq!(answered(&drawn), [(request, Answer::Once)]);
+        }
+        let words = Insert::Text("Read the plan.".into());
+        assert!(drawn.state.done.contains(&Done::Inserted(LIGHTHOUSE_COORDINATOR.into(), words)), "{elsewhere}");
+        let why = if elsewhere { "The request is gone" } else { "You allowed it." };
+        let said = |done: &Done| matches!(done, Done::Said(says) if says.starts_with(why));
+        assert!(drawn.state.done.iter().any(said), "{:?}", drawn.state.done);
+    }
+}
+
 /// Only the app's marks are around the agent's words, so nothing behind them passes for the app's.
 #[test]
 fn the_agents_words_end_no_quote() {
@@ -966,12 +1013,14 @@ fn a_click_that_does_not_count_leaves_the_keyboard_where_it_was() {
 fn a_button_that_means_something_else_now_gives_the_keyboard_back() {
     let mut drawn = drawn(approval(Look::dark()));
     let request = first(&drawn.state);
-    let (once, card) = (format!("once-{request}"), format!("request-{request}"));
+    let once = format!("once-{request}");
     drawn.update(|_, tx| tx.focus(once.clone(), true));
     drawn.frame(FRAME);
     assert_eq!(drawn.presented_focus_key(), Some(&*once));
     tell_anew(&mut drawn, wider);
-    assert_eq!(drawn.presented_focus_key(), Some(&*card));
+    // The field is next to it, and nothing that is typed there answers.
+    let field = crate::question::field_key(&request, "instead");
+    assert_eq!(drawn.presented_focus_key(), Some(&*field));
     drawn.state.part.shown_for(TOO_SOON);
     drawn.key(press(Key::Text(" ".into())));
     drawn.frame(FRAME);
@@ -1152,7 +1201,7 @@ fn long_names_and_messages_leave_the_buttons_on_screen() {
     let mut asker = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
     asker.title = "Look at every lamp ".repeat(40);
     stage.hear(Update::Session(Box::new(asker)));
-    for size in [(760.0, 340.0), (320.0, 420.0)] {
+    for size in [(760.0, 380.0), (320.0, 420.0)] {
         let mut again = Stage::new(State::default(), Look::dark(), &[], stage.place.clone());
         again.store = stage.store.clone();
         let drawn = in_window(again, size);
@@ -1494,6 +1543,30 @@ fn what_was_typed_for_a_question_that_is_over_by_the_next_window_goes_into_the_t
     assert_eq!((inserted(&next), fields(&next.part).len()), (1, 0));
 }
 
+/// What to do instead of a request that waits is there in the next window too, and when the request is over, it is said so.
+#[test]
+fn what_to_do_instead_is_kept_for_the_next_window() {
+    for over in [false, true] {
+        let mut drawn = drawn(approval(Look::dark()));
+        let request = first(&drawn.state);
+        write_instead(&mut drawn, "Read the plan.");
+        let mut next = approval(Look::dark());
+        fields(&drawn.state.part).into_iter().for_each(|field| take_field(&mut next.part, field).unwrap());
+        if over {
+            next.hear(Update::Answered(request.clone()));
+        }
+        next.clock = 100.0;
+        poll(&mut next, &mut Tx::default());
+        told(&mut next, Update::Connected);
+        next.clock = 100.0 + ASKED_AGAIN;
+        poll(&mut next, &mut Tx::default());
+        let words = || typed(&next, &request).map(|typed| typed.words);
+        let said = |done: &Done| matches!(done, Done::Said(says) if says.starts_with(REQUEST));
+        assert_eq!(words(), (!over).then(|| "Read the plan.".to_owned()));
+        assert_eq!(next.done.iter().any(said), over, "{:?}", next.done);
+    }
+}
+
 // A used-up limit
 
 fn went_on(drawn: &Runtime<Window>) -> Vec<(String, Option<String>, bool)> {
@@ -1625,7 +1698,7 @@ fn a_card_appears_in_its_place_and_a_click_in_the_middle_works() {
     for less in [false, true] {
         let mut stage = quiet(Look::dark());
         stage.part.shown_for(TOO_SOON);
-        let mut drawn = in_front(stage, (760.0, 300.0), draw_quiet);
+        let mut drawn = in_front(stage, (760.0, 320.0), draw_quiet);
         drawn.set_system_reduced_motion(less);
         drawn.frame(FRAME);
         host::click(&mut drawn, "ask");
@@ -1789,6 +1862,18 @@ fn the_agent_can_be_told_to_look_again() {
         let words = "docs/guide.md changed since you read it. Read it again before you change it.";
         assert_eq!(answered(&drawn), [(first(&drawn.state), Answer::RejectWith(words.into()))]);
     }
+}
+
+/// Their own change is at stake, so what they say about it goes along.
+#[test]
+fn what_was_written_goes_along_when_the_agent_has_to_redo_it() {
+    let mut drawn = in_front(outdated(Look::dark()), (760.0, 700.0), draw);
+    let request = first(&drawn.state);
+    write_instead(&mut drawn, "Keep my change in line 3.");
+    host::click(&mut drawn, &format!("again-{request}"));
+    let words =
+        "docs/guide.md changed since you read it. Read it again before you change it.\nKeep my change in line 3.";
+    assert_eq!(answered(&drawn), [(request, Answer::RejectWith(words.into()))]);
 }
 
 #[test]
