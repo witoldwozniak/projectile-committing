@@ -152,6 +152,62 @@ fn a_fast_answer_is_never_far_behind() {
     }
 }
 
+/// What was missed comes in one piece, whichever way the server tells it. 100 words would take half a second to appear.
+#[test]
+fn much_at_once_is_there_at_once() {
+    let whole = |drawn: &Runtime<Window>, more: &str| {
+        let mut messages = drawn.state.store.talk(ROOM).unwrap().messages.clone();
+        let Some(Message::Reply(answer)) = messages.last_mut() else { panic!("not an answer") };
+        let Some(Part::Text { text }) = answer.parts.last_mut() else { panic!("not a text") };
+        text.push_str(more);
+        (text.clone(), messages)
+    };
+    for words in [100, 3000] {
+        for way in ["text", "part", "message", "messages"] {
+            let mut drawn = scene("conversation/streaming");
+            run(&mut drawn, 60);
+            let more = " word".repeat(words);
+            let (text, messages) = whole(&drawn, &more);
+            let session = ROOM.to_owned();
+            let message = messages.last().unwrap().clone();
+            let part = 0;
+            let update = match way {
+                "text" => Update::Text { session, message: "m03".into(), part, text: more },
+                "part" => Update::Part { session, message: "m03".into(), part, content: Box::new(Part::Text { text }) },
+                "message" => Update::Message { session, message: Box::new(message) },
+                _ => Update::Messages { session, messages, older: false },
+            };
+            drawn.update(|s, tx| tell(s, update, tx));
+            run(&mut drawn, 12);
+            let (down, high) = appeared(&drawn);
+            assert!(down > high - 40.0, "{words} words as {way}: {down} of {high}");
+        }
+    }
+}
+
+/// What still waits for its turn is there as soon as the answer is complete.
+#[test]
+fn a_complete_answer_waits_for_nothing() {
+    let mut drawn = scene("conversation/streaming");
+    run(&mut drawn, 60);
+    let text = " one two three four five six".into();
+    let more = Update::Text { session: ROOM.into(), message: "m03".into(), part: 0, text };
+    drawn.update(|s, tx| tell(s, more, tx));
+    drawn.frame(FRAME);
+    let first = drawn.reveal_caret("text-m03").unwrap();
+    let Some(Message::Reply(mut done)) = drawn.state.store.talk(ROOM).unwrap().messages.last().cloned() else {
+        panic!("not an answer")
+    };
+    done.completed = Some(done.created);
+    let done = Update::Message { session: ROOM.into(), message: Box::new(Message::Reply(done)) };
+    drawn.update(|s, tx| tell(s, done, tx));
+    drawn.frame(FRAME);
+    let complete = drawn.reveal_caret("text-m03").unwrap();
+    assert_ne!(first, complete, "some still waited");
+    run(&mut drawn, 60);
+    assert_eq!(complete, drawn.reveal_caret("text-m03").unwrap());
+}
+
 #[test]
 fn a_slow_answer_appears_softly() {
     let mut drawn = scene("conversation/streaming");

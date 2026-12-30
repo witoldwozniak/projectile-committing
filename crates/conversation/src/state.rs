@@ -489,9 +489,16 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     match update {
         Update::Messages { session, .. } => {
             let newest = newest(s.store(), session);
+            let messages = s.store().talk(session).map(|talk| talk.messages.iter().rev());
+            // The answer that goes on can have grown since the messages were read before.
+            let answer = messages.into_iter().flatten().find_map(|message| match message {
+                Message::Reply(reply) => Some((reply.id.clone(), reply.text())),
+                _ => None,
+            });
             let room = s.conversation_mut().room_mut(session);
             room.older = Older::Idle;
             room.newest = newest;
+            answer.into_iter().for_each(|(id, text)| room.pace.comes(&id, &text, clock));
         }
         Update::Message { session, message } => {
             let key = match &**message {
@@ -522,7 +529,7 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         Update::Text { session, message, text, .. } => {
             s.conversation_mut().room_mut(session).pace.comes(message, text, clock);
         }
-        // After a pause without a connection, all that was missed is in one of these.
+        // After a pause without a connection, what was missed can come in one of these.
         Update::Part { session, message, content, .. } => {
             if let Part::Text { text } = &**content {
                 s.conversation_mut().room_mut(session).pace.comes(message, text, clock);
