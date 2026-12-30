@@ -169,6 +169,12 @@ pub enum Change {
         was: Cell,
         to: String,
     },
+    /// Fills the cells from `row` and `column` on. Rows that aren't there yet are added.
+    Paste {
+        row: u64,
+        column: usize,
+        rows: Vec<Vec<String>>,
+    },
     AddRow,
     RemoveRow {
         row: u64,

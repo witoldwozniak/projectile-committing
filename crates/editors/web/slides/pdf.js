@@ -29,9 +29,18 @@ function copied(node) {
   return copy;
 }
 
-/** Draws the page `doc`, which was made to be shown, as it is at the size `width` by `height`. */
-async function drawn(doc, width, height) {
+/** Takes the color from every letter. In the element itself, because the file's own CSS can't change that. */
+const UNSEEN = { color: "transparent", "-webkit-text-fill-color": "transparent", "-webkit-text-stroke-color": "transparent",
+  "text-shadow": "none", "text-decoration-color": "transparent", "background-clip": "border-box" };
+
+/** The page `doc`, which was made to be shown, as a picture at the size `width` by `height`. */
+async function pictured(doc, width, height, letters = true) {
   const page = copied(doc.documentElement);
+  for (const one of letters ? [] : page.querySelectorAll("body, body *")) {
+    if (!one.style) continue;
+    for (const [name, value] of Object.entries(UNSEEN)) one.style.setProperty(name, value, "important");
+    if (one.closest("svg text")) for (const name of ["fill", "stroke"]) one.style.setProperty(name, "transparent", "important");
+  }
   // There the picture is the root, and the page isn't.
   page.querySelectorAll("style").forEach((one) => (one.textContent = one.textContent.replaceAll(":root", "html:not(.x)")));
   page.style.cssText += `;display:block;width:${width}px;height:${height}px`;
@@ -43,13 +52,24 @@ async function drawn(doc, width, height) {
       `<foreignObject width="${width}" height="${height}">${words}</foreignObject></svg>`,
   )}`;
   await picture.decode();
+  return picture;
+}
+
+/** `picture` on white paper, with `scale` points for one of its own. */
+function painted(picture, width, height, scale, how = {}) {
   const canvas = document.createElement("canvas");
-  [canvas.width, canvas.height] = [width * SCALE, height * SCALE];
-  const pen = canvas.getContext("2d", { alpha: false });
+  [canvas.width, canvas.height] = [width * scale, height * scale];
+  const pen = canvas.getContext("2d", { alpha: false, ...how });
   pen.fillStyle = "#fff";
   pen.fillRect(0, 0, canvas.width, canvas.height);
-  pen.scale(SCALE, SCALE);
+  pen.scale(scale, scale);
   pen.drawImage(picture, 0, 0, width, height);
+  return { canvas, pen };
+}
+
+/** What a PDF takes of `picture`. */
+async function drawn(picture, width, height) {
+  const { canvas } = painted(picture, width, height, SCALE);
   const as = async (...how) => new Uint8Array(await (await new Promise((done) => canvas.toBlob(done, ...how))).arrayBuffer());
   const png = await as("image/png");
   const plain = png.length <= LARGE && parts(png);
@@ -70,8 +90,24 @@ function parts(png) {
   return { bytes, filter: `/FlateDecode /DecodeParms << /Predictor 15 /Colors 3 /Columns ${columns} >>` };
 }
 
-/** The words on the page and where each stands. */
-function words(doc, width, height) {
+/** By how much a point has to differ, of 255, so that somebody sees it. */
+const SEEN = 6;
+
+/**
+ * The words on the page `doc`, which looks like `picture`, and where each stands. Only those that somebody can see there:
+ * whoever gets the PDF could copy the others all the same. Letters can be unseen in many ways, such as behind something or in
+ * the color of the paper. So the page is drawn once more without any letter, and a word that isn't missed there is left out.
+ */
+async function words(doc, picture, width, height) {
+  const points = (picture) => painted(picture, width, height, 1, { willReadFrequently: true }).pen.getImageData(0, 0, width, height).data;
+  const [there, without] = [points(picture), points(await pictured(doc, width, height, false))];
+  const isSeen = ({ left, top, right, bottom }) => {
+    const [from, to] = [Math.max(0, Math.floor(left)), Math.min(width, Math.ceil(right))];
+    for (let y = Math.max(0, Math.floor(top)); y < Math.min(height, Math.ceil(bottom)); y++)
+      for (let at = 4 * (y * width + from); at < 4 * (y * width + to); at++)
+        if (Math.abs(there[at] - without[at]) > SEEN) return true;
+    return false;
+  };
   const all = [];
   const walk = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
   const range = doc.createRange();
@@ -84,6 +120,7 @@ function words(doc, width, height) {
       range.setEnd(node, index + text.length);
       const box = range.getClientRects()[0];
       if (!box?.width || box.right < 0 || box.bottom < 0 || box.left > width || box.top > height) continue;
+      if (!isSeen(box)) continue;
       all.push({ text, left: box.left, bottom: box.bottom, width: box.width, size: box.height });
     }
   }
@@ -176,12 +213,14 @@ export async function pictures(html, count, show, [width, height]) {
     for (let at = 0; at < count; at++) {
       show(doc, at);
       let picture;
+      let seen;
       try {
-        picture = await drawn(doc, width, height);
+        const page = await pictured(doc, width, height);
+        [picture, seen] = [await drawn(page, width, height), await words(doc, page, width, height)];
       } catch {
         throw new Error(`Slide ${at + 1} can't be drawn as a picture. "Print…" still works.`);
       }
-      pages.push({ picture, words: words(doc, width, height) });
+      pages.push({ picture, words: seen });
     }
     return pdf(pages, [width, height]);
   } finally {

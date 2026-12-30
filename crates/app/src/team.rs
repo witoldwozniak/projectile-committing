@@ -4,7 +4,6 @@
 //! `/proc/<number>/environ`. So the window stays for what was written in it, and says so.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -54,7 +53,7 @@ impl Team {
     pub fn look(&mut self) -> bool {
         let state = if (self.parent)() == self.process {
             State::Runs
-        } else if UnixStream::connect(&self.control).is_ok() {
+        } else if sockets::connect(&self.control).is_ok() {
             State::Again
         } else {
             State::Ended
@@ -86,7 +85,7 @@ impl Team {
 /// Without an answer the team may end.
 fn says_no(control: &Path) -> bool {
     let ask = || {
-        let mut team = UnixStream::connect(control)?;
+        let mut team = sockets::connect(control)?;
         team.set_read_timeout(Some(ANSWERS))?;
         team.set_write_timeout(Some(ANSWERS))?;
         // Its number, because two windows can close at the same time.

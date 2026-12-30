@@ -3061,6 +3061,26 @@ fn a_file_of_a_message_or_a_step_opens_or_says_why_not() {
     }
 }
 
+/// What the program tells a Worker fills a screen, and is meant for the agent.
+#[test]
+fn a_long_message_of_a_program_is_folded_and_one_of_an_agent_is_not() {
+    let long = "You have a task.\n\nDraw the map.\n\nIt is done when the map is drawn.\n\nThen say the last word.";
+    let by = |by: types::Author| {
+        let said =
+            types::UserMessage { id: "m1".into(), created: Some(START), text: long.into(), by, ..Default::default() };
+        open(with(Look::dark(), vec![Message::User(said)], Vec::new()))
+    };
+    let mut drawn = by(types::Author::Program("Tasks".into()));
+    let (x, y) = drawn.find("program-m1").expect("it can be opened");
+    drawn.pointer_down(x, y);
+    drawn.pointer_up(x, y);
+    drawn.frame(1.0 / 60.0);
+    assert!(words(&mut drawn).contains("Show less"));
+    for other in [types::Author::User, types::Author::Agent(THREAD.into())] {
+        assert!(by(other).find("program-m1").is_none(), "their words are shown whole");
+    }
+}
+
 /// Everything that is written in the conversation goes on in the next window, where it was.
 #[test]
 fn what_is_written_in_fields_is_there_in_the_next_window() {
@@ -3110,6 +3130,8 @@ fn what_is_written_in_fields_is_there_in_the_next_window() {
 fn a_tool_of_ours_is_said_to_have_done_only_what_its_answer_says() {
     let later = "The tracker can't be reached. Don't call this again: it is written down, and is done by itself as soon as \
         that works again.";
+    let done_later =
+        "The tracker can't be reached. It is written down, and is done by itself as soon as that works again.";
     let goal = json!({"goal": "Light the harbor", "why": "x"});
     let duel = json!({"goal": "Light the harbor", "models": [{"id": "a"}, {"id": "b"}], "why": "x"});
     let text = json!({"to": "ses_a", "text": "The harbor comes last"});
@@ -3129,13 +3151,13 @@ fn a_tool_of_ours_is_said_to_have_done_only_what_its_answer_says() {
             None,
         ),
         ("task_start", &goal, &*some, "Gave to a Worker: ", Some(more)),
-        ("task_start", &goal, later, "Wanted to give to a Worker: ", Some(later)),
+        ("task_start", &goal, later, "Wanted to give to a Worker: ", Some(done_later)),
         ("task_start", &duel, suggested, "Suggested a duel: ", None),
         ("task_go_on", &text, going, "Had a Worker go on: ", None),
         ("task_go_on", &text, waits, "Wanted a Worker to go on: ", Some(waits)),
         ("message_send", &text, "That Worker gets it. An answer comes as a message.", "Wrote to another agent: ", None),
-        ("message_send", &text, later, "Wanted to write to another agent: ", Some(later)),
-        ("project_report", &json!({"now": "Two work"}), later, "Wanted to report: ", Some(later)),
+        ("message_send", &text, later, "Wanted to write to another agent: ", Some(done_later)),
+        ("project_report", &json!({"now": "Two work"}), later, "Wanted to report: ", Some(done_later)),
     ] {
         let step = Step { input: input.clone(), output: output.into(), ..step("c", tool, "", StepState::Done) };
         let said = steps::words(&Store::default(), &step, Goes::Done);

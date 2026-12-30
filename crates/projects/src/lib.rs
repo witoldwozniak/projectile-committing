@@ -12,6 +12,7 @@ mod doing;
 mod finder;
 mod first;
 mod general;
+mod head;
 mod home;
 mod icons;
 pub mod kept;
@@ -50,6 +51,7 @@ pub use columns::{BOTH, COLUMNS, alone, heading, is_in_display, one, swap, typin
 pub use doing::{going_on, working};
 pub use finder::{Mode, Offered, open as open_finder};
 pub use general::{may_begin, may_begin_afresh, starts_as};
+pub use head::{stops as head_stops, view as head};
 pub use icons::{
     all_chosen as chosen_pictures, chose as chose_picture, found as found_icon, icon, show_chosen as show_picture,
 };
@@ -61,7 +63,7 @@ pub use notes::{
 };
 pub use scenes::scenes;
 pub use settings::More as MoreSettings;
-pub use settings::{delivered as delivered_versions, delivers, rest};
+pub use settings::{delivered as delivered_versions, delivers, rest, rests};
 pub use strip::view as strip;
 
 use kept::Kept;
@@ -222,6 +224,11 @@ pub trait ProjectsHost: Host {
         Vec::new()
     }
 
+    /// What stands on top of "Versions" on the settings page, about the app itself.
+    fn own_version(&self) -> Vec<El> {
+        Vec::new()
+    }
+
     /// What is on the page `place` that the settings lead to, in words, so that the search finds it there.
     fn stands_on(&self, _: &Place) -> String {
         String::new()
@@ -312,6 +319,8 @@ pub enum Provider {
 /// heading either.
 #[derive(Default)]
 pub struct Places {
+    /// A newer version of the app. It stands above everything, without a heading, and mostly there is none.
+    pub update: Option<El>,
     /// Whether an AI provider is connected. It is the first of the first steps, and has no heading of its own.
     pub provider: Provider,
     /// The summary of all projects. The "Overview assistant" part fills it.
@@ -510,7 +519,8 @@ pub fn next_line<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
 pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
     let look = s.look();
     let root = s.store().root(session).to_owned();
-    let stop = s.store().works(session).then(|| {
+    // The one at the task ends its agent's run too.
+    let stop = (s.store().works(session) && !head::stops(s, session)).then(|| {
         let session = session.to_owned();
         look::button(look, "stop-thread", "Stop").on_press(move |s: &mut H, _: &mut Tx| {
             s.send(Command::Stop { session: session.clone() });

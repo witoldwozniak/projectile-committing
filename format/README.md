@@ -410,3 +410,18 @@ does.
   `shows` said beside the button: when that is another by now, nothing is done, and the `problem` says so. `wrote` are the lines that
   the step writes, and `link` is a page that the user has to go to for the step to go on. At its end come the `rows` anew and then `ended`, with the `problem` when it didn't work.
 - What was typed is never written to a log or into a message, also not when a line can't be read.
+
+## Updating
+
+The window starts `team/update/run.ts` beside itself, like the program for setting up, and they talk in the same way:
+`update.json`. It listens nowhere. When its input ends, it stops a build that goes on.
+
+- `stands` asks for what is known, and `look` asks GitHub first. Both are answered with `stands`. `newer` is the newest commit of
+  main whose checks all passed and that is after the version in use. `apart` says that the version in use has something that
+  main doesn't have. `waits` is a version that is built and takes its place at the next start of the app. `failed` didn't
+  start last time. `why` has the reasons why newer commits aren't offered, and `problem` why the last look didn't work. `lacks` says that
+  programs for a build are missing, which the page "Set up" gets. Without `installed` the app runs from its code, and nothing can be updated.
+- `build` builds the `commit` that the user saw. `step` says how far it is: `done` and `total` count the parts of that step, when
+  they are known. At its end come `stands` anew and then `ended`, with the `problem` when it didn't work.
+- `stop` ends the build. What was built is kept.
+- `news` are the first lines of commits, so they are words of others and only ever shown.

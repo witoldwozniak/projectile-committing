@@ -136,6 +136,8 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/many", "Home with 13 projects", (1400.0, 1500.0), many, draw),
         Scene::new("projects/one", "Home with one project", (1400.0, 900.0), one, draw),
         Scene::new("projects/answer", "A thread whose Worker asked the user something", (1300.0, 500.0), answer, draw),
+        Scene::new("projects/done", "The thread of a task that is done", (1300.0, 500.0), done, draw),
+        Scene::new("projects/failed", "One that failed, with all about it", (1300.0, 700.0), failed, draw),
         Scene::new("projects/held", "A Worker that is held back after a missed change", (1300.0, 640.0), held, draw),
         Scene::new("projects/held-phone", "The same on Home of a phone", (375.0, 700.0), held_on_home, page),
         Scene::new(
@@ -843,10 +845,56 @@ pub(crate) fn answer(look: Look) -> Window {
     let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
     task.session = Some(THREAD.into());
     record.revision += 1;
-    for record in [record, sample::asks("task_next_0", THREAD)] {
+    // A thread has one task, and in the sample many name this one.
+    let others = stage.store.records.iter().filter(|other| other.id != record.id).cloned();
+    let others = others.filter_map(|mut other| {
+        let tracker::Content::Task(task) = &mut other.content else { return None };
+        task.session.take_if(|session| session == THREAD)?;
+        task.session = Some("ses_land".into());
+        other.revision += 1;
+        Some(other)
+    });
+    let others: Vec<_> = others.collect();
+    for record in others.into_iter().chain([record, sample::asks("task_next_0", THREAD)]) {
         stage.hear_tracker(tracker::Update::Record(Box::new(record)));
     }
     stage.place = Place::Session(THREAD.into());
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+fn done(look: Look) -> Window {
+    ended(look, tracker::TaskState::Done)
+}
+
+fn failed(look: Look) -> Window {
+    let mut stage = ended(look, tracker::TaskState::Failed);
+    stage.part.asks.turn("head-task_next_0");
+    stage
+}
+
+/// The Worker of the thread that is open has ended its task.
+pub(crate) fn ended(look: Look, state: tracker::TaskState) -> Window {
+    let mut stage = answer(look);
+    let mut record = stage.store.records.get("task_next_0").expect("it is in the sample").clone();
+    let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+    task.state = state;
+    let goal = task.goal.clone();
+    let (what, came, why) = if state == tracker::TaskState::Done {
+        let came = "The lamp with the brass foot. It fits on the table, and its light reaches the door.";
+        (tracker::Happened::Finished, came, "Put all three lamps into the room and looked at a picture of each.")
+    } else {
+        let came = "No lamp fits. The table is narrower than the foot of every lamp in the catalog.";
+        (tracker::Happened::Failed, came, "Measured the table and the three lamps, twice.")
+    };
+    record.revision += 1;
+    let mut said = sample::asks("task_next_0", "ses_player_guide");
+    said.id = "event_ended".into();
+    let tracker::Content::Event(event) = &mut said.content else { unreachable!("it is an event") };
+    (event.what, event.text, event.why) = (what, format!("{goal}: {came}"), Some(why.into()));
+    for record in [record, said] {
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
     poll(&mut stage, &mut Tx::default());
     stage
 }
@@ -970,7 +1018,9 @@ pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
             };
             let alone = room < BOTH;
             let to_display = alone.then_some((|_, _| {}) as fn(&mut Window, &mut Tx));
-            let chat = col().child(heading(s, &session, to_display, !alone)).child(empty("The chat"));
+            let above =
+                col().w_full().child(heading(s, &session, to_display, !alone)).children(crate::head(s, &session));
+            let chat = col().child(above).child(empty("The chat"));
             let chat = chat.children(next_line(s, &session)).child(foot);
             let chat = chat.h_full();
             if alone { chat } else { columns(s, room, chat, empty("The display")) }

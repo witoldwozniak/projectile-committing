@@ -527,7 +527,7 @@ impl App {
         }
     }
 
-    fn know(&mut self, update: Update) {
+    pub(crate) fn know(&mut self, update: Update) {
         self.heard.apply(update.clone());
         self.news.push(update);
     }

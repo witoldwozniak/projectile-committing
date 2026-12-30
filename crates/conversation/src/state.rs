@@ -485,6 +485,11 @@ impl Room {
     }
 }
 
+/// The fold of what a program wrote.
+pub(crate) fn program_fold(message: &str) -> String {
+    format!("program-{message}")
+}
+
 /// The key of a long message of the person, which is open when all of it is drawn.
 pub(crate) fn long_fold(message: &str) -> String {
     format!("long-{message}")
@@ -1169,6 +1174,7 @@ fn sought<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     {
         folds.push(row.key.clone());
     }
+    folds.push(program_fold(&message));
     let key = around.key.clone();
     let flashes = message.clone();
     let on = actions::On::new(session, &message);
