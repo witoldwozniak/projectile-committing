@@ -6644,3 +6644,27 @@ fn the_head_of_a_thread_that_is_held_back_has_no_buttons_of_its_own() {
     let start = drawn.presented("start-task_next_0").unwrap().0;
     assert!(start[1] > head[1] + head[3], "it is below the messages");
 }
+
+/// An agent writes the goal of a task and what came out.
+#[test]
+fn what_an_agent_wrote_stays_in_its_bounds_in_the_head_of_a_thread() {
+    let mut stage = crate::scenes::ended(Look::dark(), tracker::TaskState::Failed);
+    let mut record = stage.store.records.get("task_next_0").unwrap().clone();
+    let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+    task.goal = format!("Light a{}\nand more", "\u{301}".repeat(180));
+    record.revision += 1;
+    stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    for open in [false, true] {
+        if open {
+            stage.part.asks.turn("head-task_next_0");
+        }
+        let mut shown = drawn(stage);
+        settle(&mut shown);
+        let tree = shown.accessibility_tree();
+        let texts: Vec<String> = tree.nodes.iter().filter_map(|(_, node)| node.value().map(str::to_owned)).collect();
+        let goal: Vec<&String> = texts.iter().filter(|text| text.starts_with("Light a")).collect();
+        assert!(!goal.is_empty(), "{open}");
+        assert!(goal.iter().all(|text| text.matches('\u{301}').count() < 10), "{open}");
+        stage = shown.state;
+    }
+}

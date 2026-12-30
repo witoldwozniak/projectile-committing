@@ -38,7 +38,7 @@ pub fn view<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     let (state, color) = home::stands(s, record, task);
     let end = asks::end(s, record, task);
     let line = |name: &str, words: &str| {
-        let shown = if open { words.to_owned() } else { bits::flat(words) };
+        let shown = look::plain(&if open { words.to_owned() } else { bits::flat(words) });
         let shown = rune::text(shown).font(text::SMALL).color(look.text).selectable(open).grow(1.0).min_w(0.0);
         let shown = if open { shown.wrap_anywhere() } else { shown.truncate() };
         let name = bits::note(look, name.to_owned()).w(66.0).shrink_by(0.0);

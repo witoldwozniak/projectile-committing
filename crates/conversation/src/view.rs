@@ -759,7 +759,7 @@ fn is_long<H: ConversationHost>(s: &H, d: &Drawing, message: &UserMessage) -> bo
 /// The first two lines of a folded message.
 fn begins(look: &Look, words: &str) -> El {
     let words = words.split_whitespace().take(80).collect::<Vec<_>>().join(" ");
-    rune::text(words).font(text::BODY).color(look.muted).wrap_anywhere().max_lines(2)
+    rune::text(look::plain(&words)).font(text::BODY).color(look.muted).wrap_anywhere().max_lines(2)
 }
 
 /// The words of a message of the person, which fly here from where they were written.
@@ -1342,7 +1342,7 @@ fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, labe
             s.conversation_mut().room_mut(&session).toggle(&toggled, now);
         });
     let inside = room.draws(key).then(|| {
-        let words = rune::text(bounds::plain(words.trim())).font(text::SMALL).color(look.muted).selectable(true);
+        let words = rune::text(look::plain(words.trim())).font(text::SMALL).color(look.muted).selectable(true);
         row()
             .w_full()
             .pl(space::XS + size::SMALL_SIGN + space::S)
