@@ -228,7 +228,7 @@ pub(crate) fn refused(look: Look, tool: &str) -> Window {
 fn troubled(look: Look) -> Window {
     let mut stage = stage(look);
     let mut found = found();
-    let page = "The page \"What agents have to work with\" of this project says under \"Secrets\" what to do.";
+    let page = "The page \"Environment\" of this project says under \"Secrets\" what to do.";
     found.problems = vec![format!(
         "No command of an agent runs in this project now, because the secret for MAP_TOKEN can't be read. Look whether pass://agents/maps/token is there, and whether the agents' token opens that vault. {page} It says: no such item"
     )];

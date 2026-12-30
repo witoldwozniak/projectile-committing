@@ -1,0 +1,21 @@
+{
+  "about": "The user makes a folder. `path` is the one that it goes into, empty for the project's.",
+  "request": {
+    "method": "POST",
+    "path": "/api/rpc/command-center.canvas/folder?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
+    "body": {
+      "input": {
+        "path": "docs",
+        "name": "bells"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "output": {
+        "path": "docs/bells"
+      }
+    }
+  }
+}

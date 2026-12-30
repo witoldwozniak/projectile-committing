@@ -1001,7 +1001,7 @@ fn never(command: &Command) -> Option<&'static str> {
         Command::StartGit { .. } => Some("Git can't be started from the phone. Do it on the computer."),
         Command::Write { .. } => Some("Files can't be changed from the phone. Do it on the computer."),
         Command::StartTerminal { .. } | Command::EndTerminal { .. } | Command::Running => Some(NO_TERMINALS),
-        Command::Display { method, .. } if method == "discard" => {
+        Command::Display { method, .. } if ["discard", "delete", "rename", "folder"].contains(&&**method) => {
             Some("Files can't be changed from the phone. Do it on the computer.")
         }
         Command::Display { method, input, .. } if method == "show" => match input["item"]["kind"].as_str() {
@@ -1120,7 +1120,7 @@ impl Host for App {
                 conversation::seek(self, &message);
             }
             Place::Request(request) => self.open_request(&request, tx),
-            Place::Setup(_) => self.say("What agents have to work with is set up on the computer.".into()),
+            Place::Setup(_) => self.say("The page \"Environment\" is only on the computer.".into()),
             Place::SetUp => self.say("What the app needs is set up on the computer.".into()),
             Place::Accounts(_) => self.say("Providers are connected on the computer, on its page \"Accounts\".".into()),
         }
