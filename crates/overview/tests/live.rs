@@ -160,6 +160,9 @@ impl Host for Window {
     fn insert(&mut self, _: &str, _: Insert, _: &mut Tx) {
         panic!("the overview writes in no text box")
     }
+    fn take_out(&mut self, _: &str, _: &Insert) {
+        panic!("the overview writes in no text box")
+    }
     fn follow(&mut self, _: &str, link: &str, _: Option<&str>, _: bool, _: &mut Tx) {
         panic!("the overview opened {link}")
     }
