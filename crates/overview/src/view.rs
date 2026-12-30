@@ -161,8 +161,7 @@ fn about(source: &Source, said: Option<&Said>, need: &Need, hushed: bool, reads:
             "The new report isn't summed up, because the limit \u{201c}{limit}\u{201d} is nearly used up."
         )),
         Need::NoModel => Some("The new report isn't summed up, because nobody knows which model wrote it.".to_owned()),
-        // Only others wrote about it.
-        Need::None if source.newest().is_none() => Some("Nothing reported yet.".to_owned()),
+        // When only others wrote about it, what is left out says so.
         Need::None => None,
     };
     let others = said.filter(|said| said.others > 0).map(|said| match said.others {

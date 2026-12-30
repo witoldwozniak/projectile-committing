@@ -683,7 +683,7 @@ fn a_heading_has_a_button_only_when_it_does_something() {
     // One about which only others wrote.
     let stranger = report("report_1", "Garden", by("Harbor"), 0, ["Beds.", "", ""]);
     let said = shown(window(Look::dark(), vec![stranger]));
-    assert!(said.contains("Nothing reported yet.") && !said.contains("Sum up now"), "{said}");
+    assert!(said.contains("1 report is left out") && !said.contains("Sum up now"), "{said}");
     assert!(!said.contains("Written by a model"), "no model wrote anything here: {said}");
 }
 
