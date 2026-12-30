@@ -1458,6 +1458,8 @@ export class Manager {
 		if (record && !busy) await this.#restsAgain(record, session, end)
 		if (!record || record.fields.state !== "working" || busy || this.#waits.get(session)?.size) return
 		if (await this.#storage.get(`start:${record.id}`)) return
+		// This run is from before that start. Asked why it stopped, the Worker would be given up before it hears that it goes on.
+		if (await this.#startsSoon(record)) return
 		// The turn before may end just then. When the message came into that turn, `#check` looks after the Worker later.
 		const sent = Number((await this.#storage.get(`sent:${record.id}`)) ?? 0)
 		// The clock may have been set back.
@@ -1564,11 +1566,13 @@ export class Manager {
 		}))
 	}
 
-	/** Something ended or stopped the work that the Worker didn't say itself. */
-	async #fell(record: Kept<Task>, state: "failed" | "needs_user", what: string, why: string, wake = true) {
+	/** Something ended or stopped the work that the Worker didn't say itself. `at`: when the user stopped it. */
+	async #fell(record: Kept<Task>, state: "failed" | "needs_user", what: string, why: string, wake = true, at = 0) {
 		const session = record.fields.session!
 		const parent = await this.#parentOf(record)
-		await this.#change(record.id, (now) => {
+		await this.#change(record.id, async (now) => {
+			// What came before the user's start doesn't count against it.
+			if (await this.#startsSoon(now, at)) return { steps: [], answer: undefined }
 			// One that was put back isn't about this Worker any more.
 			if (now.fields.session !== session || !["working", "needs_user"].includes(now.fields.state) || now.fields.state === state || this.#followed.get(now.id)?.back) return { steps: [], answer: undefined }
 			const id = newId("post")
@@ -1634,7 +1638,7 @@ export class Manager {
 			if (!this.#limited.has(session)) await this.#restsAgain(record, session, end, true)
 			// OpenCode calls every end of a run the user's. Whoever has it go on in the moment of that end has to read what really happened.
 			if (this.#cutShort.delete(session)) await this.#fell(record, "needs_user", "was stopped", "The Worker still ran some time after it had ended its task, so its run was ended. It goes on when the user says so.", false)
-			else await this.#fell(record, "needs_user", "was stopped by the user", "The user stopped the Worker. It goes on when the user says so.", false)
+			else await this.#fell(record, "needs_user", "was stopped by the user", "The user stopped the Worker. It goes on when the user says so.", false, end.at)
 		}
 	}
 
@@ -1672,7 +1676,7 @@ export class Manager {
 			// There is nothing to ask about a task that the user has just stopped, and its Worker is stopped in a moment.
 			if (await this.#ended(now)) return { steps: [], answer: undefined }
 			// The user has just had it go on, which the next look carries out. Asked again now, their word would be lost.
-			if ((await this.#storage.get(`state:${now.id}`)) !== "working" && (await this.#started(now.id, await this.#word(now.id)))) return { steps: [], answer: undefined }
+			if (await this.#startsSoon(now)) return { steps: [], answer: undefined }
 			const begun = await this.#storage.get(`begun:${now.id}`)
 			// With another model, for example, another Worker has to begin. An attempt in a duel is only asked about step by step: its question
 			// would name the model, so it isn't told, and the user can't agree to what they weren't shown.
@@ -2081,6 +2085,14 @@ export class Manager {
 	/** Whether the user's newest word on a task is a start that nothing was done about yet. */
 	async #started(id: string, word: Word | undefined): Promise<boolean> {
 		return word !== undefined && !word.stopped && (await this.#storage.get(`heard:${id}`)) !== this.#mark(word)
+	}
+
+	/** Whether the user has just started a task again, which the next look carries out. They didn't when they stopped its Worker `stopped`,
+	 * after that. */
+	async #startsSoon({ id, fields }: Kept<Task>, stopped = 0): Promise<boolean> {
+		if (fields.state !== "working" || (await this.#storage.get(`state:${id}`)) === "working") return false
+		const word = await this.#word(id)
+		return (await this.#started(id, word)) && word!.at >= stopped && !(await this.duels.waits(id))
 	}
 
 	/** Whether the user made a task as one to work on right away, and may have changed it since. */

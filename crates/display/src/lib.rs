@@ -74,6 +74,8 @@ pub use shown::record;
 pub use terminal::{TerminalConfig, TerminalSession};
 #[cfg(not(target_arch = "wasm32"))]
 pub use web::ime;
+#[cfg(not(target_arch = "wasm32"))]
+pub use web::{ask_all as ask_pages, unsaved as unsaved_pages};
 pub use web::{own_key, own_page};
 
 /// How long to wait before asking again for a display that didn't load.

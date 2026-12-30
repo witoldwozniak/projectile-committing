@@ -20,6 +20,9 @@ impl ConversationHost for App {
     fn conversation_mut(&mut self) -> &mut State {
         &mut self.conversation.state
     }
+    fn waker(&self) -> rune::Waker {
+        App::waker(self)
+    }
     fn tab_name(&self, item: &Item) -> String {
         ::display::name_of(item)
     }
@@ -820,6 +823,8 @@ mod tests {
                 asked.take(&drawn.state.agents).iter().any(|asked| *asked == format!("stop {HERE}"))
             };
             assert!(!stops(&drawn));
+            // The question of a window that closes takes no answer before that.
+            crate::closing::is_read(&drawn.state);
             escape(&mut drawn);
             assert!(drawn.find(key).is_none(), "{key} ({at}) is closed");
             assert!(!stops(&drawn), "{key} ({at}): the agent goes on");
