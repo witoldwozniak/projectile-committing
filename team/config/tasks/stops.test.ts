@@ -714,4 +714,17 @@ test("after the user's words a Worker whose task is done rests again, whether it
 	// The user still can.
 	await world.say(stops, shell("touch once-more"), { text: "There." })
 	await until("what the user wanted", async () => existsSync(join(folder, "once-more")))
+
+	// A limit is used up in the middle of what the user wanted. The window has it go on with a message that isn't the user's.
+	const fails = await start("Say it with a limit")
+	await world.say(fails, shell("touch first"), { fail: { status: 429, message: "Usage limit reached" } } as any)
+	await until("the failure", async () => existsSync(join(folder, "first")) && !(await runs(fails)))
+	world.answer("Continue from where you left off", shell("touch second"), { text: "There." })
+	await world.call("POST", `session/${fails}/synthetic`, { text: "Your work was interrupted. Continue from where you left off, without repeating what is done." })
+	await until("the rest", async () => existsSync(join(folder, "second")) && !(await runs(fails)))
+	world.answer("And do this", shell("touch third"), { text: "No." })
+	const before = (await world.steps(fails)).length
+	await world.use(says, "message_send", { to: fails, text: "And do this", why: "x" })
+	await until("its refusal", async () => (await world.steps(fails)).length > before && !(await runs(fails)))
+	expect(existsSync(join(folder, "third"))).toBe(false)
 }, LIMIT)

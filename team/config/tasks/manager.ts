@@ -1405,7 +1405,9 @@ export class Manager {
 	}
 
 	/** The run is over in which a Worker did what the user wrote to it after the end of its task. From now on it does nothing more
-	 * again, or the next message of another agent would have it work where nobody looks. */
+	 * again, or the next message of another agent would have it work where nobody looks. One that failed or was stopped
+	 * isn't over in that sense: the window can have it go on, when a limit renews for example, and that message doesn't count as the
+	 * user's. */
 	async #restsAgain({ id, fields }: Kept<Task>, session: string) {
 		if (fields.state === "working" || (await this.#storage.get(`over:${id}`)) !== LIFTED) return
 		// The next words of the user may be on their way already.
@@ -1581,11 +1583,7 @@ export class Manager {
 		if (type === "session.execution.started") {
 			this.#waits.delete(session)
 			await this.#answered(session)
-			return
-		}
-		const worker = await this.harness.session(session)
-		if (worker && !works(worker)) await this.#restsAgain(record, session)
-		if (type === "session.execution.failed") {
+		} else if (type === "session.execution.failed") {
 			await this.#failed(record, data.error)
 		} else if (data.reason === "user") await this.#fell(record, "needs_user", "was stopped by the user", "The user stopped the Worker. It goes on when the user says so.", false)
 	}
