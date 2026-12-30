@@ -1,6 +1,7 @@
 // Rules out of corrections, and what the user has to hear, which the tracker keeps (format/README.md, "The tracker"). The plugin signs in as agents do,
 // so it can suggest a rule and can't make one hold: only the user does that, and the tracker sees to it.
 
+import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { type Access, call } from "./line.ts"
@@ -33,6 +34,9 @@ interface Listed<Fields> {
 	next?: { skip: number }
 }
 
+/** The tracker takes only letters and digits in an id, and the names of other programs have more. */
+export const eventId = (which: string[]) => `event_${createHash("sha256").update(JSON.stringify(which)).digest("hex").slice(0, 32)}`
+
 export class Tracker {
 	constructor(readonly path = join(dataFolder(), "tracker.json")) {}
 
@@ -62,8 +66,9 @@ export class Tracker {
 		await this.#call(session, "save", { kind: "rule", fields: { ...rule, state: "suggested" } })
 	}
 
-	/** Writes down for the user what happened, in the project's timeline. The same id is there once. */
-	async asked(session: string, id: string, about: { project: string; task?: string; text: string; why: string; at: number }): Promise<void> {
+	/** Writes down for the user what happened, in the project's timeline. The same `which` is there once. */
+	async asked(session: string, which: string[], about: { project: string; task?: string; text: string; why: string; at: number }): Promise<void> {
+		const id = eventId(which)
 		const there = (await this.#list(session, "event")).some((record) => record.id === id)
 		if (!there) await this.#call(session, "save", { kind: "event", id, revision: 0, fields: { ...about, who: { agent: session }, what: "asked", leads_to: { session } } })
 	}

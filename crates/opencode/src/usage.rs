@@ -199,7 +199,13 @@ pub async fn limits(server: &Server, computer: Option<&dyn Computer>) -> (Vec<Pl
             }
         }
     }
+    plans.iter_mut().for_each(only_told);
     (plans, problems)
+}
+
+/// Leaves out the limits of which the provider says nothing but a name.
+fn only_told(plan: &mut Plan) {
+    plan.limits.retain(|limit| limit.percent.is_some() || limit.used_up);
 }
 
 /// Its program answers this without a model and without a session.
@@ -240,12 +246,13 @@ fn title(text: &str) -> String {
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
-/// How the names of Claude's limits begin, and what we call them. What follows is a model or a use.
-const CLAUDES: [(&str, &str); 2] = [("five_hour", "5 hours"), ("seven_day", "Week")];
+/// How the names of Claude's limits begin, what we call them, and how many minutes they last. What follows is a model or a
+/// use.
+const CLAUDES: [(&str, &str, i64); 2] = [("five_hour", "5 hours", 5 * HOUR), ("seven_day", "Week", WEEK)];
 
 /// Claude's name for a limit in ours, such as "Week" for `seven_day`.
 pub fn claudes_limit(name: &str) -> String {
-    let known = CLAUDES.iter().find_map(|(start, ours)| Some((ours, name.strip_prefix(start)?)));
+    let known = CLAUDES.iter().find_map(|(start, ours, _)| Some((ours, name.strip_prefix(start)?)));
     let words = |name: &str| title(name.trim_start_matches('_')).replace('_', " ");
     match known {
         Some((ours, "")) => (*ours).to_owned(),
@@ -266,26 +273,30 @@ fn claude(answer: &Value) -> Result<Option<Plan>, String> {
         return Ok(None);
     }
     let rates = &usage["rate_limits"];
-    let limit = |name: String, row: &Value| {
+    let limit = |name: String, minutes: i64, row: &Value| {
         let percent = row["utilization"].as_f64();
         Limit {
             name,
             percent: row["utilization_precise"].as_f64().or(percent),
             renews: row["resets_at"].as_str().and_then(moment),
+            lasts: Some(minutes * MINUTE),
             used_up: percent.is_some_and(|percent| percent >= 100.0),
             models: Vec::new(),
         }
     };
-    let rows = rates.as_object().into_iter().flatten();
-    let rows = rows.filter(|(key, row)| CLAUDES.iter().any(|(start, _)| key.starts_with(start)) && row.is_object());
-    let mut limits: Vec<Limit> = rows.map(|(key, row)| limit(claudes_limit(key), row)).collect();
+    let rows = rates.as_object().into_iter().flatten().filter(|(_, row)| row.is_object());
+    let lasts = |key: &str| CLAUDES.iter().find(|(start, ..)| key.starts_with(start)).map(|(.., minutes)| *minutes);
+    let mut limits: Vec<Limit> =
+        rows.filter_map(|(key, row)| Some(limit(claudes_limit(key), lasts(key)?, row))).collect();
     for row in rates["model_scoped"].as_array().into_iter().flatten() {
         let name = format!("Week ({})", row["display_name"].as_str().unwrap_or("one model"));
         if !limits.iter().any(|known| known.name == name) {
-            limits.push(limit(name, row));
+            limits.push(limit(name, WEEK, row));
         }
     }
-    let name = title(usage["subscription_type"].as_str().unwrap_or_default());
+    // It says "max" for Claude Ultra too, and nothing else in its answer tells the two apart (2.1.358). A plan's name that
+    // may be wrong is left out.
+    let name = usage["subscription_type"].as_str().filter(|name| *name != "max").map(title).unwrap_or_default();
     // Its program doesn't tell the banked resets.
     Ok(Some(Plan { provider: CLAUDE.into(), name: format!("Claude {name}").trim().into(), limits, resets: None }))
 }
@@ -305,8 +316,7 @@ fn chatgpt(answer: &Value) -> Result<Option<Plan>, String> {
     let credits = result["rateLimitResetCredits"]["credits"].as_array();
     let resets = credits.map(|credits| {
         let kept = credits.iter().filter(|credit| credit["status"] == "available");
-        kept.filter_map(|credit| Some(BankedReset { id: String::new(), until: credit["expiresAt"].as_i64()? * 1000 }))
-            .collect()
+        kept.filter_map(|credit| Some(BankedReset { until: credit["expiresAt"].as_i64()? * 1000 })).collect()
     });
     // None at all needs no dates.
     let none = result["rateLimitResetCredits"]["availableCount"] == json!(0);
@@ -326,6 +336,7 @@ fn windows(row: &Value, of: Option<&str>) -> Vec<Limit> {
             name: of.map_or(name.clone(), |of| format!("{name} ({of})")),
             percent,
             renews: window["resetsAt"].as_i64().map(|seconds| seconds * 1000),
+            lasts: window["windowDurationMins"].as_i64().map(|minutes| minutes * MINUTE),
             used_up: percent.is_some_and(|percent| percent >= 100.0),
             models: row["normalModelSlug"].as_str().filter(|_| of.is_some()).map(str::to_owned).into_iter().collect(),
         }
@@ -338,6 +349,7 @@ fn windows(row: &Value, of: Option<&str>) -> Vec<Limit> {
             name: "Credits".into(),
             percent: left.map(|left| 100.0 - left),
             renews: own["resetsAt"].as_i64().map(|seconds| seconds * 1000),
+            lasts: None,
             used_up: left.is_some_and(|left| left <= 0.0),
             models: Vec::new(),
         });
@@ -363,13 +375,17 @@ fn duration(minutes: i64) -> String {
 /// OpenCode's own plan, and the budgets of its workspaces.
 fn go(info: &Value) -> Option<Plan> {
     let mut limits = Vec::new();
-    for (key, name) in [("rolling", "5 hours"), ("weekly", "Week"), ("monthly", "Month")] {
+    // Months aren't all as long.
+    for (key, name, minutes) in
+        [("rolling", "5 hours", Some(5 * HOUR)), ("weekly", "Week", Some(WEEK)), ("monthly", "Month", None)]
+    {
         let meter = &info["go"][key];
         if meter.is_object() {
             limits.push(Limit {
                 name: name.into(),
                 percent: meter["percent"].as_f64(),
                 renews: meter["resetsAt"].as_f64().map(|at| at as Time),
+                lasts: minutes.map(|minutes| minutes * MINUTE),
                 used_up: meter["limited"] == json!(true),
                 models: Vec::new(),
             });
@@ -382,6 +398,7 @@ fn go(info: &Value) -> Option<Plan> {
             name: "Budget".into(),
             percent: (limit > 0.0).then(|| (spent / limit * 100.0).min(100.0)),
             renews: budget["resetsAt"].as_f64().map(|at| at as Time),
+            lasts: None,
             used_up: spent >= limit,
             models: models.filter_map(|model| model["modelID"].as_str()).map(str::to_owned).collect(),
         });
@@ -532,13 +549,16 @@ mod tests {
 
     #[test]
     fn the_limits_of_claude_are_read_from_its_programs_answer() {
-        let plan = ask_claude(&Recorded::default()).unwrap().unwrap();
-        assert_eq!((plan.provider.as_str(), plan.name.as_str(), plan.resets), ("claude-agent", "Claude Max", None));
+        let mut plan = ask_claude(&Recorded::default()).unwrap().unwrap();
+        assert_eq!((&*plan.provider, &*plan.name, &plan.resets), ("claude-agent", "Claude", &None));
         let named: Vec<_> =
             plan.limits.iter().map(|limit| (limit.name.as_str(), limit.percent, limit.used_up)).collect();
         let all = [("5 hours", Some(100.0), true), ("Week", Some(41.5), false), ("Week (Large)", None, false)];
         assert_eq!(named, all);
         assert_eq!(plan.limits[0].renews, Some(1_767_258_000_000));
+        assert_eq!(plan.limits[0].lasts.zip(plan.limits[1].lasts), Some((5 * HOUR * MINUTE, WEEK * MINUTE)));
+        only_told(&mut plan);
+        assert_eq!(plan.limits.len(), 2, "one without a number says nothing");
     }
 
     #[test]
@@ -549,7 +569,7 @@ mod tests {
         assert_eq!(named, [("5 hours", Some(12.0)), ("Week", Some(80.0)), ("Week (Small model)", Some(5.0))]);
         assert_eq!(plan.limits[1].renews, Some(1_767_600_000_000));
         // The third was used already.
-        let until = [1_768_000_000_000, 1_769_000_000_000].map(|until| BankedReset { id: String::new(), until });
+        let until = [1_768_000_000_000, 1_769_000_000_000].map(|until| BankedReset { until });
         assert_eq!(plan.resets, Some(until.to_vec()));
     }
 
@@ -565,6 +585,17 @@ mod tests {
         assert!(chatgpt(&error("broken")).unwrap_err().contains("broken"));
         let counted = json!({"result": {"rateLimits": {}, "rateLimitResetCredits": {"availableCount": 2}}});
         assert_eq!(chatgpt(&counted).unwrap().unwrap().resets, None, "how many, but not until when");
+    }
+
+    /// Claude Code says "max" for Claude Ultra too.
+    #[test]
+    fn a_plan_that_may_be_another_has_no_name_of_its_own() {
+        let name = |plan: Value| {
+            let usage = json!({"rate_limits_available": true, "rate_limits": {}, "subscription_type": plan});
+            claude(&json!({"response": {"subtype": "success", "response": usage}})).unwrap().unwrap().name
+        };
+        let named = [json!("max"), json!("pro"), json!("ultra"), json!(null)].map(name);
+        assert_eq!(named, ["Claude", "Claude Pro", "Claude Ultra", "Claude"]);
     }
 
     #[test]
