@@ -412,6 +412,13 @@ export class World {
 		}, 50)
 	}
 
+	/** What the real Delivery has told the user and not taken back. Its stand-in tells nothing. */
+	async shown(): Promise<{ title: string; text: string; session?: string }[] | undefined> {
+		if (!REAL.delivery) return
+		const kept = await Bun.file(join(this.home, ".local/share/projectile-committing/delivery.json")).json()
+		return Object.values(kept.shown ?? {}).map((one: any) => one.notice)
+	}
+
 	/** What Delivery does after a restart for a Coordinator that was cut off before it got to its letters: it has the run go on, which
 	 * reads them (`go_on` in crates/opencode/src/calls.rs). OpenCode leaves them lying there. When the run hadn't begun yet, it wakes
 	 * the Coordinator for a letter that is meant to (`left_unread` in halts.rs there). Delivery does it for everybody. Here the plugin
