@@ -168,6 +168,8 @@ pub fn foot_key(session: &str) -> String {
 /// that is switched to voice, because the microphone stays open.
 fn foot(s: &App, session: &str) -> El {
     let request = approvals::request(s, session);
+    // They stand above whatever else is there, so nobody is kept from writing.
+    let threads = approvals::threads(s, session);
     let write = || if s.writes_in(session) { text_box::view(s, session) } else { projects::thread_foot(s, session) };
     let voice = voice::view(s, session);
     // Above the text box it is drawn there.
@@ -180,18 +182,15 @@ fn foot(s: &App, session: &str) -> El {
         let words = text(words).font(::look::text::SMALL).color(s.look().waits).truncate().min_w(0.0).shrink();
         row().key("waits-beside").role("status").w_full().shrink_by(0.0).px(24.0).py(4.0).child(words)
     });
-    // Whoever writes stays here.
+    // Whoever writes stays here, and what a thread of this conversation waits for comes first.
     let is_written = || s.text_box.state.draft(session).is_some_and(|draft| !draft.edit.text.trim().is_empty());
-    let next = if request.is_none() && !is_written() { ::projects::next_line(s, session) } else { None };
+    let next =
+        if request.is_none() && threads.is_none() && !is_written() { ::projects::next_line(s, session) } else { None };
     let foot = rune::col().key(foot_key(session)).w_full().min_h(0.0).shrink().children(beside);
     // Only a text box has the button that asks for voice.
     let no_voice = if writes { voice::card(s, session) } else { None };
-    foot.children(go_on)
-        .children(notes(s, session, has_bar))
-        .children(request)
-        .children(no_voice)
-        .children(next)
-        .children(foot_of)
+    let foot = foot.children(go_on).children(threads).children(notes(s, session, has_bar));
+    foot.children(request).children(no_voice).children(next).children(foot_of)
 }
 
 /// That notes about the thread `session`, such as comments on its changes, wait in the message to another conversation.
