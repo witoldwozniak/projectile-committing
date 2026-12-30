@@ -219,7 +219,10 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, questions
     let verb = if count == 1 { "asks a question" } else { "asks questions" };
     card.head(s, asks(s, session, request, verb, None));
     if count == 0 {
-        card.add(card::words(look, "It asks something that this app can't show. Answer it in OpenCode's own app."));
+        card.add(card::words(
+            look,
+            "It asks something that this app can't show. Stop the agent and tell it what to do instead.",
+        ));
     } else {
         let all = questions.questions.iter().map(|question| one(s, id, question, given, live));
         let all = col().w_full().shrink_by(0.0).gap(space::L).children(all);

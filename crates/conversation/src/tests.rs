@@ -1882,6 +1882,26 @@ fn what_a_rewind_gave_back_stays_when_its_message_went_for_good() {
     }
 }
 
+/// The text box asks about the files of `/rewind`, so the chat doesn't ask too.
+#[test]
+fn the_text_box_alone_asks_about_its_own_step_back() {
+    for typed in [true, false] {
+        let mut drawn = all_of_m08();
+        if typed {
+            drawn.update(|s, _| {
+                s.done.push(back(true, false));
+                crate::went_back(s, ROOM, "m08", true, Ticket(1));
+            });
+        } else {
+            click(&mut drawn, "do-rewind-m08");
+            run(&mut drawn, 60);
+            click(&mut drawn, "rewind-files");
+        }
+        overwrites(&mut drawn, &["src/lamp.rs"], &[]);
+        assert_eq!(words(&mut drawn).contains("src/lamp.rs"), !typed);
+    }
+}
+
 /// Refuses the last command, because it would overwrite files.
 fn overwrites(drawn: &mut Runtime<Window>, files: &[&str], unclear: &[&str]) {
     let own = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();

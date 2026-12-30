@@ -1,4 +1,4 @@
-# What agents have to work with
+# The environment of agents
 
 The OpenCode plugin that carries out a project's setup. The window writes the setup
 (`~/.config/projectile-committing/setups.json`, [format/README.md](../../../format/README.md)), and its pages are in
@@ -51,7 +51,7 @@ when the file can't be read. To add it to another server, put a file into the `p
 is told by the call `version` (`POST /api/rpc/projectile-committing.setups/version`, answered with `{"version": 1}`). While the
 plugin starts in a folder, the answer is `rpc.unavailable`.
 
-Reading a command's text is a help against mistakes, not a wall. The firm limits are "Not at all", for which `shims.ts` puts a
+Reading a command's text is a help against mistakes, not a wall. The firm limits are "Block", for which `shims.ts` puts a
 program that only says no in front of the tool on the `PATH`, and secrets that aren't handed over. So the ordinary ways around
 are closed, and programs that hide what they do aren't chased. That goes for the program that pairs phones, and for OpenCode's
 own: a script that starts it
@@ -115,7 +115,7 @@ Secrets are read with a sign-in that agents have for themselves, never with your
 When a project names another secret, or one no more, the page says so and one more click opens or closes it.
 
 You can also make one by hand, such as for whole vaults: `pass-cli agent create`, its token saved in that place, and "Check" on
-the page "What agents have to work with". The new token is tried apart first, so one that is wrong never takes the place of one
+the page "Environment". The new token is tried apart first, so one that is wrong never takes the place of one
 that works. "Set up" says then that it may open more than your projects need, and replaces it only when you click.
 
 **Your own sign-in is used only when the app starts and when you press a button that says so.** At the start and with "Check" two

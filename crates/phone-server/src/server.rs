@@ -434,7 +434,7 @@ impl Server {
                 eprintln!("Refused: {} asked for {method} {path} in {folder:?}.", phone.name);
                 return Err(no(
                     StatusCode::FORBIDDEN,
-                    "OpenCode has no project in this folder. Write the first message in it on the computer.",
+                    "The app knows no project in this folder. Write the first message in it on the computer.",
                 ));
             }
             let upstream = self.harness.upstream();
@@ -539,7 +539,7 @@ impl Server {
         });
         let status = match asked.await.unwrap_or_else(|_| Err(("It stopped.".into(), true))) {
             // The page would take this for its own sign-in.
-            Ok(401) => Err(("The work tracker refused the token in tracker.json.".to_owned(), false)),
+            Ok(401) => Err(("The part of the app that keeps tasks refused this program's password. Close the app and open it again.".to_owned(), false)),
             Ok(status) => Ok(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY)),
             Err(problem) => Err(problem),
         };
@@ -592,7 +592,8 @@ impl Server {
 
     /// Where the tracker is, and how to sign in. The file is read each time, because it is a new one after a restart.
     fn tracker(&self) -> Result<Access, No> {
-        let missing = || no(StatusCode::BAD_GATEWAY, "The work tracker isn't running on the computer.");
+        let missing =
+            || no(StatusCode::BAD_GATEWAY, "The part of the app that keeps tasks isn't running on the computer.");
         let found = files::read(&self.tracker).map_err(|problem| {
             eprintln!("{problem}");
             missing()
@@ -617,7 +618,7 @@ fn other_format(health: &str) -> Option<String> {
     let format = serde_json::from_str::<Value>(health).unwrap_or_default()["format"].as_u64();
     let wrong = format != Some(FORMAT.into());
     wrong.then(|| {
-        "The work tracker speaks another version of the format than this program. Update the older one.".into()
+        "The part of the app that keeps tasks is of another version than the one for phones. Close the app and open it again.".into()
     })
 }
 

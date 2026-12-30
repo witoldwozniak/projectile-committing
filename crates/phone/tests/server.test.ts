@@ -409,12 +409,12 @@ test("the tracker gets the window's token, nothing of the browser's, and only af
 	const file = join(world.home, ".local/share/projectile-committing/tracker.json")
 	const list = () => send(world.direct, "GET", "/v1/records?kind=task", { ...signs, ...page(own()) })
 	const none = await list()
-	expect([none.status, JSON.parse(none.text).message]).toEqual([502, "The work tracker isn't running on the computer."])
+	expect([none.status, JSON.parse(none.text).message]).toEqual([502, "The part of the app that keeps tasks isn't running on the computer."])
 	writeFileSync(file, JSON.stringify({ url: `http://127.0.0.1:${tracker.port}`, ...ACCESS }))
 
 	const stranger = await list()
 	expect(stranger.status).toBe(502)
-	expect(JSON.parse(stranger.text).message).toContain("Another program answers where the work tracker should be.")
+	expect(JSON.parse(stranger.text).message).toContain("Another program answers in place of the part of the app that keeps tasks.")
 	expect(signed).toEqual([])
 
 	honest = true

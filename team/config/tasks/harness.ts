@@ -243,7 +243,7 @@ export class Harness {
 	/** A new worktree of the repository in the folder `of`. The project's own commands ran in it when this returns. */
 	async tree(projectID: string, of: string, name: string, branch?: string): Promise<string> {
 		const made = this.ctx().worktree.create({ projectID, from: of, name, ...(branch && { branch }) } as any)
-		const late = () => new Error(`The new worktree wasn't ready within ${TREE_MS / 60_000} minutes. Its commands may still be running.`)
+		const late = () => new Error(`The new separate copy (Git worktree) wasn't ready within ${TREE_MS / 60_000} minutes. Its commands may still be running.`)
 		return ((await within("a worktree", made, late, TREE_MS)) as unknown as { directory: string }).directory
 	}
 
