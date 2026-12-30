@@ -50,15 +50,15 @@ and add a word here before you use a new one.
 
 They name how the app is made, which nobody has to know to use it. They stand at most behind "More" or "Details". The test
 `no_scene_shows_a_word_of_the_insides` in the gallery reads this table and looks for them, also in the plural, in every scene.
-What it lets through, and which scenes are still to be mended, stands beside it in `crates/gallery/src/words.rs`.
+What it lets through stands beside it in `crates/gallery/src/words.rs`.
 
 | Never visible | Say instead |
 |---|---|
 | tracker | what is lost or missing: "Your changes to tasks couldn't be saved." |
 | plugin | what doesn't work |
 | server | "the app", or what doesn't work. An agent's own web server is a server |
-| OpenCode | "the app". "OpenCode's default" may stand for the model |
+| OpenCode | "the app". "OpenCode's default" may stand for the model, and one of the AI providers has this name |
 | harness | "the app" |
 | next turn | "the next answer" |
-| token | "context". On Usage, tokens are what is counted |
+| token | "context". On Usage, tokens are what is counted, and GitHub calls the key that you make there a token |
 | worktree | "separate copy", with "(Git worktree)" behind it |

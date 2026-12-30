@@ -72,6 +72,12 @@ pub fn spelled(text: &str) -> String {
     letters(text).map(spell).collect()
 }
 
+/// The same for a name, such as that of a file or a folder, which stands in a line: a line break or a tab in it is named too.
+/// Otherwise the rest of the name reads as something of its own.
+pub fn name(text: &str) -> String {
+    spelled(text).replace('\n', "⟨U+000A⟩").replace('\t', "⟨U+0009⟩")
+}
+
 /// The lines of `text`, counted from 1, that hold characters nobody sees: those that turn the direction of writing, those
 /// without a width, and those that steer a terminal. With them, code can read as something else than what runs.
 pub fn hidden(text: &str) -> Vec<u32> {
@@ -118,6 +124,7 @@ mod tests {
             assert!(spelled(&line).contains("⟨U+") && hidden(&line).is_empty(), "{space:x}");
         }
         assert_eq!(spelled("ż\u{200d}\u{200d}ó"), "ż⟨U+200D⟩⟨U+200D⟩ó");
+        assert_eq!((spelled("a\n\tb"), name("a\n\t\u{202e}b")), ("a\n\tb".into(), "a⟨U+000A⟩⟨U+0009⟩⟨U+202E⟩b".into()));
         for line in [
             "zażółć\tgęślą",
             "👩\u{200d}🚀 ❤\u{fe0f}\u{200d}🔥 1\u{fe0f}\u{20e3}",

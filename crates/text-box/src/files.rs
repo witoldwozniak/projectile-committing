@@ -189,7 +189,7 @@ fn finish(
     let done = bytes.map(|bytes| {
         let mime = file.mime().map_or_else(|| mime(&name, &bytes).to_owned(), str::to_owned);
         let path = file.path().and_then(|path| path.to_str()).map(str::to_owned);
-        Attached { file: attachment(name, mime, &bytes), path }
+        Attached { path, ..attachment(name, mime, &bytes).into() }
     });
     read.lock().unwrap_or_else(PoisonError::into_inner).push((number, at, done));
     wake();

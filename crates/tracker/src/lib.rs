@@ -30,7 +30,7 @@ impl Tracker for Nowhere {
     fn send(&mut self, _: Change) -> Ticket {
         self.tickets += 1;
         let ticket = Ticket(self.tickets);
-        let why = Refusal::NotSupported("There is no work tracker here, so this can't be kept.".into());
+        let why = Refusal::NotSupported("There is nothing here that keeps tasks, so this can't be saved.".into());
         self.news.push(Update::Refused { ticket, why });
         ticket
     }

@@ -19,7 +19,7 @@ import { author as readAuthor } from "./setup/git.ts"
 import { lacks } from "./setup/rows.ts"
 import { here } from "./setup/run.ts"
 import { Starting } from "./starting.ts"
-import { inTerminals } from "./terminals.ts"
+import { endsTerminals, inTerminals } from "./terminals.ts"
 import { endFirstStart, finishChange, intoMenu, isInstalled, lives, places, putInPlace, readNote, startsAnew, WATCHED, writeNote, type Returned } from "./versions.ts"
 
 /** Where Proton Pass keeps the GitHub token of the team. The item has the program's old name, because whoever set the
@@ -49,7 +49,7 @@ const SERVER_ENDS_MS = 5 * 60_000
 /** What the user set up for the phone (`crates/phone-server`). Without it that program isn't started. */
 const PHONE = join(home, "phone-serve.json")
 /** The window says more. */
-const NO_TRACKER = `The work tracker isn't running yet. The team works without it, but keeps no reactions, tasks or reminders. The reason is in ${deliveryLog} or in ${join(home, "tracker.log")}`
+const NO_TRACKER = `The part that keeps tasks isn't running yet. The app works without it, but reactions, tasks and reminders aren't saved. The reason is in ${deliveryLog} or in ${join(home, "tracker.log")}`
 const control = join(home, "control.sock")
 const url = `http://127.0.0.1:${PORT}`
 const opencode = join(import.meta.dir, "node_modules/@opencode/cli-linux-x64/bin/opencode")
@@ -399,6 +399,8 @@ class Team {
 		} finally {
 			ending()
 			abort.abort()
+			// Before their terminals are gone, because nothing leads to them after that.
+			const endTerminals = endsTerminals(home)
 			this.#server?.kill()
 			// What a start was doing ends with it. The problem that this causes isn't one, and another was thrown already.
 			await started.catch(() => {})
@@ -412,6 +414,7 @@ class Team {
 			// The end of the one that delivers is the tracker's end too, so it comes after the last window's.
 			this.#ending = true
 			await Promise.all([end(this.#server), ...[...this.#beside.values()].map(end)])
+			await endTerminals()
 		}
 	}
 
@@ -920,7 +923,7 @@ async function passToken(patience: Patience): Promise<{ found?: string; agents?:
 	let needed = true
 	/** Says it in the window too, but only when a project has secrets: without any, nothing is missing. */
 	const without = (why: string) => {
-		const says = `Projects can't use secrets: ${why} The page "What agents have to work with" says under "Secrets" what to do.`
+		const says = `Projects can't use secrets: ${why} The page "Environment" says under "Secrets" what to do.`
 		console.error(says)
 		return needed ? { says } : {}
 	}

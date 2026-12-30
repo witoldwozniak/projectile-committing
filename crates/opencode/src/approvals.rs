@@ -131,7 +131,7 @@ pub async fn change(server: &Server, session: &str, id: &str, path: &str) -> Res
     }
     let mut whole = String::new();
     for part in parts {
-        whole += &part.patch.ok_or_else(|| no(format!("OpenCode doesn't say what would change in {path}.")))?;
+        whole += &part.patch.ok_or_else(|| no(format!("What would change in {path} isn't known.")))?;
         if !whole.ends_with('\n') {
             whole.push('\n');
         }
