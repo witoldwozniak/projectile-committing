@@ -1381,6 +1381,89 @@ fn a_click_on_one_clone_never_opens_a_conversation_of_another() {
     assert_eq!((app.directory_of(&new), app.home()), (Some("/clone"), "/clone"));
 }
 
+/// What the version before kept for a window with two clones of a repository: the server named only the first one, so the
+/// draft in the other has the first one's folder as that of its project. `{plain}` and `{clone}` are their folders.
+const BEFORE_CLONES: &str = r#"{
+  "projects": {"places": {"{plain}": {"at": 1.0}}, "colors": {"{clone}": 5, "{plain}": 6}, "colored": true, "since": 1},
+  "text-box": {"aside": {}, "drafts": {
+    "ses_clone crashed": "{\"session\":\"ses_clone\",\"window\":\"crashed\",\"directory\":\"{clone}\",\"begun\":true,\"known\":{\"name\":\"ses_clone\",\"folder\":\"{plain}\"},\"written\":{\"text\":\"for the clone\",\"chips\":[]},\"pick\":{}}",
+    "ses_new crashed": "{\"session\":\"ses_new\",\"window\":\"crashed\",\"directory\":\"{clone}\",\"begun\":false,\"written\":{\"text\":\"a new one in the clone\",\"chips\":[]},\"pick\":{}}",
+    "ses_plain crashed": "{\"session\":\"ses_plain\",\"window\":\"crashed\",\"directory\":\"{plain}\",\"begun\":true,\"known\":{\"name\":\"ses_plain\",\"folder\":\"{plain}\"},\"written\":{\"text\":\"for plain\",\"chips\":[]},\"pick\":{}}"
+  }}
+}"#;
+
+struct Here;
+
+impl opencode::Computer for Here {
+    fn ask(&self, _: &str, _: &[&str], _: &str, _: &dyn Fn(&str) -> bool) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn recall(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn keep(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn started(&self, _: u32, _: &str) -> Option<types::Time> {
+        None
+    }
+}
+
+#[test]
+fn what_the_version_before_kept_goes_to_the_right_clone_and_nothing_is_lost() {
+    for deleted in [false, true] {
+        let folder = crate::kept::tests::nowhere();
+        let [plain, clone] = ["plain", "clone"].map(|name| folder.join(name).to_str().unwrap().to_owned());
+        [&plain, &clone].iter().for_each(|one| std::fs::create_dir_all(format!("{one}/.git")).unwrap());
+        let before = BEFORE_CLONES.replace("{plain}", &plain).replace("{clone}", &clone);
+        std::fs::write(folder.join("window.json"), before).unwrap();
+        let (agents, _) = opencode::testing::opencode();
+        let mut app = App::new(Launch {
+            agents: agents.on_computer(std::sync::Arc::new(Here)),
+            tracker: Box::new(tracker::Nowhere::default()),
+            directory: plain.clone(),
+            conversation: Conversation::New(ROOT.into()),
+            start: false,
+            by_chance: false,
+            kept: Kept::read(folder.clone()).unwrap(),
+        });
+        app.attach(std::sync::Arc::new(|| {}));
+        app.poll(0.0, &mut Tx::default());
+        let there = |id: &str, directory: &str| {
+            let place = json!({"directory": directory});
+            parse_session(&json!({"id": id, "projectID": "p", "title": id, "location": place, "time": {"created": 1}}))
+        };
+        let project = json!({"id": "p", "canonical": &plain, "vcs": "git", "time": {}});
+        hear(&mut app, Incoming::Projects(vec![parse_project(&project).unwrap()]));
+        let mut all = vec![there("ses_plain", &plain), there("ses_clone", &clone)];
+        // It may also have been deleted while no window was open.
+        all.truncate(if deleted { 1 } else { 2 });
+        hear(&mut app, Incoming::Sessions { sessions: all, epoch: 0 });
+        if deleted {
+            delete(&mut app, "ses_clone");
+        } else {
+            app.agents.hear_checkout("p", &clone, Some(&clone));
+            listen(&mut app);
+        }
+        let written = |home: &str| {
+            let ours = app.text_box.state.drafts().filter(|draft| app.home_of(draft) == home);
+            let mut all: Vec<_> = ours.map(|draft| (draft.unarrived_text(), draft.directory.clone())).collect();
+            all.retain(|(text, _)| !text.is_empty());
+            all.sort();
+            all
+        };
+        let words = |text: &str, folder: &str| (text.to_owned(), folder.to_owned());
+        assert_eq!(written(&plain), [words("for plain", &plain)], "deleted: {deleted}");
+        let ours = [words("a new one in the clone", &clone), words("for the clone", &clone)];
+        assert_eq!(written(&clone), ours, "deleted: {deleted}");
+        let order = app.store.projects.order();
+        assert!(order.contains(&plain) && order.contains(&clone), "{order:?}");
+        // What each looked like stays.
+        assert_eq!(app.kept.part("projects").unwrap()["colors"], json!({ &plain: 6, &clone: 5 }));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}
+
 #[test]
 fn a_project_that_was_taken_off_the_list_comes_back_only_for_who_asks_for_it() {
     let begins = |by_chance: bool| {

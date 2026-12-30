@@ -558,11 +558,34 @@ impl App {
         if !self.lists.0 {
             return;
         }
+        self.mend_clones();
         let begun = self.text_box.state.drafts().filter(|draft| draft.has_begun());
         let sessions: Vec<String> = begun.map(|draft| draft.session.clone()).collect();
         for session in sessions.iter().filter(|session| self.store.session(session).is_some()) {
             let known = self.known(session).expect("the store has it");
             self.text_box.state.draft_mut(session).expect("it was just there").know(known);
+        }
+    }
+
+    /// For an earlier version a clone of a repository was the first one that the server knew, and that is what a draft
+    /// noted for its conversation in another one. When such a conversation is gone, its words would go to an agent that works
+    /// in the wrong folder. A worktree that belongs to a task has a file in place of the folder `.git`.
+    fn mend_clones(&mut self) {
+        if !self.agents.is_here() {
+            return;
+        }
+        let is_clone = |draft: &&Draft| {
+            let elsewhere = draft.known().is_some_and(|known| known.folder != draft.directory);
+            elsewhere
+                && self.store.session(&draft.session).is_none()
+                && std::path::Path::new(&draft.directory).join(".git").is_dir()
+        };
+        let clones: Vec<String> =
+            self.text_box.state.drafts().filter(is_clone).map(|draft| draft.session.clone()).collect();
+        for session in clones {
+            let draft = self.text_box.state.draft_mut(&session).expect("it was just there");
+            let (folder, name) = (draft.directory.clone(), draft.known().and_then(|known| known.name.clone()));
+            draft.know(Known { name, folder });
         }
     }
 
