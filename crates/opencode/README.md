@@ -120,7 +120,7 @@ What to know about the rest:
   elsewhere.**
 - **Saving a file:** OpenCode writes over a file in place, so a full disk or a server that dies would leave half of it.
   So the server gets the new one beside it, as `.projectile-saving-…`, and its shell moves that into the place when it is
-  whole and nobody has changed the file since. The file keeps its rights and its owner, and a link stays one. In some
+  whole and nobody has changed the file since. The file keeps its rights, its owner and what else is noted on it, and a link stays one. In some
   cases it is still written in place: a file with several names (hard links), one that is mounted by itself, a folder that
   can't be written to, an owner that can't be kept, or a server whose shell can't run this. Then the shell looks for room first, if there is one, and
   a save that breaks off all the same is `Refusal::Unsure`. What a dead server leaves beside a file goes with the next save in that

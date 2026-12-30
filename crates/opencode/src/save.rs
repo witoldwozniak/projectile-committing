@@ -57,7 +57,7 @@ if [ -e "$t" ]; then
   about() { stat -c "%h %u:%g" "$1" 2>/dev/null || stat -f "%l %u:%g" "$1"; }
   was=$(about "$t")
   case $was in "1 "*) ;; *) place "$@";; esac
-  if ! cp -p "$t" "$n" 2>/dev/null; then rm -f "$n"; echo; echo full; exit; fi
+  if ! cp -a "$t" "$n" 2>/dev/null; then rm -f "$n"; echo; echo full; exit; fi
   if [ "$(about "$n")" != "$was" ]; then rm -f "$n"; place "$@"; fi
 fi
 if ! : > "$n"; then rm -f "$n"; echo; echo full; exit; fi
