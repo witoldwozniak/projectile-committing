@@ -205,7 +205,7 @@ const plugin: Plugin.Plugin = {
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})
 				const why = answers ? undefined : await started()
-				if (!answers) throw refused(`What agents have to work with can't be told, and they may do nothing in this folder: ${why}. Open this page again once that is put right.`)
+				if (!answers) throw refused(`The limits of the page "Environment" can't be read, so agents may do nothing in this folder: ${why}. Open this page again once that is put right.`)
 				try {
 					return (await answers.look()) as any
 				} catch (problem) {
@@ -568,7 +568,7 @@ const plugin: Plugin.Plugin = {
 				if (pauses.waits(ends)) return
 				const project = await tracker.project(sessionID, home)
 				if (!project) return
-				const text = `The agents' sign-in at Proton Pass ends on ${ends}. Renew it on the page "What agents have to work with"`
+				const text = `The agents' sign-in at Proton Pass ends on ${ends}. Renew it on the page "Environment"`
 				try {
 					await tracker.asked(sessionID, ["pass", ends], { project, text, why: "After that, no command of an agent runs in a project that has secrets.", at: Date.now() })
 				} catch (problem) {

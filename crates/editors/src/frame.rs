@@ -828,7 +828,7 @@ pub(crate) fn view<H: EditorsHost>(s: &H, file: &File, editor: impl FnOnce(&H) -
         }
         Stands::Torn { why, .. } => {
             let mine = button("mine", "Keep mine", |file| file.keep(Keep::Mine));
-            let theirs = button("theirs", "Take theirs", |file| file.keep(Keep::Theirs));
+            let theirs = button("theirs", "Use the agent's", |file| file.keep(Keep::Theirs));
             let theirs = file.theirs_opens.then_some(theirs);
             Some(bar("torn", why.clone(), [mine].into_iter().chain(theirs).collect()))
         }

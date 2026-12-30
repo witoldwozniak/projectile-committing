@@ -84,6 +84,7 @@ fn call_words(what: &What) -> String {
         What::Page { session, .. } => format!("page {session}"),
         What::Older { session, cursor } => format!("older {session} {cursor}"),
         What::Queue { session, .. } => format!("queue {session}"),
+        What::Lost { message, .. } => format!("lost {}", message.id),
         What::Context { session } => format!("context {session}"),
         What::Details { session } => format!("details {session}"),
         What::AllDetails { .. } => "details".to_owned(),
@@ -206,6 +207,11 @@ impl Opencode {
     /// Whether the server still owes an answer, or gave none.
     pub fn owes(&self) -> bool {
         self.outstanding()
+    }
+
+    /// Whether work goes on after a restart. `None`: the window hasn't said it.
+    pub fn goes_on(&self) -> Option<bool> {
+        self.halts.go_on
     }
 
     /// It's time to ask again for what wasn't answered.

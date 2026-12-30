@@ -295,7 +295,7 @@ pub(crate) fn models<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<R
     // Never the only thing that Enter could pick after words that fit nothing.
     rows.extend(leads_on.then(|| Row {
         head: Some("More providers".into()),
-        ..Row::new("connect", "Connect one", "With a key or a sign-in", Does::Connect)
+        ..Row::new("connect", "Connect one", "With an API key or a sign-in", Does::Connect)
     }));
     rows
 }

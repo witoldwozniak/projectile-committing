@@ -25,7 +25,7 @@ pub(crate) fn in_terminals(server: &Server, sessions: &[String]) -> Result<Vec<R
             let path = list_of(session);
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(Refusal::Failed("OpenCode took too long to say what runs in terminals.".into()));
+                return Err(Refusal::Failed("What runs in terminals couldn't be found out in time.".into()));
             }
             match block_on_fast(server.plugin_request("GET", &path, None, None, &[], Some(left))) {
                 Ok((200, Some(list), _)) => {

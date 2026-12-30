@@ -437,9 +437,9 @@ pub fn need_catalogs<H: ProjectsHost>(s: &H) -> BTreeSet<String> {
 
 /// Why nobody would do now what is asked of the project in the folder `home`: `what`, such as "start tasks".
 fn nobody_would<H: ProjectsHost>(s: &H, home: &str, what: &str) -> Option<String> {
-    let unknown = || Some(format!("The window doesn't know yet whether the server can {what}. Try again in a moment."));
+    let unknown = || Some(format!("The app is still finding out whether it can {what}. Try again in a moment."));
     if s.store().offline.is_some() {
-        return Some(format!("The server can't be reached, so nobody would {what}."));
+        return Some(format!("The agents can't be reached, so the app can't {what} right now."));
     }
     // It may be another server, or the same one without the plugin.
     if s.projects().asks.read_again.as_ref().is_some_and(|read| !read.contains(home)) {
@@ -447,7 +447,7 @@ fn nobody_would<H: ProjectsHost>(s: &H, home: &str, what: &str) -> Option<String
     }
     match s.store().catalog(home) {
         None => unknown(),
-        Some(Err(why)) => Some(format!("Whether the server can {what} couldn't be read: {why}")),
+        Some(Err(why)) => Some(format!("The app couldn't find out whether it can {what}: {why}")),
         Some(Ok(catalog)) => {
             let has = |one: &types::Shortcut| one.kind == ShortcutKind::Command && one.name == REPORT;
             let words = format!("The app can't {what}, because a part of it is missing.");
@@ -724,7 +724,7 @@ pub fn stop_now<H: ProjectsHost>(s: &mut H, record: &Record, task: &Task) {
     }
     // Its agent would go on, and the task stand there as stopped.
     if s.store().offline.is_some() {
-        return s.say("The server can't be reached, so nobody can stop the task.".into());
+        return s.say("The agents can't be reached, so the task can't be stopped right now.".into());
     }
     // Without the plugin the window ends its run, as the button in its conversation does. "stopping…" stands
     // there until it has ended.

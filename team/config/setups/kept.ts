@@ -92,7 +92,7 @@ export class Kept {
 
 	setups(): Setups {
 		if (this.#broken) throw this.#broken
-		if (!this.#state) throw new Problem("What agents have to work with wasn't read yet.")
+		if (!this.#state) throw new Problem('The page "Environment" wasn\'t read yet.')
 		return this.#state.counts ?? this.#state.mine
 	}
 
@@ -132,7 +132,7 @@ export class Kept {
 	take(storage: Storage, before: unknown, setups: unknown) {
 		return this.#next(async () => {
 			const [saw, wanted] = [before, setups].map((one) => clean(understood(one, "What the window sent")))
-			if (!isDeepStrictEqual(saw, clean(this.setups()))) throw new Problem("What agents have to work with was changed elsewhere in the meantime. It shows here now, and your last change wasn't made.")
+			if (!isDeepStrictEqual(saw, clean(this.setups()))) throw new Problem("The page \"Environment\" was changed elsewhere in the meantime. It shows here now, and your last change wasn't made.")
 			await this.#set(storage, { mine: wanted!, envrcs: this.#state!.envrcs })
 		})
 	}
