@@ -113,7 +113,7 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
 fn check<H: VoiceHost>(look: &Look, session: &str, text: &str) -> El {
     let words = rune::text(text.to_owned()).font(text::BODY).color(look.text);
     let words = col().key(format!("voice-check-{session}")).grow(1.0).min_w(0.0).max_h(WORDS).child(words);
-    let send = look::button(look, &format!("voice-send-{session}"), "Send").fill(look.accent);
+    let send = look::main(look, look::button(look, &format!("voice-send-{session}"), "Send"));
     let change = look::button(look, &format!("voice-change-{session}"), "Change").fill(look.selected);
     row()
         .w_full()

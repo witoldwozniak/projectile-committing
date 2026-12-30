@@ -65,6 +65,11 @@ fn line(look: &Look, name: &str, about: &str, buttons: Vec<El>) -> El {
     row().w_full().min_h(size::TOUCH).items_center().gap(space::S).child(words).children(buttons)
 }
 
+/// The same with a few choices, of which one holds.
+fn picks(look: &Look, name: &str, about: &str, choices: Vec<El>) -> El {
+    line(look, name, about, vec![look::choices(look, &format!("voice {name}"), name).children(choices)])
+}
+
 fn entry<H: VoiceHost>(s: &H, voice: &Voice) -> El {
     let look = s.look();
     let mut buttons = Vec::new();
@@ -150,7 +155,7 @@ fn with_licenses<H: VoiceHost>(s: &H, what: &str, files: &Files, row_of_it: El) 
     let names: Vec<String> = files.licenses.iter().map(|license| license.name.clone()).collect();
     let id = what.to_owned();
     let yes = look::button(look, &format!("voice-agree-{what}"), "Agree and download");
-    let yes = yes.fill(look.accent).on_press(move |s: &mut H, _: &mut Tx| {
+    let yes = look::main(look, yes).on_press(move |s: &mut H, _: &mut Tx| {
         s.voice_mut().agreeing = None;
         s.ask_voice(Ask::Install { what: id.clone(), licenses: names.clone() });
     });
@@ -170,9 +175,7 @@ fn listening<H: VoiceHost>(s: &H, setup: &Setup) -> Vec<El> {
     let look = s.look();
     let choices = &setup.choices;
     let pick = |key: &str, says: &str, chosen: bool, change: fn(&mut Choices)| {
-        let button = look::button(look, key, says).a11y_selected(chosen);
-        let button = if chosen { button.fill(look.accent) } else { button };
-        button.on_press(move |s: &mut H, _: &mut Tx| choose(s, change))
+        look::choice(look, key, says, chosen).on_press(move |s: &mut H, _: &mut Tx| choose(s, change))
     };
     let patience = [
         ("voice-quick", "Quick", Patience::Quick, (|choices| choices.patience = Patience::Quick) as fn(&mut Choices)),
@@ -183,8 +186,8 @@ fn listening<H: VoiceHost>(s: &H, setup: &Setup) -> Vec<El> {
         patience.map(|(key, says, one, change)| pick(key, says, choices.patience == one && !choices.hold, change));
     let language = choices.language.as_deref();
     vec![
-        line(look, "Patience", "How long you can pause before your message is sent", patience.into()),
-        line(
+        picks(look, "Patience", "How long you can pause before your message is sent", patience.into()),
+        picks(
             look,
             "When you talk",
             "With a key, the microphone is open only while you hold it",
@@ -193,7 +196,7 @@ fn listening<H: VoiceHost>(s: &H, setup: &Setup) -> Vec<El> {
                 pick("voice-hold", "Hold F9", choices.hold, |choices| choices.hold = true),
             ],
         ),
-        line(
+        picks(
             look,
             "You speak",
             "Naming the language helps with short sentences",
