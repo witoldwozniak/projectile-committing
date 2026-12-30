@@ -173,14 +173,14 @@ Besides dictation, a thread can be switched to voice: the user talks and the age
 
 ### Usage
 
-- **Limits:** how much of each subscription is left and when it renews. Where a provider doesn't tell, the app says "unknown" and never guesses.
+- **Limits:** how much of each subscription was used, when it resets, and whether it lasts until then at this pace. The pace is said only when enough of the time has gone to tell. A limit without a number isn't shown, and the app never guesses.
 - **Tokens and cost:** for each project, thread, task and model, over a day, a week, a month or three. With a subscription the cost is what the same work would have cost through the API, and it says so.
 - **How full a thread's context is,** beside the model in the text box.
 - The user panel at the bottom left shows the limit that is closest to running out. A click opens the whole page, which is part of home.
 - A notification comes when a limit is nearly used up, and when one is used up and the app asks what to do.
 - When a limit is used up, the app asks the user once for all threads that hit it: wait until it renews, with the time, or go on with another provider and model, which can be chosen for all of them or thread by thread. It says when a choice costs money. Until there is an answer the threads wait, and they go on by themselves once the limit renews. The app never switches on its own.
 
-- **Banked resets:** some subscriptions give a reset to keep and use later, and it is lost when it expires. The usage page shows how many there are and until when. A notification comes a week and a day before one expires, and the question about a used-up limit mentions one that could be used. The app never uses one by itself. For ChatGPT the date is read from Codex, when that is installed and signed in. For Claude the user enters it, because no official way to read it was found.
+- **Banked resets:** some subscriptions give a reset to keep and use later, and it is lost when it expires. The usage page shows how many there are and until when. A notification comes a week and a day before one expires, and the question about a used-up limit mentions one that could be used. The app never uses one by itself. For ChatGPT the date is read from Codex, when that is installed and signed in. For Claude there are none, because no official way to read them was found, and nobody has to enter them by hand.
 
 ### While agents work
 
@@ -247,7 +247,7 @@ For messages that the user didn't type, such as a reaction, the server has `sess
 
 Gaps in the client: it can't send such a message, it never says whether going back should restore files, although the server takes that choice, it asks only for the newest 80 messages of a conversation, and starting a session sends no permission rules, although the server accepts them (`packages/protocol/src/groups/session.ts:214`). OpenCode has no counterpart to T3 Code's "Auto" permission mode.
 
-**Limits and banked resets.** Claude Code answers a request for the plan's limits, `get_usage`, through Anthropic's Agent SDK, without anyone reading its sign-in. The SDK calls it experimental, and its types (0.3.358) name no banked resets. T3 Code reads those with Claude Code's stored sign-in, which this app doesn't do. Codex answers `account/rateLimits/read` through `codex app-server`, with `rateLimitResetCredits` and a date for each (T3 Code's `apps/server/src/provider/codexUsageLimits.ts`).
+**Limits and banked resets.** Claude Code answers a request for the plan's limits, `get_usage`, through Anthropic's Agent SDK, without anyone reading its sign-in. The SDK calls it experimental, and its types (0.3.358) name no banked resets. Its `subscription_type` is "max" for Claude Ultra too, and nothing else in the answer tells the two apart, so the app says only "Claude" then. T3 Code reads those with Claude Code's stored sign-in, which this app doesn't do. Codex answers `account/rateLimits/read` through `codex app-server`, with `rateLimitResetCredits` and a date for each (T3 Code's `apps/server/src/provider/codexUsageLimits.ts`).
 
 **After a restart.** OpenCode's own server program goes on with interrupted sessions when it starts, at most ten times for one turn (`packages/core/src/session/execution/restart.ts`, called in `packages/server/src/process.ts`). A command that was running can run twice. No switch for it was found.
 
@@ -439,7 +439,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 
 - Problem: the taskbar can't group projects, threads hide behind a menu, and nothing is reachable from the keyboard.
 - Check: scenes for the project strip with a folder open and closed, the channels with the Coordinator on top, dots for something new, home with what waits and a card per project, and the timeline after a night with 200 events in three projects; input tests for grouping by dragging, swapping chat and display, putting finished threads away and bringing them back, search, the command palette and moving between areas with the keyboard.
-- Scope: shows the timeline, reports, next tasks, bookmarks and reminders from recorded data until Tracker is merged. Holds the page and the small display under "Usage", with the place to enter a banked reset, the settings page, the notes inside the window that stand in for notifications, and muting a project.
+- Scope: shows the timeline, reports, next tasks, bookmarks and reminders from recorded data until Tracker is merged. Holds the page and the small display under "Usage", the settings page, the notes inside the window that stand in for notifications, and muting a project.
 - Pointers: `crates/app/src/parts/projects/`, `crates/types/src/projects.rs`; T3 Code's `docs/user/keyboard-focus.md`; "How the window is laid out".
 - Carries out: how the window is laid out.
 - Order: after Foundation.

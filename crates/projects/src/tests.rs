@@ -158,15 +158,6 @@ fn a_letter_that_comes_too_late_goes_nowhere() {
         settle(&mut names);
     }
     letter_then(&mut names, |s| s.part.menu = None);
-
-    let mut resets = drawn(usage(Look::dark()));
-    for key in ["add-reset-claude", "reset-date"] {
-        click(&mut resets, key);
-        settle(&mut resets);
-    }
-    letter_then(&mut resets, |_| ());
-    assert!(resets.state.part.usage.date() == Some("q"), "the field has the keyboard");
-    letter_then(&mut resets, |s| s.part.usage = usage::State::default());
 }
 
 #[test]
@@ -753,24 +744,6 @@ fn a_model_is_picked_for_one_project() {
 }
 
 #[test]
-fn a_banked_reset_is_entered_on_the_usage_page() {
-    let mut drawn = drawn(usage(Look::dark()));
-    click(&mut drawn, "add-reset-claude");
-    settle(&mut drawn);
-    write(&mut drawn, "2001-01-31");
-    click(&mut drawn, "save-reset");
-    assert!(words(&mut drawn).contains("Write the last day as"), "it is over already");
-    drawn.state.part.usage.write_date("2030-01-31");
-    drawn.frame(0.2);
-    click(&mut drawn, "save-reset");
-    settle(&mut drawn);
-    assert_eq!(drawn.state.settings.resets["claude"].len(), 1);
-    assert!(drawn.find("add-reset-chatgpt").is_none(), "this one tells its resets itself");
-    click(&mut drawn, "drop-reset-claude-0");
-    assert!(drawn.state.settings.resets["claude"].is_empty());
-}
-
-#[test]
 fn the_usage_page_asks_for_projects_and_an_open_one_for_its_threads() {
     let mut stage = project(Look::dark());
     turn_to(&mut stage, Place::Usage);
@@ -1334,19 +1307,167 @@ fn the_panel_shows_the_limit_that_is_closest_and_never_guesses() {
     turn_to(&mut stage, Place::Usage);
     stage.place = Place::Usage;
     let said = words(&mut drawn(stage));
-    assert!(said.contains("unknown") && !said.contains("% left") && !said.contains("% used"), "{said}");
+    assert!(said.contains("doesn't tell its limits") && !said.contains("% used"), "{said}");
 }
 
 #[test]
-fn a_banked_reset_that_expired_counts_no_more() {
+fn banked_resets_are_those_that_a_provider_tells_and_that_can_still_be_used() {
+    let plan = |name: &str, resets| types::Plan {
+        provider: name.into(),
+        name: name.into(),
+        limits: vec![types::Limit { name: "Week".into(), percent: Some(10.0), ..Default::default() }],
+        resets,
+    };
     let mut stage = usage(Look::dark());
-    let resets = [-bits::DAY, bits::DAY].map(|from| types::BankedReset::new(stage.now + from));
-    stage.settings.resets.insert("claude".into(), resets.to_vec());
-    let mut drawn = drawn(stage);
-    let said = words(&mut drawn);
-    assert!(said.contains("1 banked reset, lost on"), "{said}");
-    click(&mut drawn, "drop-reset-claude-0");
-    assert_eq!(drawn.state.settings.resets["claude"], resets[..1], "the right one is removed");
+    let resets = [-bits::DAY, bits::DAY].map(|from| types::BankedReset { until: stage.now + from });
+    let kept = bits::date(resets[1].until);
+    stage.hear(Update::Limits(vec![plan("Tells", Some(resets.to_vec()))]));
+    let said = words(&mut drawn(stage));
+    assert!(said.contains("1 banked reset, lost on") && said.contains(&kept), "{said}");
+    let mut stage = usage(Look::dark());
+    stage.hear(Update::Limits(vec![plan("Silent", None)]));
+    let said = words(&mut drawn(stage));
+    assert!(!said.to_lowercase().contains("banked"), "nobody can enter one: {said}");
+}
+
+/// The bar, the number and the words all say what was used.
+#[test]
+fn a_limit_says_what_was_used_when_it_resets_and_whether_it_lasts() {
+    const HOUR: types::Time = 60 * bits::MINUTE;
+    let now = usage(Look::dark()).now;
+    let limit = |name: &str, percent: f64, lasts: types::Time, left: types::Time| types::Limit {
+        name: name.into(),
+        percent: Some(percent),
+        renews: Some(now + left),
+        lasts: Some(lasts),
+        ..Default::default()
+    };
+    let says = |limits: Vec<types::Limit>| {
+        let mut stage = usage(Look::dark());
+        stage.hear(Update::Limits(vec![types::Plan {
+            provider: "one".into(),
+            name: "One".into(),
+            limits,
+            resets: None,
+        }]));
+        words(&mut drawn(stage))
+    };
+    let (day, week) = (24 * HOUR, 7 * 24 * HOUR);
+
+    let said = says(vec![limit("Week", 75.0, week, 4 * day)]);
+    let end = bits::day(now, now + day);
+    assert!(said.contains(&format!("At this pace it's used up {end}")), "three days for three quarters: {said}");
+    assert!(
+        said.contains(&format!(
+            "Week: 75% used, 43% of its time has gone. Resets {}",
+            bits::moment(now, now + 4 * day)
+        )),
+        "{said}"
+    );
+    assert!(!said.contains("left") && !said.contains("25%"), "{said}");
+
+    let said = says(vec![limit("Week", 20.0, week, 4 * day)]);
+    assert!(said.contains("On track: at this pace it lasts until the reset"), "{said}");
+    let both = says(vec![limit("5 hours", 60.0, 5 * HOUR, 3 * HOUR), limit("Week", 20.0, week, 4 * day)]);
+    let end = bits::moment(now, now + 80 * bits::MINUTE);
+    assert!(both.contains(&format!("At this pace the limit \u{201c}5 hours\u{201d} is used up")), "{end}: {both}");
+    let both = says(vec![limit("5 hours", 10.0, 5 * HOUR, 5 * HOUR - 60_000), limit("Week", 20.0, week, 4 * day)]);
+    assert!(both.contains("On track: at this pace the limit \u{201c}Week\u{201d} lasts until the reset"), "{both}");
+
+    let both = says(vec![limit("Week", 20.0, week, 4 * day), limit("Week (Small)", 10.0, week, 4 * day)]);
+    assert!(both.contains("On track: at this pace all of them last until they reset"), "{both}");
+
+    let silent = |limits| {
+        let said = says(limits);
+        assert!(!said.contains("pace"), "{said}");
+        said
+    };
+    silent(vec![limit("Week", 9.0, week, week - 2 * HOUR)]);
+    let said = silent(vec![types::Limit { percent: None, ..limit("Week", 0.0, week, day) }]);
+    assert!(said.contains("doesn't tell its limits"), "{said}");
+    let full = types::Limit { used_up: true, ..limit("5 hours", 99.2, 5 * HOUR, HOUR) };
+    let said = silent(vec![full, limit("Week", 20.0, week, 4 * day)]);
+    assert!(said.contains("5 hours: 100% used"), "{said}");
+    let said = says(vec![limit("Week", 99.8, week, day)]);
+    assert!(said.contains("Week: 99% used"), "it isn't used up yet: {said}");
+    // Its number is that of the week before.
+    let said = silent(vec![limit("Week", 75.0, week, -HOUR)]);
+    assert!(said.contains("Week: unknown") && said.contains("It was reset") && !said.contains("75%"), "{said}");
+}
+
+/// On a phone the numbers go below the names, and nothing runs out of the window.
+#[test]
+fn the_usage_page_fits_a_phone() {
+    for width in [320.0, 375.0] {
+        let mut stage = usage(Look::dark().for_touch());
+        stage.part.usage.open_threads("/work/lighthouse");
+        let drawn = host::draw(stage, (width, 2600.0), crate::scenes::page);
+        for key in [
+            "period-0",
+            "period-3",
+            "usage-/work/lighthouse",
+            "usage-/work/garden",
+            "limit-claude-Week",
+            "usage-sum",
+            "cost-usage-/work/garden",
+        ] {
+            let Some([x, _, wide, _]) = drawn.presented(key).map(|place| place.0) else { panic!("{key} isn't there") };
+            assert!(x >= 0.0 && x + wide <= width, "{key} at {width}: from {x}, {wide} wide");
+        }
+    }
+}
+
+#[test]
+fn the_usage_page_needs_the_names_of_the_models() {
+    let needs = |place: Place| {
+        let mut stage = project(Look::dark());
+        stage.store.records = Default::default();
+        stage.place = place;
+        crate::need_catalogs(&stage).contains(&stage.store.projects.order()[0])
+    };
+    assert!(needs(Place::Usage) && !needs(Place::Settings));
+}
+
+#[test]
+fn a_model_has_its_name_and_what_used_nothing_is_not_listed() {
+    let model =
+        |provider: &str, id: &str| types::ModelChoice { provider: provider.into(), id: id.into(), effort: None };
+    let known = |provider: &str, id: &str, name: &str| types::Model {
+        provider: provider.into(),
+        provider_name: format!("The {provider}"),
+        id: id.into(),
+        name: name.into(),
+        ..Default::default()
+    };
+    let spent = |model, input| types::Spent {
+        model,
+        tokens: types::Tokens { input, ..Default::default() },
+        ..Default::default()
+    };
+    let mut stage = project(Look::dark());
+    let models = vec![
+        known("sea", "tern-5-20261101", "Tern 5"),
+        known("pond", "tern-5", "Tern 5"),
+        known("sea", "gull", "Gull"),
+    ];
+    let catalog = types::Catalog { models, ..Default::default() };
+    stage.hear(Update::Catalog { directory: "/work/lamp".into(), catalog: Ok(catalog) });
+    turn_to(&mut stage, Place::Usage);
+    stage.place = Place::Usage;
+    let used = vec![
+        spent(model("sea", "tern-5-20261101"), 30),
+        spent(model("pond", "tern-5"), 20),
+        spent(model("sea", "gull"), 0),
+        spent(model("lake", "a-new-one"), 10),
+    ];
+    for ticket in stage.part.usage.waiting() {
+        hear(&mut stage, &Update::Usage { ticket, spent: used.clone() }, &mut Tx::default());
+    }
+    let said = words(&mut drawn(stage));
+    for name in ["Tern 5 (The sea)", "Tern 5 (The pond)", "a-new-one"] {
+        assert!(said.contains(name), "{name}: {said}");
+    }
+    assert!(!said.contains("Gull") && !said.contains("lake/") && !said.contains("20261101"), "{said}");
 }
 
 #[test]

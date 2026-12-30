@@ -2,6 +2,7 @@
 //! for, nor that a run was cut off when the server went away.
 
 use opencode_kit::model::{StepError, parse_session};
+use rune_core::time::LocalTime;
 use serde_json::{Value, json};
 use types::agents::PermissionMode;
 use types::{Author, ModelChoice, Time, UsedUp};
@@ -54,8 +55,50 @@ pub fn used_up(error: &StepError, provider: &str, at: Time) -> Option<UsedUp> {
     Some(UsedUp {
         provider: provider.to_owned(),
         limit: window.or(named.map(str::to_owned)),
-        renews: renews.or(error.retry_after_ms.map(|wait| at + wait)),
+        renews: renews
+            .or(error.retry_after_ms.map(|wait| at + wait))
+            .or_else(|| said_to_renew(&error.message, at, |at| LocalTime::at(at))),
     })
+}
+
+/// When a limit renews that says so in words, such as "It resets at 9:00" or "resets 9am": the next time that the user's
+/// clock (`local`) shows this after `at`. `None` when it names a day or a time zone, or no time of the clock: nobody guesses.
+fn said_to_renew(message: &str, at: Time, local: impl Fn(Time) -> LocalTime) -> Option<Time> {
+    const MINUTE: Time = 60_000;
+    const DAY: Time = 24 * 60;
+    let words: Vec<String> = message.split_whitespace().map(str::to_lowercase).collect();
+    let says = words.iter().position(|word| ["reset", "resets", "renew", "renews"].contains(&&**word))?;
+    let mut after = words[says + 1..].iter().map(|word| word.trim_end_matches(['.', ',', ';', '!'])).peekable();
+    after.next_if_eq(&"at");
+    let time = after.next()?;
+    let next = after.next();
+    let (digits, half) = match time.find(|c: char| c.is_ascii_alphabetic()) {
+        Some(end) => (&time[..end], Some(&time[end..])),
+        None => (time, next.filter(|word| ["am", "pm"].contains(word))),
+    };
+    // Whatever stands behind it can say in which zone it is, such as "(UTC)", or on which day.
+    let rest = if half.is_some() && half == next { after.next() } else { next };
+    if rest.is_some_and(|word| word.starts_with('(') || word == "on" || word == "tomorrow" || word.starts_with("utc")) {
+        return None;
+    }
+    let (hour, minute) = match digits.split_once(':') {
+        Some((hour, minute)) => (hour.parse::<Time>().ok()?, minute.parse::<Time>().ok()?),
+        // "resets 9" could be anything.
+        None => (digits.parse::<Time>().ok().filter(|_| half.is_some())?, 0),
+    };
+    let hour = match half {
+        Some("am") if (1..=12).contains(&hour) => hour % 12,
+        Some("pm") if (1..=12).contains(&hour) => hour % 12 + 12,
+        None if hour < 24 => hour,
+        _ => return None,
+    };
+    if minute >= 60 {
+        return None;
+    }
+    let now = local(at);
+    let left = (hour * 60 + minute - Time::from(now.hour) * 60 - Time::from(now.minute)).rem_euclid(DAY);
+    let left = if left == 0 { DAY } else { left };
+    Some(at - at.rem_euclid(MINUTE) + left * MINUTE)
 }
 
 /// Marks a message, in its metadata, that is meant to wake its session. OpenCode's inbox doesn't say so, and a notice that
@@ -264,6 +307,46 @@ mod tests {
         assert_eq!(used_up(&unknown, "p", 5).unwrap().renews, None, "nobody told, so it isn't guessed");
         unknown.retry_after_ms = Some(10);
         assert_eq!(used_up(&unknown, "p", 5).unwrap().renews, Some(15));
+        let said = used_up(&error("provider.quota", "Usage limit reached. It resets at 9:00.", &json!({})), "p", 5);
+        let clock = LocalTime::at(said.unwrap().renews.unwrap());
+        assert_eq!((clock.hour, clock.minute, clock.second), (9, 0, 0));
+    }
+
+    #[test]
+    fn when_a_limit_renews_is_read_out_of_words_that_leave_no_doubt() {
+        const MINUTE: Time = 60_000;
+        // December 28, 2026, at 22:05:30 in Warsaw.
+        let at = 1_798_491_930_000;
+        let after = |message: &str| {
+            let renews = said_to_renew(message, at, |at| LocalTime::at_offset(at, 3600));
+            renews.map(|renews| (renews - (at - 30_000)) / MINUTE)
+        };
+        for (message, minutes) in [
+            ("Usage limit reached. It resets at 9:00.", 10 * 60 + 55),
+            ("You've hit your limit · resets 11pm", 55),
+            ("resets 11:30 PM", 85),
+            ("Your limit will reset at 12am", 115),
+            ("The limit renews at 23:05, so wait", 60),
+            ("It resets at 22:05", 24 * 60),
+        ] {
+            assert_eq!(after(message), Some(minutes), "{message}");
+        }
+        for message in [
+            "Usage limit reached",
+            "Usage limit reached, resets in 3 hours",
+            "resets 9",
+            "resets Thursday 9am",
+            "resets 9am (UTC)",
+            "resets 9:00 am (America/New_York)",
+            "resets at 9:00 on Friday",
+            "resets at 25:00",
+            "resets at 9:75",
+            "resets 13pm",
+            "It resets at",
+            "Reset your password at 9:00",
+        ] {
+            assert_eq!(after(message), None, "{message}");
+        }
     }
 
     #[test]
