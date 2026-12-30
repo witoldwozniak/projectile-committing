@@ -269,6 +269,8 @@ pub struct Opencode {
     pub(crate) rests_asked: HashMap<String, Instant>,
     /// The terminals of each session, as they were last told.
     terminals: HashMap<String, Vec<String>>,
+    /// The number of the look that brought the commands in the background.
+    background_look: u64,
     /// The number of the look that brought the terminals of each session.
     terminals_looks: HashMap<String, u64>,
     /// Sessions, each with its directory, whose requests couldn't be read.
@@ -438,6 +440,7 @@ impl Opencode {
             decided: Vec::new(),
             rests_asked: HashMap::new(),
             terminals: HashMap::new(),
+            background_look: 0,
             terminals_looks: HashMap::new(),
             unread: HashSet::new(),
             asking: HashSet::new(),
@@ -649,6 +652,17 @@ impl Opencode {
                 let sessions: BTreeSet<String> = listed.chain(self.talks.keys().cloned()).collect();
                 self.file(ticket, files::What::Running { sessions: sessions.into_iter().collect() });
             }
+            Command::StopBackground { session, id } => self.file(ticket, files::What::StopBackground { session, id }),
+            Command::BackgroundOutput { session, id } => match self.sessions.get(&session) {
+                Some(info) => {
+                    let directory = info.directory.to_string();
+                    self.file(ticket, files::What::BackgroundOutput { directory, id });
+                }
+                None => {
+                    let why = "The conversation of this command isn't known.";
+                    self.refuse(ticket, Refusal::Failed(why.into()));
+                }
+            },
             Command::EndTerminal { terminal } => {
                 let runs_in = self.terminals.iter().find(|(_, terminals)| terminals.contains(&terminal));
                 let session = runs_in.map(|(session, _)| session.clone());
@@ -880,6 +894,7 @@ impl Opencode {
         places.into_iter().for_each(|(session, directory)| self.read_requests(session, directory));
         roots.into_iter().for_each(|root| self.read_threads(root));
         self.look_for_cut_off();
+        self.call(None, What::File(files::What::Background));
         self.watched.values_mut().for_each(|since| *since = Instant::now());
         self.watch(self.watched.keys().cloned().collect());
         self.sort_out(None);
@@ -1314,6 +1329,12 @@ impl Opencode {
                     self.news.push(Update::Terminals { session, terminals });
                 }
             }
+            Heard::Background { look, commands } => {
+                if look > self.background_look {
+                    self.background_look = look;
+                    self.news.push(Update::Background(commands));
+                }
+            }
             Heard::Incoming(message) => self.take(message),
             Heard::Loads { directory, loads: true } => *self.loading.entry(directory).or_default() += 1,
             Heard::Loads { directory, loads: false } => {
@@ -1707,6 +1728,8 @@ impl Opencode {
                 self.news.push(Update::Display { ticket: None, session, answer: Ok(data["canvas"].clone()) });
             }
             "filesystem.changed" => self.file_changed(data["file"].as_str().unwrap_or_default()),
+            // It has the whole command, but not in what order it came with an answer that is on its way.
+            "experimental.job.updated" => self.call(None, What::File(files::What::Background)),
             "plugin.updated" => {
                 self.holds_asked.clear();
                 let again: Vec<String> = self.open.iter().cloned().collect();

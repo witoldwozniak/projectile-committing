@@ -6744,3 +6744,73 @@ fn a_task_starts_from_the_head_of_its_thread_only_after_its_end_was_in_sight() {
     click(&mut drawn, "start-task_next_0");
     assert!(saved(&drawn));
 }
+
+fn left_running(session: &str, ids: &[&str]) -> Update {
+    let command = |id: &&str| types::agents::Background {
+        id: (*id).into(),
+        session: session.into(),
+        command: format!("serve {id}\nand more"),
+        started: 1,
+    };
+    Update::Background(ids.iter().map(command).collect())
+}
+
+/// Otherwise nothing says that something still runs once the agent has ended its turn.
+#[test]
+fn a_command_that_an_agent_left_running_is_said_and_stopped_with_one_click() {
+    use types::Command::{BackgroundOutput, StopBackground};
+    let mut stage = project(Look::dark());
+    let Place::Session(session) = stage.place() else { panic!("a conversation is open") };
+    crate::scenes::tell(&mut stage, left_running("ses_another", &["sh_9"]));
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let line = format!("running-{session}");
+    assert!(drawn.find(&line).is_none(), "it is another conversation's");
+    drawn.update(|s, _| crate::scenes::tell(s, left_running(&session, &["sh_1"])));
+    settle(&mut drawn);
+    assert!(shows(&drawn, "Still running:") && shows(&drawn, "serve sh_1 and more"));
+    let click = |drawn: &mut Runtime<Window>, key: &str| {
+        let (x, y) = drawn.find(key).unwrap_or_else(|| panic!("{key}"));
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(1.0 / 60.0);
+    };
+    let sent = |drawn: &Runtime<Window>| -> Vec<types::Command> {
+        let sent = drawn.state.done.iter().filter_map(|done| match done {
+            Done::Sent(command @ (BackgroundOutput { .. } | StopBackground { .. })) => Some(command.clone()),
+            _ => None,
+        });
+        sent.collect()
+    };
+    // A double click stops it once.
+    click(&mut drawn, "end-sh_1");
+    click(&mut drawn, "end-sh_1");
+    assert_eq!(sent(&drawn), [StopBackground { session: session.clone(), id: "sh_1".into() }]);
+    assert!(shows(&drawn, "Stopping"), "it takes a moment");
+    drawn.update(|s, _| crate::scenes::tell(s, left_running(&session, &[])));
+    settle(&mut drawn);
+    assert!(drawn.find(&line).is_none());
+}
+
+#[test]
+fn several_commands_are_one_line_that_opens_and_their_output_is_read_while_it_is_shown() {
+    let mut drawn = drawn(crate::scenes::running(Look::dark()));
+    settle(&mut drawn);
+    assert!(shows(&drawn, "2 commands still running") && shows(&drawn, "  ready in 312 ms"));
+    let asks = |drawn: &Runtime<Window>| {
+        let asks = |done: &&Done| matches!(done, Done::Sent(types::Command::BackgroundOutput { .. }));
+        drawn.state.done.iter().filter(asks).count()
+    };
+    let before = asks(&drawn);
+    drawn.update(|s, tx| {
+        s.clock += 3.0;
+        poll(s, tx);
+        poll(s, tx);
+    });
+    assert_eq!(asks(&drawn), before + 1, "again after a while, and not twice at once");
+    // One that has ended takes its output along.
+    let Place::Session(session) = drawn.state.place() else { panic!("a conversation is open") };
+    drawn.update(|s, _| crate::scenes::tell(s, left_running(&session, &["sh_2"])));
+    settle(&mut drawn);
+    assert!(!shows(&drawn, "  ready in 312 ms") && shows(&drawn, "Still running:"));
+}

@@ -193,7 +193,8 @@ fn foot(s: &App, session: &str) -> El {
     // Only a text box has the button that asks for voice.
     let no_voice = if writes { voice::card(s, session) } else { None };
     let foot = foot.children(go_on).children(threads).children(notes(s, session, has_bar));
-    foot.children(request).children(no_voice).children(next).children(foot_of)
+    let running = ::projects::still_running(s, session);
+    foot.children(request).children(no_voice).children(running).children(next).children(foot_of)
 }
 
 /// That notes about the thread `session`, such as comments on its changes, wait in the message to another conversation.

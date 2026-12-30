@@ -1074,6 +1074,61 @@ fn until_said(live: &mut Live, session: &str, text: &str) {
     live.until_quiet(session);
 }
 
+/// The agent ends its turn, and its server runs on. The user ends it, and the agent hears who did.
+#[test]
+fn a_command_in_the_background_is_told_read_and_stopped() {
+    use types::agents::Background;
+    let serve = "echo ready on port 3000; sleep 600; echo never";
+    let background = |command: &str| json!({"tools": [{"name": "shell", "input": {"command": command, "description": "Serve", "background": true}}]});
+    let script = json!({"title": "A chat", "rules": [
+        {"said": "Serve it", "turns": [background(serve), {"text": "It runs."}]},
+        // The words that wake it are OpenCode's. Ours come right before them.
+        {"said": "background-result", "turns": [{"text": "All right."}], "again": true},
+    ]});
+    let mut live = start(&script);
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Serve it");
+    let runs = |live: &Live| -> Vec<Background> { live.store.background(&session).cloned().collect() };
+    until_said(&mut live, &session, "It runs.");
+    live.until("the command", |live| !runs(live).is_empty());
+    let [command] = &runs(&live)[..] else { panic!("one was started") };
+    assert_eq!(command.command, serve);
+    let id = command.id.clone();
+    let read = Command::BackgroundOutput { session: session.clone(), id: id.clone() };
+    let ticket = live.send(read);
+    let Update::BackgroundOutput { text, cut: false, .. } = live.answer(ticket) else { panic!("its output") };
+    assert_eq!(text, "ready on port 3000\n");
+    // Another window hears of it as well.
+    live.new_window();
+    live.until("the command in a new window", |live| !runs(live).is_empty());
+
+    let stop = Command::StopBackground { session: session.clone(), id: id.clone() };
+    live.carry_out(stop.clone());
+    live.until("the end of the command", |live| runs(live).is_empty());
+    let directory = live.folder();
+    live.send(Command::Open { session: session.clone(), directory });
+    let notices = |live: &Live| -> Vec<String> {
+        let messages = live.store.talk(&session).map(|talk| talk.messages.as_slice()).unwrap_or_default();
+        messages
+            .iter()
+            .filter_map(|message| if let Message::Notice(notice) = message { Some(notice.text.clone()) } else { None })
+            .collect()
+    };
+    live.until("what the user did", |live| {
+        notices(live).iter().any(|text| text.starts_with("You stopped a command: echo ready"))
+    });
+    let answers = live.ask("GET", &format!("/api/session/{session}/message"), &Value::Null).to_string();
+    let (told, woken) = (answers.find("The user stops this command"), answers.find("state=\\\"cancelled"));
+    assert!(told.is_some() && woken.is_some(), "{answers}");
+    // Stopping it once more says nothing to the agent.
+    live.until_quiet(&session);
+    live.carry_out(stop);
+    live.until_quiet(&session);
+    live.say(&session, "background-result, once more", When::Now);
+    let all = |live: &Live| replies(live, &session).iter().filter(|reply| reply.text() == "All right.").count();
+    live.until("the next answer", |live| all(live) == 2);
+    assert_eq!(notices(&live).iter().filter(|text| text.starts_with("You stopped")).count(), 1);
+}
+
 /// OpenCode answers before it has read its settings, and then names agents without what is denied to them.
 #[test]
 fn what_one_agent_may_not_do_holds_right_after_the_server_started() {

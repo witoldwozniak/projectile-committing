@@ -18,7 +18,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `permissions.rs` | The three permission modes as OpenCode's rules |
 | `guard.rs` | Keeps what is forbidden in force: whether the server has read its settings, files that it can't read, the plugin |
 | `going_back.rs` | Which files a step back, or forward again, would overwrite although the person changed them |
-| `files.rs` | Files, changes and terminals |
+| `files.rs` | Files, changes, terminals, and commands that agents left in the background |
 | `save.rs` | Saves a file so that never half of one stands in its place |
 | `running.rs` | What runs in the terminals of all conversations. Not in a browser build |
 | `usage.rs` | Tokens and cost, the limits of subscriptions, new versions and models |
@@ -243,6 +243,9 @@ What to know about the rest:
   because OpenCode says of a link that leads out of the project only that there is no file. A connection that may not
   run commands (`/api/shell`) can't make new files, only change those that are there.
 
+- **`Background`** is OpenCode's list of jobs of the kind "shell" (`/api/experimental/job`), read at every connection and whenever
+  a job begins or ends. OpenCode tells the agent only that a command was "Cancelled", and wakes it. So `StopBackground` first
+  leaves a message that the user stops it, which the agent reads with that.
 - **`StartTerminal` with a command** runs it in `sh`, then the person's shell, so the terminal stays.
 
 ### Sessions that stand still
