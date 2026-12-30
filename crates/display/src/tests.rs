@@ -909,6 +909,21 @@ fn a_file_is_taken_back_only_after_a_second_click_and_undo_brings_it_again() {
     assert!(words(&mut drawn).contains("was changed since"));
 }
 
+#[test]
+fn what_is_not_saved_yet_is_not_discarded() {
+    let mut stage = shows(Look::dark(), &[&[(changes(), true), (a("src/lamp.rs"), false)]]);
+    let id = id("src/lamp.rs");
+    arrives(&mut stage, "src/lamp.rs", b"fn lamp() {}\n", "1");
+    files::typed(&mut stage, &id, "Something new");
+    let mut drawn = drawn(stage, LONE);
+    click(&mut drawn, "discard-src/lamp.rs");
+    drawn.frame(1.0 / 60.0);
+    click(&mut drawn, "discard-yes-src/lamp.rs");
+    drawn.frame(1.0 / 60.0);
+    assert!(asked(&drawn.state).iter().all(|(method, _)| method != "discard"));
+    assert!(words(&mut drawn).contains("src/lamp.rs isn't saved yet."));
+}
+
 /// Since the main branch a change can be committed, and the project's Git knows nothing of a repository inside.
 #[test]
 fn only_what_is_not_committed_in_the_project_itself_is_discarded() {

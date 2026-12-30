@@ -104,7 +104,7 @@ fn named<H: DisplayHost>(s: &mut H, _: &mut Tx) {
     }
     let folder = of.folder().to_owned();
     match names {
-        Names::Rename if s.is_unsaved(&of.directory, &of.path) || is_unsaved(s, &of) => {
+        Names::Rename if is_unsaved(s, &of.directory, &of.path) => {
             let why = format!("{} isn't saved yet, and what you typed could get lost. Rename it once it is.", of.path);
             s.display_mut().filing.told = Some((of.directory, Told::Failed(why)));
         }
@@ -128,11 +128,12 @@ fn named<H: DisplayHost>(s: &mut H, _: &mut Tx) {
     }
 }
 
-/// Whether something of the user's in it, or in a file below it, isn't saved.
-fn is_unsaved<H: DisplayHost>(s: &H, of: &Of) -> bool {
-    let below = format!("{}/", of.path);
-    let is_in = |path: &str| path == of.path || path.starts_with(&below);
-    s.display().files.unsaved().any(|((directory, path), _)| *directory == of.directory && is_in(path))
+/// Whether something of the user's in `path`, or in a file below it, isn't saved.
+pub fn is_unsaved<H: DisplayHost>(s: &H, directory: &str, path: &str) -> bool {
+    let below = format!("{path}/");
+    let is_in = |one: &str| one == path || one.starts_with(&below);
+    let here = s.display().files.unsaved().any(|((of, one), _)| of == directory && is_in(one));
+    here || s.is_unsaved(directory, path)
 }
 
 fn ask<H: DisplayHost>(s: &mut H, of: &Of, method: &str, input: Value, about: Ask) {
