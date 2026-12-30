@@ -1926,6 +1926,7 @@ impl Opencode {
             let mut told = translate::session(info, viewed);
             told.permissions = self.halts.details.get(session).and_then(|details| details.permissions);
             told.halted = self.halted(info);
+            told.no_network = self.halts.no_network.contains(session);
             told.parent = self.family.parent(session).map(str::to_owned);
             told.checkout = self.checkout(info);
             self.checkouts_stale = true;

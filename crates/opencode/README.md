@@ -259,6 +259,9 @@ What to know about the rest:
   sends nothing twice.
   A message that was changed or moved after a stop is a new one for OpenCode. It is put back with
   `projectile-committing-rests` in its metadata, and nothing wakes the agent for it.
+- **A run without a network** goes on for OpenCode: the plugin for tasks holds each next try back until the provider's address
+  answers (`team/config/tasks/network.ts`). The adapter says so in `Session::no_network`, from OpenCode's word that it tries
+  again until anything else comes of that run. A window that opens in the middle hears of it with the next try.
 - **A server that runs as a service** (`opencode serve --service`, OpenCode's own app) goes on by itself as it starts,
   and has no switch for it. After `GoOnAfterRestart(false)` the adapter stops such runs as soon as it's connected. What
   the agent does before that can't be prevented, and nothing stops it while no window is open.
@@ -318,10 +321,12 @@ thirty seconds. So a model that doesn't exist is refused only after that.
 
 ## The server's password
 
-A program that uses the adapter calls `take_password` as the first thing in `main`. It keeps `OPENCODE_SERVER_PASSWORD` and
-takes it out of the program's variables, so nothing that the program starts gets it. Whatever needs it is given it by name
-(`password`): only a window that the delivery program opens. The system still shows the variables that a program was started
-with (`/proc/<pid>/environ`) to other programs of the same user.
+A program that uses the adapter calls `take_password` as the first thing in `main`. The team hands the password over as the first
+line of the program's input, and says so with the variable `PROJECTILE_COMMITTING_PASSWORD_BY_INPUT`: the system shows the
+variables that a program was started with (`/proc/<pid>/environ`) to other programs of the same user. A window that somebody
+starts by hand takes it from `OPENCODE_SERVER_PASSWORD`. Either way it is no variable any more afterward, so nothing that the
+program starts gets it. Whatever needs it is given it by name (`password`): only a window that the delivery program opens
+without a team.
 
 ## Tests
 
