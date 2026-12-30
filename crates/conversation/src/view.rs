@@ -51,7 +51,7 @@ pub(crate) struct Drawing {
     page: Page,
     offset: i32,
     /// The agent's name, when a message doesn't say it.
-    agent: String,
+    pub agent: String,
     /// From [`host::Host::focused_link`].
     link: Option<(String, String)>,
     /// The key of the button that code was copied with just now.
@@ -1256,6 +1256,7 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
     let draws = turn.live || room.draws(&one.key);
     let work = draws.then(|| work(s, d, talk, one, turn));
     inside.push(fold(format!("work-{}", one.key), open, work));
+    inside.extend(steps::answers(look, turn.replies(talk).flat_map(Reply::steps)));
     if let Some(answer) = answer {
         let writes = turn.live && answer.completed.is_none();
         inside.extend(words(s, d, &answer.id, &answer.text(), writes));
@@ -1388,7 +1389,7 @@ fn work<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row, tur
     let newest = turn.replies(talk).next_back().map(|reply| reply.id.as_str());
     let parts = parts.into_iter().skip(left).map(|(reply, at, part)| match part {
         None => reply.failure.as_ref().map_or_else(el, |failure| reason(look, failure)),
-        Some(Part::Step(one)) => step(s, d, &reply.id, one, turn.goes(talk, reply, one)),
+        Some(Part::Step(one)) => step(s, d, reply, one, turn.goes(talk, reply, one)),
         Some(Part::Reasoning { text, started, completed }) => {
             let label = match completed {
                 Some(end) => format!("Thought for {}", crate::when::took(end - started)),

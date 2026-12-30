@@ -67,7 +67,7 @@ pub fn scenes() -> Vec<Scene> {
         scene("approvals/used-up-each", "Each thread goes on in its own way", (760.0, 600.0), used_up_each),
         scene("approvals/used-up-narrow", "The same in a narrow column", (320.0, 680.0), used_up_each),
         // As a row of pictures, with scripts/appears.json: "Building a part" in crates/README.md.
-        Scene::new("approvals/appears", "The button lets an approval come", (760.0, 300.0), quiet, draw_quiet),
+        Scene::new("approvals/appears", "The button lets an approval come", (760.0, 320.0), quiet, draw_quiet),
     ]
 }
 

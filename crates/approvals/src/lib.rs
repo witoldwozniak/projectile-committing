@@ -7,6 +7,7 @@
 //!
 //! Whoever shows it calls [`poll`] before each frame and draws [`view`]. There is nothing else to remember.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
@@ -146,6 +147,8 @@ struct Sent {
 struct Typed {
     session: Option<String>,
     words: String,
+    /// Why it goes into the text box.
+    why: &'static str,
 }
 
 /// Where things were laid out, to find out whether the buttons are on screen. Usually what is above them scrolls when the
@@ -405,22 +408,25 @@ pub fn unfocus_answers<H: ApprovalsHost>(s: &mut H, path: &str) {
 /// nothing has the keyboard. Returns whether the question still waits for it.
 pub fn write_on<H: ApprovalsHost>(s: &mut H, path: &str, ev: &KeyEvent) -> bool {
     let Some(field) = answer_field(path) else { return false };
-    let asked = s.store().requests().iter().find_map(|request| match &request.ask {
-        Ask::Questions(questions) => {
-            let is = |question: &&types::Question| question::field_key(&request.id, &question.key) == field;
-            questions
-                .questions
-                .iter()
-                .find(is)
-                .map(|question| (request.id.clone(), question.key.clone(), question.kind))
-        }
-        Ask::Approval(_) => None,
+    let asked = s.store().requests().iter().find_map(|request| {
+        let is = |question: &&types::Question| question::field_key(&request.id, &question.key) == field;
+        let questions = questions_of(request);
+        let question = questions.questions.iter().find(is)?;
+        Some((request.id.clone(), question.key.clone(), question.kind))
     });
     let Some((request, question, kind)) = asked.filter(|(request, ..)| !on_its_way(s, request)) else { return false };
     s.approvals_mut().choice(&request, &question).is_some_and(|given| {
         given.key(ev, kind);
         true
     })
+}
+
+/// What can be written in the card about `request`.
+fn questions_of(request: &Request) -> Cow<'_, Questions> {
+    match &request.ask {
+        Ask::Questions(questions) => Cow::Borrowed(questions),
+        Ask::Approval(_) => Cow::Owned(question::instead()),
+    }
 }
 
 /// The key of the card that stands there, to give it the keyboard.
@@ -494,9 +500,10 @@ pub fn threads<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Optio
             // Whoever writes in the text box below it goes on there.
             .preserve_focus_on_press(true)
             .on_press(move |s: &mut H, _: &mut Tx| {
-                let opened = &mut s.approvals_mut().opened;
+                let State { opened, places, .. } = s.approvals_mut();
                 match opened.get(&chat) == Some(&whose) {
-                    true => _ = opened.remove(&chat),
+                    // Nothing took them by surprise, so what is there next takes a click at once.
+                    true => _ = (opened.remove(&chat), places.remove(&above(&chat))),
                     false => _ = opened.insert(chat.clone(), whose.clone()),
                 }
             })
@@ -532,22 +539,29 @@ pub fn after<H: ApprovalsHost>(s: &H, session: &str, foot: El, focus: fn(&mut H,
     let place = col().key(format!("in-place-{session}")).w_full().min_h(0.0).shrink().child(foot);
     // Only together with what is around it: inside of something that glides, it would jump away and glide back.
     let place = if holds_still(s, session) { place.instant_changes() } else { place };
-    if !s.approvals().places.get(session).is_some_and(|stands| stands.follows) {
-        return place;
-    }
-    let (clicked, pressed) = (session.to_owned(), session.to_owned());
-    let cover = rune::el().key(format!("cover-{session}")).absolute(0.0, 0.0).w_full().h_full().a11y_hidden();
-    let cover = cover.preserve_focus_on_press(true);
-    let cover = cover.on_press(move |s: &mut H, tx: &mut Tx| {
+    let covers = |place: &str| s.approvals().places.get(place).is_some_and(|stands| stands.follows);
+    // The card of a thread stood right above it, and messages move there.
+    let above = above(session);
+    let stood = s.approvals().rooms.get(&above).and_then(|room| room.foot).filter(|_| covers(&above));
+    let moved = stood.map(|(_, high)| cover::<H>(&above, |_, _, _| ()).absolute(0.0, -high).h(high));
+    let here = covers(session).then(|| cover::<H>(session, focus).absolute(0.0, 0.0).h_full());
+    place.children(moved).children(here)
+}
+
+/// Lies over what took the place of the card in `place`, and takes the clicks.
+fn cover<H: ApprovalsHost>(place: &str, focus: fn(&mut H, &str, &mut Tx)) -> El {
+    let (clicked, pressed) = (place.to_owned(), place.to_owned());
+    let cover = rune::el().key(format!("cover-{place}")).w_full().a11y_hidden().preserve_focus_on_press(true);
+    let cover = cover.on_any_press(move |s: &mut H, _, ev, _| {
+        s.approvals_mut().clicks(&clicked, [ev.window_x, ev.window_y]);
+    });
+    cover.on_press(move |s: &mut H, tx: &mut Tx| {
         // It asks for the frame again that shows what stands there, when that one got lost.
         meant(s, &pressed, tx);
         // Rune counts anew when something else lies under the pointer.
         if !s.approvals().clicked.is_some_and(|(.., again)| again) {
             focus(s, &pressed, tx);
         }
-    });
-    place.child(cover).on_any_press(move |s: &mut H, _, ev, _| {
-        s.approvals_mut().clicks(&clicked, [ev.window_x, ev.window_y]);
     })
 }
 
@@ -743,7 +757,18 @@ pub fn give<H: ApprovalsHost>(s: &mut H, session: &str, request: &str, answer: A
     }
     // Whoever doesn't want to answer lets go of what they typed.
     s.approvals_mut().refused.remove(request);
-    let typed = if answer == Answer::Dismiss { None } else { typed(s, request) };
+    let mut typed = if answer == Answer::Dismiss { None } else { typed(s, request) };
+    let answer = match (answer, &typed) {
+        // As it stands there now, also when the last letter came after the button was drawn.
+        (Answer::Reject, Some(typed)) => Answer::RejectWith(typed.words.clone()),
+        (answer, _) => answer,
+    };
+    if matches!(answer, Answer::Once | Answer::Always | Answer::Anyway)
+        && let Some(typed) = typed.take()
+    {
+        s.approvals_mut().given.remove(request);
+        give_back(s, Typed { why: ALLOWED, ..typed }, tx);
+    }
     let ticket = s.send(Command::Answer { request: request.to_owned(), answer });
     let waits: HashSet<String> = s.store().requests().iter().map(|request| request.id.clone()).collect();
     let sent = &mut s.approvals_mut().sent;
@@ -777,15 +802,8 @@ fn hand_out<H: ApprovalsHost>(s: &mut H, tx: &mut Tx) {
     if s.approvals().left.is_empty() {
         return;
     }
-    let asked: HashMap<String, Questions> = s
-        .store()
-        .requests()
-        .iter()
-        .filter_map(|request| match &request.ask {
-            Ask::Questions(questions) => Some((request.id.clone(), questions.clone())),
-            Ask::Approval(_) => None,
-        })
-        .collect();
+    let asked: HashMap<String, Questions> =
+        s.store().requests().iter().map(|request| (request.id.clone(), questions_of(request).into_owned())).collect();
     let state = s.approvals_mut();
     let mut left = Vec::new();
     for field in std::mem::take(&mut state.left) {
@@ -815,9 +833,10 @@ fn hand_out<H: ApprovalsHost>(s: &mut H, tx: &mut Tx) {
     let mut all: Vec<Typed> = Vec::new();
     for field in gone {
         let session = Some(field.of[1].clone()).filter(|session| !session.is_empty());
-        match all.iter_mut().find(|typed| typed.session == session) {
+        let why = if field.of[3] == question::INSTEAD { REQUEST } else { QUESTION };
+        match all.iter_mut().find(|typed| typed.session == session && typed.why == why) {
             Some(typed) => typed.words = format!("{}\n{}", typed.words, field.words),
-            None => all.push(Typed { session, words: field.words }),
+            None => all.push(Typed { session, words: field.words, why }),
         }
     }
     all.into_iter().for_each(|typed| give_back(s, typed, tx));
@@ -826,8 +845,16 @@ fn hand_out<H: ApprovalsHost>(s: &mut H, tx: &mut Tx) {
 /// What was typed for the questions of `request`, also when another answer is picked now.
 fn typed<H: ApprovalsHost>(s: &H, request: &str) -> Option<Typed> {
     let given = s.approvals().given.get(request)?;
-    Some(Typed { session: given.session.clone(), words: given.typed()? })
+    let why = if given.is_for(&question::instead()) { REQUEST } else { QUESTION };
+    Some(Typed { session: given.session.clone(), words: given.typed()?, why })
 }
+
+const QUESTION: &str =
+    "The question is gone. It was answered in another window or on the phone, or the agent no longer waits for it.";
+const REQUEST: &str =
+    "The request is gone. It was answered in another window or on the phone, or the agent no longer waits for it.";
+/// They wrote what to do instead, and then allowed it all the same.
+const ALLOWED: &str = "You allowed it.";
 
 /// The session that is open.
 fn here<H: ApprovalsHost>(s: &H) -> Option<String> {
@@ -850,18 +877,16 @@ fn text_box_of<H: ApprovalsHost>(s: &H, session: Option<&str>) -> Option<String>
 /// Puts what was typed for a question that is gone into the text box, and says so. `dev/whole.ts` looks for these words, to
 /// see that nobody reads them after an answer that was taken.
 fn give_back<H: ApprovalsHost>(s: &mut H, typed: Typed, tx: &mut Tx) {
-    let Typed { session, words } = typed;
+    let Typed { session, words, why } = typed;
     let here = here(s);
     match text_box_of(s, session.as_deref()) {
         Some(root) => {
             s.insert(&root, Insert::Text(words), tx);
             let whose = if here.as_ref() == Some(&root) { "the text box" } else { "the text box of its channel" };
-            s.say(format!(
-                "The question is gone: it was answered elsewhere or withdrawn. What you wrote is in {whose}."
-            ));
+            s.say(format!("{why} What you wrote is in {whose}."));
         }
         None => {
-            s.say(format!("The question is gone: it was answered elsewhere or withdrawn. You wrote: {words}"));
+            s.say(format!("{why} You wrote: {words}"));
         }
     }
 }
@@ -1100,13 +1125,10 @@ fn rooms(state: &mut State) -> bool {
 
 /// Makes room for the answers to what waits, and lets go of the others.
 fn keep_answers<H: ApprovalsHost>(s: &mut H) {
-    let same = |request: &Request, questions| {
-        s.approvals().given.get(&request.id).is_some_and(|given| given.is_for(questions))
-    };
-    let new = s.store().requests().iter().filter_map(|request| match &request.ask {
-        Ask::Questions(questions) if same(request, questions) => None,
-        Ask::Questions(questions) => Some((request.id.clone(), Given::new(request.session.clone(), questions))),
-        Ask::Approval(_) => None,
+    let new = s.store().requests().iter().filter_map(|request| {
+        let (questions, given) = (questions_of(request), s.approvals().given.get(&request.id));
+        let same = given.is_some_and(|given| given.is_for(&questions));
+        (!same).then(|| (request.id.clone(), Given::new(request.session.clone(), &questions)))
     });
     let new: Vec<(String, Given)> = new.collect();
     let waits: HashSet<String> = s.store().requests().iter().map(|request| request.id.clone()).collect();

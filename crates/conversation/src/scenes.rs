@@ -41,12 +41,13 @@ pub(crate) const TABS: &str = "tabs";
 type Make = fn(Look) -> Window;
 
 /// The scenes that show `view` and nothing else: name, what there is to see, size, and what is drawn.
-const PLAIN: [(&str, &str, (f32, f32), Make); 20] = [
+const PLAIN: [(&str, &str, (f32, f32), Make); 21] = [
     ("conversation/messages", "The recorded conversation", (760.0, 900.0), recorded),
     ("conversation/chat", "Folded turns, reactions, a closed reply thread, an answer", (877.0, 800.0), chat),
     ("conversation/streaming", "An answer as it is written, after some steps", (760.0, 520.0), streaming),
     ("conversation/working", "A step that runs, and a Worker", (760.0, 420.0), working),
     ("conversation/steps", "Every kind of step in an open turn, one of them failed", (760.0, 1000.0), steps),
+    ("conversation/refused", "What the user refused, and what they answered", (760.0, 420.0), refused),
     ("conversation/cards", "Workers and the files that changed", (760.0, 520.0), cards),
     ("conversation/workers", "A Coordinator's own tools, and the Workers that it started", (760.0, 620.0), workers),
     ("conversation/writing", "A table, code, a list and links", (760.0, 860.0), writing),
@@ -343,6 +344,26 @@ pub(crate) fn all_steps() -> Vec<Part> {
         completed: Some(START + 3000),
     };
     std::iter::once(thought).chain(steps.into_iter().map(does)).collect()
+}
+
+/// A refusal, with and without words, what the role doesn't allow, and the answers to two questions.
+pub(crate) fn refused(look: Look) -> Window {
+    use StepState::{Denied, Done, Refused};
+    let asked = json!({"questions": [{"question": "Which light, and where?"}]});
+    let steps = vec![
+        Step { said: Some("Read the plan first.".into()), ..step("c01", "shell", "Delete the old plan", Refused) },
+        step("c02", "shell", "Light the lamp", Refused),
+        step("c03", "shell", "Measure the wind", Denied),
+        Step { input: asked, said: Some("Warm white · Pier".into()), ..step("c04", "question", "", Done) },
+    ];
+    let messages = vec![
+        user("m01", 1, "Light the pier."),
+        reply("m02", 2, 50, steps.into_iter().map(does).collect()),
+        reply("m03", 3, 14, vec![text("The pier is lit in warm white.")]),
+    ];
+    let mut s = with(look, messages, Vec::new());
+    s.part.room_mut(ROOM).open.insert("turn-m01".to_owned());
+    s
 }
 
 fn steps(look: Look) -> Window {

@@ -466,6 +466,8 @@ impl Turn {
             StepState::Done => Goes::Done,
             StepState::Failed => Goes::Failed,
             StepState::Stopped => Goes::Stopped,
+            StepState::Refused => Goes::Refused,
+            StepState::Denied => Goes::Denied,
             StepState::Waiting | StepState::Running if self.live && self.is_last(talk, reply) => Goes::Runs,
             StepState::Waiting | StepState::Running => Goes::BrokeOff,
         }
@@ -572,6 +574,10 @@ pub(crate) enum Goes {
     BrokeOff,
     /// Somebody stopped it.
     Stopped,
+    /// The person said no, or didn't answer.
+    Refused,
+    /// The agent's role or the settings don't allow it.
+    Denied,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

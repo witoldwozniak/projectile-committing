@@ -5,7 +5,7 @@ use look::{Look, Ringed, corner, motion, size, space, text};
 use rune::{El, Icon, Tx, col, el, icon, row};
 use rune_kit::diff::{DiffState, DiffView};
 use rune_theme_opencode::icons as shared;
-use types::{Attachment, Change, FileLinks, Item, Step, StepState, Store};
+use types::{Attachment, Change, FileLinks, Item, Reply, Step, StepState, Store};
 
 use crate::page::Goes;
 use crate::view::{Drawing, fold};
@@ -83,6 +83,9 @@ pub(crate) fn words(store: &Store, step: &Step, goes: Goes) -> String {
         (Goes::Failed, _) => return format!("Failed: {named}"),
         (Goes::BrokeOff, _) => return format!("Cut off: {named}"),
         (Goes::Stopped, _) => return format!("Stopped: {named}"),
+        (Goes::Refused, _) if step.tool == "question" => return format!("You didn't answer: {named}"),
+        (Goes::Refused, _) => return format!("You rejected this: {named}"),
+        (Goes::Denied, _) => return format!("Not allowed: {named}"),
         _ if titled => return about,
         (_, None) => step.tool.replace('_', " "),
         (Goes::Runs, Some(verb)) => verb.does.to_owned(),
@@ -97,7 +100,7 @@ pub(crate) fn dots(look: &Look) -> El {
     row().shrink_by(0.0).gap(3.0).items_center().children((0..3).map(dot))
 }
 
-pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &Step, goes: Goes) -> El {
+pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &Reply, step: &Step, goes: Goes) -> El {
     let look = s.look();
     let key = format!("step-{}-{}", d.session, step.id);
     let room = s.conversation().room(&d.session);
@@ -135,14 +138,54 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &
             move |s: &mut H, _: &mut Tx| toggle(s, &session, &key, &changes)
         });
     // Why it failed stands there without a click.
-    let why = step.error.as_deref().filter(|_| !open && goes != Goes::Stopped).and_then(|error| error.lines().next());
-    let why = why.map(str::to_owned).or_else(|| ours::falls_short(step).filter(|_| !open));
+    let why = match goes {
+        Goes::Stopped => None,
+        Goes::Denied => {
+            // Another agent may answer here by now.
+            let agent = reply.agent.as_deref().unwrap_or(&d.agent);
+            Some(denied(agent, &s.store().agent_name(&d.session, agent), &step.tool))
+        }
+        Goes::Refused => step.said.as_deref().map(quoted),
+        _ => step.error.as_deref().filter(|_| !open).and_then(|error| error.lines().next()).map(str::to_owned),
+    };
+    let why = why.or_else(|| ours::falls_short(step).filter(|_| !open));
     let why = why.map(|why| {
         let why = rune::text(look::plain(&why)).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
         row().w_full().pl(space::XS + size::SMALL_SIGN + space::S).child(why.shrink().min_w(0.0))
     });
-    let inside = room.draws(&key).then(|| details(s, d, reply, step, &key));
+    let inside = room.draws(&key).then(|| details(s, d, &reply.id, step, &key));
     col().w_full().child(line).children(why).child(fold(format!("inside-{key}"), open, inside))
+}
+
+fn quoted(words: &str) -> String {
+    format!("“{words}”")
+}
+
+/// Why the rules of the agent `role`, which is called `name`, don't allow a step, and what one can do.
+fn denied(role: &str, name: &str, tool: &str) -> String {
+    let does = match tool {
+        "shell" => "run this command",
+        "edit" | "write" | "patch" => "change files",
+        "read" | "glob" | "grep" => "read this",
+        _ => "do this",
+    };
+    match role {
+        "coordinator" => {
+            format!("The Coordinator gives work to Workers and may not {does} itself. Ask it to start a task.")
+        }
+        _ => format!("The agent {name} may not {does}. In a channel you can pick another agent."),
+    }
+}
+
+/// What the person answered to the questions of these steps, as their own words.
+pub(crate) fn answers<'a>(look: &Look, steps: impl Iterator<Item = &'a Step>) -> Vec<El> {
+    let said = steps.filter(|step| step.state == types::StepState::Done).filter_map(|step| step.said.as_deref());
+    let line = |said: &str| {
+        let you = rune::text("You").font(text::NAME).color(look.tint("You").name).nowrap().shrink_by(0.0);
+        let said = rune::text(look::plain(said)).font(text::BODY).color(look.text).selectable(true).wrap_anywhere();
+        row().w_full().gap(space::S).py(space::XS).child(you).child(said.shrink().min_w(0.0))
+    };
+    said.map(line).collect()
 }
 
 /// Such as "+12 −3".

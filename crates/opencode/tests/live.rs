@@ -165,6 +165,7 @@ fn an_approval_and_a_question_are_answered() {
     assert_eq!(steps.iter().map(|step| &*step.tool).collect::<Vec<_>>(), ["shell", "question"]);
     assert!(steps.iter().all(|step| step.state == StepState::Done), "{steps:#?}");
     assert!(steps[0].output.contains("# Notes") && steps[1].output.contains("Blue"), "{steps:#?}");
+    assert_eq!((steps[0].said.as_deref(), steps[1].said.as_deref()), (None, Some("Blue")));
     assert_eq!(replies.last().unwrap().text(), "Done.");
 }
 
@@ -2661,7 +2662,7 @@ fn a_window_that_came_later_sees_what_was_changed_close_to_it_and_the_agent_hear
     live.carry_out(Command::Answer { request, answer: types::Answer::RejectWith(words.into()) });
     until_said(&mut live, &session, "Done.");
     let step = replies(&live, &session).iter().flat_map(|reply| reply.steps()).next().unwrap().clone();
-    assert!(step.error.as_ref().is_some_and(|error| error.contains(words)), "{step:#?}");
+    assert_eq!((step.state, step.said.as_deref()), (StepState::Refused, Some(words)), "{step:#?}");
     assert_eq!(std::fs::read_to_string(live.project.join("README.md")).unwrap(), "By hand\n");
 }
 
@@ -2696,8 +2697,14 @@ fn the_whole_of_a_large_change_can_be_read_while_it_waits() {
         }
     };
     assert_eq!(refused(&mut live, "other.md"), "This request doesn't change other.md.");
+    let session = live.store.requests()[0].session.clone().unwrap();
     live.carry_out(Command::Answer { request: request.clone(), answer: types::Answer::Reject });
     live.until("the end of the request", |live| live.store.requests().is_empty());
+    live.until("the refused step", |live| {
+        let replies = replies(live, &session);
+        let step = replies.iter().flat_map(|reply| reply.steps()).next();
+        step.is_some_and(|step| step.state == StepState::Refused && step.said.is_none() && step.error.is_none())
+    });
     assert!(refused(&mut live, "README.md").contains("isn't waiting any more"));
 }
 

@@ -311,6 +311,41 @@ fn each_kind_of_step_says_what_it_did() {
 }
 
 #[test]
+fn what_was_refused_is_no_failure_and_an_answer_stands_there_without_a_click() {
+    let mut drawn = scene("conversation/refused");
+    let shown = words(&mut drawn);
+    for wanted in [
+        "You rejected this: Delete the old plan",
+        "“Read the plan first.”",
+        "You rejected this: Light the lamp",
+        "Not allowed: Measure the wind",
+        "Warm white · Pier",
+    ] {
+        assert!(shown.contains(wanted), "{wanted} isn't in:\n{shown}");
+    }
+    assert!(!shown.contains("failed") && !shown.contains("Failed") && !shown.contains("Permission denied"), "{shown}");
+    click(&mut drawn, "worked-turn-m01");
+    drawn.state.clock = 10.0;
+    drawn.update(|s, tx| {
+        poll(s, tx);
+    });
+    run(&mut drawn, 60);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Warm white · Pier") && !shown.contains("You rejected this"), "{shown}");
+}
+
+/// Another agent answers in this conversation now. What the first one may not do says nothing about it.
+#[test]
+fn what_was_not_allowed_names_the_agent_that_tried_it() {
+    let mut s = crate::scenes::refused(Look::dark());
+    let mut session = s.store.session(ROOM).unwrap().clone();
+    session.agent = Some("build".into());
+    s.hear(Update::Session(Box::new(session)));
+    let shown = words(&mut open(s));
+    assert!(shown.contains("The Coordinator gives work to Workers and may not run this command itself."), "{shown}");
+}
+
+#[test]
 fn a_failed_step_says_why_and_an_edit_opens_to_its_change() {
     let mut drawn = scene("conversation/steps");
     let shown = words(&mut drawn);

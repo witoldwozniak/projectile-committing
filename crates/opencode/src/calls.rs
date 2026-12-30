@@ -707,6 +707,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             }
             let sent = match (answer, decision) {
                 (Answer::RejectWith(words), Some(decision)) => {
+                    let words = format!("{}{words}", translate::REFUSED);
                     let body = json!({"decision": decision, "message": words});
                     server
                         .write("POST", &at(&session, &format!("/permission/{request}/reply")), Some(body))

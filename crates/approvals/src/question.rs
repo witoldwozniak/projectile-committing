@@ -90,6 +90,34 @@ pub struct Choice {
     own_counts: bool,
 }
 
+/// What somebody can write when they refuse something, as a question of its own: so it is kept, moved and given back like any
+/// other answer.
+pub fn instead() -> Questions {
+    let question = Question {
+        key: INSTEAD.into(),
+        title: String::new(),
+        text: SAYS_INSTEAD.into(),
+        kind: QuestionKind::Text,
+        options: Vec::new(),
+        own_answer: true,
+        required: false,
+        fewest: None,
+        most: None,
+    };
+    Questions { title: String::new(), questions: vec![question] }
+}
+
+pub const INSTEAD: &str = "instead";
+const SAYS_INSTEAD: &str = "Tell the agent what to do instead";
+
+/// The field for that, and what stands in it.
+pub fn instead_field<H: ApprovalsHost>(s: &H, id: &str, live: bool) -> (Option<El>, Option<String>) {
+    let given = s.approvals().given.get(id).and_then(|given| given.choice(INSTEAD));
+    let all = instead();
+    let field = given.map(|given| field(s, id, &all.questions[0], given, SAYS_INSTEAD, live));
+    (field, given.and_then(Choice::own).map(str::to_owned))
+}
+
 /// The key of a field for an answer in one's own words begins like this.
 const OWN: &str = "own-";
 
@@ -315,10 +343,12 @@ fn field<H: ApprovalsHost>(s: &H, id: &str, question: &Question, given: &Choice,
     let field = key.clone();
     let input = text_input(&given.own, text::BODY)
         .key(key)
-        .label(format!("{says}: {}", name(question)))
+        .label(if says == name(question) { says.to_owned() } else { format!("{says}: {}", name(question)) })
         .placeholder(says, look.muted)
         .color(look.text)
         .w_full()
+        // All of the box takes a finger, and not only its text.
+        .py(((look.row - text::BODY.line_px()) / 2.0).max(4.0))
         .on_edit_opt(move |s: &mut H| s.approvals_mut().choice(&request, &asked).map(|given| &mut given.own))
         .on_input_change(move |s: &mut H, _: &mut Tx| {
             if let Some(given) = s.approvals_mut().choice(&written.0, &written.1) {
@@ -331,9 +361,6 @@ fn field<H: ApprovalsHost>(s: &H, id: &str, question: &Question, given: &Choice,
     col()
         .w_full()
         .px(space::S)
-        .py(4.0)
-        .min_h(look.row)
-        .justify_center()
         // A finger may hit the edge around the text.
         .key(format!("around-{field}"))
         .on_press(move |_: &mut H, tx: &mut Tx| tx.focus(field.clone(), false))

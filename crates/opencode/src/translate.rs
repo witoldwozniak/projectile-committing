@@ -317,6 +317,32 @@ fn was_stopped(error: &str) -> bool {
     is_stop(error) || error.lines().next_back().is_some_and(command)
 }
 
+/// How the message of a refusal begins, for which the person wrote what to do instead. The agent reads it, and it is
+/// recognized by that later. OpenCode itself says only the words.
+pub(crate) const REFUSED: &str = "The user refused this and says: ";
+
+/// What OpenCode says when the person refused a step or didn't answer a question.
+const DECLINED: [&str; 2] = ["The user declined this tool call", "The user dismissed this question"];
+
+/// What a step that failed really is, and what the person said to it.
+fn how_failed(error: &str) -> (StepState, Option<String>) {
+    match error.strip_prefix(REFUSED) {
+        Some(words) => (StepState::Refused, Some(words.to_owned())),
+        None if DECLINED.contains(&error) => (StepState::Refused, None),
+        None if error.starts_with("Permission denied: ") => (StepState::Denied, None),
+        None if was_stopped(error) => (StepState::Stopped, None),
+        None => (StepState::Failed, None),
+    }
+}
+
+/// The answers to a question in a line.
+fn answered(metadata: &Value) -> Option<String> {
+    let answers = metadata["answers"].as_array()?.iter();
+    let answers: Vec<&str> =
+        answers.flat_map(|one| one.as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
+    (!answers.is_empty()).then(|| answers.join(" · "))
+}
+
 /// The reason of a failure. OpenCode's own words for a missing provider only name the session.
 fn in_our_words(message: &str) -> String {
     if is_stop(message) {
@@ -358,6 +384,9 @@ fn step(tool: &theirs::ToolPart) -> Step {
         removed: u32::try_from(file.deletions).unwrap_or(u32::MAX),
         patch: if file.has_patch { payload.file_patch(file.raw_index) } else { None },
     });
+    let error = payload.summary().error();
+    let (failed, words) = error.map_or((StepState::Failed, None), how_failed);
+    let is_refused = matches!(failed, StepState::Refused | StepState::Denied);
     Step {
         id: tool.id.to_string(),
         tool: tool.name.to_string(),
@@ -366,11 +395,11 @@ fn step(tool: &theirs::ToolPart) -> Step {
             ToolStatus::Pending => StepState::Waiting,
             ToolStatus::Running => StepState::Running,
             ToolStatus::Completed => StepState::Done,
-            ToolStatus::Error if payload.summary().error().is_some_and(was_stopped) => StepState::Stopped,
-            ToolStatus::Error => StepState::Failed,
+            ToolStatus::Error => failed,
         },
         output: payload.output(&tool.status).unwrap_or_default().into_owned(),
-        error: payload.summary().error().map(in_our_words),
+        error: error.filter(|_| !is_refused).map(in_our_words),
+        said: words.or_else(|| answered(&metadata).filter(|_| tool.name == *"question")),
         thread: theirs::subagent_session(&input, &metadata).map(str::to_owned),
         input,
         changes: changes.collect(),
@@ -521,6 +550,26 @@ fn model_in(value: &Value) -> Option<ModelChoice> {
 mod tests {
     use super::*;
     use opencode_kit::model::{parse_form, parse_permission, parse_project, parse_session};
+
+    #[test]
+    fn a_refusal_and_a_rule_are_no_failures() {
+        let words = format!("{REFUSED}Read the plan first.");
+        assert_eq!(how_failed(&words), (StepState::Refused, Some("Read the plan first.".into())));
+        for declined in DECLINED {
+            assert_eq!(how_failed(declined), (StepState::Refused, None));
+        }
+        assert_eq!(how_failed("Permission denied: shell"), (StepState::Denied, None));
+        assert_eq!(how_failed("Tool execution interrupted"), (StepState::Stopped, None));
+        // What a program printed isn't what OpenCode says.
+        for failed in ["cat: a: Permission denied", "The user declined this tool call, it said", "Overloaded"] {
+            assert_eq!(how_failed(failed), (StepState::Failed, None));
+        }
+        assert_eq!(
+            answered(&json!({"answers": [["Warm white"], [], ["Pier", "Roof"]]})).unwrap(),
+            "Warm white · Pier · Roof"
+        );
+        assert_eq!(answered(&json!({"answers": [[]]})), None);
+    }
 
     #[test]
     fn a_missing_provider_is_said_without_the_name_of_the_session() {
