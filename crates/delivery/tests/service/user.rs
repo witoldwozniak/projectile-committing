@@ -898,7 +898,7 @@ fn a_question_about_a_task_is_told_once_and_taken_back_with_its_answer() {
         world.record(asked.clone());
         world.pass(10_000);
         let did = world.done();
-        let expected: &[&str] = if told { &["Waits for you in Lighthouse"] } else { &none };
+        let expected: &[&str] = if told { &["Needs you in Lighthouse"] } else { &none };
         assert_eq!(titles(&did), expected, "{name}");
         let sound: &[Sound] = if told { &[Sound::Question] } else { &[] };
         assert_eq!(sounds(&did), sound, "{name}");

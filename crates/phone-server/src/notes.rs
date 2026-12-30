@@ -127,7 +127,7 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec
         });
         let opens = session.map_or_else(|| "home".to_owned(), |session| format!("session/{session}"));
         let about = types::question_name(record);
-        loud(&home).then(|| note(about, home, "waits for you".into(), event.text.clone(), opens))
+        loud(&home).then(|| note(about, home, "needs you".into(), event.text.clone(), opens))
     });
 
     // A thread reports to its coordinator, which tells the user.

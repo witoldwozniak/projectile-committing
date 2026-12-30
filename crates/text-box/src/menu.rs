@@ -303,7 +303,7 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
             };
             vec![
                 row("messages", "Keep the files as they are", "Only the messages are removed", false),
-                row("files", "The messages and the files", "The files go back to what they were then", true),
+                row("files", "Also undo its file changes", "The files go back to what they were then", true),
             ]
         }
         Kind::Overwrites { to, files, unclear } => {
