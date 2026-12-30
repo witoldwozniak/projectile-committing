@@ -112,7 +112,9 @@ afterEach(async () => {
 
 function program(name: string, script: string) {
 	const path = join(home, "bin", name)
-	writeFileSync(path, `#!/bin/sh\n${script}\n`)
+	// Those that the team tells the password hear it as they start.
+	const hears = script.includes("$OPENCODE_SERVER_PASSWORD") ? '[ -z "$PROJECTILE_COMMITTING_PASSWORD_BY_INPUT" ] || read -r OPENCODE_SERVER_PASSWORD\n' : ""
+	writeFileSync(path, `#!/bin/sh\n${hears}${script}\n`)
 	chmodSync(path, 0o755)
 }
 
@@ -429,6 +431,31 @@ test("an MCP server gets nothing that opens something, unless its settings name 
 	expect(written("named")).not.toContain(password)
 })
 
+test("nobody finds the server's password in how the programs beside it were started, or in a file", async () => {
+	writeFileSync(join(home, ".local/share/projectile-committing/phone-serve.json"), "{}")
+	program("projectile-committing-phone", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/phone-heard"; exec sleep 60`)
+	program("projectile-committing-delivery", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/delivery-heard"; exec ${process.execPath} "$HOME/delivery.ts"`)
+	start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await until("the program for the phone", () => written("phone-heard") !== "")
+	const password = written("password").trim()
+	expect(password.length).toBeGreaterThan(20)
+	expect([written("phone-heard").trim(), written("delivery-heard").trim()]).toEqual([password, password])
+	const holds: string[] = []
+	for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+		try {
+			for (const what of ["environ", "cmdline"]) if (readFileSync(`/proc/${pid}/${what}`, "latin1").includes(password)) holds.push(`${what} of ${commandOf(pid)}`)
+		} catch {
+			// It just ended.
+		}
+	}
+	// OpenCode takes it only so. The plugin for setups closes that (config/setups).
+	expect(holds.filter((each) => !each.includes("/opencode\0serve"))).toEqual([])
+	const heard = ["password", "phone-heard", "delivery-heard"].map((name) => join(home, name))
+	const files = readdirSync(home, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name))
+	expect(files.filter((path) => !heard.includes(path) && readFileSync(path, "latin1").includes(password))).toEqual([])
+})
+
 test("nothing that the user set for another OpenCode reaches the team", async () => {
 	/** Lets a builder run everything, and brings an agent and a program of its own. */
 	const theirs = (name: string) => ({
@@ -475,7 +502,7 @@ test("nothing that the user set for another OpenCode reaches the team", async ()
 	}
 	const team = start(variables, "--desktop")
 	expect(await agents()).toBe(wanted)
-	for (const program of ["window", "delivery"]) expect([program, written(`${program}-has`)]).toEqual([program, "OPENCODE_SERVER_PASSWORD OPENCODE_SERVER_URL "])
+	for (const program of ["window", "delivery"]) expect([program, written(`${program}-has`)]).toEqual([program, "OPENCODE_SERVER_URL "])
 	expect(["usual", "by_file", "by_content", "by_folder", "other.db"].filter((name) => existsSync(join(home, name)))).toEqual([])
 	const [server] = running("opencode", `--port\0${port}\0`)
 	const has = readFileSync(`/proc/${server}/environ`, "utf8").split("\0").filter((line) => /^opencode_/i.test(line)).map((line) => line.split("=")[0]!).sort()

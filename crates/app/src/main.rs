@@ -101,7 +101,8 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
 
     const SAYS: &str = "echo \"it has: [$OPENCODE_SERVER_PASSWORD]\"";
 
@@ -112,6 +113,19 @@ mod tests {
         window.args(["--exact", "tests::starts_a_program_for_the_test_of_the_password", "--nocapture"]);
         let window = window.env("STARTS_A_PROGRAM", "yes");
         let said = window.env(opencode::PASSWORD, "secret").output().unwrap();
+        let said = String::from_utf8_lossy(&said.stdout).into_owned();
+        assert!(said.contains("it has: []\nby name: [secret]"), "{said}");
+    }
+
+    /// Whoever looks at the variables that the window was started with finds no password there.
+    #[test]
+    fn the_password_comes_by_the_input_when_the_team_says_so() {
+        let mut window = Command::new(std::env::current_exe().unwrap());
+        window.args(["--exact", "tests::starts_a_program_for_the_test_of_the_password", "--nocapture"]);
+        window.env("STARTS_A_PROGRAM", "yes").env(opencode::COMES_BY_INPUT, "1").env_remove(opencode::PASSWORD);
+        let mut window = window.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        window.stdin.take().unwrap().write_all(b"secret\n").unwrap();
+        let said = window.wait_with_output().unwrap();
         let said = String::from_utf8_lossy(&said.stdout).into_owned();
         assert!(said.contains("it has: []\nby name: [secret]"), "{said}");
     }

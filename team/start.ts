@@ -248,6 +248,17 @@ function returned() {
 	return `The new version of the app didn't start, so the one before is back. ${found.restored ? "The new one had changed how your data is kept, so that is as it was before, and what agents did in between is gone from their conversations. " : ""}What it said: ${found.why}`
 }
 
+/** For the programs beside the server: the password comes as the first line of their input (`crates/opencode/src/server.rs`). Every
+ * program of the user can read the variables that another one was started with, and so could what an agent runs. */
+const BY_INPUT = { PROJECTILE_COMMITTING_PASSWORD_BY_INPUT: "1" }
+
+/** Tells `program` the password. It isn't given as a `Blob`: Bun may put that into memory which stays open as the input. */
+function tellPassword(program: Bun.Subprocess<"pipe", any, any>, password: string) {
+	program.stdin.write(`${password}\n`)
+	// It may have ended at once. Then its end says so.
+	void Promise.resolve(program.stdin.end()).catch(() => {})
+}
+
 /** The server and its windows. The agents keep working while no window is open. */
 class Team {
 	readonly #end = Promise.withResolvers<void>()
@@ -365,7 +376,7 @@ class Team {
 		let wait = 1000
 		while (!this.#ending) {
 			const started = Date.now()
-			let program: Bun.Subprocess
+			let program: Bun.Subprocess<"pipe", number, number>
 			try {
 				output ??= openSync(log, "w", 0o600)
 				program = Bun.spawn(command, {
@@ -374,13 +385,14 @@ class Team {
 						PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
 						PROJECTILE_COMMITTING_PASS_TOKEN: undefined,
 						OPENCODE_SERVER_URL: url,
-						OPENCODE_SERVER_PASSWORD: password,
+						...BY_INPUT,
 						PROJECTILE_COMMITTING_CONTROL: control,
 						// It ends when this process does, however that ends.
 						PROJECTILE_COMMITTING_TEAM: String(process.pid),
 					},
-					stdio: ["ignore", output, output],
+					stdio: ["pipe", output, output],
 				})
+				tellPassword(program, password)
 			} catch (problem) {
 				if (needed) throw problem
 				if (!said) this.say(`\`${name}\` can't be started: ${(problem as Error).message}`)
@@ -431,7 +443,7 @@ class Team {
 		const written = this.#log()
 		const says = this.#says
 		const output = written ?? "ignore"
-		let child: Bun.Subprocess
+		let child: Bun.Subprocess<"pipe", number | "ignore", number | "ignore">
 		let code: number
 		let errors: string
 		try {
@@ -441,7 +453,7 @@ class Team {
 					PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
 					PROJECTILE_COMMITTING_PASS_TOKEN: undefined,
 					OPENCODE_SERVER_URL: url,
-					OPENCODE_SERVER_PASSWORD: password,
+					...BY_INPUT,
 					XDG_ACTIVATION_TOKEN: request.token,
 					// With these it knows when this process is gone, and whether there is another team.
 					PROJECTILE_COMMITTING_TEAM: String(process.pid),
@@ -451,8 +463,9 @@ class Team {
 					PROJECTILE_COMMITTING_SETUP: setup,
 				},
 				// Not a pipe: that ends with this process, and a window that can't write then would end too, with what was written in it.
-				stdio: ["ignore", output, output],
+				stdio: ["pipe", output, output],
 			})
+			tellPassword(child, password)
 			this.#says = undefined
 			this.#windows.add(child)
 			const stays = setTimeout(hasStarted, STAYS_MS)

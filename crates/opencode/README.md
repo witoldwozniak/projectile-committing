@@ -307,10 +307,12 @@ thirty seconds. So a model that doesn't exist is refused only after that.
 
 ## The server's password
 
-A program that uses the adapter calls `take_password` as the first thing in `main`. It keeps `OPENCODE_SERVER_PASSWORD` and
-takes it out of the program's variables, so nothing that the program starts gets it. Whatever needs it is given it by name
-(`password`): only a window that the delivery program opens. The system still shows the variables that a program was started
-with (`/proc/<pid>/environ`) to other programs of the same user.
+A program that uses the adapter calls `take_password` as the first thing in `main`. The team hands the password over as the first
+line of the program's input, and says so with the variable `PROJECTILE_COMMITTING_PASSWORD_BY_INPUT`: the system shows the
+variables that a program was started with (`/proc/<pid>/environ`) to other programs of the same user. A window that somebody
+starts by hand takes it from `OPENCODE_SERVER_PASSWORD`. Either way it is no variable any more afterward, so nothing that the
+program starts gets it. Whatever needs it is given it by name (`password`): only a window that the delivery program opens
+without a team.
 
 ## Tests
 
