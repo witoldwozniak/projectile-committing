@@ -87,6 +87,12 @@ become in the [plan](plan.md).
   palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
   What nobody tells is "unknown". The settings page also shows new versions of OpenCode, Claude Code and Codex, and new
   models. The app looks for them once a day, unless you switch that off, and installs nothing.
+  The search on the settings page finds a setting by its name, its explanation, its choices and by other words for it, such
+  as "zoom" for "Size", and also what is on the pages that the settings lead to. Ctrl+F goes to it, and the palette finds
+  the same settings.
+- **Pages in columns.** Home, usage, the settings and the pages that they lead to have one column in a narrow window, two
+  from about 1000 points and three from about 1600. A section stays whole, and you read down a column and then down the
+  next one.
 - **Notes.** While the program that [delivers to agents](../crates/delivery/README.md) runs, small notes in the window say
   what happened elsewhere, instead of the system's notifications. One that asks something has the answers as buttons, and
   waits on Home too until it is answered. When nothing is heard of that program for ten seconds, the window says that

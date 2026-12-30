@@ -8,7 +8,6 @@ use crate::{Field, Group, Is, Link, Row, SetupHost, act, check};
 
 /// How high the output of a step gets before it scrolls.
 const OUTPUT: f32 = 180.0;
-const WIDE: f32 = 720.0;
 
 /// What the app is, for whoever opens it for the first time.
 const WELCOME: &str = "Projectile Committing is a window for a team of AI agents that work in your projects, on your computer. You say what you want done, and look at what they do.";
@@ -55,32 +54,19 @@ pub fn view<H: SetupHost>(s: &H) -> El {
     let lacks = (s.starts() && !state.is_ready() && !state.is_busy() && state.rows.is_some())
         .then(|| note(s, "It starts once nothing that it needs is missing.").wrap().shrink().min_w(0.0));
     let foot = row().w_full().flex_wrap().items_center().gap(space::S).children(start).child(again).children(lacks);
+    let above = col().w_full().gap(space::L).child(head).children(broken).children(looks);
+    let part = |key: &str, about, content| look::Part { key: key.to_owned(), about, content };
+    let start = group(Group::Start, "Needed for the team to start");
+    let start = part("set-up-start", 500.0, col().gap(space::XL).children(start).child(foot));
+    let needed = group(Group::Needed, "Needed for agents to answer").map(|needed| part("set-up-needed", 250.0, needed));
+    let extra = group(Group::Extra, "Good to have").map(|extra| part("set-up-extra", 500.0, extra));
     // Whoever has a team needs somebody who answers next. Before that nobody can connect one.
-    let start = group(Group::Start, "Needed for the team to start").into_iter().chain([foot]);
-    let needed = group(Group::Needed, "Needed for agents to answer");
-    let needs: Vec<El> =
-        if s.has_team() { needed.into_iter().chain(start).collect() } else { start.chain(needed).collect() };
-    let content = col()
-        .w_full()
-        .max_w(WIDE)
-        .padding(space::XL)
-        .gap(space::XL)
-        .child(head)
-        .children(broken)
-        .children(looks)
-        .children(needs)
-        .children(group(Group::Extra, "Good to have"));
-    col()
-        .key("set-up")
-        .role("main")
-        .label("Set up")
-        .w_full()
-        .h_full()
-        .fill(look.chat)
-        .scroll(ScrollSpec::default())
-        // A field that Tab goes to shows whole, not only its line.
-        .scroll_margin(look.row)
-        .child(col().w_full().items_center().child(content))
+    let parts: Vec<look::Part> = if s.has_team() {
+        needed.into_iter().chain([start]).chain(extra).collect()
+    } else {
+        [start].into_iter().chain(needed).chain(extra).collect()
+    };
+    look::page(look, s.pages(), H::pages, "set-up", Some(above), None, parts).label("Set up")
 }
 
 /// Without the marks that a terminal or Markdown would take for code.

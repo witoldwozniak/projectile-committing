@@ -65,6 +65,9 @@ pub trait Host: Sized + 'static {
 
     fn look(&self) -> &Look;
 
+    /// What is known of the pages that were drawn, for [`look::page()`].
+    fn pages(&self) -> &look::Pages;
+
     /// Everything that the harness and the tracker said.
     fn store(&self) -> &Store;
 
