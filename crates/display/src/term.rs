@@ -60,6 +60,11 @@ struct Open {
     size: Cell<(u16, u16)>,
     /// Where a drag-select began, in the whole scrollback, so the selection's anchor holds while the screen scrolls.
     anchor: Cell<Option<GridPoint>>,
+    /// Whether the drag now under way is the program's, decided once when it began so a program that starts or stops
+    /// using the mouse mid-drag can't get a press without its release.
+    to_program: Cell<bool>,
+    /// Wheel scrolled toward the program but not yet a whole line, kept so a touchpad's many small steps don't race.
+    wheel: Cell<f32>,
     /// The screen that was drawn last.
     drawn: u64,
     #[cfg(test)]
@@ -172,6 +177,8 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
                         session,
                         size: Cell::new((0, 0)),
                         anchor: Cell::new(None),
+                        to_program: Cell::new(false),
+                        wheel: Cell::new(0.0),
                         drawn: 0,
                         #[cfg(test)]
                         broken: false,
@@ -295,8 +302,11 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
             with(s, &wheeled, |open| {
                 // A program that asked for the mouse gets the wheel, unless Shift is held to scroll the scrollback.
                 if to_program(open.session.snapshot().mouse_tracking, wheel.mods.shift) {
-                    if wheel.dy != 0.0 {
-                        let button = if wheel.dy > 0.0 { MouseBtn::WheelUp } else { MouseBtn::WheelDown };
+                    // One step per whole line, as the scrollback does, so a touchpad's many small steps don't race.
+                    let (steps, left) = wheel_steps(open.wheel.get(), wheel.dy, cell().1);
+                    open.wheel.set(left);
+                    let button = if steps > 0 { MouseBtn::WheelUp } else { MouseBtn::WheelDown };
+                    for _ in 0..steps.unsigned_abs() {
                         open.session.send_mouse(mouse_at(wheel.x, wheel.y, MouseKind::Press, button, wheel.mods));
                     }
                 } else {
@@ -384,13 +394,29 @@ fn mouse_at(x: f32, y: f32, kind: MouseKind, button: MouseBtn, mods: rune::Mods)
     }
 }
 
+/// How many whole-line wheel steps a scroll carries to a program, adding `dy` pixels to what was left over before and
+/// taking out one step for each `line` of height. A touchpad sends many deltas smaller than a line; adding them up until
+/// a line is reached keeps a program from scrolling far too fast. A positive step is up (older), as the scrollback is.
+/// Returns the steps (signed) and the pixels still left over, which the next scroll adds to.
+fn wheel_steps(left_over: f32, dy: f32, line: f32) -> (i32, f32) {
+    if line <= 0.0 {
+        return (0, 0.0);
+    }
+    let total = left_over + dy;
+    let steps = (total / line) as i32;
+    (steps, total - steps as f32 * line)
+}
+
 fn select(open: &Open, drag: &Drag) {
     let screen = open.session.snapshot();
     if drag.phase == Phase::Down {
         open.session.interact();
+        // Decide where the whole drag goes when it begins. If the program started or stopped using the mouse between
+        // the press and the release, routing each event afresh would send it a press without a release, or the reverse.
+        open.to_program.set(to_program(screen.mouse_tracking, drag.press_mods.shift));
     }
-    // A program that asked for the mouse gets the press, drag and release, unless Shift is held to mark text instead.
-    if to_program(screen.mouse_tracking, drag.press_mods.shift) {
+    // A program that asked for the mouse gets the press, drag and release, unless Shift was held to mark text instead.
+    if open.to_program.get() {
         let kind = match drag.phase {
             Phase::Down => MouseKind::Press,
             Phase::Up => MouseKind::Release,
@@ -780,6 +806,28 @@ mod tests {
     }
 
     #[test]
+    fn a_wheel_to_a_program_steps_once_a_line_and_keeps_the_rest() {
+        let line = 20.0;
+        // A touchpad's many small deltas add up: half a line each time, so a step lands on every second one.
+        let mut left = 0.0;
+        let mut steps = Vec::new();
+        for _ in 0..5 {
+            let (made, rest) = wheel_steps(left, 10.0, line);
+            steps.push(made);
+            left = rest;
+        }
+        assert_eq!(steps, [0, 1, 0, 1, 0], "a line every two deltas, nothing lost");
+        assert_eq!(left, 10.0, "half a line is still waiting");
+        // A mouse wheel's larger notch makes several steps at once, and the leftover carries the sign it had.
+        assert_eq!(wheel_steps(0.0, 50.0, line), (2, 10.0));
+        assert_eq!(wheel_steps(0.0, -50.0, line), (-2, -10.0));
+        // A reversal cancels against what was left over, rather than stepping the wrong way.
+        assert_eq!(wheel_steps(15.0, -10.0, line), (0, 5.0));
+        // A line of zero height, before the terminal knows its size, steps nothing.
+        assert_eq!(wheel_steps(5.0, 100.0, 0.0), (0, 0.0));
+    }
+
+    #[test]
     fn letters_arrive_as_they_were_typed() {
         let polish = press(Key::Text("ż".into()), Mods { alt: true, ..Mods::NONE });
         assert_eq!((polish.text.as_deref(), polish.alt), (Some("ż"), false));
@@ -887,6 +935,8 @@ mod tests {
                     session,
                     size: Cell::new((0, 0)),
                     anchor: Cell::new(None),
+                    to_program: Cell::new(false),
+                    wheel: Cell::new(0.0),
                     drawn: 0,
                     broken: false,
                     typed: Default::default(),
