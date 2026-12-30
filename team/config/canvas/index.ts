@@ -41,6 +41,7 @@ const RPC = {
 		keep: { input: object({ session: text, path: text }), output: object({ path: text }), errors: refused },
 		trash: { input: object({}), output: object({ folder: text, days: { type: "number" }, files: { type: "array" }, new: { type: "array" } }) },
 		told: { input: object({ ids: { type: "array", items: text } }), output: object({ folder: text, days: { type: "number" }, files: { type: "array" }, new: { type: "array" } }) },
+		discard: { input: object({ path: text }), output: object({ id: { anyOf: [text, { type: "null" }] } }), errors: refused },
 		back: { input: object({ session: text, id: text }), output: object({ path: text }), errors: refused },
 	},
 	events: { changed: { schema: object({ session: text, canvas: layout }) } },
@@ -170,6 +171,10 @@ const plugin: Plugin.Plugin = {
 			told: async (input) => {
 				await trash.told((input as { ids: string[] }).ids)
 				return trash.list()
+			},
+			discard: (input, failures) => {
+				const { path } = input as { path: string }
+				return told(trash.discard(path).then((id) => ({ id: id ?? null })), failures)
 			},
 			back: (input, failures) => {
 				const { session, id } = input as { session: string; id: string }

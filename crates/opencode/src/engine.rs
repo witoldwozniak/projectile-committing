@@ -595,6 +595,7 @@ impl Opencode {
                 self.file(ticket, files::What::Watch { directory, path });
             }
             Command::Changes { directory, since } => self.file(ticket, files::What::Changes { directory, since }),
+            Command::Within { directory, path } => self.file(ticket, files::What::Within { directory, path }),
             Command::StartGit { directory } => {
                 // OpenCode loads the folder anew then, and drops what waits there.
                 let there =
