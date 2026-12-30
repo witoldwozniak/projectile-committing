@@ -105,7 +105,11 @@ pub(crate) fn bring_back<H: TextBoxHost>(s: &mut H, session: &str, name: &str) {
     match keep::take_aside(s, name) {
         Ok(Some((back, lost))) => {
             let draft = s.text_box_mut().draft_mut(session).expect("it is ready");
+            let stays = back.files.iter().any(crate::Attached::is_unread);
             draft.bring(back).expect("it is ready");
+            if stays && let Err(why) = keep::drop_aside(s, session, name) {
+                s.say(why);
+            }
             if !lost.is_empty() {
                 s.say(keep::missing(&lost));
             }

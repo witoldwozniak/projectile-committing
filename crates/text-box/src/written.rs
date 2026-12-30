@@ -69,6 +69,13 @@ impl PartialEq for Stored {
     }
 }
 
+impl Attached {
+    /// Whether its content is in a file that couldn't be read so far.
+    pub(crate) fn is_unread(&self) -> bool {
+        self.file.data.is_none() && self.stored.0.is_some()
+    }
+}
+
 impl From<Attachment> for Attached {
     fn from(file: Attachment) -> Attached {
         Attached { file, path: None, stored: Stored::default() }

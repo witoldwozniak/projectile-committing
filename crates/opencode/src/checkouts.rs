@@ -14,7 +14,8 @@ use crate::computer::Computer;
 use crate::guard::{is_folder_gone, is_no_file};
 use crate::server::encode;
 
-/// The checkouts of worktrees by their folders, as OpenCode said them once. They stay the same as long as both are there.
+/// The checkouts of worktrees by their folders, as OpenCode said them once. Another worktree can be in the same folder later,
+/// from another clone.
 const KEPT: &str = "checkouts.json";
 
 /// What could be told at once, and the folders that OpenCode has to be asked about one by one.
@@ -50,7 +51,11 @@ pub async fn find(
         let checkout = match around {
             Some((folder, true)) => Some(folder.to_owned()),
             Some((folder, false)) => {
-                let known = kept.get(folder).filter(|main| {
+                let is_same = |main: &str| {
+                    let now = computer.and_then(|computer| computer.checkout_of(folder));
+                    now.is_none_or(|now| now == main)
+                };
+                let known = kept.get(folder).filter(|main| is_same(main)).filter(|main| {
                     rows.iter().filter(is_main).any(|row| row["directory"].as_str() == Some(main.as_str()))
                 });
                 known.cloned()
@@ -142,7 +147,7 @@ mod tests {
     use crate::calls::tests::played;
 
     #[derive(Default)]
-    struct Memory(Mutex<Option<String>>);
+    struct Memory(Mutex<Option<String>>, Mutex<Option<String>>);
 
     impl Computer for Memory {
         fn ask(&self, _: &str, _: &[&str], _: &str, _: &dyn Fn(&str) -> bool) -> Result<Option<String>, String> {
@@ -154,6 +159,9 @@ mod tests {
         fn keep(&self, _: &str, text: &str) -> Result<(), String> {
             *self.0.lock().unwrap() = Some(text.to_owned());
             Ok(())
+        }
+        fn checkout_of(&self, folder: &str) -> Option<String> {
+            self.1.lock().unwrap().clone().filter(|_| folder == "/trees/one")
         }
         fn started(&self, _: u32, _: &str) -> Option<Time> {
             None
@@ -226,6 +234,11 @@ mod tests {
         asked.lock().unwrap().clear();
         assert_eq!(look(), (vec![clone(), clone(), Checkout::Own, clone(), Checkout::Own], vec![]));
         assert!(!asked.lock().unwrap().iter().any(|words| words.contains("/api/location")), "none is started again");
+        // What Git notes there says the same, and later that the folder is a worktree of another checkout.
+        *memory.1.lock().unwrap() = Some("/work/clone".into());
+        assert_eq!(look().1, Vec::<String>::new());
+        *memory.1.lock().unwrap() = Some("/work/plain".into());
+        assert_eq!(look(), (vec![clone(), clone(), Checkout::Own, Checkout::Own], vec!["/trees/one".into()]));
     }
 
     #[test]
