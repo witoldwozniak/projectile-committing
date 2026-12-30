@@ -291,6 +291,10 @@ pub struct Opencode {
     pub(crate) runs_asked: Instant,
     /// By directory.
     readers: HashMap<String, Reader>,
+    /// What the window was told last about each folder whose lists loaded.
+    catalogs: HashMap<String, types::Catalog>,
+    /// The conversation that moved the server's default model last, as far as its events say.
+    used_last: Option<String>,
     tickets: u64,
     /// What to say at the next [`Agents::poll`].
     news: Vec<Update>,
@@ -451,6 +455,8 @@ impl Opencode {
             alarm_set: false,
             runs_asked: Instant::now(),
             readers: HashMap::new(),
+            catalogs: HashMap::new(),
+            used_last: None,
             tickets: 0,
             news: Vec::new(),
             told: Told::default(),
@@ -853,8 +859,45 @@ impl Opencode {
         let taken = self.readers.iter().filter_map(|(directory, reader)| Some((directory.clone(), reader.take()?)));
         for (directory, answers) in taken.collect::<Vec<_>>() {
             let catalog = answers.as_ref().map(translate::catalog).map_err(Clone::clone);
+            self.catalogs.remove(&directory);
+            self.catalogs.extend(catalog.clone().ok().map(|catalog| (directory.clone(), catalog)));
             self.news.push(Update::Catalog { directory, catalog });
         }
+        let taken =
+            self.readers.iter().filter_map(|(directory, reader)| Some((directory, reader, reader.take_default()?)));
+        for (directory, reader, model) in taken {
+            // Before the lists are here, or after they failed, they bring it themselves.
+            let Some(catalog) = self.catalogs.get_mut(directory) else { continue };
+            match model.as_ref().map(translate::default_model) {
+                Ok(model) if model == catalog.default_model => {}
+                Ok(model) => {
+                    catalog.default_model = model;
+                    self.news.push(Update::Catalog { directory: directory.clone(), catalog: Ok(catalog.clone()) });
+                }
+                // The lists say what is wrong, where the person sees it.
+                Err(_) => reader.request(&self.server, directory),
+            }
+        }
+    }
+
+    /// Reads the server's default model again when `ty` may have changed it. Without one in the settings, it is that of
+    /// the conversation that was used last: of the one that the server wrote something about last, which is no thread, is
+    /// not archived and has a model.
+    fn moves_default(&mut self, session: &str, ty: &str, data: &Value) {
+        let Some(what) = ty.strip_prefix("session.") else { return };
+        // After these the conversation is another one for that rule.
+        let changes = ["created", "model.selected", "archived", "unarchived", "deleted"].contains(&what);
+        // These only make it the last one. The begin and the end of a run are not among them.
+        let touches = ["inbox.enqueued", "step.started", "step.ended", "step.failed", "agent.selected", "renamed"];
+        let touches = touches.iter().chain(&["moved", "revert.staged", "revert.cleared", "revert.committed"]);
+        let touches = touches.clone().any(|one| *one == what) && self.used_last.as_deref() != Some(session);
+        let thread =
+            data["parentID"].is_string() || self.sessions.get(session).is_some_and(|known| known.parent.is_some());
+        if thread || !(changes || touches) {
+            return;
+        }
+        self.used_last = Some(session.to_owned());
+        self.readers.iter().for_each(|(directory, reader)| reader.request_default(&self.server, directory));
     }
 
     // What is asked of the server
@@ -1844,12 +1887,7 @@ impl Opencode {
             self.call(None, What::Details { session: session.to_owned() });
         }
         self.halts_event(session, ty, data);
-        // Without a model in the settings, the server's default one is that of the conversation that was used last.
-        let used = ["model.selected", "archived", "unarchived", "deleted", "execution.started"];
-        let used = used.iter().chain(&["execution.succeeded", "execution.failed", "execution.interrupted"]);
-        if ty.strip_prefix("session.").is_some_and(|what| used.clone().any(|one| *one == what)) {
-            self.readers.iter().for_each(|(directory, reader)| reader.request(&self.server, directory));
-        }
+        self.moves_default(session, ty, data);
         if matches!(ty, "session.step.ended" | "session.compaction.ended" | "session.revert.committed") {
             self.read_context(session);
         }

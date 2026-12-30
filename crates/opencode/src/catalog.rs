@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use opencode_kit::async_task::spawn_async_after;
+use opencode_kit::async_task::{sleep_async, spawn_async_after};
 use opencode_kit::client::Server;
 use opencode_kit::integration::location_query;
 use rune::Waker;
@@ -15,6 +15,9 @@ use crate::reasons::{note, plain_text};
 /// The server announces each list that changed on its own. Waiting this long turns a burst into one read.
 const SETTLE: Duration = Duration::from_millis(150);
 
+/// How long the default model is left alone after it was read. A conversation that works moves it with every step.
+const PAUSE: Duration = Duration::from_secs(1);
+
 /// The lists of one directory. Only the answer to the last request counts.
 #[derive(Default)]
 pub struct Reader(Arc<Shared>);
@@ -24,11 +27,14 @@ struct Shared {
     /// The number of the last request.
     last: AtomicU64,
     slot: Mutex<Slot>,
+    /// Whether the default model is being read, and whether it was asked for again since that began.
+    default: Mutex<(bool, bool)>,
 }
 
 #[derive(Default)]
 struct Slot {
     answer: Option<Result<Answers, String>>,
+    default: Option<Result<Value, String>>,
     waker: Option<Waker>,
 }
 
@@ -86,6 +92,42 @@ impl Reader {
     pub fn take(&self) -> Option<Result<Answers, String>> {
         self.0.slot().answer.take()
     }
+
+    /// Reads only [`Answers::default_model`] again, which changes far more often than the lists. One read runs at a time:
+    /// whatever asks during it gets one more after it, however often that was.
+    pub fn request_default(&self, server: &Server, directory: &str) {
+        let reads = |shared: &Shared, ended: bool| {
+            let mut state = shared.default.lock().expect("nobody panics while holding it");
+            let (reading, again) = *state;
+            *state = if ended { (again, false) } else { (true, reading) };
+            if ended { again } else { !reading }
+        };
+        if !reads(&self.0, false) {
+            return;
+        }
+        let (shared, server, directory) = (self.0.clone(), server.clone(), directory.to_owned());
+        let read = async move {
+            loop {
+                let answer = default_model(&server, &directory).await;
+                let waker = {
+                    let mut slot = shared.slot();
+                    slot.default = Some(answer);
+                    slot.waker.clone()
+                };
+                waker.inspect(|wake| wake());
+                sleep_async(PAUSE).await;
+                if !reads(&shared, true) {
+                    return;
+                }
+            }
+        };
+        spawn_async_after("default model", SETTLE, read).expect("no timer thread");
+    }
+
+    /// The default model, if it was read since the last time.
+    pub fn take_default(&self) -> Option<Result<Value, String>> {
+        self.0.slot().default.take()
+    }
 }
 
 async fn fetch(server: &Server, directory: &str) -> Result<Answers, String> {
@@ -103,15 +145,10 @@ async fn fetch(server: &Server, directory: &str) -> Result<Answers, String> {
         let names = paths.filter_map(|path| path.rsplit('/').next()?.strip_suffix(".md"));
         own_commands.extend(names.map(str::to_owned));
     }
-    // This one is no list: the server leaves `data` out while it has no model.
-    let default_model =
-        server.get_ready(&format!("/api/model/default{query}")).await.map(|mut answer| answer["data"].take());
-    let default_model =
-        default_model.map_err(|e| format!("The default model didn't load: {}", plain_text(&e.to_string())));
     Ok(Answers {
         providers: get("provider").await?,
         models: get("model").await?,
-        default_model: default_model?,
+        default_model: default_model(server, directory).await?,
         agents: get("agent").await?,
         integrations: get("integration").await?,
         commands: get("command").await?,
@@ -119,6 +156,13 @@ async fn fetch(server: &Server, directory: &str) -> Result<Answers, String> {
         own_commands,
         directory: directory.to_owned(),
     })
+}
+
+/// This one is no list: the server leaves `data` out while it has no model.
+async fn default_model(server: &Server, directory: &str) -> Result<Value, String> {
+    let answer = server.get_ready(&format!("/api/model/default{}", location_query(Some(directory)))).await;
+    let model = answer.map(|mut answer| answer["data"].take());
+    model.map_err(|e| format!("The default model didn't load: {}", plain_text(&e.to_string())))
 }
 
 /// The rows of a list. The server sends most lists as `{ "location": …, "data": […] }`, and some as a bare `[…]`.
@@ -135,6 +179,32 @@ fn rows(text: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_model_is_read_alone_and_once_at_a_time() {
+        let (server, asked) = crate::calls::tests::played(|count, _| {
+            Some((200, serde_json::json!({"data": {"id": format!("m{count}"), "providerID": "p"}})))
+        });
+        let reader = Reader::default();
+        let read = |reader: &Reader| loop {
+            match reader.take_default() {
+                Some(answer) => return answer.unwrap()["id"].as_str().unwrap().to_owned(),
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        // However often it is asked for while one read runs, one more follows it.
+        (0..20).for_each(|_| reader.request_default(&server, "/work"));
+        assert_eq!(read(&reader), "m1");
+        (0..20).for_each(|_| reader.request_default(&server, "/work"));
+        assert_eq!(read(&reader), "m2");
+        std::thread::sleep(PAUSE * 2);
+        assert!(reader.take_default().is_none() && reader.take().is_none(), "nobody asked for a third");
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked, vec!["GET /api/model/default?location%5Bdirectory%5D=%2Fwork"; 2], "none of the lists");
+        // After that it begins again.
+        reader.request_default(&server, "/work");
+        assert_eq!(read(&reader), "m3");
+    }
 
     #[test]
     fn both_shapes_of_a_list_are_read() {

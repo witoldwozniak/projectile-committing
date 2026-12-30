@@ -497,7 +497,7 @@ pub fn catalog(answers: &Answers) -> Catalog {
     });
     // The server says which one it takes: the one of the settings, otherwise the one of the conversation that was used
     // last, otherwise the first that it has. The settings alone may name one that isn't there.
-    let default_model = model_in(&answers.default_model);
+    let default_model = default_model(&answers.default_model);
     let models: Vec<Model> = models.collect();
     Catalog {
         agents: agents.collect(),
@@ -555,6 +555,11 @@ fn shortcuts(answers: &Answers) -> Vec<Shortcut> {
         Shortcut { id, name: text(&row, "name"), description, kind: ShortcutKind::Skill, from }
     });
     commands.chain(skills).collect()
+}
+
+/// The server's answer about its default model.
+pub fn default_model(answer: &Value) -> Option<ModelChoice> {
+    model_in(answer)
 }
 
 /// A model in the settings: `provider/model`, or an object with both.

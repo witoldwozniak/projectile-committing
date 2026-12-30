@@ -991,6 +991,28 @@ fn on_harbor_as_set_up() -> Drawn {
     drawn
 }
 
+/// Otherwise the conversation would get the model as its own, and not follow its agent or the default any more.
+#[test]
+fn a_kept_message_takes_no_model_along_that_nobody_chose() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    let known = drawn.state.store.session(HARBOR).unwrap().clone();
+    hear(&mut drawn, Update::Session(Box::new(Session { model: None, ..known })));
+    hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting: Vec::new() });
+    works(&mut drawn);
+    assert!(words(&mut drawn).contains("Large, Harbor Max (default)"));
+    // Other rights wait for the end of the turn.
+    change(&mut drawn, |draft| draft.pick.permissions = Some(PermissionMode::FullAccess));
+    queues(&mut drawn, "kept");
+    let kept = draft(&drawn).later()[0].pick.clone();
+    assert_eq!((kept.model, kept.permissions), (None, Some(PermissionMode::FullAccess)));
+    assert_eq!(draft(&drawn).pick.model, None);
+    assert!(words(&mut drawn).contains("Large, Harbor Max (default)"), "the button goes on saying whose it is");
+    // One that was chosen goes along as before.
+    change(&mut drawn, |draft| draft.pick.model = Some(model("garden", "wide")));
+    queues(&mut drawn, "chosen");
+    assert_eq!(draft(&drawn).later()[1].pick.model, Some(model("garden", "wide")));
+}
+
 /// It would run with the rights of the one that goes out before it now.
 #[test]
 fn a_message_as_set_up_asks_first_when_another_is_moved_before_it() {
@@ -3820,6 +3842,30 @@ fn without_a_choice_the_button_names_the_model_that_answers() {
     type_in(&mut drawn, "Hello");
     press(&mut drawn, Key::Enter);
     assert_eq!(sent(&drawn).0.model, None);
+}
+
+/// The name gives way and the mark doesn't: without it nobody sees that the model wasn't chosen.
+#[test]
+fn a_name_that_is_cut_off_keeps_the_mark_of_the_default() {
+    let stage = || {
+        let mut stage = crate::scenes::model_default(Look::dark().for_touch());
+        let mut catalog = crate::scenes::catalog();
+        catalog.models[0].name = "A model with a very long name indeed".into();
+        stage.hear(Update::Catalog { directory: "/work/lighthouse".into(), catalog: Ok(catalog) });
+        stage
+    };
+    let whole = rune::text::measure(crate::choice::DEFAULT_MODEL, &[], look::text::SMALL, None).0;
+    // From a small phone to one that still has no room for the whole name.
+    for width in [320.0, 360.0, 390.0, 430.0] {
+        let mut drawn = draw(stage(), (width, 420.0), crate::scenes::draw);
+        rest(&mut drawn);
+        let [button, mark] = ["model-ses_lighthouse", "model-ses_lighthouse-mark"]
+            .map(|key| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't drawn at {width}")).0);
+        assert!(mark[2] >= whole.floor(), "all of it at {width}: {mark:?}");
+        assert!(mark[0] >= button[0] && mark[0] + mark[2] <= button[0] + button[2], "inside the button at {width}");
+        assert!(button[0] + button[2] <= width, "and the button in the window at {width}: {button:?}");
+        assert!(mark[0] - button[0] > 40.0, "something of the name is left before it at {width}");
+    }
 }
 
 #[test]

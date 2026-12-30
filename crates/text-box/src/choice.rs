@@ -25,6 +25,12 @@ pub fn now<H: TextBoxHost>(s: &H, session: &str) -> Picked {
     }
 }
 
+/// What a message that is kept until the turn is over goes out with: all that the buttons show, but no model that nobody
+/// chose. That one would become the conversation's own, and it would no longer follow its agent or the default.
+pub(crate) fn to_keep<H: TextBoxHost>(s: &H, session: &str) -> Picked {
+    Picked { model: chosen(s, session), ..now(s, session) }
+}
+
 /// The model that somebody chose for the next message of `session`: here, for the conversation, or in the settings.
 fn chosen<H: TextBoxHost>(s: &H, session: &str) -> Option<ModelChoice> {
     let pick = s.text_box().draft(session).and_then(|draft| draft.pick.model.clone());
@@ -427,13 +433,16 @@ pub(crate) fn star<H: TextBoxHost>(s: &mut H, model: &ModelChoice) {
     s.change_settings(settings);
 }
 
-/// The name on the button. It names the provider too when the same model is there through another, and says when nobody
-/// chose the model. "Model" only while nobody can know which one answers.
-pub(crate) fn model_name<H: TextBoxHost>(s: &H, session: &str) -> String {
-    let Some(now) = now(s, session).model else { return "Model".into() };
+/// What stands behind the name of a model that nobody chose.
+pub(crate) const DEFAULT_MODEL: &str = "(default)";
+
+/// The name on the button, and whether nobody chose that model. It names the provider too when the same model is there
+/// through another. `None` while nobody can know which one answers.
+pub(crate) fn model_name<H: TextBoxHost>(s: &H, session: &str) -> Option<(String, bool)> {
+    let now = now(s, session).model?;
     let (name, through) = names(s, session, &now);
     let name = through.map_or(name.clone(), |provider| format!("{name}, {provider}"));
-    if chosen(s, session).is_some() { name } else { format!("{name} (default)") }
+    Some((name, chosen(s, session).is_none()))
 }
 
 /// The name of a model, and that of its provider when another one offers the same.

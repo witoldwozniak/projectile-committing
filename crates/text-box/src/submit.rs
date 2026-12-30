@@ -182,9 +182,9 @@ pub(crate) fn steer<H: TextBoxHost>(s: &mut H, session: &str, now: bool, tx: &mu
     }
 }
 
-/// Keeps `message` until the turn is over, with all that the buttons show and what `pick` changes about that.
+/// Keeps `message` until the turn is over, with all that was chosen and what `pick` changes about that.
 fn keep_for_later<H: TextBoxHost>(s: &mut H, session: &str, message: Written, pick: Picked) {
-    let shown = choice::now(s, session);
+    let shown = choice::to_keep(s, session);
     let draft = s.text_box_mut().draft_mut(session).expect("who sends has a text box");
     draft.send_later(message, pick.or(shown.clone()), shown);
 }
