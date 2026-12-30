@@ -88,3 +88,29 @@ fn it_ends_when_the_team_is_killed() {
     assert!(!late.status.success() && said.contains("is gone"), "{said}");
     fs::remove_dir_all(home).unwrap();
 }
+
+/// It holds the server's password. Whoever may read everything still can, so as that user this shows nothing.
+#[test]
+fn no_other_program_of_the_user_can_look_into_it() {
+    let home = std::env::temp_dir().join(format!("delivery-closed-{}", std::process::id()));
+    fs::create_dir_all(&home).unwrap();
+    let mut program = Command::new(env!("CARGO_BIN_EXE_projectile-committing-delivery"));
+    program.env_clear().env("HOME", &home).env("PROJECTILE_COMMITTING_TRACKER", "/nowhere/tracker");
+    let mut program = program.stderr(std::process::Stdio::null()).spawn().unwrap();
+    let (socket, start) = (home.join(".local/share/projectile-committing/delivery.sock"), Instant::now());
+    while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+        assert!(start.elapsed() < Duration::from_secs(20), "waited too long for the start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let open: Vec<_> = ["environ", "mem"]
+        .into_iter()
+        .filter(|what| fs::File::open(format!("/proc/{}/{what}", program.id())).is_ok())
+        .collect();
+    program.kill().unwrap();
+    program.wait().unwrap();
+    fs::remove_dir_all(home).unwrap();
+    // SAFETY: it only says who runs this.
+    if unsafe { libc::getuid() } != 0 {
+        assert!(open.is_empty(), "{open:?} can be read");
+    }
+}
