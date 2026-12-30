@@ -2210,6 +2210,8 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     let field = format!("text-box-{THREAD}/prompt");
     settle(&mut drawn);
     assert!(drawn.find("thread-bar").is_some() && drawn.find(&field).is_none());
+    let coordinator = drawn.state.name(drawn.state.store.root(THREAD));
+    assert!(host::words(&mut drawn).contains(&format!("Write to #{coordinator} instead.")));
 
     // It takes the keyboard from nobody.
     told.borrow_mut().news.push(Update::Record(Box::new(task_of_worker(TaskState::NeedsUser, 2))));

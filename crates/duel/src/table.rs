@@ -14,6 +14,8 @@ use crate::{DuelHost, bits, task};
 const FEW: usize = 10;
 /// How wide a number and at least a name is.
 const CELL: f32 = 52.0;
+/// "No winner" is longer than the names of the others.
+const LAST_CELL: f32 = 88.0;
 const NAME: f32 = 160.0;
 
 /// How a model did.
@@ -104,10 +106,13 @@ pub fn view<H: DuelHost>(s: &H) -> El {
         option(Some(kind.clone()), words)
     });
     let options = row().w_full().flex_wrap().gap(space::XS).role("radiogroup").child(all).children(options);
-    let cell = |words: String| row().w(CELL).shrink_by(0.0).justify_end().child(bits::body(look, words));
+    let cell = |(at, words): (usize, String)| {
+        let wide = if at == 4 { LAST_CELL } else { CELL };
+        row().w(wide).shrink_by(0.0).justify_end().child(bits::body(look, words))
+    };
     let line = |name: El, cells: [String; 5]| {
         // Where it is narrow, the numbers go below the name, which stays whole.
-        let cells = row().shrink_by(0.0).children(cells.into_iter().map(cell));
+        let cells = row().shrink_by(0.0).children(cells.into_iter().enumerate().map(cell));
         let name = name.grow(1.0).flex_basis(NAME).min_w(0.0);
         row()
             .w_full()

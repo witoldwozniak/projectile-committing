@@ -394,11 +394,14 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
     });
     // On the display, it stands beside that conversation mostly.
     let open = s.place() == Place::Session(root.clone());
+    let mut words = "You can write here only when this agent asks you something.".to_owned();
+    if root != session && s.store().session(&root).is_some() {
+        words += &format!(" Write to #{} instead.", s.name(&root));
+    }
     let back = (root != session && !open && s.store().session(&root).is_some()).then(|| {
         look::button(look, "to-coordinator", "Open the conversation")
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(root.clone()), tx))
     });
-    let words = "This thread gets its work from the conversation that started it.";
     let bar = row()
         .key("thread-bar")
         .w_full()
