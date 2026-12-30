@@ -160,24 +160,32 @@ pub fn question<H: ProjectsHost>(s: &H, plan: &Plan) -> String {
     let projects = &s.store().projects;
     let (from, to) = (&plan.what.from, &plan.to);
     let (name, there) = (projects.short_name(&plan.what.parts[0].home), projects.short_name(to));
-    let inside: Vec<String> = plan
-        .steps
-        .iter()
-        .filter(|step| !step.part.rest.is_empty())
-        .map(|step| format!("\u{201c}{}\u{201d}", projects.short_name(&step.part.home)))
-        .collect();
-    let along =
-        if inside.is_empty() { String::new() } else { format!(" With it goes what is inside: {}.", inside.join(", ")) };
+    let names = |goes: bool| -> Vec<String> {
+        let inside = plan.what.parts.iter().filter(|part| !part.rest.is_empty());
+        let inside = inside.filter(|part| plan.steps.iter().any(|step| step.part == **part) == goes);
+        inside.map(|part| format!("\u{201c}{}\u{201d}", projects.short_name(&part.home))).collect()
+    };
+    let (goes, stays) = (names(true).join(", "), names(false).join(", "));
+    let mut more = String::new();
+    if !goes.is_empty() {
+        more += &format!(" With it goes what is inside: {goes}.");
+    }
+    if !stays.is_empty() {
+        more += &format!(" Not there, and so not moved: {stays}.");
+    }
+    if s.same_folders() && !Path::new(from).is_dir() {
+        more += " Nothing can go back to the old folder while it is gone, only on to another one.";
+    }
     if plan.steps.first().is_some_and(|step| step.joins) {
         return format!(
             "\u{201c}{there}\u{201d} in {to} is another project already. The channels of \u{201c}{name}\u{201d} from {from} would \
              join it, and their agents would change its files. The tasks and settings of \u{201c}{name}\u{201d} don't come \
-             along.{along} Is that what you want?"
+             along, and of what agents may do the stricter counts.{more} Is that what you want?"
         );
     }
     format!(
         "The channels of \u{201c}{name}\u{201d} would continue in {to} instead of {from}, and their agents would change the files \
-         there.{along} Is that the folder of the project?"
+         there.{more} Is that the folder of the project?"
     )
 }
 

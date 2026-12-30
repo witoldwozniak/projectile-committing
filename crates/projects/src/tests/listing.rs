@@ -499,6 +499,11 @@ fn a_renamed_folder_that_was_opened_gets_all_that_was_kept_for_the_old_one() {
         assert!(said.contains(&format!("in {new} instead of {old}")), "{here}: {said}");
         assert!(sent_to(&drawn.state.done).is_empty(), "only after the question");
     }
+    // A project that has nothing to do with it isn't told of it.
+    let mut stage = crate::scenes::left_behind(Look::dark());
+    let garden = stage.store.conversations("/work/garden")[0].id.clone();
+    assert!(moves::folder_note(&stage, &garden).is_none());
+    stage.part.rules.clear();
     // Whoever took the old one off the list doesn't want to hear of it.
     let mut stage = crate::scenes::left_behind(Look::dark());
     let begun = types::Session {
@@ -562,6 +567,10 @@ fn a_project_inside_of_another_one_goes_along_with_what_is_its_own() {
     assert_eq!(to(&stage, &what, "pier"), [(old.clone(), pier.clone()), (inner.clone(), there.clone())]);
     let plan = moves::plan(&stage, &what, &pier);
     assert!(moves::question(&stage, &plan).contains("With it goes what is inside: \u{201c}inner\u{201d}."));
+    let plan = moves::plan(&stage, &what, &all.at("garden"));
+    let asks = moves::question(&stage, &plan);
+    assert!(asks.contains("Not there, and so not moved: \u{201c}inner\u{201d}."), "{asks}");
+    assert!(asks.contains("Nothing can go back to the old folder"), "{asks}");
     // In a wrong folder there is no such project, so the inner one stays, and comes along to the right one.
     moves::start(&mut stage, &what, &all.at("garden"), &mut Tx::default());
     let goes = sent_to(&stage.done);

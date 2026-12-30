@@ -1913,6 +1913,52 @@ fn a_project_that_moves_into_an_opened_folder_brings_its_record() {
     let removes = types::tracker::Change::Remove { id: "project_2".into(), revision: 1 };
     assert!(sent[0] == removes && sent.len() == 2, "{sent:?}");
     assert!(matches!(&sent[1], types::tracker::Change::Save { id, .. } if id == "project_1"));
+
+    // One with a report isn't empty, and neither goes.
+    let report = types::tracker::Report {
+        project: "project_3".into(),
+        now: "It is lit.".into(),
+        waits: String::new(),
+        next: String::new(),
+    };
+    let report = types::tracker::Content::Report(report);
+    let report = types::tracker::sample("report_1", types::tracker::Author::User, 1, report);
+    let all = vec![record("project_1", "/b", 1), record("project_3", "/c", 1), report];
+    told.borrow_mut().news.push(types::tracker::Update::All(all));
+    app.poll(0.0, &mut Tx::default());
+    told.borrow_mut().sent.clear();
+    app.folder_moved("/b", "/c", false);
+    assert!(told.borrow().sent.is_empty(), "{:?}", told.borrow().sent);
+}
+
+/// The server can refuse to move one. Its old folder is a project again then, and needs a record for its tasks.
+#[test]
+fn a_folder_that_keeps_a_conversation_gets_a_record_again() {
+    use ::projects::ProjectsHost as _;
+    let (mut app, _) = asking_in("/a", false);
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session("ses_a", None, "/a", 1)]);
+    let record = |directory: &str| {
+        let content = types::tracker::Content::Project(types::tracker::Project {
+            name: "a".into(),
+            directory: directory.into(),
+            state: types::tracker::ProjectState::Active,
+        });
+        types::tracker::Update::All(vec![types::tracker::sample("project_1", types::tracker::Author::User, 1, content)])
+    };
+    told.borrow_mut().news.push(record("/a"));
+    app.poll(0.0, &mut Tx::default());
+    app.folder_moved("/a", "/b", false);
+    told.borrow_mut().news.push(record("/b"));
+    let made = |app: &mut App, at: f64| {
+        told.borrow_mut().sent.clear();
+        (0..2).for_each(|_| _ = app.poll(at, &mut Tx::default()));
+        let is = |change: &types::tracker::Change| matches!(change, types::tracker::Change::Save { content: types::tracker::Content::Project(one), .. } if one.directory == "/a");
+        told.borrow().sent.iter().any(is)
+    };
+    assert!(!made(&mut app, 1.0), "it may still be on its way");
+    assert!(made(&mut app, 60.0));
 }
 
 /// What was saved for the first folder isn't in the way later, so only the second move would show it.
