@@ -589,6 +589,145 @@ fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
     assert!(!is_opening(&stage));
 }
 
+/// The words are those of `format/display/discard.json` and `back.json`.
+#[test]
+fn a_file_is_taken_back_only_after_a_second_click_and_undo_brings_it_again() {
+    let example = |name: &str| -> Value {
+        let path = format!("{}/../../format/display/{name}.json", env!("CARGO_MANIFEST_DIR"));
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let sent = |s: &Window, wanted: &str| {
+        let all = s.done.iter().enumerate().filter_map(|(at, done)| match done {
+            Done::Sent(Command::Display { method, input, .. }) if method == wanted => {
+                Some((Ticket(at as u64 + 1), input.clone()))
+            }
+            _ => None,
+        });
+        all.collect::<Vec<_>>()
+    };
+    let answers = |drawn: &mut Runtime<Window>, ticket, answer| {
+        drawn.update(|s, tx| hear(s, &Update::Display { ticket: Some(ticket), session: ROOT.into(), answer }, tx));
+        drawn.frame(1.0 / 60.0);
+    };
+    let looks = |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Changes { .. }))).count();
+    let mut drawn = drawn(shows(Look::dark(), &[&[(changes(), true)]]), LONE);
+    click(&mut drawn, "discard-src/lamp.rs");
+    drawn.frame(1.0 / 60.0);
+    assert!(sent(&drawn.state, "discard").is_empty(), "it asks first");
+    click(&mut drawn, "discard-no");
+    drawn.frame(1.0 / 60.0);
+    assert!(drawn.find("discard-yes-src/lamp.rs").is_none());
+
+    click(&mut drawn, "discard-src/lamp.rs");
+    drawn.frame(1.0 / 60.0);
+    click(&mut drawn, "discard-yes-src/lamp.rs");
+    let [(ticket, input)] = &sent(&drawn.state, "discard")[..] else { panic!("one question") };
+    assert_eq!(*input, example("discard")["request"]["body"]["input"]);
+    let before = looks(&drawn.state);
+    answers(&mut drawn, *ticket, Ok(example("discard")["response"]["body"]["output"].clone()));
+    assert!(words(&mut drawn).contains("src/lamp.rs is as in the last commit again."));
+    drawn.update(|s, tx| _ = poll(s, tx));
+    assert_eq!(looks(&drawn.state), before + 1, "the changes are read again at once");
+
+    click(&mut drawn, "discard-undo");
+    let [(ticket, input)] = &sent(&drawn.state, "back")[..] else { panic!("one question") };
+    assert_eq!(*input, json!({ "session": ROOT, "id": "2099-12-31-0a1b2c3d4e5f" }));
+    let why = "\"src/lamp.rs\" was changed since. What was there before is in /work/lighthouse/.projectile/trash.";
+    answers(&mut drawn, *ticket, Err(types::agents::DisplayRefusal::Refused(why.into())));
+    assert!(words(&mut drawn).contains("was changed since"));
+}
+
+/// Since the main branch a change can be committed, and the project's Git knows nothing of a repository inside.
+#[test]
+fn only_what_is_not_committed_in_the_project_itself_is_discarded() {
+    let change = |path: &str, change| types::Change { path: path.into(), change, added: 0, removed: 0, patch: None };
+    let bell = types::ChangeKind::Repository { changed: Some(1) };
+    let all = [change("bell/", bell), change("gone.md", types::ChangeKind::Deleted)];
+    for since in [Since::LastCommit, Since::MainBranch] {
+        let mut stage = one(Look::dark(), Item::Changes { since });
+        let id = changes::Id::Since("/work/lighthouse".into(), since);
+        changes::came(&mut stage, &id, &all);
+        changes::toggle(&mut stage, &id, "bell/");
+        changes::came_inside(&mut stage, &id, "bell/", Ok(&[change("bell/ring.md", types::ChangeKind::Modified)]));
+        let drawn = drawn(stage, LONE);
+        let there = |key: &str| drawn.find(key).is_some();
+        assert!(there("open-bell/ring.md") && !there("discard-bell/ring.md") && !there("discard-bell/"));
+        assert_eq!((there("discard-gone.md"), there("open-gone.md")), (since == Since::LastCommit, false));
+    }
+}
+
+#[test]
+fn a_click_shows_what_changed_in_a_repository_inside() {
+    let sent = |s: &Window, is: fn(&Command) -> bool| {
+        let all = s.done.iter().enumerate().filter(|(_, done)| matches!(done, Done::Sent(command) if is(command)));
+        all.map(|(at, _)| Ticket(at as u64 + 1)).collect::<Vec<_>>()
+    };
+    let looks = |s: &Window| sent(s, |command| matches!(command, Command::Within { path, .. } if path == "bell/"));
+    let hears = |drawn: &mut Runtime<Window>, update: Update| {
+        drawn.update(|s, tx| hear(s, &update, tx));
+        drawn.frame(1.0 / 60.0);
+        drawn.frame(1.0 / 60.0);
+    };
+    let change = |path: &str, change, patch: Option<&str>| {
+        let patch = patch.map(str::to_owned);
+        types::Change { path: path.into(), change, added: 1, removed: 0, patch }
+    };
+    let bell = change("bell/", types::ChangeKind::Repository { changed: Some(1) }, None);
+    let all = vec![types::Change { added: 0, ..bell }, change("a.md", types::ChangeKind::Added, None)];
+    let again = |drawn: &mut Runtime<Window>| {
+        drawn.update(|s, tx| {
+            s.clock += 60.0;
+            poll(s, tx);
+        });
+        let ticket = *sent(&drawn.state, |command| matches!(command, Command::Changes { .. })).last().unwrap();
+        hears(drawn, Update::Changes { ticket, changes: all.clone() });
+    };
+    let mut drawn = drawn(shows(Look::dark(), &[&[(changes(), true)]]), LONE);
+    again(&mut drawn);
+    let says = words(&mut drawn);
+    assert!(says.contains("A repository of its own, with 1 changed file") && !says.contains("Empty file"), "{says}");
+    assert!(looks(&drawn.state).is_empty(), "nobody asked for it");
+
+    click(&mut drawn, "inside-bell/");
+    let [first] = looks(&drawn.state)[..] else { panic!("one question") };
+    let ring =
+        |text: &str| vec![change("bell/ring.md", types::ChangeKind::Added, Some(&format!("@@ -0,0 +1 @@\n+{text}\n")))];
+    hears(&mut drawn, Update::Changes { ticket: first, changes: ring("Dong") });
+    let says = words(&mut drawn);
+    assert!(says.contains("bell/ring.md") && says.contains("Dong"), "{says}");
+    let id = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    assert_eq!(drawn.state.part.changes.counts(&id), Some((1, 0)), "only what changed in the project");
+
+    // It stays open, and is looked at again with the project.
+    again(&mut drawn);
+    let [_, second] = looks(&drawn.state)[..] else { panic!("another question") };
+    assert!(words(&mut drawn).contains("Dong"), "until the answer comes");
+    let why = Refusal::Failed("There is no repository in bell/ any more.".into());
+    hears(&mut drawn, Update::Refused { ticket: second, why });
+    let says = words(&mut drawn);
+    assert!(says.contains("There is no repository in bell/ any more.") && !says.contains("Dong"), "{says}");
+
+    again(&mut drawn);
+    click(&mut drawn, "inside-bell/");
+    let last = *looks(&drawn.state).last().unwrap();
+    hears(&mut drawn, Update::Changes { ticket: last, changes: ring("Ding") });
+    assert!(!words(&mut drawn).contains("Ding"), "the user closed it before the answer");
+
+    // Closed and opened again before the first answer: that one is too old.
+    click(&mut drawn, "inside-bell/");
+    let old = *looks(&drawn.state).last().unwrap();
+    drawn.frame(1.0 / 60.0);
+    click(&mut drawn, "inside-bell/");
+    drawn.frame(1.0 / 60.0);
+    click(&mut drawn, "inside-bell/");
+    let new = *looks(&drawn.state).last().unwrap();
+    assert_ne!(old, new);
+    hears(&mut drawn, Update::Changes { ticket: new, changes: ring("Dang") });
+    hears(&mut drawn, Update::Changes { ticket: old, changes: ring("Ding") });
+    let says = words(&mut drawn);
+    assert!(says.contains("Dang") && !says.contains("Ding"), "{says}");
+}
+
 /// Nothing but the click starts it, and the changes are asked for at once then.
 #[test]
 fn a_click_starts_git_where_there_is_none() {
@@ -1508,7 +1647,11 @@ fn each_kind_of_long_thing_scrolls_to_its_end() {
             removed: 0,
             patch: Some(patch),
         };
-        s.part.changes.arrived(&changes::Id::Since("/work/lighthouse".into(), Since::LastCommit), &[change]);
+        s.part.changes.arrived(
+            &changes::Id::Since("/work/lighthouse".into(), Since::LastCommit),
+            &[change],
+            &(std::sync::Arc::new(|| {}) as _),
+        );
     };
     let folder_of = |s: &mut Window| {
         let entry = |at: u32| types::agents::Entry { path: format!("room-{at:02}"), folder: false };
@@ -1633,12 +1776,22 @@ fn links_open_where_the_settings_say() {
     }
     let mail = follows("mailto:keeper@example.org", WebLinks::Display, FileLinks::Dialog, false);
     assert_eq!(mail.done, [Done::Followed("mailto:keeper@example.org".to_owned(), true)]);
-    // A file over the window, so the display stays as it is, or as a tab.
+    // Out of a document on the display as a tab beside it, whatever the setting says.
     let rooms = Item::File { path: "docs/rooms.csv".into(), lines: Some((2, 2)) };
-    let over = follows("rooms.csv:2", WebLinks::Display, FileLinks::Dialog, false);
-    assert_eq!((over.part.over.as_ref().map(|(_, item)| item), over.done.len()), (Some(&rooms), 0));
-    let tab = follows("rooms.csv:2", WebLinks::Display, FileLinks::Display, false);
-    assert_eq!(asked(&tab)[0].1["item"], serde_json::to_value(&rooms).unwrap());
+    for file in [FileLinks::Dialog, FileLinks::Display] {
+        let tab = follows("rooms.csv:2", WebLinks::Display, file, false);
+        assert_eq!(asked(&tab)[0].1["item"], serde_json::to_value(&rooms).unwrap());
+        assert!(tab.part.over.is_none());
+    }
+    // Out of a message, or a document in the dialog, over the window, so the display stays as it is.
+    for (in_file, link) in [(None, "docs/rooms.csv:2"), (Some("docs/guide.md"), "rooms.csv:2")] {
+        let mut stage = guide(Look::dark());
+        stage.settings.file_links = FileLinks::Dialog;
+        stage.part.over = in_file.map(|path| (ROOT.to_owned(), a(path)));
+        stage.done.clear();
+        follow(&mut stage, ROOT, link, in_file, false, &mut Tx::default());
+        assert_eq!((stage.part.over.as_ref().map(|(_, item)| item), stage.done.len()), (Some(&rooms), 0));
+    }
     // Anywhere else is refused, and said.
     let out = follows("file:///etc/passwd", WebLinks::Display, FileLinks::Dialog, false);
     assert!(matches!(&out.done[..], [Done::Said(why)] if why.contains("/etc/passwd")));
@@ -1830,13 +1983,47 @@ fn what_the_user_types_is_written_over_the_version_it_came_from() {
 #[test]
 fn the_user_is_asked_about_a_line_that_both_changed() {
     let mut drawn = drawn(clash(Look::dark()), LONE);
-    assert!(words(&mut drawn).contains("An agent changed the same lines as you, to this:"));
+    // Nobody knows who it was: an agent, another program, or the user themselves.
+    assert!(words(&mut drawn).contains("The lines you changed also changed in the file, to this:"));
     // Not blind: the agent's lines are there. The user's are in the file.
     assert!(words(&mut drawn).contains("const TURN: Duration = Duration::from_secs(20);"));
     click(&mut drawn, "keep-both");
     let (text, _) = drawn.state.part.files.page(&id("src/lamp.rs")).unwrap();
     assert!(text.contains("from_secs(15)") && text.contains("from_secs(20)"), "{text}");
     assert!(drawn.find("file-question").is_none());
+}
+
+/// With the tree beside a file there is little room for it.
+#[test]
+fn a_question_about_a_file_has_room_for_its_words_and_its_answers() {
+    type Asks = (fn(Look) -> Window, &'static str, &'static [&'static str]);
+    let asks: [Asks; 2] = [
+        (clash, "The lines you changed", &["Keep both", "Keep mine", "Take the file's"]),
+        (deleted_over, "This file was deleted.", &["Make it again", "Discard"]),
+    ];
+    for (stage, question, answers) in asks {
+        for width in [240.0, 320.0, 480.0, 740.0] {
+            let drawn = drawn(stage(Look::dark()), (width, 860.0));
+            let tree = drawn.accessibility_tree();
+            // The words themselves stand behind the whole question, which has them as its name.
+            let place = |words: &str| {
+                let node = tree
+                    .nodes
+                    .iter()
+                    .map(|(_, node)| node)
+                    .rfind(|node| node.value().or(node.label()).is_some_and(|said| said.starts_with(words)));
+                node.and_then(|node| node.bounds()).unwrap_or_else(|| panic!("{words} at {width}"))
+            };
+            let asks = place(question);
+            assert!(asks.x1 - asks.x0 >= 120.0, "at {width} the words have only {asks:?}");
+            for answer in answers {
+                let at = place(answer);
+                assert!(at.x0 >= 0.0 && at.x1 <= f64::from(width), "{answer} at {width} is outside: {at:?}");
+                let apart = at.x0 >= asks.x1 || at.x1 <= asks.x0 || at.y0 >= asks.y1 || at.y1 <= asks.y0;
+                assert!(apart, "{answer} at {width} covers the words: {at:?} {asks:?}");
+            }
+        }
+    }
 }
 
 fn arrives(stage: &mut Window, path: &str, content: &[u8], version: &str) {
@@ -1927,7 +2114,11 @@ fn changes_with_hidden_characters_say_so_and_the_words_wrap() {
     let mut stage = one(Look::dark(), changes());
     let patch = Some("@@ -1 +1 @@\n-a\n+b\u{202e}\n".to_owned());
     let change = Change { path: "src/lamp.rs".into(), change: ChangeKind::Modified, added: 1, removed: 1, patch };
-    stage.part.changes.arrived(&changes::Id::Since("/work/lighthouse".to_owned(), Since::LastCommit), &[change]);
+    stage.part.changes.arrived(
+        &changes::Id::Since("/work/lighthouse".to_owned(), Since::LastCommit),
+        &[change],
+        &(std::sync::Arc::new(|| {}) as _),
+    );
     let mut drawn = drawn(stage, (480.0, 700.0));
     let says = words(&mut drawn);
     assert!(says.contains("Characters that you can't see are on line 1 of src/lamp.rs."), "{says}");
@@ -2102,7 +2293,15 @@ fn a_terminal_of_a_new_conversation_opens_at_once_and_stays() {
     let terminals = stage.store.talk(ROOT).unwrap().terminals.clone();
     let (session, directory) = (ROOT.to_owned(), talk.directory.clone());
     stage.hear(Update::Gone(ROOT.into()));
-    stage.drafts.push(types::Draft { session, directory, words: None, unsent: false, was_in: None, replaces: false });
+    stage.drafts.push(types::Draft {
+        session,
+        directory,
+        words: None,
+        unsent: false,
+        was_in: None,
+        replaces: false,
+        afresh: false,
+    });
     stage.hear(Update::Terminals { session: ROOT.into(), terminals });
     poll(&mut stage, &mut Tx::default());
     assert!(term::is_open(&stage, "pty_1"), "nobody ended it");
@@ -3295,6 +3494,182 @@ fn what_an_agent_shows_behind_another_tab_is_marked_until_it_is_seen() {
     assert_eq!(tabs(&mut drawn).len(), 1);
 }
 
+/// The menu of the other mouse button on a tab. `pick` picks in it.
+fn in_menu_of(drawn: &mut Runtime<Window>, tab: &str, pick: fn(&mut Window, rune::PopupMenuRequest, &mut Tx)) {
+    drawn.state.done.clear();
+    drawn.set_on_popup_menu(Some(pick));
+    let (x, y) = drawn.find(tab).expect("the tab is there");
+    drawn.pointer_move(x, y);
+    drawn.secondary_down(x, y);
+    drawn.secondary_up(x, y);
+    (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+}
+
+#[test]
+fn a_tab_has_a_menu_and_closes_with_the_middle_button() {
+    let files = &[&[(a("docs/guide.md"), true), (a("src/lamp.rs"), false), (changes(), false)][..]];
+    let mut drawn = drawn(shows(Look::dark(), files), LONE);
+    let tab = |drawn: &Runtime<Window>, at: usize| {
+        let id = drawn.state.part.canvases.get(ROOT).unwrap().sides[0].tabs[at].id.clone();
+        (format!("tab-{id}"), id)
+    };
+    let ((guide, first), (lamp, second), (_, third)) = (tab(&drawn, 0), tab(&drawn, 1), tab(&drawn, 2));
+    let closed = |drawn: &Runtime<Window>| -> Vec<String> {
+        let closes = asked(&drawn.state).into_iter().filter(|(method, _)| method == "close");
+        closes.map(|(_, input)| input["tab"].as_str().unwrap().to_owned()).collect()
+    };
+    in_menu_of(&mut drawn, &lamp, |_, _, tx| tx.resolve_popup_menu(Some("copy")));
+    assert_eq!(drawn.take_copy_request().expect("the path").to_string(), "src/lamp.rs");
+    in_menu_of(&mut drawn, &lamp, |_, _, tx| tx.resolve_popup_menu(Some("close")));
+    assert_eq!(closed(&drawn), std::slice::from_ref(&second));
+    in_menu_of(&mut drawn, &guide, |_, _, tx| tx.resolve_popup_menu(Some("others")));
+    assert_eq!(closed(&drawn), [second.clone(), third]);
+    in_menu_of(&mut drawn, &lamp, |_, _, tx| tx.resolve_popup_menu(Some("beside")));
+    let (method, input) = asked(&drawn.state).pop().unwrap();
+    assert_eq!((&*method, &input["beside"], &input["item"]["path"]), ("show", &json!(true), &json!("src/lamp.rs")));
+    // The wheel closes it, and goes nowhere first.
+    drawn.state.done.clear();
+    let (x, y) = drawn.find(&guide).unwrap();
+    drawn.pointer_move(x, y);
+    drawn.button_down(x, y, rune::PointerButton::Middle);
+    drawn.button_up(x, y, rune::PointerButton::Middle);
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(closed(&drawn), [first]);
+    assert!(asked(&drawn.state).iter().all(|(method, _)| method != "open"));
+}
+
+/// Presses the tab `tab`, and lets it go over `to`.
+fn drags(drawn: &mut Runtime<Window>, tab: &str, to: &str) -> Option<Value> {
+    drawn.state.done.clear();
+    let (x, y) = drawn.find(tab).expect("the tab is there");
+    drawn.pointer_move(x, y);
+    drawn.pointer_down(x, y);
+    for step in 1..6 {
+        drawn.pointer_move(x + 4.0 * step as f32, y);
+        drawn.frame(1.0 / 60.0);
+    }
+    let (x, y) = drawn.find(to).unwrap_or_else(|| panic!("nothing is dropped on {to}"));
+    drawn.pointer_move(x, y);
+    drawn.frame(1.0 / 60.0);
+    drawn.pointer_up(x, y);
+    (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    assert!(drawn.find("half").is_none(), "it is offered only while something is dragged");
+    let asked = asked(&drawn.state);
+    assert!(asked.iter().all(|(method, _)| method == "move"), "a drag is no click: {asked:?}");
+    asked.into_iter().next().map(|(_, input)| input)
+}
+
+#[test]
+fn tabs_are_dragged_to_another_place_and_to_the_other_side() {
+    let files = &[&[(a("docs/guide.md"), true), (a("src/lamp.rs"), false), (changes(), false)][..]];
+    let mut row = drawn(shows(Look::dark(), files), (1400.0, 800.0));
+    let id = |drawn: &Runtime<Window>, side: usize, at: usize| {
+        drawn.state.part.canvases.get(ROOT).unwrap().sides[side].tabs[at].id.clone()
+    };
+    let (first, second, third) = (id(&row, 0, 0), id(&row, 0, 1), id(&row, 0, 2));
+    let tab = |id: &str| format!("tab-{id}");
+    let moves = |tab: &str, side: usize, before: Option<&str>| {
+        let mut moves = json!({"session": ROOT, "tab": tab, "side": side});
+        before.into_iter().for_each(|before| moves["before"] = before.into());
+        Some(moves)
+    };
+    // To the left it takes the place of that one, and to the right too.
+    assert_eq!(drags(&mut row, &tab(&third), &tab(&first)), moves(&third, 0, Some(&first)));
+    assert_eq!(drags(&mut row, &tab(&first), &tab(&second)), moves(&first, 0, Some(&third)));
+    assert_eq!(drags(&mut row, &tab(&first), &tab(&third)), moves(&first, 0, None));
+    assert_eq!(drags(&mut row, &tab(&first), "end-of-tabs-0"), moves(&first, 0, None));
+    assert_eq!(drags(&mut row, &tab(&second), "half"), moves(&second, 1, None));
+    assert_eq!(drags(&mut row, &tab(&second), &tab(&second)), None);
+    // Between two sides.
+    let sides = &[&[(a("docs/guide.md"), true), (a("docs/rooms.csv"), false)][..], &[(a("src/lamp.rs"), true)]];
+    let mut both = drawn(shows(Look::dark(), sides), (1400.0, 800.0));
+    let (guide, lamp) = (id(&both, 0, 0), id(&both, 1, 0));
+    assert_eq!(drags(&mut both, &tab(&guide), &tab(&lamp)), moves(&guide, 1, Some(&lamp)));
+    assert_eq!(drags(&mut both, &tab(&guide), "end-of-tabs-1"), moves(&guide, 1, None));
+}
+
+#[test]
+fn a_file_in_the_tree_has_a_menu() {
+    let mut drawn = drawn(one(Look::dark(), Item::Folder { path: String::new() }), LONE);
+    let row = |drawn: &Runtime<Window>, name: &str| {
+        let is = |one: &rune::ElementInfo| one.text.as_deref() == Some(name);
+        let [x, y, wide, high] = drawn.elements().into_iter().find(is).unwrap_or_else(|| panic!("no {name}")).rect;
+        (x + wide / 2.0, y + high / 2.0)
+    };
+    let picks = |drawn: &mut Runtime<Window>, name: &str, pick: fn(&mut Window, rune::PopupMenuRequest, &mut Tx)| {
+        drawn.state.done.clear();
+        drawn.set_on_popup_menu(Some(pick));
+        let (x, y) = row(drawn, name);
+        drawn.pointer_move(x, y);
+        drawn.secondary_down(x, y);
+        drawn.secondary_up(x, y);
+        (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        asked(&drawn.state).pop().map(|(_, input)| (input["item"].clone(), input["beside"] == true))
+    };
+    let docs = json!({"kind": "folder", "path": "docs"});
+    assert_eq!(picks(&mut drawn, "docs", |_, _, tx| tx.resolve_popup_menu(Some("open"))), Some((docs, false)));
+    assert_eq!(picks(&mut drawn, "docs", |_, _, tx| tx.resolve_popup_menu(Some("copy"))), None);
+    assert_eq!(drawn.take_copy_request().expect("the path").to_string(), "docs");
+}
+
+/// It closes only when it has said that there is nothing to lose in it.
+#[test]
+fn a_page_that_was_asked_before_it_closed_opens_again() {
+    let page = Item::Web { address: "https://example.org/a".into(), profile: Profile::Agents };
+    let mut stage = shows(Look::dark(), &[&[(page.clone(), true)]]);
+    let tab = stage.part.canvases.get(ROOT).unwrap().tabs().next().unwrap().id.clone();
+    shortcuts::close_asked(&mut stage, ROOT, &tab);
+    assert_eq!(stage.part.closed, [(ROOT.to_owned(), page)]);
+    // Somebody else closed the tab meanwhile.
+    stage.part.closed.clear();
+    shortcuts::close_asked(&mut stage, ROOT, "gone");
+    assert_eq!(stage.part.closed, []);
+}
+
+/// The last one first, and none that is open by now.
+#[test]
+fn closed_tabs_open_again() {
+    let mut stage =
+        shows(Look::dark(), &[&[(a("docs/guide.md"), true), (a("src/lamp.rs"), false), (changes(), false)]]);
+    let tabs: Vec<Tab> = stage.part.canvases.get(ROOT).unwrap().tabs().cloned().collect();
+    tabs.iter().for_each(|tab| shortcuts::close(&mut stage, ROOT, &tab.id, &tab.item));
+    // Only the first is still there.
+    let first = json!({"id": tabs[0].id, "item": tabs[0].item, "by": "user", "shown": 1});
+    let sides = json!([{"open": tabs[0].id, "tabs": [first]}]);
+    let canvas = json!({"revision": 90, "next": 91, "front": 0, "ratio": 0.5, "sides": sides});
+    hear(&mut stage, &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) }, &mut Tx::default());
+    let mut reopens = || {
+        stage.done.clear();
+        assert_eq!(shortcut(&mut stage, keys::REOPEN, None, &mut Tx::default()), Pressed::Done);
+        asked(&stage).pop().map(|(_, input)| input["item"].clone())
+    };
+    assert_eq!(reopens(), Some(serde_json::to_value(changes()).unwrap()));
+    assert_eq!(reopens(), Some(serde_json::to_value(a("src/lamp.rs")).unwrap()));
+    assert_eq!(reopens(), None);
+}
+
+#[test]
+fn a_row_without_room_has_a_list_of_all_tabs() {
+    let files = ["docs/guide.md", "src/lamp.rs", "docs/rooms.csv", "docs/map.svg", "plan.md", "notes.md"];
+    let tabs: Vec<(Item, bool)> = files.iter().enumerate().map(|(at, path)| (a(path), at == 0)).collect();
+    let mut wide = drawn(shows(Look::dark(), &[&tabs]), (1400.0, 800.0));
+    let mut narrow = drawn(shows(Look::dark(), &[&tabs]), (420.0, 800.0));
+    for drawn in [&mut wide, &mut narrow] {
+        (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    }
+    assert!(wide.find("all-tabs-0").is_none());
+    let last = narrow.state.part.canvases.get(ROOT).unwrap().sides[0].tabs[5].id.clone();
+    narrow.set_on_popup_menu(Some(|_, menu, tx| {
+        assert_eq!(menu.menu().entries().len(), 6);
+        tx.resolve_popup_menu(Some("5"));
+    }));
+    narrow.state.done.clear();
+    click(&mut narrow, "all-tabs-0");
+    (0..5).for_each(|_| _ = narrow.frame(1.0 / 60.0));
+    assert_eq!(last, "5", "the scenes number them from 0");
+    assert_eq!(narrow.state.part.canvases.get(ROOT).unwrap().sides[0].open, last);
+}
+
 #[test]
 fn new_tabs_that_are_out_of_sight_are_counted_and_lead_there() {
     let mut stage = waiting(Look::dark());
@@ -3374,4 +3749,54 @@ fn an_address_that_opens_nothing_stays_in_its_field_with_the_keyboard() {
         assert!(on(&page) && values.iter().any(|value| value.ends_with("about:configx")), "{field}: {values:?}");
         assert!(!words(&mut page).contains("can't be opened here"), "{field}: it is another one now");
     }
+}
+
+/// A change of `lines` lines, each with `word`.
+fn long_change(lines: u32, word: &str) -> types::Change {
+    let new: String = (0..lines).map(|at| format!("+{word} {at} turns above the harbor\n")).collect();
+    types::Change {
+        path: "lamp.txt".into(),
+        change: types::ChangeKind::Added,
+        added: lines,
+        removed: 0,
+        patch: Some(format!("@@ -0,0 +1,{lines} @@\n{new}")),
+    }
+}
+
+/// With 100,000 lines the window stood still for 150 ms, each time an agent had finished.
+#[test]
+fn large_changes_are_read_on_another_thread_and_the_old_lines_stay_until_then() {
+    let id = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    let (tell, woken) = std::sync::mpsc::channel();
+    let waker: types::agents::Waker = std::sync::Arc::new(move || _ = tell.send(()));
+    let wait = |all: &mut changes::All| {
+        woken.recv_timeout(std::time::Duration::from_secs(60)).expect("it wakes the window");
+        assert!(all.take_read(&waker));
+    };
+    let first = |all: &changes::All| all.state(&id).files()[0].hunks[0].lines[0].text.to_string();
+    let mut all = changes::All::default();
+    all.arrived(&id, &[long_change(3, "Small")], &waker);
+    assert!(first(&all).starts_with("Small 0"), "a small one is there at once");
+
+    changes::READ.set(0);
+    all.arrived(&id, &[long_change(20_000, "Large")], &waker);
+    // More comes while it is read. Only the newest of that counts.
+    for word in ["Between", "Newest"] {
+        all.arrived(&id, &[long_change(20_000, word)], &waker);
+    }
+    let mut seen = vec![first(&all)];
+    while !first(&all).starts_with("Newest") {
+        wait(&mut all);
+        seen.push(first(&all));
+    }
+    assert!(!seen.iter().any(|line| line.starts_with("Between")), "{seen:?}");
+    assert_eq!((all.counts(&id), changes::READ.get()), (Some((20_000, 0)), 0), "this thread read nothing");
+
+    // The same again costs nothing, and what is read when the next look fails doesn't hide that.
+    all.arrived(&id, &[long_change(20_000, "Newest")], &waker);
+    assert!(!all.take_read(&waker));
+    all.arrived(&id, &[long_change(20_000, "Late")], &waker);
+    all.failed(&id, &Refusal::Failed("no connection".into()));
+    woken.recv_timeout(std::time::Duration::from_secs(60)).expect("the thread ends");
+    assert!(!all.take_read(&waker) && all.counts(&id).is_none());
 }

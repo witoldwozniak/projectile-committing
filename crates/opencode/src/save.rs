@@ -65,10 +65,24 @@ echo; echo beside; numbers "$t"; numbers "$n"
 "#;
 
 /// Moves the new file `$2` into the place `$1`. `$3` is how large it has to be, and `$4` the sum of the file that is there, or
-/// nothing when there is none.
+/// nothing when there is none. Two windows can do this at the same moment, so whoever compares holds a lock until the new one is
+/// in its place. One that a dead server left counts for two minutes at most.
+///
+/// The shell itself makes the lock, and with `set -C` only when there is none. `mkdir` can't: the one of Ubuntu 26.04 (uutils)
+/// also says that it went well when somebody else made the folder in the same moment.
 const PLACE: &str = r#"
 t=$(printf "$1") && n=$(printf "$2") || exit 1
 gone() { rm -f "$n"; echo; echo "$1"; exit; }
+l="$(dirname "$t")/.projectile-saving-lock-$(printf "%s" "$t" | cksum | cut -d " " -f 1)"
+tries=0
+until (set -C; : > "$l") 2>/dev/null; do
+  [ -n "$(find "$l" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rm -f "$l"
+  tries=$((tries + 1))
+  [ "$tries" -lt 60 ] || gone busy
+  sleep 0.05 2>/dev/null || sleep 1
+done
+unlock() { rm -f "$l"; }
+trap unlock EXIT
 [ "$(($(wc -c < "$n")))" = "$3" ] || gone short
 sync "$n" 2>/dev/null
 if [ -n "$4" ]; then
@@ -140,6 +154,7 @@ pub(crate) async fn save(
     Ok(match placed.ok().flatten().as_deref().and_then(|said| said.lines().last()) {
         Some("done") => Saved::Done,
         Some("changed") => Saved::Changed,
+        Some("busy") => Saved::Not("another window is saving it".into()),
         Some("short") => Saved::Not("only a part of it arrived".into()),
         // Nothing can take the place of a file that is mounted there by itself, as in some containers.
         Some("no") if before.is_some() => {
@@ -285,6 +300,42 @@ mod tests {
         assert_eq!(folder.place("gone.md", Some("two"), "new", 3), said("changed", None), "it was deleted");
         std::os::unix::fs::symlink("nowhere", folder.at("odd.md")).unwrap();
         assert_eq!(folder.place("odd.md", None, "new", 3), said("changed", None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn of_two_that_save_at_once_only_one_does() {
+        let folder = Folder::new();
+        for round in 0..60 {
+            std::fs::write(folder.at("a.md"), "one").unwrap();
+            let start = std::sync::Barrier::new(2);
+            let save = |mine: &str| {
+                let beside = folder.at(&format!("beside-{mine}"));
+                std::fs::write(&beside, mine).unwrap();
+                start.wait();
+                let args = [&*numbers(&folder.at("a.md")), &numbers(&beside), "3", &sum(b"one")];
+                folder.run(PLACE, &args).join(" ")
+            };
+            let said = std::thread::scope(|scope| {
+                let (first, second) = (scope.spawn(|| save("two")), scope.spawn(|| save("six")));
+                [first.join().unwrap(), second.join().unwrap()]
+            });
+            let there = std::fs::read_to_string(folder.at("a.md")).unwrap();
+            let wanted = if there == "two" { ["done", "changed"] } else { ["changed", "done"] };
+            assert_eq!(said, wanted, "round {round}: {there}");
+        }
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1, "no lock is left");
+        // One that a dead server left doesn't hold for good.
+        let mut known = std::process::Command::new("sh");
+        let known = known.arg("-c").arg("printf %s \"$1\" | cksum | cut -d ' ' -f 1");
+        let named = known.arg("sh").arg(folder.at("a.md")).output().unwrap();
+        let lock = folder.at(&format!("{BESIDE}lock-{}", String::from_utf8(named.stdout).unwrap().trim()));
+        std::fs::write(&lock, "").unwrap();
+        let ran = std::process::Command::new("touch").args(["-t", "202001010000", &lock]).status();
+        assert!(ran.unwrap().success());
+        let there = std::fs::read_to_string(folder.at("a.md")).unwrap();
+        assert_eq!(folder.place("a.md", Some(&there), "new", 3), ("done".to_owned(), Some("new".to_owned())));
+        assert!(!std::path::Path::new(&lock).exists());
     }
 
     #[cfg(unix)]

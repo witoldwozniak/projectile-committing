@@ -11,21 +11,29 @@ become in the [plan](plan.md).
   While the [work tracker](../format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
   "Ask for a report" has a project's coordinator write one. Both need the team's plugin for tasks, and the window says so
   when the server doesn't have it. A task that gives an agent more than the coordinator may give has to be started twice:
-  the second time stands under "Waits for you" beside what it gives. "Stop" ends the work on a task at once and removes
-  nothing. For a day after a task was stopped or failed, "Start again" gives it back to the same agent.
+  the second time stands under "Needs you" beside what it gives. "Stop" ends the work on a task at once and removes
+  nothing. For a day after a task was stopped or failed, "Start again" gives it back to the same agent. "New task" adds one. A row
+  shows more after a click on "Start…" or in its menu (the other mouse button, or "…"): where the agent works, with which
+  permissions, and when the task is done. A task that the user hasn't seen like that yet shows it before it can be started.
 - **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
   put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
   conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it
   has in OpenCode, or an icon file in its folder, such as `icon.png` or `public/favicon.svg`, or its first letters.
 - **Duels.** One task goes to several models at once, each in a worktree of its own. You compare what they did without knowing
   whose it is, and choose one, whose work goes on to review ([more](../crates/duel/README.md)).
-- **Channels.** Beside the strip are the project's conversations: the one with its coordinator on top, below it the
-  threads that it started (OpenCode's subagents), each with what it is up to, then the other conversations. The first
-  conversation of a project is called "general", and OpenCode names the others after what they are about. A double click on
-  a name, F2 or "Rename…" in the menu of the other mouse button changes it. Finished
-  threads go out of sight after a day or by a click, and come back when something happens in them. A thread takes its
-  work from the conversation that started it. You can answer its requests there, and it has a text box only while its task
-  waits for an answer from you.
+- **Channels.** Beside the strip are the project's channels, below the word "Channels" with a `+` for a new one. The main
+  channel stands on top. It is called "general" at first, and only the Coordinator answers there. In every other one
+  OpenCode's own agent "build" answers until you pick another, and OpenCode names it after what it is about. A double click on
+  a name, F2 or "Rename…" in the menu of the other mouse button changes it.
+  "Start #general afresh" in that menu, or `/clear` there, begins the main channel again: the new one takes its name, and the
+  old one goes to the archive with its threads, named after the day. While a thread is working or needs you, or the
+  Coordinator does, a note says so instead and leads there. A project without a conversation with the Coordinator gets its
+  main channel with the next new one. When the server has no agent with the role "coordinator", the first conversation is
+  called "general" and nothing else differs.
+  Below the channels are the threads that the main one started (OpenCode's subagents), each with what it is up to. Those of
+  another channel stand below that. What is finished goes to the archive after a day or by a click, which can be undone, and
+  comes back when something happens in it. A thread takes its work from the channel that started it. You can answer its
+  requests there, and it has a text box only while its task waits for an answer from you.
 - **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
   Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
   new one if the conversation is deleted. Finished work folds into one line, and older messages load while you scroll up.
@@ -43,8 +51,13 @@ become in the [plan](plan.md).
 - **Comments on lines.** In a file and in the changes, a plus beside the line under the pointer begins a comment, and so do a click on
   the number of a line and a drag over several. You write it below these lines, and "Add to message" puts it into the text box. What
   you wrote stays there when you press Escape or go elsewhere, until you add it or click "Discard".
+- **Open and discard a change.** Each file in Changes has "Open", and since the last commit also "Discard", which asks first. The
+  file is as in the last commit then, and a new one is gone. What was there goes to the project's trash for a week, and "Undo" or
+  "Temporary files" under "+" brings it back, unless somebody changed the file since.
 - **A folder without Git.** Changes can't be shown there. The app says so, with a button that starts Git in that folder. It commits
   nothing, and without the click nothing happens. While an agent there waits for an answer from you, you answer first.
+- **A repository inside of the project.** Git doesn't look into one. Changes says that it is a repository of its own and how many
+  files changed in it, and "Show" puts them below it. They don't count in the numbers of the project.
 - **Two chats at once.** A thread's card, and "+" on the display, open its chat there, beside the conversation that you are in.
   Both work at the same time: keys go where you clicked, and a request of the thread stands in its own chat, so you can go on
   writing in the other. A file from a thread that works in a folder of its own opens over the window, from that folder.
@@ -76,6 +89,12 @@ become in the [plan](plan.md).
   palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
   What nobody tells is "unknown". The settings page also shows new versions of OpenCode, Claude Code and Codex, and new
   models. The app looks for them once a day, unless you switch that off, and installs nothing.
+  The search on the settings page finds a setting by its name, its explanation, its choices and by other words for it, such
+  as "zoom" for "Size", and also what is on the pages that the settings lead to. Ctrl+F goes to it, and the palette finds
+  the same settings.
+- **Pages in columns.** Home, usage, the settings and the pages that they lead to have one column in a narrow window, two
+  from about 1000 points and three from about 1600. A section stays whole, and you read down a column and then down the
+  next one.
 - **Notes.** While the program that [delivers to agents](../crates/delivery/README.md) runs, small notes in the window say
   what happened elsewhere, instead of the system's notifications. One that asks something has the answers as buttons, and
   waits on Home too until it is answered. When nothing is heard of that program for ten seconds, the window says that
@@ -98,10 +117,11 @@ They are those of VS Code where it has one for the same. The app has them in one
 | `Ctrl+Shift+B` | Opens a web page: type its address |
 | ``Ctrl+` `` | Shows the terminal that you used last, or starts the first. Again, it leads back to where you were |
 | ``Ctrl+Shift+` `` | Starts a new terminal |
+| `Ctrl+Shift+T` | Opens the tab again that you closed last |
 | `Ctrl+Shift+P`, `Ctrl+K`, `F1` | Opens the command palette |
 | `Ctrl+P`, `Ctrl+F` | Searches |
 | `Ctrl+B` | Hides the list of channels, or shows it again |
-| `Ctrl+W` | Closes the tab in front on the display, and never the window |
+| `Ctrl+W` | Closes the tab in front on the display while that is on screen, and never the window |
 | `Ctrl+\` | Swaps the chat and the display |
 | `Ctrl+,` | Opens the settings |
 | `Ctrl+Shift+D` | In the text box: dictates |
@@ -110,6 +130,6 @@ They are those of VS Code where it has one for the same. The app has them in one
 | `Ctrl+Shift+A` | In the text box: what the agent may do without asking |
 | `Ctrl+S` | In the text box: puts the message aside |
 
-The first six rows, but for `Ctrl+K` and `F1`, also work in a terminal and on a web page. The other keys go to the program or the
+The first seven rows, but for `Ctrl+K` and `F1`, also work in a terminal and on a web page. The other keys go to the program or the
 page that has the keyboard, and to a text or an editor in which they mean something, such as `Ctrl+B` for bold in a
 document. The key of the terminal is the one left of 1, whatever is printed on it.

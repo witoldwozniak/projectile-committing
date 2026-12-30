@@ -107,6 +107,7 @@ pub struct App {
     /// Copies of what no file has, for when the window crashes.
     pub crash: crash::Copies,
     pub voice: voice::Part,
+    pub pages: look::Pages,
     /// The window's clock at the last frame, and when that was. Without a change nothing is drawn, and it stands still.
     pub frame: (f64, Instant),
     tracker_there: Tracked,
@@ -208,6 +209,7 @@ impl App {
             pointing: pointing::Part::default(),
             crash: crash::Copies::default(),
             voice: voice::Part::default(),
+            pages: look::Pages::default(),
             frame: (0.0, Instant::now()),
             tracker_there: Tracked::There,
             missing: crate::missing::Part::default(),
@@ -420,7 +422,15 @@ impl App {
                 || text_box_part::key(self, ev, tx)
                 || conversation::key(self, ev, tx)
                 || display::key(self, ev, tx));
-        taken || projects::key(self, ev, tx) || back::key(self, ev, tx) || crate::keys::otherwise(self, ev, tx)
+        if taken || projects::key(self, ev, tx) || back::key(self, ev, tx) || crate::keys::otherwise(self, ev, tx) {
+            return true;
+        }
+        let is_lost = talks && approvals::types_words(ev);
+        if is_lost {
+            self.keyboard.loses_letter();
+        }
+        // The window is drawn again only for a key that did something, and now it says that.
+        is_lost
     }
 
     // What is heard
@@ -802,6 +812,14 @@ impl App {
         self.open_blank(blank, home, tx);
     }
 
+    /// Starts the project's main channel again. The one that is there stays it until the first message is sent.
+    fn open_afresh(&mut self, home: String, tx: &mut Tx) {
+        let fits = |draft: &&Draft| draft.is_afresh() && self.is_blank(draft) && self.home_of(draft) == home;
+        let blank = self.text_box.state.drafts().find(fits).map(|draft| draft.session.clone());
+        let id = blank.unwrap_or_else(|| self.start(Draft::new(self.agents.session_id(), home).afresh()));
+        self.bring(id, tx);
+    }
+
     /// Starts a conversation in `directory` itself, not elsewhere in its project.
     fn open_new_in(&mut self, directory: String, tx: &mut Tx) {
         let blank = self.blank(|draft| draft.directory == directory);
@@ -811,8 +829,12 @@ impl App {
     /// One that nothing was sent from yet is as good as new, and may hold text. One with a message that wasn't sent
     /// isn't: the person asked for another.
     fn blank(&self, fits: impl Fn(&Draft) -> bool) -> Option<String> {
-        let blank = |draft: &&Draft| self.is_new(draft) && !draft.sending() && !draft.unsent() && fits(draft);
+        let blank = |draft: &&Draft| self.is_blank(draft) && !draft.is_afresh() && fits(draft);
         self.text_box.state.drafts().filter(blank).map(|draft| &draft.session).min().cloned()
+    }
+
+    fn is_blank(&self, draft: &Draft) -> bool {
+        self.is_new(draft) && !draft.sending() && !draft.unsent()
     }
 
     fn open_blank(&mut self, blank: Option<String>, directory: String, tx: &mut Tx) {
@@ -1149,7 +1171,8 @@ impl App {
             return std::iter::once(ended.into()).chain(crash::trouble(self)).collect();
         }
         let delivery = projects::delivery::trouble(self, self.tracker_away().is_some());
-        let harness = self.store.offline.iter().chain(&self.store.trouble).cloned();
+        let offline = self.store.offline.iter().filter(|_| !projects::delivery::knows_why(self));
+        let harness = offline.chain(&self.store.trouble).cloned();
         harness.chain(delivery).chain(self.tools.trouble()).chain(crash::trouble(self)).collect()
     }
 
@@ -1241,8 +1264,14 @@ impl Host for App {
     fn look(&self) -> &Look {
         &self.look
     }
+    fn pages(&self) -> &look::Pages {
+        &self.pages
+    }
+    fn may_begin(&mut self, session: &str, tx: &mut Tx) -> bool {
+        ::projects::may_begin(self, session, tx)
+    }
     fn starts_as(&self, session: &str) -> Option<String> {
-        ::projects::starts_as(self, session).filter(|_| !::text_box::begins_another(self, session))
+        ::projects::starts_as(self, session, ::text_box::begins_another(self, session))
     }
     fn store(&self) -> &Store {
         &self.store
@@ -1310,6 +1339,11 @@ impl Host for App {
             }
             Place::Project(home) => self.open_project(&home, tx),
             Place::New(home) => self.open_new(home, tx),
+            Place::Afresh(home) => {
+                if ::projects::may_begin_afresh(self, &home, tx) {
+                    self.open_afresh(home, tx);
+                }
+            }
             // OpenCode's message view can't be told to scroll to one.
             Place::Session(session) => self.open(&session, tx),
             Place::Message(message) => {

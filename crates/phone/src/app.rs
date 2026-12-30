@@ -153,6 +153,7 @@ pub struct App {
     listed: bool,
     pub(crate) look: Look,
     settings: Settings,
+    pages: look::Pages,
     parts: BTreeMap<String, Value>,
     conversation: conversation::State,
     text_box: text_box::State,
@@ -230,6 +231,7 @@ impl App {
             listed: false,
             look: look(&settings),
             settings,
+            pages: look::Pages::default(),
             parts,
             conversation: conversation::State::default(),
             text_box: text_box::State::default().in_window(page.0, page.1),
@@ -851,12 +853,19 @@ impl App {
     }
 
     /// Starts a conversation in the project in the folder `home`. The harness hears of it with its first message.
-    fn open_new(&mut self, home: String, tx: &mut Tx) {
-        let blank = |draft: &&Draft| self.store().session(&draft.session).is_none() && draft.directory == home;
+    /// `afresh`: it takes the place of the project's main channel then.
+    fn open_new(&mut self, home: String, afresh: bool, tx: &mut Tx) {
+        let blank = |draft: &&Draft| {
+            let is_new = self.store().session(&draft.session).is_none();
+            is_new && draft.directory == home && draft.is_afresh() == afresh
+        };
         let session = self.text_box.drafts().find(blank).map(|draft| draft.session.clone());
         let session = session.unwrap_or_else(|| {
             let session = self.agents.session_id();
             self.begin(session.clone(), home.clone());
+            if afresh {
+                self.text_box.insert(Draft::new(session.clone(), home.clone()).afresh());
+            }
             session
         });
         self.project = Some(home.clone());
@@ -874,7 +883,7 @@ impl App {
         let latest = self.store().all_conversations().into_iter().find(|session| session.directory == directory);
         match latest.map(|session| session.id.clone()) {
             Some(session) => self.open_session(&session, tx),
-            None => self.open_new(directory, tx),
+            None => self.open_new(directory, false, tx),
         }
     }
 
@@ -992,6 +1001,9 @@ fn never(command: &Command) -> Option<&'static str> {
         Command::StartGit { .. } => Some("Git can't be started from the phone. Do it on the computer."),
         Command::Write { .. } => Some("Files can't be changed from the phone. Do it on the computer."),
         Command::StartTerminal { .. } | Command::EndTerminal { .. } | Command::Running => Some(NO_TERMINALS),
+        Command::Display { method, .. } if method == "discard" => {
+            Some("Files can't be changed from the phone. Do it on the computer.")
+        }
         Command::Display { method, input, .. } if method == "show" => match input["item"]["kind"].as_str() {
             Some("web") => Some("The browser on the display can't be used from the phone. Do it on the computer."),
             Some("terminal") => Some(NO_TERMINALS),
@@ -1005,8 +1017,14 @@ impl Host for App {
     fn look(&self) -> &Look {
         &self.look
     }
+    fn pages(&self) -> &look::Pages {
+        &self.pages
+    }
+    fn may_begin(&mut self, session: &str, tx: &mut Tx) -> bool {
+        ::projects::may_begin(self, session, tx)
+    }
     fn starts_as(&self, session: &str) -> Option<String> {
-        ::projects::starts_as(self, session).filter(|_| !::text_box::begins_another(self, session))
+        ::projects::starts_as(self, session, ::text_box::begins_another(self, session))
     }
     fn store(&self) -> &Store {
         self.before.as_ref().unwrap_or(&self.heard)
@@ -1087,7 +1105,12 @@ impl Host for App {
                 self.project = Some(home);
                 self.turn_to(Tab::Projects, tx);
             }
-            Place::New(home) => self.open_new(home, tx),
+            Place::New(home) => self.open_new(home, false, tx),
+            Place::Afresh(home) => {
+                if projects::may_begin_afresh(self, &home, tx) {
+                    self.open_new(home, true, tx);
+                }
+            }
             Place::Session(session) => self.open_session(&session, tx),
             Place::Message(message) if self.store().session(&message.session).is_none() => {
                 self.ahead = Some((Place::Message(message), None));
@@ -1143,6 +1166,9 @@ impl conversation::ConversationHost for App {
 }
 
 impl text_box::TextBoxHost for App {
+    fn knows_all(&self) -> bool {
+        self.listed
+    }
     fn text_box(&self) -> &text_box::State {
         &self.text_box
     }
@@ -1217,6 +1243,9 @@ impl projects::ProjectsHost for App {
     }
     fn open_duel(&mut self, _: &str, _: &mut Tx) {
         self.say("A duel is compared and decided on the computer.".into());
+    }
+    fn leads(&self, session: &str) -> Option<bool> {
+        text_box::leads(self, session)
     }
     fn arrange(&mut self) {
         self.heard.projects.decide(projects::decided(self));

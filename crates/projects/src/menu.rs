@@ -7,7 +7,7 @@ use rune::{Align, El, HasPopup, Key, ScrollSpec, Side, TextEdit, Tx, col};
 use crate::doing::{is_away, rests};
 use crate::kept::{Dragged, Item, Target};
 use crate::rename::{self, At};
-use crate::{ProjectsHost, bits, channels, keep, list, settings, strip};
+use crate::{ProjectsHost, bits, channels, general, keep, list, settings, strip, task};
 
 /// What a menu is about.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +22,10 @@ pub enum Of {
     Channel(String),
     /// What new threads start with, in the project in this folder or in all.
     Model(Option<String>),
+    /// A task, by its id.
+    Task(String),
+    /// Whether to delete that task.
+    Remove(String),
 }
 
 pub struct Menu {
@@ -46,7 +50,7 @@ pub fn opens<H: ProjectsHost>(on: El, of: Of, from: String, side: Side) -> El {
 }
 
 pub fn open<H: ProjectsHost>(s: &mut H, of: Of, from: String, side: Side, tx: &mut Tx) {
-    // One that the server doesn't have yet has no name that could be changed, and nothing to put away.
+    // One that the server doesn't have yet has no name that could be changed, and nothing to archive.
     if matches!(&of, Of::Channel(session) if s.store().session(session).is_none()) {
         return;
     }
@@ -97,7 +101,11 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     match &menu.of {
         Of::Project(home) => {
             let folder = home.clone();
-            item("new", "New conversation", Box::new(move |s, tx| s.go(Place::New(folder.clone()), tx)));
+            item("new", "New channel", Box::new(move |s, tx| s.go(Place::New(folder.clone()), tx)));
+            if let Some(words) = general::afresh(s, home) {
+                let folder = home.clone();
+                item("afresh", &words, Box::new(move |s, tx| s.go(Place::Afresh(folder.clone()), tx)));
+            }
             let folder = home.clone();
             let act = move |s: &mut H, tx: &mut Tx| s.go(Place::Setup(Some(folder.clone())), tx);
             item("setup", "What agents have to work with", Box::new(act));
@@ -182,13 +190,28 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             let (id, from) = (session.clone(), menu.from.clone());
             let act = move |s: &mut H, tx: &mut Tx| rename::begin(s, &id, At::Channels, Some(from.clone()), tx);
             item("rename", "Rename…", Box::new(act));
-            // One that works or waits has nothing to put away.
-            if let Some(info) = s.store().session(session).filter(|_| rests(s, session)) {
+            let info = s.store().session(session);
+            // The main channel is always there. It can only begin afresh.
+            let leads = s.leads(session) == Some(true);
+            let home = info.filter(|_| leads).map(|info| s.store().projects.home(info).to_owned());
+            if let Some((home, words)) =
+                home.and_then(|home| Some((general::afresh(s, &home)?, home)).map(|(w, h)| (h, w)))
+            {
+                item("afresh", &words, Box::new(move |s, tx| s.go(Place::Afresh(home.clone()), tx)));
+            }
+            // One that is working or needs the user can't go out of sight.
+            if let Some(info) = info.filter(|_| !leads && rests(s, session)) {
                 let (id, away) = (session.clone(), is_away(s, info));
-                let words = if away { "Bring back" } else { "Put away" };
-                item("put", words, Box::new(move |s, tx| channels::put(s, &id, !away, tx)));
+                let act: Act<H> = if away {
+                    Box::new(move |s, tx| channels::put(s, &id, false, tx))
+                } else {
+                    Box::new(move |s, tx| channels::archive(s, &id, tx))
+                };
+                item("put", if away { "Restore" } else { "Archive" }, act);
             }
         }
+        Of::Task(id) => task::offers(s, id, &mut item),
+        Of::Remove(id) => task::asks_to_remove(s, id, &mut item),
         Of::Model(home) => {
             for (at, (words, choice)) in settings::offers(s, home.as_ref()).into_iter().enumerate() {
                 let home = home.clone();
@@ -256,8 +279,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
 }
 
 /// What a row of the menu does.
-type Act<H> = Box<dyn Fn(&mut H, &mut Tx)>;
-type Add<'a, H> = dyn FnMut(&str, &str, Act<H>) + 'a;
+pub(crate) type Act<H> = Box<dyn Fn(&mut H, &mut Tx)>;
+pub(crate) type Add<'a, H> = dyn FnMut(&str, &str, Act<H>) + 'a;
 
 fn moves<H: ProjectsHost>(item: &mut Add<H>, what: &Dragged, at: usize, spots: &[Item]) {
     if at > 0 {

@@ -2,7 +2,7 @@
 //! are rows that the arrow keys and Enter pick, so there is one place that draws them and one that acts on them.
 
 use look::{Look, Ringed, corner, size, space, text};
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row};
+use rune::{Align, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, icon, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
 use types::agents::PermissionMode;
@@ -38,6 +38,10 @@ pub enum Kind {
         to: String,
         files: Vec<String>,
         unclear: Vec<String>,
+        /// The agent changed these, and they don't go back.
+        stays: Vec<String>,
+        /// No file goes back.
+        nothing: bool,
     },
     /// Whether a message goes to the agent now, although what was picked for it counts only from the next turn.
     Steer,
@@ -61,6 +65,8 @@ pub(crate) struct Row {
     pub says: String,
     /// `says` is a warning.
     pub warns: bool,
+    /// `says` stands whole below the title, and not beside it.
+    pub below: bool,
     /// The title is shown whole, on several lines if need be.
     pub whole: bool,
     /// And its line breaks are meant.
@@ -87,6 +93,7 @@ impl Row {
             title: title.into(),
             says: says.into(),
             warns: false,
+            below: false,
             whole: false,
             lines: false,
             tag: String::new(),
@@ -110,7 +117,8 @@ pub(crate) enum Does {
     Agent(String),
     Model(ModelChoice),
     Effort(Option<String>),
-    Permissions(PermissionMode),
+    /// `None`: what the role has.
+    Permissions(Option<PermissionMode>),
     /// Opens another list in place of this one.
     Menu(Kind),
     PickFiles,
@@ -306,7 +314,7 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
                 row("files", "Also undo its file changes", "The files go back to what they were then", true),
             ]
         }
-        Kind::Overwrites { to, files, unclear } => {
+        Kind::Overwrites { to, files, unclear, stays, nothing } => {
             let does = |files, overwrite| Does::Rewind(to.clone(), files, overwrite);
             let list = |key: &str, head: &str, files: &[String]| -> Vec<Row> {
                 let row = |(nth, file): (usize, &String)| Row {
@@ -319,13 +327,17 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
             let mut rows = vec![
                 Row::new("leave", "Cancel", "", Does::Nothing),
                 Row::new("messages", "Keep the files as they are", "Only the messages are removed", does(false, false)),
-                Row {
-                    warns: true,
-                    ..Row::new("overwrite", "Overwrite the files", "What is in them now is lost", does(true, true))
-                },
             ];
-            rows.extend(list("yours", "You changed these since", files));
+            let warns = !files.is_empty() || !unclear.is_empty();
+            let (title, says) = match warns {
+                true => ("Overwrite the files", "What is in them now is lost"),
+                false => ("Undo the other files", "They go back to what they were then"),
+            };
+            let rest = (!nothing).then(|| Row { warns, ..Row::new("overwrite", title, says, does(true, true)) });
+            rows.extend(rest);
+            rows.extend(list("yours", "Changed since", files));
             rows.extend(list("unclear", "You or the agent changed these since", unclear));
+            rows.extend(list("stays", "These files stay as they are now", stays));
             rows
         }
         Kind::Steer => {
@@ -418,7 +430,9 @@ pub fn open<H: TextBoxHost>(s: &mut H, session: &str, kind: Kind, tx: &mut Tx) {
     // It starts at what is picked now.
     let rows = opened_rows(s, s.text_box().menu.as_ref().expect("just opened"));
     let at = rows.iter().position(|row| row.checked).unwrap_or(0);
+    let there = rows.get(at).map(|row| row_key(session, &row.key));
     s.text_box_mut().menu.as_mut().expect("just opened").at = at;
+    there.into_iter().for_each(|there| tx.scroll_into_view(there));
     if searches(&kind) {
         tx.focus_when_shown(format!("menu-search-{session}"), false);
     } else {
@@ -567,6 +581,8 @@ pub(crate) fn pick<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mu
 }
 
 pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut Tx) {
+    let picked = matches!(does, Does::Agent(_) | Does::Model(_) | Does::Effort(_) | Does::Permissions(_));
+    let picked = picked.then(|| does.clone());
     match does {
         Does::Run(what) => commands::run(s, session, &what, tx),
         Does::Task(goal) => commands::task(s, session, &goal),
@@ -577,7 +593,7 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         Does::Agent(agent) => choice::pick(s, session, |pick| pick.agent = Some(agent)),
         Does::Model(model) => choice::pick(s, session, |pick| pick.model = Some(model)),
         Does::Effort(effort) => choice::pick_effort(s, session, effort),
-        Does::Permissions(mode) => choice::pick(s, session, |pick| pick.permissions = Some(mode)),
+        Does::Permissions(mode) => choice::pick(s, session, |pick| pick.permissions = mode),
         Does::Menu(kind) => open(s, session, kind, tx),
         Does::PickFiles => submit::pick_files::<H>(session, tx),
         Does::PutAside => aside::put(s, session),
@@ -593,6 +609,7 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         Does::Connect => s.go(host::Place::Accounts(None), tx),
         Does::Nothing => {}
     }
+    picked.iter().for_each(|does| choice::remember(s, session, does));
 }
 
 fn row_key(session: &str, row: &str) -> String {
@@ -611,6 +628,10 @@ fn title(kind: &Kind) -> &'static str {
         Kind::Full => "Context",
         Kind::Rewind => "Rewind to before",
         Kind::RewindFiles(_) => "What to rewind",
+        Kind::Overwrites { nothing: true, .. } => "The file changes can't be undone",
+        Kind::Overwrites { files, unclear, .. } if files.is_empty() && unclear.is_empty() => {
+            "Some file changes can't be undone"
+        }
         Kind::Overwrites { .. } => "Files would be overwritten",
         Kind::Steer => "Your choice starts with the next answer",
         Kind::Broken(_) => "A draft that can't be read",
@@ -640,6 +661,21 @@ fn panel(look: &Look, session: &str) -> El {
         .transition(look::motion::arrive())
 }
 
+/// How wide a list is that stands above its button.
+const BESIDE_BUTTON: f32 = 360.0;
+
+/// The button that opens such a list, by the beginning of its key.
+fn button(kind: &Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Agent => Some("agent"),
+        Kind::Model => Some("model"),
+        Kind::Effort => Some("effort"),
+        Kind::Permissions => Some("permissions"),
+        Kind::Add => Some("add"),
+        _ => None,
+    }
+}
+
 fn head(look: &Look, title: &str) -> El {
     let title = rune::text(title.to_owned()).font(text::SMALL).color(look.muted);
     row().w_full().px(space::M).pt(space::S).child(title)
@@ -647,7 +683,8 @@ fn head(look: &Look, title: &str) -> El {
 
 /// The list over the messages, right above the text box.
 pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
-    let Some((rows, at)) = shown(s, session) else { return question(s, session) };
+    let whole = |list: El| list.pin(Some(0.0), None, Some(0.0), Some(space::XS));
+    let Some((rows, at)) = shown(s, session) else { return question(s, session).map(whole) };
     let look = s.look();
     let open = s.text_box().menu.as_ref().filter(|open| open.session == session);
     let nothing = rows.is_empty().then(|| {
@@ -658,7 +695,7 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
         .children(rows.iter().enumerate().flat_map(|(nth, row)| draw_row::<H>(look, session, row, nth == at, pick)))
         .children(nothing);
     let panel = panel(look, session).focusable(true);
-    let Some(open) = open else { return Some(panel.child(list)) };
+    let Some(open) = open else { return Some(whole(panel.child(list))) };
     let search = searches(&open.kind).then(|| {
         let input = TextInput::new(&open.search)
             .placeholder("Search")
@@ -678,7 +715,13 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
         .child(head(look, title(&open.kind)))
         .children(search)
         .child(list);
-    Some(panel)
+    // What a button opens stands right above that button.
+    Some(match button(&open.kind) {
+        Some(name) if !s.only_answers(session) => {
+            panel.w(BESIDE_BUTTON).anchored(format!("{name}-{session}"), Side::Top, Align::Start, space::XS)
+        }
+        _ => whole(panel),
+    })
 }
 
 /// `picks`: what a click on it does with what it is for.
@@ -706,10 +749,17 @@ fn draw_row<H: TextBoxHost>(
     };
     let title = title.font(text::BODY).color(look.text);
     // The name matters more than what it says.
-    let title = if row.says.is_empty() { title.shrink().min_w(0.0) } else { title.shrink_by(0.0).max_w_frac(0.6) };
+    let alone = row.says.is_empty() || row.below;
+    let title = if alone { title.shrink().min_w(0.0) } else { title.shrink_by(0.0).max_w_frac(0.6) };
     let color = if row.warns { look.waits } else { look.muted };
-    let says = (!row.says.is_empty())
-        .then(|| rune::text(row.says.clone()).font(text::SMALL).color(color).truncate().shrink().min_w(0.0));
+    let says = (!row.says.is_empty()).then(|| rune::text(row.says.clone()).font(text::SMALL).color(color));
+    let words = if row.below {
+        let says = says.map(|says| says.wrap().w_full());
+        vec![col().grow(1.0).shrink().min_w(0.0).py(space::XS).child(title).children(says)]
+    } else {
+        let says = says.map(|says| says.truncate().shrink().min_w(0.0));
+        [title].into_iter().chain(says).chain([rune::spacer()]).collect()
+    };
     let tag = (!row.tag.is_empty()).then(|| rune::text(row.tag.clone()).font(text::SMALL).color(look.muted).nowrap());
     let check = row.checked.then(|| icon(&icons::CHECK_SMALL, size::SIGN).color(look.text));
     let mut line = rune::row()
@@ -723,9 +773,7 @@ fn draw_row<H: TextBoxHost>(
         .gap(space::S)
         .px(space::S)
         .radius(corner::ROW)
-        .child(title)
-        .children(says)
-        .child(rune::spacer())
+        .children(words)
         .children(tag)
         .children(check);
     if chosen && row.does.is_some() {

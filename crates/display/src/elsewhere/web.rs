@@ -48,6 +48,14 @@ pub fn view<H: DisplayHost>(s: &H, _: &str, _: &str, address: &str, profile: Pro
     note.child(open.on_press(move |s: &mut H, tx: &mut Tx| s.open_outside(&to, tx)))
 }
 
+pub fn title<H: DisplayHost>(_: &H, _: &str, _: &str) -> Option<String> {
+    None
+}
+
+pub fn address_of<H: DisplayHost>(_: &H, _: &str, _: &str) -> Option<String> {
+    None
+}
+
 pub fn own_key<H: DisplayHost>(_: &mut H, _: &str, _: &rune::KeyEvent, _: &mut rune::Tx) -> bool {
     false
 }
@@ -60,8 +68,12 @@ pub fn page<H: DisplayHost>(s: &H, _: &str, _: &files::Id) -> El {
     frame::note(s.look(), "This page shows on the computer only", "Its source can be read here.")
 }
 
-pub fn focus<H: DisplayHost>(_: &H, _: &str, _: &str, _: Profile, _: &mut Tx) -> Focus {
+pub fn focus<H: DisplayHost>(_: &H, _: &str, _: &str, _: Profile, _: rune::time::SystemTime, _: &mut Tx) -> Focus {
     Focus::None
+}
+
+pub fn asks_first<H: DisplayHost>(_: &mut H, _: &str, _: &str) -> bool {
+    false
 }
 
 pub fn focus_own<H: DisplayHost>(_: &H, _: &files::Id, _: &mut Tx) {}

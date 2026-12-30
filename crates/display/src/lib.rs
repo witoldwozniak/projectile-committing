@@ -17,6 +17,9 @@ mod canvas;
 mod changes;
 mod comment;
 pub mod copies;
+mod discard;
+#[cfg(not(target_arch = "wasm32"))]
+mod engine;
 mod files;
 mod folder;
 mod frame;
@@ -32,9 +35,11 @@ mod scenes;
 mod shared;
 mod shortcuts;
 mod shown;
+mod tabs;
 #[cfg(not(target_arch = "wasm32"))]
 mod term;
 mod terminals;
+mod texts;
 #[cfg(not(target_arch = "wasm32"))]
 mod web;
 // The browser and the terminal need the computer. The phone gets a note in their place.
@@ -46,13 +51,17 @@ mod term;
 mod web;
 
 pub use canvas::{Ask, By, Canvas, Canvases, Missing, Question, Side, Tab};
+#[cfg(not(target_arch = "wasm32"))]
+pub use engine::count_window;
 pub use files::{Drawn, Id, Raw, typing};
 pub use frame::{layer, name_of, parts, view};
 pub use held::{poll as hold, sent, unfocus};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use offers::{More, offers};
-pub use opened::{Focus, is_opening, let_go, press};
+pub use opened::{
+    Focus, Leaves, Writable, closed_over, is_opening, leaves_keyboard, let_go, opens_page, press, writable,
+};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
 pub use shortcuts::{Pressed, press as shortcut};
@@ -73,14 +82,20 @@ pub struct State {
     files: files::Files,
     folders: folder::Folders,
     changes: changes::All,
+    discards: discard::Discards,
     attached: attached::Attached,
     looks: terminals::Looks,
     /// Which terminal each name on a tab means.
     names: terminals::Names,
     opened: Option<opened::Opened>,
+    leaves_keyboard: Option<opened::Leaves>,
+    closes_over: Option<Vec<opened::Writable>>,
     /// The terminal that the user typed into last, by its id, in each session.
     used: HashMap<String, String>,
     before: shortcuts::Before,
+    /// What the user closed, by its session, the last one at the end.
+    closed: Vec<(String, Item)>,
+    dragged: tabs::Dragged,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
     comments: comment::Comments,
@@ -133,6 +148,10 @@ enum Asked {
     Write(files::Id),
     List(folder::Id),
     Changes(changes::Id),
+    /// What changed in a repository inside, by its path.
+    Within(changes::Id, String),
+    /// What the user does with a file of the changes, by its path.
+    Discard(changes::Id, String, discard::Ask),
     /// Git was started in this folder.
     StartGit(String),
     /// What runs in the terminals of this session.
@@ -267,6 +286,11 @@ pub trait DisplayHost: Host {
 
     /// The user opened something on the display. A window with room for one column shows the display now.
     fn bring_forward(&mut self) {}
+
+    /// What the window puts at the right end of the row of tabs, such as a button that hides the display.
+    fn corner(&self) -> Vec<El> {
+        Vec::new()
+    }
 
     /// The size of the window's content in the last frame, in the points that things are drawn in.
     fn window(&self) -> Option<[f32; 2]>;
@@ -726,7 +750,11 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             if state.web.brought(*ticket, answer) {
                 return;
             }
-            let mine = state.asked.remove(ticket) == Some(Asked::Mine(session.clone()));
+            let asked = state.asked.remove(ticket);
+            if let Some(Asked::Discard(id, path, about)) = &asked {
+                return discard::answered(s, id, path, about, answer.as_ref().map_err(discard::why));
+            }
+            let mine = asked == Some(Asked::Mine(session.clone()));
             let problem = state.canvases.answered(*ticket, answer);
             // Newer than this answer, it can be empty again.
             let side = state.canvases.get(session).and_then(|canvas| canvas.sides.get(canvas.front));
@@ -765,10 +793,13 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
         }
         Update::Changes { ticket, changes } => {
             let now = s.clock();
-            if let Some(Asked::Changes(id)) = s.display_mut().asked.remove(ticket) {
-                s.display_mut().changes.answered(&id, now);
-                s.display_mut().changes.arrived(&id, changes);
-                changes::place_comments(s);
+            match s.display_mut().asked.remove(ticket) {
+                Some(Asked::Changes(id)) => {
+                    s.display_mut().changes.answered(&id, now);
+                    changes::came(s, &id, changes);
+                }
+                Some(Asked::Within(id, path)) => changes::came_inside(s, &id, &path, Ok(changes)),
+                _ => {}
             }
         }
         Update::AskedChange { request, path, patch } => {
@@ -818,7 +849,9 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
 pub fn shows_itself(state: &State, update: &Update) -> bool {
     let Update::Refused { ticket, why } = update else { return false };
     match state.asked.get(ticket) {
-        Some(Asked::Changes(_) | Asked::StartGit(_) | Asked::Terminals(_)) => true,
+        Some(Asked::Changes(_) | Asked::Within(..) | Asked::Discard(..) | Asked::StartGit(_) | Asked::Terminals(_)) => {
+            true
+        }
         // It is tried again by itself, and the person has heard why it doesn't work.
         Some(Asked::Write(id)) => state.files.stuck(id) == Some(why.words()),
         _ => false,
@@ -837,6 +870,10 @@ fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
             state.changes.answered(&id, now);
             state.changes.failed(&id, why);
         }
+        Some(Asked::Within(id, path)) => changes::came_inside(s, &id, &path, Err(why)),
+        Some(Asked::Discard(id, path, about)) => {
+            discard::answered(s, &id, &path, &about, Err(why.words().to_owned()));
+        }
         Some(Asked::StartGit(directory)) => state.changes.started(&directory, Some(why)),
         Some(Asked::Mine(_) | Asked::Terminals(_)) | None => {}
     }
@@ -848,7 +885,7 @@ pub fn hear_tracker<H: DisplayHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     shown::note(s);
-    let changed = prepare(s, tx);
+    let changed = changes::poll(s) | prepare(s, tx);
     // After the terminals were attached to.
     opened::poll(s, tx);
     shown::keep(s);

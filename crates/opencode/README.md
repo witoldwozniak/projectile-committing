@@ -120,7 +120,7 @@ What to know about the rest:
   elsewhere.**
 - **Saving a file:** OpenCode writes over a file in place, so a full disk or a server that dies would leave half of it.
   So the server gets the new one beside it, as `.projectile-saving-…`, and its shell moves that into the place when it is
-  whole and nobody has changed the file since. The file keeps its rights, its owner and what else is noted on it, and a link stays one. In some
+  whole and nobody has changed the file since. Of two windows that save it at the same moment, one waits for the other. The file keeps its rights, its owner and what else is noted on it, and a link stays one. In some
   cases it is still written in place: a file with several names (hard links), one that is mounted by itself, a folder that
   can't be written to, an owner that can't be kept, or a server whose shell can't run this. Then the shell looks for room first, if there is one, and
   a save that breaks off all the same is `Refusal::Unsure`. What a dead server leaves beside a file goes with the next save in that
@@ -156,9 +156,12 @@ What to know about the rest:
   has one or the reason is gone: the adapter looks every five seconds while there is one. Another window finds the
   reason by itself when such a conversation is opened there, apart from an answer that came too late. A thread, a
   session shown under another one, and one that an agent or a program began never get one. A conversation from before
-  this version that the Coordinator has answered already stays under "Other conversations". Begin a new one. (OpenCode
+  this version that the Coordinator has answered already stays among the other channels. Begin a new one. (OpenCode
   drops a switch to the agent that gave the last whole reply. When the person picks that one, the window only knows that
   they did.)
+- **A command that names an agent** gives the session to that one before it goes in, and OpenCode's list of commands
+  doesn't say so. The main channel of a project is found by its agent, so after a command that was sent to the
+  Coordinator the adapter gives the session back to it at once. The first step can still be the other agent's.
 - **A message to an agent that isn't there**, or that the settings switch off, comes back with that reason. OpenCode
   would take it, and nobody would answer. When the server doesn't say for sure that the agent is missing, the message
   goes.

@@ -6,7 +6,7 @@ use types::agents::{Since, Terminal};
 use types::{Command, Item};
 
 use crate::canvas::Ask;
-use crate::{DisplayHost, files, offers, opened, terminals};
+use crate::{DisplayHost, files, offers, opened, terminals, web};
 
 /// What the app does after a key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,6 +17,9 @@ pub enum Pressed {
     /// The user goes back from the terminal, to what had the keyboard at this path of Rune's.
     Back(Option<String>),
 }
+
+/// How many closed tabs can be opened again.
+const CLOSED: usize = 30;
 
 /// Where the user was before they went to the terminal with its key.
 #[derive(Default)]
@@ -51,6 +54,7 @@ pub fn press<H: DisplayHost>(s: &mut H, key: Shortcut, path: Option<&str>, tx: &
             }
         }
         keys::NEW_TERMINAL => start(s, &session, tx),
+        keys::REOPEN => reopen(s, &session, tx),
         keys::CLOSE => {
             let canvas = s.display().canvases.get(&session);
             let tab = canvas.and_then(|canvas| canvas.sides.get(canvas.front)).map(|side| side.front().clone());
@@ -82,8 +86,43 @@ pub fn open<H: DisplayHost>(s: &mut H, session: &str, tab: &str, item: &Item) {
 
 /// The user closes the tab `tab`, which has `item`.
 pub fn close<H: DisplayHost>(s: &mut H, session: &str, tab: &str, item: &Item) {
+    // A page that has nothing to lose, or whose user says so, comes back with `close_asked`.
+    if !web::asks_first(s, session, tab) {
+        close_now(s, session, tab, item);
+    }
+}
+
+/// The page on the tab `tab` was asked, and closes.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn close_asked<H: DisplayHost>(s: &mut H, session: &str, tab: &str) {
+    let canvas = s.display().canvases.get(session);
+    let item = canvas.and_then(|canvas| canvas.tabs().find(|one| one.id == tab)).map(|one| one.item.clone());
+    // Without the tab, somebody else closed it meanwhile.
+    item.into_iter().for_each(|item| close_now(s, session, tab, &item));
+}
+
+fn close_now<H: DisplayHost>(s: &mut H, session: &str, tab: &str, item: &Item) {
     files::closes(s, session, item);
-    crate::ask(s, session, Ask::Close { tab: tab.to_owned() });
+    let closed = &mut s.display_mut().closed;
+    closed.retain(|one| *one != (session.to_owned(), item.clone()));
+    closed.push((session.to_owned(), item.clone()));
+    let over = closed.len().saturating_sub(CLOSED);
+    closed.drain(..over);
+    opened::close(s, session, tab);
+    opened::closed(s, item);
+}
+
+/// Opens what the user closed last, where nothing else has it open again.
+pub fn reopen<H: DisplayHost>(s: &mut H, session: &str, tx: &mut Tx) {
+    let state = s.display_mut();
+    let canvas = state.canvases.get(session);
+    let is_open =
+        |item: &Item| canvas.is_some_and(|canvas| canvas.tabs().any(|tab| terminals::is_same(&tab.item, item)));
+    let at = state.closed.iter().rposition(|(of, item)| of == session && !is_open(item));
+    if let Some(at) = at {
+        let (_, item) = state.closed.remove(at);
+        crate::show(s, session, item, host::Beside::Tab, tx);
+    }
 }
 
 /// Starts a terminal under the next free name, and shows it.

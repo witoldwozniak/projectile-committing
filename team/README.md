@@ -70,6 +70,15 @@ team** asks first when an agent is at work, or something runs that an agent left
 it. `bun start stop` ends all of it without a question. What goes wrong
 shows in a window, such as a Proton Pass that is signed out.
 
+A start that can't write its data, for a full disk, a disk that is read-only or missing rights, says so before anything runs
+(`room.ts`), and again when the disk gets full while it starts. From the app menu, each problem of a start can be tried again
+in its window. A team that hangs is said after five seconds.
+
+When OpenCode's server ends by itself, such as when the memory was full, the team ends what the commands of agents left
+running (`left.ts`) and starts the server again with the same address and password. The windows stay and say it in one line.
+A thread that was at work is told once that it was interrupted, and goes on when "Threads go on after a restart" is on. After three ends within five minutes, or when the server can't be
+started again, the windows ask whether to try again, and "More" shows the end of `server.log`.
+
 When the team's process is killed, everything ends with it but the window. That one stays for what you wrote in it, says so,
 and can't be used with the next team.
 

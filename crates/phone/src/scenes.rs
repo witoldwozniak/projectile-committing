@@ -275,10 +275,10 @@ mod tests {
     #[test]
     fn a_menu_opens_over_the_app() {
         let mut drawn = drawn(app(Tab::Projects, 1.0), SMALL);
-        assert!(!host::words(&mut drawn).contains("New conversation"));
+        assert!(!host::words(&mut drawn).contains("Mute"));
         host::click(&mut drawn, "project-menu");
         run(&mut drawn, 5);
-        assert!(host::words(&mut drawn).contains("New conversation"), "{}", host::words(&mut drawn));
+        assert!(host::words(&mut drawn).contains("New channel"), "{}", host::words(&mut drawn));
     }
 
     #[test]

@@ -4,12 +4,13 @@
 
 import { randomBytes } from "node:crypto"
 import { constants, type Dirent } from "node:fs"
-import { copyFile, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises"
+import { copyFile, cp, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises"
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path"
 import { FOLDER, made } from "../setups/made.ts"
 import { inside, isIn } from "./files.ts"
 import kinds from "./kinds.json"
 import { Refusal } from "./layout.ts"
+import { kindOf, print, Repository } from "./repository.ts"
 import type { Storage } from "./store.ts"
 
 const TRASH = ".projectile/trash"
@@ -36,6 +37,16 @@ interface About extends Made {
 	at: number
 	/** When the user said that they know of it. Without that it is never deleted. */
 	told?: number
+	/** The user threw it away, so nothing but the user brings it back, and then to where it was. */
+	thrown?: Thrown
+}
+
+/** What is needed to put back what the user threw away. */
+export interface Thrown {
+	/** What stands in its place since: the last committed version. Without it, there was nothing after that. */
+	committed?: string
+	/** What Git had noted for the next commit: the mode and the number of the content. `null`: nothing. */
+	noted?: string | null
 }
 
 /** A file in the trash, for the window. */
@@ -98,7 +109,9 @@ export class Trash {
 	sweep(now = Date.now()): Promise<void> {
 		return this.#inTurn(async () => {
 			for (const { id, about } of await this.#thrown())
-				if ((await this.world.stands(about.session)) === "goes on") await this.#return(id, about, about.session, about.directory)
+				if (about.thrown) {
+					if (about.at + this.days * DAY <= now) await rm(join(this.home, TRASH, id), { recursive: true, force: true })
+				} else if ((await this.world.stands(about.session)) === "goes on") await this.#return(id, about, about.session, about.directory)
 				else if (about.told !== undefined && about.told + this.days * DAY <= now) await this.#delete(id, about, now)
 			for (const [key, made] of await this.#all()) {
 				const file = join(made.directory, made.path)
@@ -124,7 +137,7 @@ export class Trash {
 					if (!link.text.includes(file) && (await isInWorktree(made))) await this.#bringHome(key, made)
 					continue
 				}
-				if (await this.#throwAway(made, now)) await this.storage.remove(key)
+				if ((await this.#throwAway(made, now)) !== undefined) await this.storage.remove(key)
 			}
 		})
 	}
@@ -173,10 +186,96 @@ export class Trash {
 		return this.#inTurn(async () => {
 			const thrown = (await this.#thrown()).find((one) => one.id === id)
 			if (!thrown) throw new Refusal("That file isn't in the trash any more.")
+			if (thrown.about.thrown) return this.#putBack(id, thrown.about, thrown.about.thrown)
 			const path = await this.#return(id, thrown.about, session, this.directory)
 			if (path === undefined) throw new Refusal("That file isn't in the trash any more.")
 			return path
 		})
+	}
+
+	/** The user throws away `path`, a file or a folder of the project. Returns the name of it in the trash. */
+	throwAway(path: string): Promise<string> {
+		return this.#inTurn(async () => {
+			const from = await this.#own(path)
+			if (!(await isThere(join(this.directory, from)))) throw new Refusal(`There is no ${JSON.stringify(path)} any more.`)
+			return this.#throw(this.directory, from, {})
+		})
+	}
+
+	/** The user takes back what changed in the file `path` since the last commit. What was there goes to the trash. Returns its name
+	 * there, or nothing when the file was gone. The path begins in the repository, as Git tells it. */
+	discard(path: string): Promise<string | undefined> {
+		return this.#inTurn(async () => {
+			const git = new Repository(this.directory)
+			const root = await git.root()
+			const file = join(root, path)
+			if (path === "" || !isIn(root, file) || (await this.#isLinked(root, dirname(file)))) throw new Refusal(`${JSON.stringify(path)} is outside the project ${root}.`)
+			// The Git of this folder knows nothing of a file in there, so it would go away as a new one.
+			if (await isInAnother(root, file)) throw new Refusal(`${JSON.stringify(path)} is in a repository of its own. It can only be discarded there, such as with \`git restore\` in a terminal.`)
+			const there = await kindOf(file)
+			if (there === "folder") throw new Refusal(`${JSON.stringify(path)} is a folder. Only what changed in a file can be discarded.`)
+			const committed = await git.committed(path)
+			if (!there && !committed) throw new Refusal(`Nothing changed in ${JSON.stringify(path)} any more.`)
+			if (committed) await git.checked(path)
+			const noted = await git.noted(path)
+			// Where Git puts another one in its place, it stays until then: whoever reads it meanwhile has to find one.
+			const id = there && (await this.#throw(root, path, { noted }, committed ? copy : move))
+			try {
+				await git.restore(path, committed)
+				if (id && committed) await this.#note(id, { noted, committed: await print(file) })
+			} catch (problem) {
+				// Rather as before than half of it.
+				if (id) await this.#putBack(id, (await this.#thrown()).find((one) => one.id === id)!.about, { noted, ...((await isThere(file)) && { committed: await print(file) }) })
+				throw problem
+			}
+			return id || undefined
+		})
+	}
+
+	/** Puts something that the user threw away back to where it was. */
+	async #putBack(id: string, about: About, { committed, noted }: Thrown): Promise<string> {
+		const [from, to] = [join(this.home, TRASH, id), join(about.directory, about.path)]
+		if (!(await isThere(about.directory))) throw new Refusal(`The folder ${about.directory} isn't there any more. The file is in ${from}.`)
+		if (await isThere(to)) {
+			// Whatever somebody wrote since would be lost.
+			if (committed === undefined || (await print(to)) !== committed) throw new Refusal(`${JSON.stringify(about.path)} was changed since. What was there before is in ${from}.`)
+			await unlink(to)
+		}
+		await mkdir(dirname(to), { recursive: true })
+		await move(join(from, "file"), to)
+		if (noted !== undefined) await new Repository(about.directory).note(about.path, noted)
+		await rm(from, { recursive: true, force: true })
+		return about.path
+	}
+
+	/** The path of something in the project that the user may throw away, whether a link or not. */
+	async #own(path: string): Promise<string> {
+		const file = resolve(this.directory, path)
+		if (!isIn(this.directory, file) || (await this.#isLinked(this.directory, dirname(file)))) throw new Refusal(`${JSON.stringify(path)} is outside the project ${this.directory}.`)
+		const own = relative(this.directory, file).split(sep).join("/")
+		if ([".git", ".projectile"].includes(own.split("/")[0]!)) throw new Refusal(`${JSON.stringify(path)} belongs to ${own.startsWith(".git") ? "Git" : "this app"}, and the project needs it.`)
+		return own
+	}
+
+	/** Whether a link on the way to `folder` leads out of `root`. */
+	async #isLinked(root: string, folder: string): Promise<boolean> {
+		let there = folder
+		while (!(await isThere(there))) there = dirname(there)
+		const [real, whole] = await Promise.all([realpath(there), realpath(root)])
+		return real !== whole && !isIn(whole, real)
+	}
+
+	async #throw(directory: string, path: string, thrown: Thrown, how = move): Promise<string> {
+		const now = Date.now()
+		// It belongs to no conversation: the user threw it away, wherever they were.
+		const id = await this.#throwAway({ directory, home: this.home, path, session: "", began: true }, now, thrown, how)
+		if (!id) throw new Refusal(`There is no ${JSON.stringify(path)} any more.`)
+		return id
+	}
+
+	async #note(id: string, thrown: Thrown) {
+		const about = (await this.#thrown()).find((one) => one.id === id)!.about
+		await this.#keepAbout(id, { ...about, thrown })
 	}
 
 	/** Moves a new file into the project, to `as` or under its own name into the project's folder. Returns where it is. */
@@ -257,25 +356,25 @@ export class Trash {
 		return folder
 	}
 
-	/** Returns whether it is in the trash now. */
-	async #throwAway(made: Made, now: number): Promise<boolean> {
+	/** Returns its name in the trash. `""`: another plugin was faster. `undefined`: it can't go there. */
+	async #throwAway(made: Made, now: number, thrown?: Thrown, how = move): Promise<string | undefined> {
 		// Without its project there is nowhere to put it, and nobody would look for it there.
-		if (!(await isThere(made.home))) return false
+		if (!(await isThere(made.home))) return undefined
 		const id = `${new Date(now).toISOString().slice(0, 10)}-${randomBytes(6).toString("hex")}`
 		const folder = join(made.home, TRASH, id)
 		await mkdir(folder, { recursive: true })
 		await hide(join(made.home, TRASH))
 		// First where it came from: a file that nobody knows anything about would stay there for good.
-		await writeFile(join(folder, ABOUT), JSON.stringify({ ...made, at: now } satisfies About))
+		await writeFile(join(folder, ABOUT), JSON.stringify({ ...made, at: now, ...(thrown && { thrown, told: now }) } satisfies About))
 		try {
-			await move(join(made.directory, made.path), join(folder, "file"))
+			await how(join(made.directory, made.path), join(folder, "file"))
 		} catch (problem) {
 			await rm(folder, { recursive: true })
 			// OpenCode has this plugin once for each folder, and another one was faster.
-			if ((problem as NodeJS.ErrnoException).code === "ENOENT") return true
+			if ((problem as NodeJS.ErrnoException).code === "ENOENT") return ""
 			throw problem
 		}
-		return true
+		return id
 	}
 
 	/** Deletes a file for good, unless something needs it now. When nobody can say, its days begin anew. */
@@ -292,10 +391,14 @@ export class Trash {
 		else await rm(join(this.home, TRASH, id), { recursive: true, force: true })
 	}
 
-	async #tell(id: string, about: About, now: number) {
+	#tell(id: string, about: About, now: number) {
+		return this.#keepAbout(id, { ...about, told: now })
+	}
+
+	async #keepAbout(id: string, about: About) {
 		const [file, next] = [join(this.home, TRASH, id, ABOUT), join(this.home, TRASH, id, `${ABOUT}.next`)]
 		// Whole or not at all: without it, nobody would find the file again.
-		await writeFile(next, JSON.stringify({ ...about, told: now } satisfies About))
+		await writeFile(next, JSON.stringify(about))
 		await rename(next, file)
 	}
 
@@ -347,6 +450,12 @@ function leads(written: { name: string; text: string }[], path: string) {
 	return written.find(({ text }) => [path, encodeURI(path)].some((one) => text.includes(one)))
 }
 
+/** Whether a repository lies between `root` and `file`. */
+async function isInAnother(root: string, file: string): Promise<boolean> {
+	for (let folder = dirname(file); folder !== root; folder = dirname(folder)) if (await isThere(join(folder, ".git"))) return true
+	return false
+}
+
 /** Whether the file is in a worktree, and not just in a folder of the project. */
 async function isInWorktree({ directory, home }: Made): Promise<boolean> {
 	let root = directory
@@ -384,12 +493,15 @@ const isThere = (path: string) =>
 		},
 	)
 
+/** A link stays one, wherever it leads. */
+const copy = (from: string, to: string) => cp(from, to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true, preserveTimestamps: true })
+
 /** Also to another disk. */
 async function move(from: string, to: string) {
 	await rename(from, to).catch(async (problem: NodeJS.ErrnoException) => {
 		if (problem.code !== "EXDEV") throw problem
-		await copyFile(from, to, constants.COPYFILE_EXCL)
-		await unlink(from)
+		await copy(from, to)
+		await rm(from, { recursive: true })
 	})
 }
 

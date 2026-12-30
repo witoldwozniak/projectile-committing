@@ -41,6 +41,7 @@ use crate::server::encode;
 use crate::sessions::Sessions;
 use crate::talk::Talk;
 use crate::translate;
+use crate::work;
 
 /// How long to wait before asking the server again for something it didn't answer.
 const ASK_AGAIN: Duration = Duration::from_secs(3);
@@ -542,7 +543,7 @@ impl Opencode {
                 self.call(Some(ticket), What::Tell { session, id, text, label, wake });
             }
             Command::Answer { request, answer } => self.answer(ticket, &request, answer),
-            Command::Fork { session, before } => self.call(Some(ticket), What::Fork { session, before }),
+            Command::Fork { session, before, agent } => self.call(Some(ticket), What::Fork { session, before, agent }),
             Command::Rewind { session, to, files, overwrite } => {
                 if let Some(talk) = self.talks.get_mut(&session) {
                     talk.goes_back();
@@ -595,6 +596,7 @@ impl Opencode {
                 self.file(ticket, files::What::Watch { directory, path });
             }
             Command::Changes { directory, since } => self.file(ticket, files::What::Changes { directory, since }),
+            Command::Within { directory, path } => self.file(ticket, files::What::Within { directory, path }),
             Command::StartGit { directory } => {
                 // OpenCode loads the folder anew then, and drops what waits there.
                 let there =
@@ -2161,18 +2163,21 @@ impl Opencode {
             return self.tell_all_messages(session);
         }
         let visible = visible(talk, self.told.queues.get(&session));
-        let now: Vec<String> = visible.iter().map(|message| message.id().to_owned()).collect();
-        told.retain(|message| {
-            let kept = now.iter().any(|id| id == message.id());
-            if !kept {
-                let (session, message) = (session.clone(), message.id().to_owned());
-                self.news.push(Update::MessageGone { session, message });
+        if !begins_with(&visible, told) {
+            let now: HashSet<&str> = visible.iter().map(|message| message.id()).collect();
+            told.retain(|message| {
+                work::did("compared");
+                let kept = now.contains(message.id());
+                if !kept {
+                    let (session, message) = (session.clone(), message.id().to_owned());
+                    self.news.push(Update::MessageGone { session, message });
+                }
+                kept
+            });
+            if !begins_with(&visible, told) {
+                // Something came in between.
+                return self.tell_all_messages(session);
             }
-            kept
-        });
-        if told.iter().zip(&now).any(|(told, now)| told.id() != now) {
-            // Something came in between.
-            return self.tell_all_messages(session);
         }
         for (at, message) in visible.into_iter().enumerate() {
             let same = at < told.len() && matches!(touched, Touched::Some(ids) if !ids.contains(message.id()));
@@ -2212,6 +2217,16 @@ fn visible<'a>(talk: &'a Talk, waiting: Option<&Vec<Waiting>>) -> Vec<&'a theirs
     let waits =
         |message: &theirs::Message| waiting.into_iter().flatten().any(|waiting| waiting.message.id == message.id());
     talk.talk.messages.iter().filter(|message| !waits(message)).collect()
+}
+
+/// Whether the window knows the first ones of `now`, in the same order and nothing else. It is asked for each piece of text
+/// that an agent writes, so it looks at each message once and copies nothing.
+fn begins_with(now: &[&theirs::Message], told: &[Message]) -> bool {
+    let same = |(told, now): (&Message, &&theirs::Message)| {
+        work::did("compared");
+        told.id() == now.id()
+    };
+    told.len() <= now.len() && told.iter().zip(now).all(same)
 }
 
 /// The smallest updates that make `now` out of `before`.
