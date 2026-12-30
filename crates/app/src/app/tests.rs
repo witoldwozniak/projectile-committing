@@ -696,6 +696,32 @@ fn words_of_a_deleted_conversation_begin_a_coordinator_only_where_none_is_left()
     assert_eq!(starts_as(&next, &place).as_deref(), Some("build"));
 }
 
+/// Whoever was picked last in the project answers in the next conversation, but not in the first of all: that one is the
+/// Coordinator's.
+#[test]
+fn the_first_conversation_of_a_project_is_the_coordinators_whoever_was_picked_last() {
+    for is_first in [true, false] {
+        let mut app = app();
+        let main = opencode::testing::parse_session(&json!({
+            "id": ROOT, "title": "general", "agent": "coordinator", "location": {"directory": "/work"},
+            "time": {"created": 1, "updated": 1},
+        }));
+        arrive(&mut app, if is_first { Vec::new() } else { vec![main] });
+        app.store.apply(Update::Projects(vec![types::Project { directory: "/work".into(), ..Default::default() }]));
+        let agents = ["build", "coordinator", "plan"]
+            .map(|id| types::Agent { id: id.into(), for_people: true, ..Default::default() })
+            .into();
+        let catalog = types::Catalog { agents, ..Default::default() };
+        app.store.apply(Update::Catalog { directory: "/work".into(), catalog: Ok(catalog) });
+        let kept = json!({"picked": {"/work": r#"{"agent":"plan"}"#}});
+        app.kept.keep("text-box", kept).unwrap();
+        let place = "ses_new".to_owned();
+        app.text_box.state.insert(Draft::new(place.clone(), "/work".into()));
+        let starts = text_box::choice(&app, &place).agent;
+        assert_eq!(starts.as_deref(), Some(if is_first { "coordinator" } else { "plan" }));
+    }
+}
+
 /// On a new connection the server is asked once more, because it may have been another one, or away.
 #[test]
 fn each_connection_asks_for_the_conversations_whose_words_are_here() {
@@ -5028,7 +5054,10 @@ fn can_pick(app: App, session: &str) -> (Vec<String>, App) {
             host::words(&mut drawn)
         }
     };
-    let rows = ["coordinator", "build", "plan"].into_iter().filter(|id| words.lines().any(|line| line == *id));
+    // Behind the name stands what it does.
+    let names =
+        |line: &str, id: &str| line.strip_prefix(id).is_some_and(|does| does.is_empty() || does.starts_with(' '));
+    let rows = ["coordinator", "build", "plan"].into_iter().filter(|id| words.lines().any(|line| names(line, id)));
     let rows = rows.map(str::to_owned).collect();
     drawn.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
     (0..6).for_each(|_| _ = drawn.frame(1.0 / 60.0));

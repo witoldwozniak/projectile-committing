@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use types::Time;
 
 use crate::merge::{Clash, Keep, Merged, merge};
+use crate::texts::Texts;
 
 /// What is saved: a text that rested this long.
 const REST: Time = 1_000;
@@ -33,10 +34,8 @@ pub enum Next {
 
 #[derive(Clone, Debug)]
 pub struct Shared {
-    /// What the user sees.
-    text: String,
-    /// The file as both had it last, and its version. `None`: there is no such file.
-    base: String,
+    /// What the user sees, and the file as both had it last. Its version stands below: without one there is no such file.
+    texts: Texts,
     version: Option<String>,
     /// What is on its way to the file.
     writing: Option<String>,
@@ -85,8 +84,7 @@ pub struct Unsaved {
 impl Shared {
     pub fn new(text: String, version: String) -> Shared {
         Shared {
-            base: text.clone(),
-            text,
+            texts: Texts::both(text),
             version: Some(version),
             writing: None,
             wrote: None,
@@ -110,9 +108,9 @@ impl Shared {
 
     /// What an earlier window left. The file is read first, and what changed in it meanwhile is brought together with it.
     pub fn left(left: Unsaved, now: Time) -> Shared {
-        let shared = Shared::new(left.base.clone(), String::new());
-        let Unsaved { text, version, wrote, .. } = left;
-        Shared { text, version, wrote, old: true, typed: Some(now), ..shared }
+        let Unsaved { text, base, version, wrote } = left;
+        let shared = Shared::new(String::new(), String::new());
+        Shared { texts: Texts::new(text, base), version, wrote, old: true, typed: Some(now), ..shared }
     }
 
     /// What another window left of the same file.
@@ -127,12 +125,11 @@ impl Shared {
             return false;
         }
         let Unsaved { text, base, .. } = self.more.remove(0);
-        let theirs = std::mem::replace(&mut self.base, base);
-        let before = std::mem::replace(&mut self.text, text);
+        let before = std::mem::replace(&mut self.texts, Texts::new(text, base));
         (self.typed, self.another) = (Some(now), true);
         let version = self.version.clone();
-        self.take(theirs, version);
-        self.text != before
+        self.take(before.base().to_owned(), version);
+        self.texts.text() != before.text()
     }
 
     /// Whether what the user is asked about came from another window of theirs.
@@ -142,7 +139,8 @@ impl Shared {
 
     /// What isn't in the file yet, by this window and by others.
     pub fn to_keep(&self) -> Vec<Unsaved> {
-        let (text, base, version) = (self.text.clone(), self.base.clone(), self.version.clone());
+        let (text, base) = (self.texts.text().to_owned(), self.texts.base().to_owned());
+        let version = self.version.clone();
         let wrote = self.on_its_way().cloned();
         let own = self.unsaved().then_some(Unsaved { text, base, version, wrote });
         own.into_iter().chain(self.more.iter().cloned()).collect()
@@ -151,7 +149,7 @@ impl Shared {
     /// Whether `known` is what [`Self::to_keep`] gives. Copies nothing, because a text can be large.
     pub fn is_kept(&self, known: &[Unsaved]) -> bool {
         let is_own = |one: &Unsaved| {
-            let same = one.text == self.text && one.base == self.base && one.version == self.version;
+            let same = one.text == self.texts.text() && one.base == self.texts.base() && one.version == self.version;
             same && one.wrote.as_ref() == self.on_its_way()
         };
         let more = if self.unsaved() {
@@ -174,7 +172,7 @@ impl Shared {
 
     /// Why nothing saves the text before the user does something about it.
     pub fn stuck(&self) -> Option<&str> {
-        let clash = self.clash.as_ref().map(|_| "an agent changed the same lines");
+        let clash = self.clash.as_ref().map(|_| "the same lines also changed in the file");
         let deleted = self.deleted.then_some("the file was deleted");
         deleted.or(self.failed()).or(clash).filter(|_| self.unsaved())
     }
@@ -190,12 +188,12 @@ impl Shared {
     }
 
     pub fn text(&self) -> &str {
-        &self.text
+        self.texts.text()
     }
 
     /// Whether there is something that isn't in the file yet.
     pub fn unsaved(&self) -> bool {
-        self.text != self.base || self.makes || self.half
+        self.texts.differ() || self.makes || self.half
     }
 
     pub fn failed(&self) -> Option<&str> {
@@ -219,7 +217,7 @@ impl Shared {
 
     /// The user changed the text.
     pub fn type_in(&mut self, text: String, now: Time) {
-        self.text = text;
+        self.texts.set_text(text);
         self.typed = Some(now);
         (self.failed, self.unread) = (None, None);
     }
@@ -254,12 +252,12 @@ impl Shared {
         }
         if self.waits_for_room() && now >= *self.again.get_or_insert(now + LATER) {
             self.again = None;
-            self.writing = Some(self.text.clone());
-            return Some(Next::Write { text: self.text.clone(), from: self.version.clone() });
+            self.writing = Some(self.texts.text().to_owned());
+            return Some(Next::Write { text: self.texts.text().to_owned(), from: self.version.clone() });
         }
         if self.unsaved() && self.waits() == Waits::ForRest && now >= self.typed.unwrap_or(now) + REST {
-            self.writing = Some(self.text.clone());
-            return Some(Next::Write { text: self.text.clone(), from: self.version.clone() });
+            self.writing = Some(self.texts.text().to_owned());
+            return Some(Next::Write { text: self.texts.text().to_owned(), from: self.version.clone() });
         }
         None
     }
@@ -289,7 +287,7 @@ impl Shared {
         let Some(text) = self.writing.take() else { return };
         (self.makes, self.half) = (false, false);
         (self.wrote, self.failed) = (None, None);
-        self.base = text;
+        self.texts.set_base(text);
         self.version = Some(version);
         self.another &= self.unsaved();
     }
@@ -312,7 +310,7 @@ impl Shared {
     /// middle of a letter.
     pub fn broke_off(&mut self, there: &[u8], version: &str) -> bool {
         let Some(wrote) = &self.wrote else { return false };
-        let before = self.base.as_bytes();
+        let before = self.texts.base().as_bytes();
         // The half of an earlier save, when a later one didn't arrive at all.
         let is_known = self.version.as_deref() == Some(version) && there != before;
         if !is_known && !types::is_half_written(there, wrote.as_bytes(), before) {
@@ -329,7 +327,7 @@ impl Shared {
         // Saving it at once again would be refused again, and so on.
         if std::mem::take(&mut self.refused)
             && self.version.as_ref() == Some(&version)
-            && text == self.base
+            && text == self.texts.base()
             && self.unsaved()
         {
             (self.failed, self.again) = (Some(types::REFUSED_UNCHANGED.to_owned()), None);
@@ -360,37 +358,39 @@ impl Shared {
     /// The user wants the deleted file back, with what they see.
     pub fn again(&mut self, now: Time) {
         (self.deleted, self.makes) = (false, true);
-        (self.base, self.version) = (String::new(), None);
+        self.texts.set_base(String::new());
+        self.version = None;
         self.typed = Some(now - REST);
     }
 
     fn take(&mut self, theirs: String, version: Option<String>) -> bool {
         (self.deleted, self.makes) = (false, false);
         (self.wrote, self.half) = (None, false);
-        let merged = merge(&self.base, &self.text, &theirs);
-        let before = std::mem::take(&mut self.text);
-        (self.text, self.clash) = match merged {
+        let changed = match merge(self.texts.base(), self.texts.text(), &theirs) {
             Merged::Both(text) => {
-                (self.base, self.version) = (theirs, version);
-                (text, None)
+                let changed = text != self.texts.text();
+                (self.texts, self.version, self.clash) = (Texts::new(text, theirs), version, None);
+                changed
             }
-            Merged::Clash(clash) => (before.clone(), Some((theirs, version, clash))),
+            Merged::Clash(clash) => {
+                self.clash = Some((theirs, version, clash));
+                false
+            }
         };
         if !self.unsaved() {
             (self.failed, self.another) = (None, false);
         }
-        self.text != before
+        changed
     }
 
     /// The user chose what becomes of the lines that both changed. What they typed since the question stays too.
     pub fn choose(&mut self, keep: Keep, now: Time) {
         let Some((theirs, version, _)) = self.clash.take() else { return };
-        let Merged::Clash(clash) = merge(&self.base, &self.text, &theirs) else {
+        let Merged::Clash(clash) = merge(self.texts.base(), self.texts.text(), &theirs) else {
             self.take(theirs, version);
             return;
         };
-        self.text = clash.keep(keep);
-        (self.base, self.version) = (theirs, version);
+        (self.texts, self.version) = (Texts::new(clash.keep(keep), theirs), version);
         self.typed = Some(now);
     }
 }
@@ -462,6 +462,33 @@ mod tests {
         disk.serve(&mut shared, REST);
         assert_eq!(disk.text(), "door\nbig lamp\nwindow\n");
         assert!(!shared.unsaved());
+    }
+
+    /// With a file of 100,000 lines open anywhere, each letter in any message took 145 ms, and a window that nobody touched
+    /// used 40 percent of a processor core.
+    #[test]
+    fn a_file_that_nobody_changes_is_never_compared_again() {
+        use crate::texts::COMPARED;
+        let (mut disk, mut shared) = opened();
+        let look = |shared: &mut Shared, now| {
+            COMPARED.set(0);
+            for _ in 0..100 {
+                assert_eq!(shared.next(now), None);
+                shared.seen(true);
+                _ = (shared.wake(), shared.keeps(), shared.stuck().is_some(), shared.typing(now), shared.another(now));
+            }
+            COMPARED.get()
+        };
+        assert_eq!(look(&mut shared, 0), 0);
+        COMPARED.set(0);
+        shared.type_in("door\nbig lamp\nwindow\n".into(), 0);
+        assert_eq!((COMPARED.get(), shared.unsaved()), (1, true));
+        disk.serve(&mut shared, 0);
+        assert_eq!(look(&mut shared, 0), 0, "also while it waits to be saved");
+        disk.serve(&mut shared, REST);
+        assert!(!shared.unsaved());
+        disk.serve(&mut shared, 2 * QUIET);
+        assert_eq!(look(&mut shared, 2 * QUIET), 0);
     }
 
     #[test]

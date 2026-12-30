@@ -15,6 +15,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use types::ModelChoice;
+use types::agents::PermissionMode;
+
 use crate::draft::{Comes, Draft, Saved};
 use crate::written::{Attached, Written};
 use crate::{TextBoxHost, files, window};
@@ -37,6 +40,8 @@ struct Kept {
     aside: BTreeMap<String, Value>,
     /// Not sent, by session and window.
     drafts: BTreeMap<String, Value>,
+    /// What was picked last in each project, by its folder: [`Last`].
+    picked: BTreeMap<String, Value>,
     #[serde(flatten)]
     unknown: Map<String, Value>,
 }
@@ -77,6 +82,47 @@ fn text(what: &impl Serialize) -> Value {
 /// The drafts that were put aside, by name. One that can't be read is among [`unreadable`].
 pub(crate) fn aside<H: TextBoxHost>(s: &H) -> Result<BTreeMap<String, Written>, String> {
     Ok(kept(s)?.aside.into_iter().filter_map(|(name, value)| Some((name, one(&value).ok()?))).collect())
+}
+
+/// What the user picked last in a project. A new conversation there starts with it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Last {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelChoice>,
+    /// What the settings said when the model was picked. Once they say something else, that is newer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instead_of: Option<ModelChoice>,
+    /// Never full access: that is picked for each conversation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<PermissionMode>,
+    #[serde(flatten)]
+    unknown: Map<String, Value>,
+}
+
+/// It is asked for with every frame, so the drafts beside it aren't read.
+pub(crate) fn last<H: TextBoxHost>(s: &H, home: &str) -> Last {
+    let kept = s.kept(PART).and_then(|kept| kept.get("picked")?.get(home));
+    // Whoever loses it picks again, so one that another version wrote is no reason to stop.
+    let last: Last = kept.and_then(|kept| one(kept).ok()).unwrap_or_default();
+    // Nobody can give an agent all rights by writing a file.
+    Last { permissions: last.permissions.map(carried), ..last }
+}
+
+/// The permissions that go over into a new conversation.
+fn carried(mode: PermissionMode) -> PermissionMode {
+    if mode == PermissionMode::FullAccess { PermissionMode::AskFirst } else { mode }
+}
+
+pub(crate) fn remember<H: TextBoxHost>(s: &mut H, home: &str, picks: impl FnOnce(&mut Last)) -> Result<(), String> {
+    change(s, |kept| {
+        let mut last: Last = kept.picked.get(home).and_then(|kept| one(kept).ok()).unwrap_or_default();
+        picks(&mut last);
+        last.permissions = last.permissions.map(carried);
+        kept.picked.insert(home.to_owned(), text(&last));
+    })
 }
 
 /// Where a draft is that can't be read.
