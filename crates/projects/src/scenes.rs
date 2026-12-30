@@ -10,6 +10,9 @@ use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
 pub(crate) type Window = Stage<State>;
 
 impl ProjectsHost for Window {
+    fn marks(&mut self, query: &str) {
+        self.kept.insert("marks".into(), query.into());
+    }
     // As the overview keeps it.
     fn sums_up(&self) -> Option<bool> {
         Some(self.kept.get("overview").is_none_or(|kept| kept["only_on_click"] != true))
@@ -493,7 +496,6 @@ fn found(look: Look) -> Window {
     stage
 }
 
-/// A question has the place of the text box, so its commands can't do anything.
 /// As in the first moments after a start.
 pub(crate) fn early(look: Look) -> Window {
     let mut stage = start(look);
@@ -505,6 +507,7 @@ pub(crate) fn early(look: Look) -> Window {
 /// The conversation of that request.
 pub(crate) const EARLY: &str = "ses_early";
 
+/// A question has the place of the text box, so its commands can't do anything.
 fn waiting(look: Look) -> Window {
     let mut stage = project(look);
     stage.part.no_text_box = true;

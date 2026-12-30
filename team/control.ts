@@ -37,6 +37,10 @@ const PATIENCE_MS = 30_000
 /** How long the running team may take for an answer. For whether agents work, it asks the server first, which may take long. */
 const ANSWERS_MS = 5000
 const WORKS_MS = 25_000
+/** For whether it is stopping, which it knows at once. */
+const STOPS_MS = 1000
+/** What each question may take. The others are {@link ANSWERS_MS}. */
+const LIMITS: Partial<Record<string, number>> = { works: WORKS_MS, stops: STOPS_MS }
 
 /** The system takes no longer path for a socket, in bytes. */
 const LONGEST = 107
@@ -70,21 +74,29 @@ function ask(path: string, request: Request | Question): Promise<string | undefi
 		const { near, close } = place(path)
 		const socket = new Socket()
 		let answer = ""
+		let over = false
+		/** Once, because the number of the folder that `close` closes can mean another file after that. */
+		const finish = (settle: () => void) => {
+			if (over) return
+			over = true
+			clearTimeout(late)
+			socket.destroy()
+			close()
+			settle()
+		}
+		// Not the socket's own limit, nor only its end: when the team hangs up before it is written to, Bun 1.3 says neither.
+		const late = setTimeout(
+			() => finish(() => reject(new Problem("The app is open already, but it doesn't answer. Wait a moment, then try again. If that doesn't help, sign out of your desktop and in again, which ends it. What is saved stays."))),
+			LIMITS[request.kind] ?? ANSWERS_MS,
+		)
 		socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`))
 		socket.on("data", (data) => (answer += data))
 		socket.on("error", (problem: NodeJS.ErrnoException) => {
 			// No socket, or one that a crash left behind.
-			if (problem.code === "ENOENT" || problem.code === "ECONNREFUSED") resolve(undefined)
-			else reject(problem)
+			const nobody = problem.code === "ENOENT" || problem.code === "ECONNREFUSED"
+			finish(() => (nobody ? resolve(undefined) : reject(problem)))
 		})
-		socket.on("close", () => {
-			close()
-			resolve(answer)
-		})
-		socket.setTimeout(request.kind === "works" ? WORKS_MS : ANSWERS_MS, () => {
-			socket.destroy()
-			reject(new Problem("The app is open already, but it doesn't answer. Wait a moment, then try again. If that doesn't help, sign out of your desktop and in again, which ends it. What is saved stays."))
-		})
+		for (const end of ["end", "close"]) socket.on(end, () => finish(() => resolve(answer)))
 		// Last, because Bun 1.3 can report a missing socket at once.
 		socket.connect(near)
 	})
@@ -127,9 +139,16 @@ export async function claim(path: string, request: Request, take: (request: Requ
 	throw new Problem("The last team is still stopping. Try again in a moment. If that doesn't help, signing out of the desktop ends it.")
 }
 
+/** Whether the team that took a stop still waits for its windows. Nothing when it doesn't say: once it takes no more requests, it can
+ * still be reached until it has ended, and that is no fault. */
+async function stopping(path: string) {
+	const says = await ask(path, STOPS).catch(() => undefined)
+	return says === "yes\n" ? true : says === "no\n" ? false : undefined
+}
+
 /** Whether the team that was asked to stop still waits for its windows after this long. */
 export async function asksFor(path: string, ms: number) {
-	for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(50)) if ((await ask(path, STOPS)) !== "yes\n") return false
+	for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(50)) if (!(await stopping(path))) return false
 	return true
 }
 
@@ -138,10 +157,10 @@ export async function ended(path: string) {
 	let end = Date.now() + PATIENCE_MS
 	let said = Date.now() + 1500
 	while (await busy(path)) {
-		const stops = await ask(path, STOPS)
-		if (stops === "no\n") throw new Problem("The app stays open, because you kept one of its windows. Close them, then try again.")
-		if (stops === "yes\n") end = Date.now() + PATIENCE_MS
-		if (stops === "yes\n" && Date.now() >= said) {
+		const stops = await stopping(path)
+		if (stops === false) throw new Problem("The app stays open, because you kept one of its windows. Close them, then try again.")
+		if (stops) end = Date.now() + PATIENCE_MS
+		if (stops && Date.now() >= said) {
 			console.log("A window of the app asks before it closes. Answer there.")
 			said = Infinity
 		}
