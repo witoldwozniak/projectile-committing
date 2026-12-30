@@ -1560,7 +1560,13 @@ fn going_back_asks_before_it_overwrites_files() {
         click(&mut drawn, "pick-ses_lighthouse-files");
         let ticket = Ticket(drawn.state.done.len() as u64);
         let (files, unclear) = (vec!["src/lamp.rs".into()], vec!["notes.md".into()]);
-        hear(&mut drawn, Update::Refused { ticket, why: Refusal::Overwrites { why: "?".into(), files, unclear } });
+        hear(
+            &mut drawn,
+            Update::Refused {
+                ticket,
+                why: Refusal::Overwrites { why: "?".into(), files, unclear, stays: Vec::new(), nothing: false },
+            },
+        );
         drawn
     };
     let still = || {
@@ -1611,7 +1617,13 @@ fn a_question_that_comes_up_takes_no_key_from_who_writes() {
     let ticket = Ticket(drawn.state.done.len() as u64);
     type_in(&mut drawn, "I am wri");
     let (files, unclear) = (vec!["src/lamp.rs".into()], Vec::new());
-    hear(&mut drawn, Update::Refused { ticket, why: Refusal::Overwrites { why: "?".into(), files, unclear } });
+    hear(
+        &mut drawn,
+        Update::Refused {
+            ticket,
+            why: Refusal::Overwrites { why: "?".into(), files, unclear, stays: Vec::new(), nothing: false },
+        },
+    );
     type_in(&mut drawn, "ting");
     drawn.frame(1.0);
     type_in(&mut drawn, " on");

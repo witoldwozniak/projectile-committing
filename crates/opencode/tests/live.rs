@@ -668,7 +668,7 @@ fn going_back_does_not_overwrite_what_the_person_changed() {
     let refused = |live: &mut Live, command: Command| {
         let ticket = live.send(command);
         match live.answer(ticket) {
-            Update::Refused { why: Refusal::Overwrites { files, unclear, why }, .. } => {
+            Update::Refused { why: Refusal::Overwrites { files, unclear, why, .. }, .. } => {
                 assert!(files.iter().chain(&unclear).all(|file| why.contains(file)), "{why}");
                 assert!(unclear.is_empty(), "{why}");
                 files
@@ -716,6 +716,50 @@ fn going_back_does_not_overwrite_what_the_person_changed() {
     live.carry_out(back(true, true));
     live.until("the step back", rewound);
     assert_eq!((read(&file), read(&other)), (None, None));
+}
+
+/// A file that Git ignores, one in a repository inside of the project, and what is changed after that.
+#[test]
+fn going_back_says_which_files_stay_as_they_are() {
+    let write = |path: &str| json!({"name": "write", "input": {"path": path, "content": "new\n"}});
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "Ignored", "turns": [{"tools": [write("local.env"), write("inner/b.txt")]}, {"text": "Done one."}]},
+        {"said": "Known", "turns": [{"tools": [write("a.txt")]}, {"text": "Done two."}]},
+    ]});
+    let mut live = start(&rules);
+    let file = |live: &Live, name: &str| live.project.join(name);
+    std::fs::create_dir(file(&live, "inner")).unwrap();
+    let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(file(&live, "inner")).status();
+    assert!(git.unwrap().success());
+    for (name, text) in [(".gitignore", "local.env\n"), ("local.env", "old\n"), ("inner/b.txt", "old\n")] {
+        std::fs::write(file(&live, name), text).unwrap();
+    }
+    let session = live.say_first("Hello");
+    until_said(&mut live, &session, "Hi.");
+    let to = live.say(&session, "Ignored", When::Now);
+    until_said(&mut live, &session, "Done one.");
+    let back = |overwrite| Command::Rewind { session: session.clone(), to: to.clone(), files: true, overwrite };
+    let refused = |live: &mut Live, overwrite| {
+        let ticket = live.send(back(overwrite));
+        match live.answer(ticket) {
+            Update::Refused { why: Refusal::Overwrites { files, unclear, mut stays, nothing, .. }, .. } => {
+                assert!(files.is_empty() && unclear.is_empty(), "{files:?} {unclear:?}");
+                stays.sort();
+                (stays, nothing)
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let stay = ["inner/b.txt".to_owned(), "local.env".to_owned()].to_vec();
+    assert_eq!(refused(&mut live, false), (stay.clone(), true));
+    live.say(&session, "Known", When::Now);
+    until_said(&mut live, &session, "Done two.");
+    assert_eq!(refused(&mut live, false), (stay, false), "one goes back");
+    live.carry_out(back(true));
+    live.until("the step back", |live| live.store.session(&session).unwrap().rewound_to.is_some());
+    assert!(!file(&live, "a.txt").exists());
+    assert_eq!(std::fs::read_to_string(file(&live, "local.env")).unwrap(), "new\n");
 }
 
 /// Changes that are gone from view by now: between two turns, and while the agent worked.

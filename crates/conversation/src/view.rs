@@ -210,8 +210,10 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
         let named = files.iter().take(NAMED).map(|file| line(file.clone(), look.text));
         col().w_full().shrink_by(0.0).gap(space::XS).child(head(title)).children(named).children(more)
     };
-    let yours = (!asks.files.is_empty()).then(|| list("You changed these since", &asks.files));
+    let yours = (!asks.files.is_empty()).then(|| list("Changed since", &asks.files));
     let unclear = (!asks.unclear.is_empty()).then(|| list("You or the agent changed these since", &asks.unclear));
+    let leaves_out = (!asks.stays.is_empty()).then(|| list("These don't go back", &asks.stays));
+    let overwrites = !asks.files.is_empty() || !asks.unclear.is_empty();
     let choice = |name: &str, title: &str, says: &str, color| {
         let label = [title, says].join(" ").trim().to_owned();
         let says = (!says.is_empty()).then(|| rune::text(says.to_owned()).font(text::SMALL).color(color));
@@ -255,8 +257,17 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
     } else {
         None
     };
-    let anyway = choice("overwrite", "Overwrite the files", "What is in them now is lost", look.waits)
-        .on_press(step(Step { overwrite: true, ..asks.step.clone() }));
+    let anyway = match (asks.nothing, overwrites) {
+        (true, _) => None,
+        (false, true) => Some(choice("overwrite", "Overwrite the files", "What is in them now is lost", look.waits)),
+        (false, false) => Some(choice("overwrite", "Take the other files back", "", look.muted)),
+    };
+    let anyway = anyway.map(|row| row.on_press(step(Step { overwrite: true, ..asks.step.clone() })));
+    let why = asks.nothing.then(|| {
+        let why = "There is no older version of what the agent changed. That is so without Git, and for files that Git ignores.";
+        let why = rune::text(why).font(text::SMALL).color(look.muted).wrap();
+        row().w_full().px(space::S).pb(space::XS).child(why.shrink().min_w(0.0))
+    });
     let files = col()
         .key(format!("files-{session}"))
         .w_full()
@@ -264,9 +275,14 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
         .pb(space::S)
         .scroll(ScrollSpec::default())
         .children(yours)
-        .children(unclear);
-    let title = "Files would be overwritten";
-    let choices = col().w_full().focus_group().child(leave).children(keeps).child(anyway);
+        .children(unclear)
+        .children(leaves_out);
+    let title = match (asks.nothing, overwrites) {
+        (true, _) => "No file goes back",
+        (false, true) => "Files would be overwritten",
+        (false, false) => "Some files don't go back",
+    };
+    let choices = col().w_full().focus_group().child(leave).children(keeps).children(anyway);
     let panel = col()
         .key(format!("overwrites-{session}"))
         .role("alertdialog")
@@ -277,7 +293,10 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
         .border(size::LINE, look.selected)
         .transition(motion::arrive())
         .on_escape(leaves);
-    el().w_full().px(space::L).py(space::S).child(panel.w_full().child(head(title)).child(choices).child(files))
+    el().w_full()
+        .px(space::L)
+        .py(space::S)
+        .child(panel.w_full().child(head(title)).children(why).child(choices).child(files))
 }
 
 fn to_the_end<H: ConversationHost>(s: &H, session: &str) -> El {

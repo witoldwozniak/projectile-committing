@@ -484,6 +484,8 @@ pub(crate) fn overwrites(look: Look) -> Window {
         step: Back { session: ROOM.into(), way, overwrite: false },
         files: vec!["docs/stairs.md".into(), "src/lamps.rs".into()],
         unclear: vec!["Cargo.lock".into()],
+        stays: vec!["local.env".into()],
+        nothing: false,
         why: "This would overwrite files.".into(),
         rewound: None,
         seen: Seen::NotYet,

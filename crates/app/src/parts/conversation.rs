@@ -611,7 +611,13 @@ mod tests {
                 // The harness refuses it. Only the command that went out has one of these numbers.
                 (0..100).for_each(|ticket| {
                     let (files, unclear) = (vec!["lamp.md".into()], Vec::new());
-                    let why = types::Refusal::Overwrites { why: "They were changed".into(), files, unclear };
+                    let why = types::Refusal::Overwrites {
+                        why: "They were changed".into(),
+                        files,
+                        unclear,
+                        stays: Vec::new(),
+                        nothing: false,
+                    };
                     hear(s, &Update::Refused { ticket: types::Ticket(ticket), why }, tx);
                 });
             });

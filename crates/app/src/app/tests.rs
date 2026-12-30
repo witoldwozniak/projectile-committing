@@ -1136,7 +1136,13 @@ fn a_question_about_files_is_not_said_twice() {
             host::click(&mut drawn, key);
         }
         // Its ticket is the newest, and there aren't many.
-        let why = types::Refusal::Overwrites { why: "Files.".into(), files: vec!["a".into()], unclear: Vec::new() };
+        let why = types::Refusal::Overwrites {
+            why: "Files.".into(),
+            files: vec!["a".into()],
+            unclear: Vec::new(),
+            stays: Vec::new(),
+            nothing: false,
+        };
         let refused = |ticket| Update::Refused { ticket: types::Ticket(ticket), why: why.clone() };
         let ours =
             (0..1000).rev().find(|ticket| crate::parts::conversation::shows_itself(&drawn.state, &refused(*ticket)));
