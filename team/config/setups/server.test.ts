@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { KNOWN } from "./judge.ts"
+import { eventId } from "./tracker.ts"
 import { PASS_TOKEN, PASSWORD, SECRET, Server, until } from "./stand-ins.ts"
 
 let server: Server
@@ -587,8 +588,9 @@ test("a missing sign-in at Proton Pass is said with the way out, and the click o
 		// The user hears of the end once, however many threads there are.
 		await server.shell(await server.session(project), "true")
 		await until("the notice", () => server.events.length > 0)
+		expect(server.said).toEqual([server.events[0]!.id])
 		await Bun.sleep(300)
-		expect(server.events).toEqual([expect.objectContaining({ id: `event_pass_${ends}`, fields: expect.objectContaining({ project: "project_one", what: "asked", text: expect.stringContaining(`ends on ${ends}`) }) })])
+		expect(server.events).toEqual([expect.objectContaining({ id: eventId(["pass", ends]), fields: expect.objectContaining({ project: "project_one", what: "asked", text: expect.stringContaining(`ends on ${ends}`) }) })])
 		// Only where this test and the stand-in put it.
 		rmSync(join(project, "note.txt"))
 		expect(server.holding(renewed).filter((path) => !path.includes("/standins/"))).toEqual([])

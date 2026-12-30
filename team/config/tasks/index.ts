@@ -162,7 +162,7 @@ const plugin: Plugin.Plugin = {
 					if (record && record.fields.state !== "next") throw new Error(`The task ${task} is "${record.fields.state}" already. To have its Worker go on, use \`task_go_on\`.`)
 					if (record && goal) throw new Error("The task has a goal already, in the user's words. Leave `goal` out, or start another task.")
 					if (!record && !goal) throw new Error("Say what the goal is, or name a task that is in the tracker.")
-					if (permissions) await manager.mode(context.sessionID, permissions)
+					if (permissions) await manager.mode(context.sessionID, permissions, home, record?.fields.agent ?? agent ?? "builder")
 					await allowed("task_start", record?.fields.agent ?? agent ?? "builder", context)
 					if (models && models.length > 1) {
 						if (record) throw new Error("A duel starts with a goal, and not with a task that is there already.")
