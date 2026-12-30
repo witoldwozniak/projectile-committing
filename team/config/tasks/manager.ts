@@ -926,11 +926,13 @@ export class Manager {
 	async #endLate(session: string): Promise<boolean> {
 		const worker = await this.harness.session(session)
 		if (!worker || !works(worker)) return false
+		const task = (await this.#workerOf(session))?.task
+		// The Coordinator, or the user, has it go on since.
+		if (task && (await this.#storage.get(`over:${task}`)) !== session) return false
 		const since = Math.max(this.#ending.get(session) ?? 0, worker.time.busy!)
 		// The clock may have been set back.
 		if (Math.abs(Date.now() - since) < this.#policy.last_words_seconds * SECOND) return true
 		// The user may have written to it just now.
-		const task = (await this.#workerOf(session))?.task
 		if ((this.#spoken.get(session) ?? 0) <= since && !(task && (await this.#wrote(task, session)))) await this.harness.stop(session)
 		return true
 	}
