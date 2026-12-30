@@ -14,7 +14,7 @@ use crate::doing::{Goings, Sum, goings, pressing, sums, words};
 use crate::{OnDisk, Places, ProjectsHost, asks, finder, first, icons, settled, steady, timeline, waits, work};
 
 /// The narrowest that a project's card gets before they stand in fewer columns, and the most columns that the page has.
-const CARD: f32 = 260.0;
+const CARD: f32 = 300.0;
 const COLUMNS: usize = 3;
 /// How many channels a card names, and how many tasks the home page lists.
 const NAMED: usize = 4;
@@ -97,7 +97,7 @@ fn waits<H: ProjectsHost>(s: &H) -> Vec<El> {
         Waits::Unknown => Some("Looking for what waits for you."),
         Waits::Known => (rows.is_empty() && unsure.is_none()).then_some("Nothing."),
     };
-    rows.extend(note.map(str::to_owned).into_iter().chain(unsure).map(|words| bits::note(look, words)));
+    rows.extend(note.map(str::to_owned).into_iter().chain(unsure).map(|words| bits::note(look, words).wrap()));
     vec![col().w_full().gap(space::XS).motion(motion::ASIDE).children(rows)]
 }
 
@@ -161,7 +161,7 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
         let (name, session) = (s.name(id), id.to_owned());
         bits::pressable(look, format!("on-card-{id}"), format!("{name}, {said}"))
             .w_full()
-            .h(bits::low(look, 26.0))
+            .h(bits::low(look, size::LOW))
             .gap(space::S)
             .px(space::S)
             .child(rune::text("#").font(text::SMALL).color(look.muted))
@@ -364,7 +364,7 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
         let Content::Report(report) = &record.content else { return None };
         let part = |name: &str, words: &str, color: Color| {
             (!words.is_empty()).then(|| {
-                let name = rune::text(name.to_owned()).font(text::SMALL).color(color).w(84.0).shrink_by(0.0);
+                let name = rune::text(name.to_owned()).font(text::SMALL).color(color).w(98.0).shrink_by(0.0);
                 let words = bits::body(look, words).wrap().grow(1.0).min_w(0.0);
                 row().w_full().gap(space::S).items_baseline().child(name).child(words)
             })

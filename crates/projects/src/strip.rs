@@ -72,7 +72,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         .hover(look.selected)
         .help("Open a folder as a project")
         .help_side(Side::Right)
-        .child(bits::glyph(look, &bits::PLUS, 18.0))
+        .child(bits::glyph(look, &bits::PLUS, 22.0))
         .on_press(|s: &mut H, tx: &mut Tx| finder::add(s, tx));
     let at_home = s.place() == Place::Home;
     let start = el()
@@ -80,13 +80,13 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         .center()
         .radius(corner::PROJECT)
         .fill(if at_home { look.accent } else { look.raised })
-        .child(bits::glyph(look, &bits::HOME, 18.0).color(look.text));
+        .child(bits::glyph(look, &bits::HOME, 22.0).color(look.text));
     let (all, unsure) = (crate::waiting(s), crate::waiting_unsure(s));
     let says = crate::waiting_words(s).map_or_else(|| "Home".to_owned(), |words| format!("Home: {words}"));
     let start = strip
         .slot("to-home", &says, at_home, Mark { waits: all, unsure, news: false }, start)
         .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Home, tx));
-    let line = || el().w(28.0).h(size::LINE).my(space::XS).shrink_by(0.0).fill(look.line);
+    let line = || el().w(34.0).h(size::LINE).my(space::XS).shrink_by(0.0).fill(look.line);
     // What is dropped up here comes first.
     let top = col().key("strip-top").w_full().shrink_by(0.0).items_center().pt(space::XS).child(start).child(line());
     let scrolls = col()
@@ -126,7 +126,7 @@ fn page<H: ProjectsHost>(s: &H, key: &str, says: &str, glyph: &'static rune::Ico
         .center()
         .help(says.to_owned())
         .help_side(Side::Right)
-        .child(bits::glyph(look, glyph, 18.0).color(if here { look.text } else { look.muted }))
+        .child(bits::glyph(look, glyph, 22.0).color(if here { look.text } else { look.muted }))
         .on_press(move |s: &mut H, tx: &mut Tx| s.go(to.clone(), tx));
     if here { button.fill(look.selected) } else { button }
 }
@@ -170,7 +170,7 @@ impl<H: ProjectsHost> Strip<'_, H> {
             // The bar on the left says already that it is open.
             Mark { news: true, .. } if here => {
                 let dot =
-                    el().size(12.0, 12.0).radius(6.0).fill(look.text).border(2.0, look.side).key(format!("{key}-dot"));
+                    el().size(14.0, 14.0).radius(7.0).fill(look.text).border(2.0, look.side).key(format!("{key}-dot"));
                 Some(corner(dot))
             }
             _ => None,
@@ -251,10 +251,10 @@ impl<H: ProjectsHost> Strip<'_, H> {
         let ground = look.link.alpha(if aimed { 0.22 } else { 0.1 });
         let icon = el().size(size::PROJECT, size::PROJECT).radius(corner::PROJECT).center();
         let icon = if folder.open {
-            icon.child(bits::glyph(look, &bits::FOLDER, 18.0).color(look.link))
+            icon.child(bits::glyph(look, &bits::FOLDER, 22.0).color(look.link))
         } else {
-            let small = folder.projects.iter().take(4).map(|home| icons::icon(self.s, home, 14.0));
-            icon.fill(ground).child(row().flex_wrap().w(31.0).gap(3.0).children(small))
+            let small = folder.projects.iter().take(4).map(|home| icons::icon(self.s, home, 17.0));
+            icon.fill(ground).child(row().flex_wrap().w(37.0).gap(3.0).children(small))
         };
         let id = folder.id;
         // The open project's own news stand in its channels.
