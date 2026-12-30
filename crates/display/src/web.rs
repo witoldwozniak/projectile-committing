@@ -28,7 +28,7 @@ use types::{Command, Item, Profile, Ticket};
 use crate::files::{self, Id};
 use crate::gate::{self, Asks, Content, Gate, May};
 use crate::kind::Kind;
-use crate::{DisplayHost, Seen, State, frame};
+use crate::{DisplayHost, Focus, Seen, State, frame, offers, opened};
 
 /// The browser and the user's sign-ins are in `~/.local/state` under this name.
 pub const HOME: &str = "projectile-committing";
@@ -80,6 +80,8 @@ struct Open {
     /// The address field. It follows the page unless the user types in it.
     address: TextEdit,
     typing: bool,
+    /// What stands in the field was entered, and no page of the web has that address.
+    is_wrong: bool,
     /// For a file: which content it has.
     version: u64,
     /// For a file: where all that it asks for goes, and the number of its profile.
@@ -419,6 +421,7 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
         id,
         address: TextEdit::default(),
         typing: false,
+        is_wrong: false,
         version,
         gate: way,
         without: None,
@@ -601,6 +604,10 @@ fn links<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
         let profile = inherits(context);
         match opener {
             Some(Page::Tab(session, _)) => {
+                // Whoever clicked on a link goes on in the page that it opens.
+                if !popup.background && tx.focus_within(&format!("{SURFACE}{}", popup.opener_tab_id)) {
+                    opened::by_user(s, &session, &Item::Web { address: popup.url.clone(), profile });
+                }
                 opened(s, &session, popup.url, profile);
             }
             Some(Page::Own(address)) => own_link(s, &address, &popup.url, tx),
@@ -670,7 +677,10 @@ fn addresses<H: DisplayHost>(s: &mut H) {
     for open in web.pages.values_mut().filter(|open| !open.typing) {
         let address = host.tab(open.id).map(|tab| &*tab.url).unwrap_or_default();
         if open.address.text != address {
+            // Whoever is in it stays there. Without the keyboard, what they type next would be for something else.
+            let focused = open.address.focused;
             open.address = TextEdit::new(address);
+            open.address.focused = focused;
         }
     }
 }
@@ -709,20 +719,29 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
     let (back, forward) = shown.map_or((false, false), |tab| (tab.can_go_back, tab.can_go_forward));
     let field = {
         let (edited, typed, sent) = (page.clone(), page.clone(), page.clone());
+        let goes = (session.to_owned(), Item::Web { address: address.to_owned(), profile });
         TextInput::new(&open.address)
             .label("Address")
-            .on_edit_opt(move |s: &mut H| s.display_mut().web.pages.get_mut(&edited).map(|open| &mut open.address))
+            .on_edit_opt(move |s: &mut H| {
+                let open = s.display_mut().web.pages.get_mut(&edited)?;
+                (open.typing, open.is_wrong) = (true, false);
+                Some(&mut open.address)
+            })
             .on_focus_change(move |s: &mut H, focused, _: &mut Tx| {
                 s.display_mut().web.pages.get_mut(&typed).into_iter().for_each(|open| open.typing = focused);
             })
             .on_submit(move |s: &mut H, _: &mut Tx| {
-                let web = &mut s.display_mut().web;
+                let State { web, .. } = s.display_mut();
                 let Some(open) = web.pages.get_mut(&sent) else { return };
+                let Some(to) = self::address(&open.address.text) else {
+                    open.is_wrong = true;
+                    return;
+                };
                 open.typing = false;
-                if let Some(to) = self::address(&open.address.text) {
-                    let id = open.id;
-                    web.host_mut().navigate(id, &to);
-                }
+                let id = open.id;
+                web.host_mut().navigate(id, &to);
+                // What they type next is for the page.
+                opened::by_user(s, &goes.0, &goes.1);
             })
             .build(&look.kit())
             .key(format!("address-{tab}"))
@@ -749,6 +768,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
         .w_full()
         .h_full()
         .child(bar)
+        .children(open.is_wrong.then(|| offers::wrong_address(look)))
         .children(shown.and_then(|tab| dialog(s, tab)))
         .children(shown.and_then(|tab| refused(look, tab)))
         .child(col().key("page-area").w_full().grow(1.0).min_h(0.0).child(surface(s, &page)))
@@ -877,8 +897,10 @@ fn dialog<H: DisplayHost>(s: &H, tab: &BrowserTab) -> Option<El> {
     let asked = tab.prompts.dialog.open()?;
     let (id, asked_id) = (tab.id, asked.id);
     let answer = |key: &str, words: &str, yes: bool| {
-        look::button(look, key, words).h(look.icon).on_press(move |s: &mut H, _: &mut Tx| {
+        look::button(look, key, words).h(look.icon).on_press(move |s: &mut H, tx: &mut Tx| {
             s.display_mut().web.host_mut().answer_dialog(id, asked_id, yes, String::new(), false);
+            // They go on in the page.
+            tx.focus(format!("{SURFACE}{id}"), false);
         })
     };
     let words = rune::text(format!("The page says: {}", asked.message)).font(text::BODY).color(look.text).wrap();
@@ -973,6 +995,49 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
     surface.w_full().h_full()
 }
 
+/// The page at `address` on the display of `session`, when it is on screen: the browser's number for it.
+fn in_front<H: DisplayHost>(s: &H, session: &str, address: &str, profile: Profile) -> Option<u64> {
+    let state = s.display();
+    // The user's own pages stand on the display with a name in place of their address.
+    let is = |item: &Item| {
+        matches!(item, Item::Web { address: one, profile: whose }
+            if *whose == profile && (one == address || state.mine.address(one) == Some(address)))
+    };
+    let seen = crate::seen(s).into_iter().find(|seen| seen.session == session && is(&seen.item))?;
+    let page = Page::Tab(seen.session, seen.tab.unwrap_or_else(|| "over".to_owned()));
+    Some(state.web.pages.get(&page)?.id)
+}
+
+/// Gives the keyboard to a page that the user opened, once it has loaded. Until it has it, this is asked again.
+pub fn focus<H: DisplayHost>(s: &mut H, session: &str, address: &str, profile: Profile, tx: &mut Tx) -> Focus {
+    let Some(id) = in_front(s, session, address, profile) else { return Focus::Later };
+    if has_keyboard(s, session, address, profile, tx) {
+        return Focus::Has;
+    }
+    let host = s.display_mut().web.host_mut();
+    match host.tab(id) {
+        Some(tab) if tab.load_error.is_some() || tab.refusal.is_some() => return Focus::None,
+        Some(tab) if !tab.loading => {
+            host.focus_tab(id);
+            tx.focus(format!("{SURFACE}{id}"), false);
+        }
+        _ => {}
+    }
+    Focus::Later
+}
+
+/// The same for the page with the editor of `file`, which says itself when it is ready.
+pub fn focus_own<H: DisplayHost>(s: &H, file: &Id, tx: &mut Tx) {
+    let own = s.own_pages().into_iter().find(|own| own.file == *file);
+    if let Some(open) = own.and_then(|own| s.display().web.pages.get(&Page::Own(own.address))) {
+        tx.focus(format!("{SURFACE}{}", open.id), false);
+    }
+}
+
+pub fn has_keyboard<H: DisplayHost>(s: &H, session: &str, address: &str, profile: Profile, tx: &Tx) -> bool {
+    in_front(s, session, address, profile).is_some_and(|id| tx.focus_within(&format!("{SURFACE}{id}")))
+}
+
 /// The key of what the browser draws, before the number of its tab.
 const SURFACE: &str = "page-";
 
@@ -1036,6 +1101,13 @@ mod tests {
         assert!(
             may_write_mail(&Page::Tab("ses_a".into(), "1".into())) && may_write_mail(&Page::Own("http://a/".into()))
         );
+    }
+
+    #[test]
+    fn what_a_browser_has_for_itself_is_no_address() {
+        for odd in ["about:config", "javascript:1", "data:text/html,hi", "chrome://version"] {
+            assert_eq!(address(odd), None, "{odd}");
+        }
     }
 
     #[test]

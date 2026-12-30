@@ -110,14 +110,14 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &
         .expanded(open)
         .focusable(true)
         .w_full()
-        .min_h(dense(look, 24.0))
+        .min_h(dense(look, size::LOW))
         .px(space::XS)
         .gap(space::S)
         .items_center()
         .radius(corner::ROW)
         .hover(look.hover)
         .ring(look)
-        .child(icon(glyph, 14.0).color(color))
+        .child(icon(glyph, size::SMALL_SIGN).color(color))
         .child(rune::text(words).font(text::SMALL).color(color).truncate().shrink().min_w(0.0))
         .children((counts != (0, 0)).then(|| lines(look, Some(counts))))
         .children(runs.then(|| dots(look)))
@@ -129,7 +129,7 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &
     let why = step.error.as_deref().filter(|_| !open && goes != Goes::Stopped).and_then(|error| error.lines().next());
     let why = why.map(|why| {
         let why = rune::text(why.to_owned()).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
-        row().w_full().pl(space::XS + 14.0 + space::S).child(why.shrink().min_w(0.0))
+        row().w_full().pl(space::XS + size::SMALL_SIGN + space::S).child(why.shrink().min_w(0.0))
     });
     let inside = room.draws(&key).then(|| details(s, d, reply, step, &key));
     col().w_full().child(line).children(why).child(fold(format!("inside-{key}"), open, inside))
@@ -236,13 +236,13 @@ pub(crate) fn files<H: ConversationHost>(
         let words = rune::text(name.to_owned()).font(text::SMALL).color(look.text).truncate();
         let chip = row()
             .max_w_full()
-            .h(if picture { dense(look, 24.0) } else { 24.0 })
+            .h(if picture { dense(look, size::LOW) } else { size::LOW })
             .px(space::S)
             .gap(space::XS)
             .items_center()
             .radius(corner::ROW)
             .fill(look.raised)
-            .child(icon(glyph, 14.0).color(look.muted))
+            .child(icon(glyph, size::SMALL_SIGN).color(look.muted))
             .child(words.shrink().min_w(0.0));
         let chip = chip.key(format!("attached-{message}-{}-{at}", id.unwrap_or_default()));
         if let (None, Err(why)) = (&there, file.shows()) {
@@ -284,7 +284,11 @@ fn code(look: &Look, key: &str, words: &str) -> El {
     };
     let more = (left > 0)
         .then(|| rune::text(format!("{left} lines before these are left out")).font(text::SMALL).color(look.muted));
-    let words = rune::text(shown).font(text::CODE).color(look.text).selectable(true).wrap_anywhere();
+    let words = rune::text(look::unpiled(&shown).into_owned())
+        .font(text::CODE)
+        .color(look.text)
+        .selectable(true)
+        .wrap_anywhere();
     col()
         .key(key.to_owned())
         .w_full()
@@ -299,15 +303,16 @@ fn code(look: &Look, key: &str, words: &str) -> El {
 }
 
 fn changes<H: ConversationHost>(s: &H, d: &Drawing, key: &str, diff: &DiffState) -> El {
-    const FILE: f32 = 30.0;
+    const FILE: f32 = size::ROW;
     let lines = |file: &rune_kit::diff::FileDiff| file.hunks.iter().map(|hunk| hunk.lines.len() + 1).sum::<usize>();
-    let high = diff.files().iter().map(|file| FILE + (lines(file) - 1) as f32 * 20.0).sum::<f32>() + space::S;
+    let high =
+        diff.files().iter().map(|file| FILE + (lines(file) - 1) as f32 * text::CODE.line_px()).sum::<f32>() + space::S;
     let (get, at) = ((d.session.clone(), key.to_owned()), (d.session.clone(), key.to_owned()));
     let view = DiffView::new(
         move |s: &H| s.conversation().diff(&get.0, &get.1),
         move |s: &mut H| s.conversation_mut().diff_mut(&at.0, &at.1),
     );
-    let view = view.key(format!("{key}-diff")).header_height(FILE).build(s, &d.kit);
+    let view = view.key(format!("{key}-diff")).header_height(FILE).code_font(text::CODE).build(s, &d.kit);
     col()
         .w_full()
         .h(high.min(HIGH))

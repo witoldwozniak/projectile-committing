@@ -20,8 +20,9 @@ mod table;
 mod tests;
 
 use std::collections::{BTreeSet, HashMap};
+use std::time::Duration;
 
-use host::Host;
+use host::{Field, Host};
 use rune::{El, TextEdit, Tx};
 use rune_kit::diff::DiffState;
 use types::tracker::{self, Change, Content, Duel, Record, Task, Verdict};
@@ -57,6 +58,8 @@ pub struct State {
     chooses: HashMap<String, Verdict>,
     /// The answers that are written for attempts, by their tasks.
     answers: HashMap<String, TextEdit>,
+    /// What an earlier window left in a dialog that wasn't opened again yet, by what [`Self::kept`] has.
+    left: HashMap<String, Vec<Field>>,
     /// What went wrong, by the task or the duel that it is about.
     problems: HashMap<String, String>,
     /// Since when something that can be pressed is on screen.
@@ -96,6 +99,12 @@ pub trait DuelHost: Host {
     /// tracker may not have it yet.
     fn open_duel(&mut self, duel: &str, home: &str, tx: &mut Tx);
 
+    /// Shows the duel on the whole page, to compare what came out.
+    fn compare_duel(&mut self, duel: &str, tx: &mut Tx);
+
+    /// Whether it has the whole page.
+    fn is_whole(&self, duel: &str) -> bool;
+
     /// The folder of the project that is open, for a new duel.
     fn project(&self) -> Option<String>;
 }
@@ -128,14 +137,31 @@ fn event<'a, H: DuelHost>(s: &'a H, task: &str, fits: impl Fn(&tracker::Event) -
     events.filter(|(_, event)| fits(event)).max_by_key(|(revision, _)| *revision).map(|(_, event)| event)
 }
 
-/// Shows the duel on the display of its project.
+/// Shows the duel: on the whole page when there is something to compare, and on the display of its project while the
+/// attempts work.
 pub fn open<H: DuelHost>(s: &mut H, id: &str, tx: &mut Tx) {
+    if crate::duel(s, id)
+        .is_some_and(|(record, duel)| !types::blind::is_open(record, duel) || compare::are_through(s, duel))
+    {
+        return s.compare_duel(id, tx);
+    }
     let project = crate::duel(s, id).and_then(|(_, duel)| s.store().records.get(&duel.project));
     let home = match project.map(|record| &record.content) {
         Some(Content::Project(project)) => project.directory.clone(),
         _ => String::new(),
     };
     s.open_duel(id, &home, tx);
+}
+
+/// The duel that the event `event` is about.
+pub fn told_in<'a, H: Host>(s: &'a H, event: &str) -> Option<&'a str> {
+    let records = &s.store().records;
+    let Content::Event(event) = &records.get(event)?.content else { return None };
+    let task = event.task.as_ref()?;
+    records.iter().find_map(|record| match &record.content {
+        Content::Duel(duel) if duel.task == *task || duel.attempts.contains(task) => Some(&*record.id),
+        _ => None,
+    })
 }
 
 /// Runs before each frame. Asks for what the duels on screen need by now.
@@ -146,6 +172,39 @@ pub fn poll<H: DuelHost>(s: &mut H, tx: &mut Tx) {
     for id in s.duels().seen.clone() {
         need_changes(s, &id);
     }
+}
+
+/// What is written in this part and went nowhere yet, for the next window.
+pub fn fields(state: &State) -> Vec<Field> {
+    let answers = state.answers.iter().filter_map(|(task, edit)| Field::new(&["answer", task], &edit.text));
+    let left = state.left.values().flatten().cloned();
+    answers.chain(state.start.iter().chain(state.kept.values()).flat_map(start::fields)).chain(left).collect()
+}
+
+/// Puts back what an earlier window left in a field. `Err`: this part has no such field.
+pub fn take_field(state: &mut State, field: Field) -> Result<(), String> {
+    match field.of()[..] {
+        ["answer", task] => {
+            let edit = state.answers.entry(task.to_owned()).or_insert_with(|| TextEdit::new(""));
+            *edit = TextEdit::new(field.before(&edit.text));
+        }
+        [start::GOAL | start::CHECK | start::KIND, of, _] => {
+            // Somebody may have opened the dialog and written in it already.
+            let mut forms = state.start.iter_mut().chain(state.kept.values_mut());
+            if let Some(form) = forms.find(|form| form.has(&field)) {
+                form.join(&field);
+                return Ok(());
+            }
+            let left = state.left.entry(of.to_owned()).or_default();
+            // Two windows can have left something for the same one.
+            match left.iter_mut().find(|other| other.of == field.of) {
+                Some(other) => other.words = other.before(&field.words),
+                None => left.push(field),
+            }
+        }
+        _ => return Err(format!("nobody knows the field {:?}", field.of)),
+    }
+    Ok(())
 }
 
 /// Takes in what the harness answered.
@@ -225,9 +284,12 @@ fn stands<H: DuelHost>(el: El, name: String) -> El {
     })
 }
 
-/// Whether it stood there long enough for the user to have read it.
-fn was_read<H: DuelHost>(s: &H, name: &str) -> bool {
-    s.duels().since.get(name).is_some_and(|since| s.clock() - since >= look::motion::TOO_SOON.as_secs_f64())
+/// Whether it stood there long enough for the user to have read it. A press that comes too soon begins that anew.
+fn was_read<H: DuelHost>(s: &mut H, name: &str) -> bool {
+    let now = s.clock();
+    let Some(since) = s.duels_mut().since.get_mut(name) else { return false };
+    let stood = Duration::from_secs_f64((now - *since).max(0.0));
+    look::motion::press_counts(since, now, stood)
 }
 
 fn choose<H: DuelHost>(s: &mut H, id: &str, verdict: Verdict) {

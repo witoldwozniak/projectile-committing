@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use host::Field;
 use look::{Look, Ringed, corner, size, space, text};
 use rune::{El, TextEdit, Tx, col, row};
 use rune_kit::{TextArea, TextInput};
@@ -15,10 +16,16 @@ use crate::{DuelHost, bits, list, stands, task, was_read};
 /// As many as the plugin takes (`team/config/opencode.json`).
 const MOST: usize = 6;
 /// What most duels are about. The user can write another one.
-const KINDS: [&str; 5] = ["interface", "bug", "tests", "new feature", "documentation"];
+const KINDS: [&str; 6] = ["interface", "bug", "tests", "new feature", "documentation", OTHER];
+/// What it is when the user picks nothing.
+const OTHER: &str = "other";
 /// The role that does the work, unless a suggestion names another one.
 const ROLE: &str = "builder";
 const NAME: &str = "duel-start";
+/// The kinds of [`Field`] in the dialog.
+pub(crate) const GOAL: &str = "goal";
+pub(crate) const CHECK: &str = "check";
+pub(crate) const KIND: &str = "kind";
 /// In a window that is lower, a long text would be higher than what is seen of the form.
 const LOW: f32 = 700.0;
 /// So much of the form is always seen. What it uses up scrolls when both don't fit.
@@ -29,7 +36,9 @@ pub struct Form {
     home: String,
     pub(crate) goal: TextEdit,
     pub(crate) check: TextEdit,
+    /// The kind of work in the user's own words. They count before the one that is `picked`.
     pub(crate) kind: TextEdit,
+    picked: &'static str,
     role: String,
     pub(crate) permissions: Option<PermissionMode>,
     place: Place,
@@ -77,11 +86,13 @@ pub fn open<H: DuelHost>(s: &mut H, _: &mut Tx) {
     if let Some(form) = s.duels_mut().kept.remove(&home) {
         return show(s, form);
     }
-    let form = Form {
+    let left = s.duels_mut().left.remove(&home).unwrap_or_default();
+    let mut form = Form {
         place: Place::NewWorktree { of: home.clone(), branch: None },
         goal: TextEdit::new(""),
         check: TextEdit::new(""),
         kind: TextEdit::new(""),
+        picked: OTHER,
         role: ROLE.into(),
         permissions: None,
         issue: None,
@@ -93,7 +104,16 @@ pub fn open<H: DuelHost>(s: &mut H, _: &mut Tx) {
         problem: None,
         home,
     };
+    left.iter().for_each(|field| form.take(field));
     show(s, form);
+}
+
+/// What is written in `form`. It belongs to the suggestion as the agent has it now, which [`from_suggestion`] looks at.
+pub(crate) fn fields(form: &Form) -> Vec<Field> {
+    let given = form.revisions();
+    let of = form.from.as_ref().unwrap_or(&form.home);
+    let texts = [(GOAL, &form.goal), (CHECK, &form.check), (KIND, &form.kind)];
+    texts.into_iter().filter_map(|(kind, edit)| Field::new(&[kind, of, &given], &edit.text)).collect()
 }
 
 /// Opens it with what an agent suggested, for the user to read and change.
@@ -105,11 +125,13 @@ pub fn from_suggestion<H: DuelHost>(s: &mut H, id: &str) {
     let revisions = parts.filter_map(|id| s.store().records.get(id)).map(|record| record.revision).collect();
     // An agent can write anything into a suggestion.
     let fits = given.permissions.is_some_and(|asked| far(asked) <= coordinator(s, &project.directory).map_or(0, far));
+    let picked = KINDS.into_iter().find(|kind| duel.kind_of_work.trim().eq_ignore_ascii_case(kind));
     let form = Form {
         home: project.directory.clone(),
         goal: TextEdit::new(given.goal.clone()),
         check: TextEdit::new(given.check.clone()),
-        kind: TextEdit::new(duel.kind_of_work.clone()),
+        kind: TextEdit::new(if picked.is_some() { "" } else { &duel.kind_of_work }),
+        picked: picked.unwrap_or(OTHER),
         role: given.agent.clone().unwrap_or_else(|| ROLE.into()),
         permissions: given.permissions.filter(|_| fits),
         too_much: given.permissions.filter(|_| !fits),
@@ -122,11 +144,16 @@ pub fn from_suggestion<H: DuelHost>(s: &mut H, id: &str) {
         problem: None,
     };
     // What they changed in it the last time, unless the agent suggests something else by now.
-    let form = match s.duels_mut().kept.remove(id) {
+    let left = s.duels_mut().left.remove(id).unwrap_or_default();
+    let mut form = match s.duels_mut().kept.remove(id) {
         Some(kept) if kept.given == form.given => kept,
         Some(_) => Form { is_renewed: true, ..form },
         None => form,
     };
+    // The same for what an earlier window left.
+    for field in left {
+        if field.of[2] == form.revisions() { form.take(&field) } else { form.is_renewed = true }
+    }
     show(s, form);
 }
 
@@ -177,8 +204,6 @@ fn missing(form: &Form) -> Option<&'static str> {
         Some("Say what to do.")
     } else if form.models.len() < 2 {
         Some("Pick at least two models.")
-    } else if form.kind.text.trim().is_empty() {
-        Some("Say what kind of work it is. The table counts by it.")
     } else {
         None
     }
@@ -235,7 +260,7 @@ fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
         project: project.clone(),
         task: task.clone(),
         attempts: attempts.keys().cloned().collect(),
-        kind_of_work: form.kind.text.trim().to_owned(),
+        kind_of_work: form.kind_of_work().to_owned(),
         choice: None,
     });
     let event = Event {
@@ -262,17 +287,56 @@ fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
 }
 
 impl Form {
+    /// [`Self::given`] in one word.
+    fn revisions(&self) -> String {
+        self.given.iter().map(u64::to_string).collect::<Vec<_>>().join("-")
+    }
+
+    /// Whether `field` is one of this dialog's.
+    pub(crate) fn has(&self, field: &Field) -> bool {
+        field.of[1] == *self.from.as_ref().unwrap_or(&self.home) && field.of[2] == self.revisions()
+    }
+
+    fn text(&mut self, field: &Field) -> &mut TextEdit {
+        match &*field.of[0] {
+            GOAL => &mut self.goal,
+            CHECK => &mut self.check,
+            _ => &mut self.kind,
+        }
+    }
+
+    /// Puts back what an earlier window left in one of the texts, in place of what the agent wrote there.
+    fn take(&mut self, field: &Field) {
+        *self.text(field) = TextEdit::new(field.words.clone());
+    }
+
+    /// The same when the user wrote something here since.
+    pub(crate) fn join(&mut self, field: &Field) {
+        let text = self.text(field);
+        let is_focused = text.focused;
+        *text = TextEdit::new(field.before(&text.text));
+        text.focused = is_focused;
+    }
+
+    pub(crate) fn kind_of_work(&self) -> &str {
+        let own = self.kind.text.trim();
+        if own.is_empty() { self.picked } else { own }
+    }
+
     /// Whether the user left nothing in it. A suggestion that was emptied opens as the agent wrote it, whatever rights are set.
     fn is_empty(&self) -> bool {
         let texts = [&self.goal, &self.check, &self.kind];
         let rights = self.from.is_none() && self.permissions.is_some();
-        !rights && self.models.is_empty() && texts.iter().all(|field| field.text.trim().is_empty())
+        !rights
+            && self.picked == OTHER
+            && self.models.is_empty()
+            && texts.iter().all(|field| field.text.trim().is_empty())
     }
 }
 
 /// Closes the dialog, and keeps what stands in it for the next time. A start that is on its way is taken back: its tasks aren't sent
 /// yet, so nothing has begun.
-fn close<H: DuelHost>(s: &mut H, _: &mut Tx) {
+pub(crate) fn close<H: DuelHost>(s: &mut H, _: &mut Tx) {
     let state = s.duels_mut();
     if let Some(form) = state.start.take().filter(|form| !form.is_empty()) {
         let of = form.from.clone().unwrap_or_else(|| form.home.clone());
@@ -341,7 +405,7 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
     let fields = [
         labeled(look, "What to do", goal(s, form)),
         labeled(look, "When it is done", check(s, form)),
-        labeled(look, "Kind of work", kind(s, form)),
+        explained(look, "Kind of work", "Home counts which model wins at what", kind(s, form)),
         labeled(look, "Permissions", rights(s, form)),
         // The last, because there can be many.
         labeled(look, "Models", models(s, form)),
@@ -397,7 +461,7 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
         .modal_tx(true, close::<H>)
         .on_escape(close::<H>)
         .w_full()
-        .max_w(720.0)
+        .max_w(800.0)
         .h_full()
         .max_h(980.0)
         .fill(look.chat)
@@ -427,6 +491,13 @@ fn labeled(look: &Look, words: &str, field: El) -> El {
     col().w_full().gap(space::XS).child(label).child(field)
 }
 
+/// The same with a few words on what it is for, in the line of the label.
+fn explained(look: &Look, words: &str, why: &str, field: El) -> El {
+    let label = rune::text(words.to_owned()).font(text::NAME).color(look.text);
+    let label = row().w_full().flex_wrap().items_baseline().gap(space::S).child(label).child(bits::note(look, why));
+    col().w_full().gap(space::XS).child(label).child(field)
+}
+
 /// Scrolls the form to what has the keyboard. Rune does that by itself, but for a text field it scrolls only the inside of that.
 fn reveal(tx: &mut Tx) {
     let Some(path) = tx.focused_path().map(str::to_owned) else { return };
@@ -449,7 +520,7 @@ fn is_low() -> bool {
 }
 
 fn goal<H: DuelHost>(s: &H, form: &Form) -> El {
-    let area = TextArea::new(&form.goal).label("What to do").width(None).auto_grow(3, if is_low() { 3 } else { 10 });
+    let area = TextArea::new(&form.goal).label("What to do").width(None).auto_grow(2, if is_low() { 3 } else { 10 });
     let area = area.placeholder("The files that matter, and the limits. The models see nothing else");
     let area = area.on_edit(|s: &mut H| text_in(s, |form| &mut form.goal)).build(&s.look().kit());
     in_sight::<H>(area.key("duel-goal").w_full())
@@ -466,18 +537,20 @@ fn kind<H: DuelHost>(s: &H, form: &Form) -> El {
     let look = s.look();
     let input = TextInput::new(&form.kind)
         .label("Kind of work")
-        .placeholder("Another one")
+        .placeholder("In your own words")
         .width(None)
         .on_edit(|s: &mut H| text_in(s, |form| &mut form.kind))
         .build(&look.kit())
         .key("duel-kind");
     let options = KINDS.map(|kind| {
-        let here = form.kind.text.trim().eq_ignore_ascii_case(kind);
+        let here = form.kind_of_work().eq_ignore_ascii_case(kind);
         let button = look::button(look, &format!("duel-kind-{kind}"), kind).role("radio").checked(here);
         let button = if here { button.fill(look.selected) } else { button };
-        button.on_press(move |s: &mut H, _: &mut Tx| change(s, |form| form.kind = TextEdit::new(kind)))
+        button.on_press(move |s: &mut H, _: &mut Tx| {
+            change(s, |form| (form.kind, form.picked) = (TextEdit::new(""), kind));
+        })
     });
-    let input = row().w(180.0).child(input.w_full());
+    let input = row().w(200.0).child(input.w_full());
     row().w_full().flex_wrap().items_center().gap(space::XS).children(options).child(input)
 }
 

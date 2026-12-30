@@ -460,7 +460,7 @@ fn agents_that_only_start_each_other_are_held_until_the_user_writes_there() {
     }
     let count = || team.letters(&a).len() + team.letters(&b).len();
     let kept = team.data().join("delivery.json");
-    let asked = || fs::read_to_string(&kept).is_ok_and(|kept| kept.contains("without anything from you"));
+    let asked = || fs::read_to_string(&kept).is_ok_and(|kept| kept.contains("without a word from you"));
     until("the question", asked);
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(count(), 20);
@@ -580,7 +580,7 @@ fn the_user_is_told_once_by_the_desktop_or_the_window_and_it_is_taken_back() {
                     panic!("{place}: {by_desktop:?}")
                 };
                 assert_eq!(title, "Needs you in project");
-                assert!(text.contains("shell: echo lit"), "{text}");
+                assert!(text.contains("Wants to run: echo lit"), "{text}");
                 assert_eq!(notes, [], "{place}");
             }
             "front" => {

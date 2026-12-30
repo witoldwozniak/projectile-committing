@@ -280,6 +280,7 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `show` | `session`, `item`, `beside` | `display/show.json`, `display/show-tab.json`, `display/show-beside.json` |
 | `open` | `session`, `tab` | `display/open.json` |
 | `close` | `session`, `tab` | `display/close.json` |
+| `terminal` | `session`, `tab`, `id` | `display/show-terminal.json`, `display/terminal.json` |
 | `resize` | `session`, `ratio` | `display/resize.json` |
 | `typing` | `session`, `path` or `tab`, `until` | `display/typing.json`, `display/typing-tab.json` |
 | `beside` | `path` | `display/beside.json` |
@@ -290,7 +291,7 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 
 Each but the last five answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
 examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `typing-tab`,
-`close`. After every change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
+`close`, `show-terminal`, `terminal`. After every change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
 an older answer never undoes a newer event.
 
 A display has at most two `sides`, from left to right, and `ratio` is the left one's share of the width. Each has tabs, of
@@ -307,9 +308,13 @@ the files there, from 0. Agents can't open one either. The plugin keeps only the
 from the message. The kind was called `picture` once, and both sides still understand that.
 
 `typing` says until when the user works on a file, in milliseconds since 1970 and at most ten minutes ahead. Until then
-agents can't change that file with their file tools, cover its tab or close it. For anything else that they type in, such as
-a chat or a terminal, it names the `tab` in place of the `path`, and agents can't cover or close that one. The window says
-so again while it goes on, and a time that has passed ends it. The plugin forgets it when the server restarts.
+agents can't change that file with their file tools, cover its tab or close it. With `tab` in place of `path` it says that the
+user is in that tab, such as a terminal, a chat or an editor: the keyboard is there, and agents can't cover or close it. The
+window says so again while it goes on, and a time that has passed ends it. The plugin forgets it when the server restarts.
+
+A tab with a terminal goes by its `id`. An agent names only the `name`, and so does the window for one that was just started. As
+soon as the window knows which one that is, it says so with `terminal`, and the tab keeps it: the programs in terminals can call
+themselves what they want.
 
 `beside` hands out a file for a web page of the project, as `data` in base64. An agent may have written the page, so it gets
 only what is in the project once every link is followed, up to 32 MB, and only what a page without scripts can show: pages,
@@ -371,7 +376,7 @@ text. The method `allow_envrc` takes the `file` and the `mark` back (`setups/all
 they are held back for. The method `let_go` takes the `id` of one back with its `runs`, `to`, `when`, `why` and `mark`
 as they were shown, and refuses when one is another by now. `pass` is the agents' sign-in at Proton Pass: `state` is
 `works`, `no_program`, `missing`, `refused` or `ended`, `soon` says that its token ends within a week, and `opens` are the items that it opens, or `null` when it wasn't made on the
-page "Set up". The method
+page "Set up". The method `try_key` asks an AI provider whether it knows a key, before it is saved (`setups/try_key.json`). The method
 `check_sign_in` takes the token that the user has saved by now, and answers like `pass`, or refuses with what is wrong.
 `problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is refused with its
 reason. `repository` (`setups/repository.json`) says why Git can't look at the folder. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
@@ -387,7 +392,7 @@ does.
 - `server` comes first from the window of a team that runs, with the server's address and password. It has no answer. The
   password is in no variable of the program and not in how it is called, because others can read those.
 - `check` asks for `rows`: what the app needs from this computer, and whether it is `there`, `missing` or `unknown`. Only what
-  is `missing` in the group `start` keeps the team from starting. `shows` is what the button will do, and `copy` a command for
+  is `missing` in the group `start` keeps the team from starting. Without one in the group `needed` it starts, and no agent answers. `shows` is what the button will do, and `copy` a command for
   a terminal, where no button can do it. `steps` are what the user does first, and `link` is a page of the web that a button
   opens, only with `https`. `goes` names another page of the window, where the user does it: `accounts` or `tools`. A field that is `secret` is drawn covered, and is empty after the click and once the page is left.
 - `do` does what the button of the row with this `id` says, with what was typed in its `fields`. `shown` is what

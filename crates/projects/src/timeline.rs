@@ -11,7 +11,7 @@ use types::tracker::{Author, Content, Event, Happened, LeadsTo, Task};
 
 use crate::bits::{self, count, matches};
 use crate::kept::Looked;
-use crate::{ProjectsHost, keep};
+use crate::{ProjectsHost, home, keep};
 
 /// How many entries come at once.
 const STEP: usize = 30;
@@ -418,7 +418,7 @@ fn chip<H: ProjectsHost>(s: &H, key: String, words: &str, on: bool) -> El {
     let words_el = rune::text(words.to_owned()).font(text::SMALL).color(if on { look.text } else { look.muted });
     let chip = bits::pressable(look, key, words)
         .a11y_selected(on)
-        .h(bits::low(look, 24.0))
+        .h(bits::low(look, size::LOW))
         .px(space::S)
         .radius(corner::ROW)
         .child(words_el.nowrap());
@@ -435,8 +435,8 @@ fn filters<H: ProjectsHost>(s: &H, all: &[Entry]) -> El {
         .placeholder("Search what happened", look.muted)
         .color(look.text)
         .caret(look.text, look.accent)
-        .w(220.0)
-        .h(bits::low(look, 24.0))
+        .w(250.0)
+        .h(bits::low(look, size::LOW))
         .align_y(Align::Center)
         .px(space::S)
         .radius(corner::ROW)
@@ -476,7 +476,7 @@ fn filters<H: ProjectsHost>(s: &H, all: &[Entry]) -> El {
 
 fn project_name<H: ProjectsHost>(s: &H, id: &str) -> String {
     match s.store().records.get(id).map(|record| &record.content) {
-        Some(Content::Project(project)) => project.name.clone(),
+        Some(Content::Project(project)) => home::name_of(s, project).to_owned(),
         _ => "A project".to_owned(),
     }
 }
@@ -501,7 +501,7 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
             .px(space::XS)
             .gap(2.0)
             .child(bits::note(look, words))
-            .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, 12.0))
+            .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, size::ARROW))
             .on_press(move |s: &mut H, _: &mut Tx| {
                 let unfolded = &mut s.projects_mut().timeline.unfolded;
                 if !unfolded.remove(&key) {
@@ -545,8 +545,8 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
                 .gap(space::S)
                 .px(space::S)
                 .py(space::XS)
-                .child(bits::note(look, bits::clock(event.at)).w(36.0).shrink_by(0.0))
-                .child(row().w(64.0).shrink_by(0.0).child(what))
+                .child(bits::note(look, bits::clock(event.at)).w(42.0).shrink_by(0.0))
+                .child(row().w(76.0).shrink_by(0.0).child(what))
                 .child(words.grow(1.0).min_w(0.0))
         });
         col().w_full().pl(space::XL).children(steps)

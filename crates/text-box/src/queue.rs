@@ -215,7 +215,7 @@ fn is_still<H: TextBoxHost>(s: &H, session: &str) -> bool {
 fn panel(look: &Look, name: &str, session: &str, words: String, button: Option<El>, rows: Vec<El>) -> El {
     let head = row()
         .w_full()
-        .min_h(24.0)
+        .min_h(size::LOW)
         .items_center()
         .px(space::S)
         .child(rune::text(words.clone()).font(text::SMALL).color(look.muted).truncate().shrink())
@@ -257,17 +257,17 @@ fn tools<H: TextBoxHost>(
 ) -> Vec<El> {
     let button = |what: &str, says: &str, glyph: El| {
         pressable(look, &format!("{what}-{session}-{id}"))
-            .size(least(look, 24.0), least(look, 24.0))
+            .size(least(look, size::LOW), least(look, size::LOW))
             .shrink_by(0.0)
             .center()
             .label(says.to_owned())
             .help(says.to_owned())
             .child(glyph)
     };
-    let glyph = |glyph: &'static Icon| icon(glyph, 16.0).color(look.muted);
+    let glyph = |glyph: &'static Icon| icon(glyph, size::SIGN).color(look.muted);
     let here = || (session.to_owned(), id.to_owned());
     // The buttons of all rows stand below each other.
-    let place = || el().size(least(look, 24.0), least(look, 24.0)).shrink_by(0.0);
+    let place = || el().size(least(look, size::LOW), least(look, size::LOW)).shrink_by(0.0);
     // The arrows move the rows themselves and lose nothing, and are pressed several times in a row.
     let step = |what: &str, says: &str, glyph: El, up: bool| {
         let (session, id) = here();
@@ -347,7 +347,7 @@ fn entry(
         row()
             .shrink_by(0.0)
             .items_center()
-            .child(icon(&icons::FILE_DOCUMENT, 14.0).color(look.muted))
+            .child(icon(&icons::FILE_DOCUMENT, size::SMALL_SIGN).color(look.muted))
             .child(rune::text(files.to_string()).font(text::SMALL).color(look.muted))
     });
     let line = || row().w_full().items_center().gap(space::XS);

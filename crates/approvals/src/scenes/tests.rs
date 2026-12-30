@@ -1196,6 +1196,55 @@ fn without_a_text_box_the_words_are_said() {
     assert!(matches!(&stage.done[..], [Done::Said(says)] if says.contains("Pictures: A candle")));
 }
 
+/// The next window, before the harness has said anything, with what was typed in this one.
+fn next(typed: &Window) -> Window {
+    let mut next = question(Look::dark());
+    for field in fields(&typed.part) {
+        take_field(&mut next.part, field).unwrap();
+    }
+    next
+}
+
+#[test]
+fn what_was_typed_is_in_the_field_of_the_next_window() {
+    let (stage, request) = typing("A candle");
+    let mut next = next(&stage);
+    assert_eq!(fields(&next.part), fields(&stage.part), "also before the question is known");
+    poll(&mut next, &mut Tx::default());
+    assert_eq!(typed(&next, &request).unwrap().words, "Pictures: A candle");
+    assert_eq!(fields(&next.part), fields(&stage.part));
+    let unknown = Field::new(&["answer", "a"], "words").unwrap();
+    assert!(take_field(&mut next.part, unknown).is_err());
+}
+
+/// The question was answered elsewhere while no window was open. The harness doesn't tell of it any more.
+#[test]
+fn what_was_typed_for_a_question_that_is_over_by_the_next_window_goes_into_the_text_box() {
+    let (stage, request) = typing("A candle");
+    let mut next = next(&stage);
+    next.hear(Update::Answered(request));
+    let words = Insert::Text("A candle".into());
+    let inserted = |stage: &Window| {
+        stage.done.iter().filter(|done| **done == Done::Inserted(LIGHTHOUSE_COORDINATOR.into(), words.clone())).count()
+    };
+    // Nobody knows before the harness is heard, and for a moment after that.
+    next.clock = 100.0;
+    poll(&mut next, &mut Tx::default());
+    told(&mut next, Update::Connected);
+    next.clock = 100.0 + ASKED_AGAIN - 0.1;
+    poll(&mut next, &mut Tx::default());
+    assert_eq!(inserted(&next), 0);
+    // Somewhere else, nobody would see where they went.
+    next.clock = 100.0 + ASKED_AGAIN;
+    let there = std::mem::replace(&mut next.place, Place::Home);
+    poll(&mut next, &mut Tx::default());
+    assert_eq!((inserted(&next), fields(&next.part).len()), (0, 1));
+    next.place = there;
+    poll(&mut next, &mut Tx::default());
+    poll(&mut next, &mut Tx::default());
+    assert_eq!((inserted(&next), fields(&next.part).len()), (1, 0));
+}
+
 // A used-up limit
 
 fn went_on(drawn: &Runtime<Window>) -> Vec<(String, Option<String>, bool)> {
@@ -1935,7 +1984,9 @@ fn the_name_of_the_tool_is_in_sight_on_a_phone_with_large_letters() {
     let drawn = in_window(long(Look::dark().for_touch()), (375.0 / 1.6, 900.0 / 1.6));
     let all = drawn.elements();
     let tool = all.iter().find(|one| one.text.as_deref() == Some("wants to run a command")).expect("it is named");
-    assert!(tool.visible[3] >= tool.rect[3] - 1.0, "{:?} of {:?}", tool.visible, tool.rect);
+    // The letters end above the last points of their line, which are empty.
+    let empty = (tool.rect[3] - look::text::NAME.size) / 3.0;
+    assert!(tool.visible[3] >= tool.rect[3] - empty, "{:?} of {:?}", tool.visible, tool.rect);
 }
 
 /// The harness names all files that aren't as they were, and not which of them changed since the last answer.

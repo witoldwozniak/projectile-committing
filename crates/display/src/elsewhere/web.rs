@@ -5,7 +5,7 @@ use serde_json::Value;
 use types::agents::DisplayRefusal;
 use types::{Profile, Ticket};
 
-use crate::{DisplayHost, Seen, files, frame};
+use crate::{DisplayHost, Focus, Seen, files, frame};
 
 #[derive(Default)]
 pub struct Web;
@@ -58,6 +58,16 @@ pub fn own_page<H: DisplayHost>(s: &H, _: &str, title: &str) -> El {
 
 pub fn page<H: DisplayHost>(s: &H, _: &str, _: &files::Id) -> El {
     frame::note(s.look(), "This page shows on the computer only", "Its source can be read here.")
+}
+
+pub fn focus<H: DisplayHost>(_: &H, _: &str, _: &str, _: Profile, _: &mut Tx) -> Focus {
+    Focus::None
+}
+
+pub fn focus_own<H: DisplayHost>(_: &H, _: &files::Id, _: &mut Tx) {}
+
+pub fn has_keyboard<H: DisplayHost>(_: &H, _: &str, _: &str, _: Profile, _: &Tx) -> bool {
+    false
 }
 
 /// There is none here that could have the keyboard.

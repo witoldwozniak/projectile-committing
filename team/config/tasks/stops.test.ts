@@ -9,7 +9,7 @@ import { until, World } from "./stand-ins.ts"
 const LIMIT = 60_000
 let world: World
 beforeAll(async () => {
-	world = await World.start({ check_every_seconds: 1, look_every_seconds: 0.5, restarts_a_day: 3 })
+	world = await World.start({ check_every_seconds: 1, look_every_seconds: 0.5, restarts_a_day: 3, last_words_seconds: 4 })
 	world.quiet()
 }, 90_000)
 afterAll(() => world?.stop())
@@ -636,4 +636,95 @@ test.each(["failed", "done"])("a stop by an agent that only the Worker's next st
 		expect(text).not.toContain("The user did it")
 	}
 	expect(event.why).toContain("It was the agent")
+}, LIMIT)
+
+const shell = (command: string) => ({ tools: [{ name: "shell", input: { command, description: "Work" } }] })
+
+test("a Worker that has ended its task changes nothing more, and its run is ended, until somebody has it go on", async () => {
+	const { folder } = await world.project("over")
+	const coordinator = await world.session(folder)
+	const goal = "Work on over"
+	const look = { tools: [{ name: "glob", input: { pattern: "*" } }] }
+	// It would go on for good.
+	const more = { ...shell("touch later"), text: "And so on and so on.", pace: 500 }
+	world.work(goal, done, shell("touch late"), look, ...Array.from({ length: 40 }, () => more), { text: "Through." })
+	await world.use(coordinator, "task_start", { goal, why: "x", where: "folder" })
+	const { id, fields } = (await world.records<any>("task")).find(({ fields }) => fields.goal === goal)!
+	const worker = fields.session as string
+	await until("the end", async () => (await state(id)) === "done")
+	await until("its run to be over", async () => !(await runs(worker)), 20_000)
+	const steps = await world.steps(worker)
+	expect(JSON.stringify(steps[1]!.state)).toContain("You ended your task with `task_end`")
+	expect(steps[2]!.state.status).toBe("completed")
+	expect([steps.length < 43, existsSync(join(folder, "late")), existsSync(join(folder, "later"))]).toEqual([true, false, false])
+	expect(await state(id)).toBe("done")
+
+	// The Coordinator has it go on, and so does the user.
+	world.answer("Once more", shell("touch again"), done, { text: "There." })
+	await world.use(coordinator, "task_go_on", { task: id, text: "Once more" })
+	await until("the file", async () => existsSync(join(folder, "again")))
+	await until("it to be done again", async () => (await state(id)) === "done" && !(await runs(worker)))
+	await world.say(worker, shell("touch mine"))
+	await until("the user's file", async () => existsSync(join(folder, "mine")))
+}, LIMIT)
+
+test("what the user writes while a Worker ends its task still counts", async () => {
+	const { folder } = await world.project("late")
+	const coordinator = await world.session(folder)
+	const goal = "Work on late"
+	// It writes for two seconds, and ends the task in the same answer.
+	world.work(goal, { ...done, text: "It is there, and I looked at it twice.", pace: 250 }, { text: "Through." })
+	await world.use(coordinator, "task_start", { goal, why: "x", where: "folder" })
+	const { id, fields } = (await world.records<any>("task")).find(({ fields }) => fields.goal === goal)!
+	const worker = fields.session as string
+	await until("its words", async () => JSON.stringify(await world.messages(worker)).includes("It is"))
+	expect(await state(id)).toBe("working")
+	await world.say(worker, shell("touch also"), { ...shell("sleep 6 && touch longer"), text: "And that." })
+	await until("the end of the task", async () => (await state(id)) === "done")
+	await until("what the user wanted", async () => existsSync(join(folder, "longer")), 20_000)
+	expect(existsSync(join(folder, "also"))).toBe(true)
+}, LIMIT)
+
+test("after the user's words a Worker whose task is done rests again, whether it says so or not", async () => {
+	const { folder } = await world.project("closes")
+	const coordinator = await world.session(folder)
+	const start = async (goal: string) => {
+		world.work(goal, done, { text: "Through." })
+		await world.use(coordinator, "task_start", { goal, why: "x", where: "folder" })
+		const { id, fields } = (await world.records<any>("task")).find(({ fields }) => fields.goal === goal)!
+		await until(`the end of ${goal}`, async () => (await state(id)) === "done" && !(await runs(fields.session)))
+		return fields.session as string
+	}
+
+	// It says once more that it is done, and goes on all the same.
+	const says = await start("Say it twice")
+	await world.say(says, shell("touch wanted"), done, shell("touch unwanted"), { text: "There." })
+	await until("its run to be over", async () => existsSync(join(folder, "wanted")) && !(await runs(says)))
+	expect(existsSync(join(folder, "unwanted"))).toBe(false)
+
+	// It only stops, and another agent wakes it.
+	const stops = await start("Say it once")
+	await world.say(stops, shell("touch asked"), { text: "There." })
+	await until("its run to be over", async () => existsSync(join(folder, "asked")) && !(await runs(stops)))
+	world.answer("Do this too", shell("touch for-the-other"), { text: "No." })
+	const steps = (await world.steps(stops)).length
+	await world.use(says, "message_send", { to: stops, text: "Do this too", why: "x" })
+	await until("its refusal", async () => (await world.steps(stops)).length > steps && !(await runs(stops)))
+	expect(existsSync(join(folder, "for-the-other"))).toBe(false)
+	// The user still can.
+	await world.say(stops, shell("touch once-more"), { text: "There." })
+	await until("what the user wanted", async () => existsSync(join(folder, "once-more")))
+
+	// A limit is used up in the middle of what the user wanted. The window has it go on with a message that isn't the user's.
+	const fails = await start("Say it with a limit")
+	await world.say(fails, shell("touch first"), { fail: { status: 429, message: "Usage limit reached" } } as any)
+	await until("the failure", async () => existsSync(join(folder, "first")) && !(await runs(fails)))
+	world.answer("Continue from where you left off", shell("touch second"), { text: "There." })
+	await world.call("POST", `session/${fails}/synthetic`, { text: "Your work was interrupted. Continue from where you left off, without repeating what is done." })
+	await until("the rest", async () => existsSync(join(folder, "second")) && !(await runs(fails)))
+	world.answer("And do this", shell("touch third"), { text: "No." })
+	const before = (await world.steps(fails)).length
+	await world.use(says, "message_send", { to: fails, text: "And do this", why: "x" })
+	await until("its refusal", async () => (await world.steps(fails)).length > before && !(await runs(fails)))
+	expect(existsSync(join(folder, "third"))).toBe(false)
 }, LIMIT)

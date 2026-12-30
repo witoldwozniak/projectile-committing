@@ -3,9 +3,9 @@ use look::Look;
 use rune::{Key, KeyEvent, Mods, Runtime};
 
 use crate::scenes::{Window, draw, empty, example, first, tell, there};
-use crate::{Ask, Tell, breaks, check, hear};
+use crate::{Ask, Tell, breaks, check, closes, hear};
 
-const SIZE: (f32, f32) = (720.0, 1800.0);
+const SIZE: (f32, f32) = (720.0, 2200.0);
 
 fn open(s: Window) -> Runtime<Window> {
     drawn(s, SIZE, draw)
@@ -99,7 +99,9 @@ fn a_problem_goes_once_it_is_solved_in_another_way() {
         hear(s, Tell::Ended { id: "programs".into(), problem: Some("It couldn't install them.".into()) });
     });
     drawn.frame(0.1);
-    assert!(words(&mut drawn).contains("couldn't install") && drawn.find("setup-says-programs").is_some());
+    let said = words(&mut drawn);
+    assert!(said.contains("couldn't install") && said.contains("Try again"), "{said}");
+    assert!(drawn.find("setup-says-programs").is_some());
     drawn.update(|s, _| hear(s, there()));
     drawn.frame(0.1);
     assert!(!words(&mut drawn).contains("couldn't install") && drawn.find("setup-says-programs").is_none());
@@ -336,4 +338,51 @@ fn what_is_there_can_still_be_made_newer() {
     click(&mut drawn, "setup-do-claude_update");
     let Some(Ask::Do { id, .. }) = drawn.state.asked.last() else { panic!("nothing was asked") };
     assert_eq!(id, "claude_update");
+}
+
+#[test]
+fn whoever_comes_first_reads_what_the_app_is_and_what_is_needed_next() {
+    let order = |drawn: &mut Runtime<Window>| {
+        let said = words(drawn);
+        let at = ["a team of AI agents", "Needed for agents to answer", "Needed for the team to start", "Good to have"]
+            .map(|one| said.find(one).unwrap_or_else(|| panic!("{one} is missing from:\n{said}")));
+        at.iter().zip(&at[1..]).map(|(one, next)| one < next).collect::<Vec<_>>()
+    };
+    // Before there is a team nobody can connect a provider.
+    let mut before = open(first(Look::dark()));
+    assert_eq!(order(&mut before), [true, false, true]);
+    let mut stage = first(Look::dark());
+    stage.starts = false;
+    assert_eq!(order(&mut open(stage)), [true, true, true]);
+}
+
+#[test]
+fn what_is_open_closes_one_after_the_other_and_takes_a_secret_with_it() {
+    let mut drawn = open(first(Look::dark()));
+    drawn.update(|s, _| {
+        assert!(!closes(s));
+        s.state.unfolded.insert("programs".into());
+        s.state.changes.insert("github_token".into());
+        let edit = s.state.edits.get_mut(&("github_token".to_owned(), "token".to_owned())).expect("a field");
+        edit.insert("lampoil");
+        assert!(closes(s) && s.state.changes.is_empty() && !s.state.unfolded.is_empty());
+        assert!(s.state.edits.values().all(|edit| !edit.text.contains("lampoil")));
+        assert!(closes(s) && s.state.unfolded.is_empty() && !closes(s));
+    });
+}
+
+#[test]
+fn one_button_is_the_next_to_press() {
+    let next = |stage: &Window| crate::view::next(stage).map(str::to_owned);
+    let mut stage = first(Look::dark());
+    assert_eq!(next(&stage).as_deref(), Some("programs"));
+    let Tell::Rows { mut rows } = tell("rows") else { unreachable!("the example holds rows") };
+    rows[0].state = crate::Is::There;
+    hear(&mut stage, Tell::Rows { rows });
+    assert_eq!(next(&stage).as_deref(), Some("git"));
+    // Then it is the one that starts the team, and in the team it is the provider.
+    hear(&mut stage, there());
+    assert_eq!(next(&stage), None);
+    stage.starts = false;
+    assert_eq!(next(&stage).as_deref(), Some("models"));
 }

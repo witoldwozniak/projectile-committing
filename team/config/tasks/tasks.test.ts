@@ -104,7 +104,7 @@ test("a task ends as failed, or as waiting for the user, and the Coordinator can
 	expect(await state(id)).toBe("needs_user")
 	const asked = (await events(id, 2)).at(-1)
 	expect([asked.what, asked.text, asked.why, asked.asks]).toEqual(["asked", `Find the key: ${question}`, undefined, "answer"])
-	const shown = async () => (await world.shown())?.filter(({ title }) => title.startsWith("Waits for you")).map(({ text, session }) => [text.slice(0, 32), session])
+	const shown = async () => (await world.shown())?.filter(({ title }) => title.startsWith("Needs you")).map(({ text, session }) => [text.slice(0, 32), session])
 	if (await world.shown()) await until("the user to be told", async () => (await shown())!.length > 0)
 	const told = [[`Find the key: ${question}`.slice(0, 32), worker]]
 	expect((await shown()) ?? told).toEqual(told)
@@ -779,8 +779,9 @@ test("a Worker does nothing with rights that were taken away, whoever wakes it",
 	const post = { to: { session: other }, text: "Words for the short one." }
 	if (world.tracker) world.tracker.save({ agent: coordinator }, "post_woken", 0, post)
 	else expect(await world.use(coordinator, "tracker_save", { kind: "post", id: "post_woken", revision: 0, fields: post })).not.toStartWith("Error")
-	await until("a question after the post", async () => existsSync(join(folder, "posted")) || (await asked(other)).length > 0, 40_000)
-	expect(existsSync(join(folder, "posted"))).toBe(false)
+	// It has ended its task, so nobody is even asked.
+	await until("the refusal", async () => existsSync(join(folder, "posted")) || JSON.stringify(await world.steps(other)).includes("You ended your task with"), 40_000)
+	expect([existsSync(join(folder, "posted")), await asked(other)]).toEqual([false, []])
 }, LIMIT)
 
 test("a letter that lay unread when OpenCode ended is read after the restart", async () => {

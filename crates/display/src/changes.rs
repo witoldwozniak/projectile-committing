@@ -9,7 +9,7 @@ use rune_kit::diff::{
     Annotation, DiffRowKind, DiffRowMeta, DiffState, DiffView, FileDiff, LineKind, LineRange, LineRef, Side, parse,
 };
 use types::agents::Since;
-use types::{Approval, Change, ChangeKind, Command, Item};
+use types::{Approval, Change, ChangeKind, Command, Item, Refusal};
 
 use crate::{Asked, DisplayHost, comment, frame, kind, request};
 
@@ -32,6 +32,12 @@ struct Changes {
     /// Where new lines have characters that nobody sees.
     hidden: Vec<String>,
     problem: Option<String>,
+    /// Nothing keeps versions there, and the user can start Git.
+    no_git: bool,
+    /// The user started it, and no answer came yet.
+    starts: bool,
+    /// Why Git didn't start.
+    refused: Option<String>,
     /// Something may have changed since.
     old: bool,
     /// When it was asked for, on the window's clock, until the answer comes.
@@ -113,7 +119,7 @@ impl All {
         }
         entry.counts = changes.iter().fold((0, 0), |(more, less), change| (more + change.added, less + change.removed));
         entry.hidden = changes.iter().filter_map(hidden).collect();
-        entry.problem = None;
+        (entry.problem, entry.no_git, entry.refused) = (None, false, None);
         (entry.unread, entry.notes) = (twice, changes.iter().filter_map(endings).collect());
     }
 
@@ -152,9 +158,22 @@ impl All {
         entry.notes.splice(0..0, notes);
     }
 
-    pub fn failed(&mut self, id: &Id, why: &str) {
+    pub fn failed(&mut self, id: &Id, why: &Refusal) {
         let entry = self.0.entry(id.clone()).or_default();
-        (entry.problem, entry.asked) = (Some(why.to_owned()), None);
+        (entry.problem, entry.asked) = (Some(why.words().to_owned()), None);
+        entry.no_git = matches!(why, Refusal::NoRepository(_));
+    }
+
+    /// Git was started in `directory`, or it wasn't and `why`.
+    pub fn started(&mut self, directory: &str, why: Option<&Refusal>) {
+        let there = |id: &Id| matches!(id, Id::Since(folder, _) if folder == directory);
+        for (_, entry) in self.0.iter_mut().filter(|(id, _)| there(id)) {
+            entry.starts = false;
+            entry.refused = why.map(|why| why.words().to_owned());
+            if why.is_none() {
+                (entry.problem, entry.no_git, entry.old, entry.asked) = (None, false, true, None);
+            }
+        }
     }
 
     /// The answer to `id` came just now, so the next question has time.
@@ -173,7 +192,7 @@ impl All {
     pub fn gap(&mut self) {
         for (id, changes) in &mut self.0 {
             changes.old = matches!(id, Id::Since(..)) || changes.here.is_none();
-            changes.asked = None;
+            (changes.asked, changes.starts) = (None, false);
         }
     }
 
@@ -502,6 +521,36 @@ pub fn need<H: DisplayHost>(s: &mut H, id: &Id, tx: &mut Tx) {
     request(s, command, Asked::Changes(id.clone()));
 }
 
+/// Starts Git in `directory`. Only the user's click does.
+fn start<H: DisplayHost>(s: &mut H, directory: &str) {
+    for (id, entry) in &mut s.display_mut().changes.0 {
+        if matches!(id, Id::Since(folder, _) if folder == directory) {
+            (entry.starts, entry.refused) = (true, None);
+        }
+    }
+    request(s, Command::StartGit { directory: directory.to_owned() }, Asked::StartGit(directory.to_owned()));
+}
+
+/// What stands there for a folder without Git, and the way out of that.
+fn no_git<H: DisplayHost>(s: &H, id: &Id, entry: &Changes) -> El {
+    let look: &Look = s.look();
+    let Id::Since(directory, _) = id else { unreachable!("only a look at a folder finds no Git") };
+    let words =
+        format!("Git remembers each version that is committed. It would start in {directory} and commit nothing.");
+    let button = look::button(look, "start-git", if entry.starts { "Starting Git…" } else { "Start Git here" });
+    let button = if entry.starts {
+        button
+    } else {
+        let directory = directory.clone();
+        button.on_press(move |s: &mut H, _: &mut Tx| start(s, &directory))
+    };
+    let why = entry.refused.as_ref().map(|why| {
+        let words = rune::text(format!("Git didn't start: {why}")).font(text::BODY).color(look.failed);
+        words.wrap().max_w(380.0).align(rune::Align::Center).role("alert")
+    });
+    frame::note(look, "This folder has no Git, so changes can't be shown", &words).children(why).child(button)
+}
+
 pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
     let look: &Look = s.look();
     let changes = s.display().changes.0.get(id);
@@ -555,6 +604,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
     };
     let room = format!("changes-of-{session}-{id:?}");
     let content = match changes {
+        Some(entry @ Changes { no_git: true, .. }) => no_git(s, id, entry),
         Some(Changes { problem: Some(why), .. }) => {
             let title = match id {
                 Id::Since(..) => "The changes didn't load",
@@ -570,6 +620,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
                 move |s: &H| s.display().changes.state(&get),
                 move |s: &mut H| s.display_mut().changes.state_mut(&get_mut),
             )
+            .code_font(text::CODE)
             .decorate_row({
                 let (id, room) = (id.clone(), room.clone());
                 move |s: &H, row, el| whole(s, &id, row, &room).unwrap_or(el)
@@ -722,7 +773,7 @@ mod tests {
         assert_eq!(files.iter().map(|file| file.hunks.len()).collect::<Vec<_>>(), [1, 1]);
         assert!(files.iter().all(|file| file.new_path.as_deref() == Some("a.md")));
         assert_eq!((all.counts(&id()), all.0[&id()].unread), (Some((2, 1)), false));
-        all.failed(&id(), "Git can't read it");
+        all.failed(&id(), &Refusal::Failed("Git can't read it".into()));
         assert_eq!(all.counts(&id()), None, "nobody knows them now");
     }
 
