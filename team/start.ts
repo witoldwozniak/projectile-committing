@@ -1,7 +1,7 @@
 // Starts the team: an OpenCode server of its own, with the roles and tools in ./config, and the window on it.
 // How to set it up and use it is in README.md.
 
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { connect as reach, createServer } from "node:net"
 import { join } from "node:path"
 import { given as forTests, setApart } from "./apart.ts"
@@ -13,6 +13,7 @@ import { HOME as home, moveOldHome, narrow, OLD_HOME, ownTemporary } from "./hom
 import { endCommands } from "./left.ts"
 import { Problem } from "./problem.ts"
 import { REPOSITORY } from "./repository.ts"
+import { inWords, room, SOME } from "./room.ts"
 import { watchRules, type Rules } from "./rules.ts"
 import { author as readAuthor } from "./setup/git.ts"
 import { lacks } from "./setup/rows.ts"
@@ -116,6 +117,7 @@ async function main(args: string[]) {
 		throw new Problem((await busy(control)) ? "The team is already stopping." : "The team isn't running.")
 	}
 	await moveOldHome()
+	leads(home)
 	mkdirSync(home, { recursive: true, mode: 0o700 })
 	if (command === "connect") await connect()
 	else await team({ kind: "open", fresh: command === "--new", token: process.env.XDG_ACTIVATION_TOKEN })
@@ -138,6 +140,7 @@ async function connect() {
 		await ended(control)
 	}
 	try {
+		writable()
 		const { launch, env, password } = await start()
 			const server = launch()
 		try {
@@ -172,6 +175,7 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	if (narrowed) console.error(narrowed)
 	const { found: agentsPass, agents, says: missing } = await passToken(signal)
 	const says = [narrowed, missing].filter(Boolean).join(" ") || undefined
+	leads(project)
 	if (!existsSync(project)) {
 		console.log(`Getting a working copy of ${REPOSITORY} for the team`)
 		// Under its own name only when it's complete.
@@ -192,6 +196,7 @@ async function team(request: Request) {
 	need("projectile-committing", "Install it with `cargo install --path . --locked` in the folder above.")
 	need("projectile-committing-delivery", "Install it with `cargo install --path crates/delivery --locked` in the folder above.")
 	const running = new Team()
+	const stop = () => running.stop()
 	const claimed = await claim(control, request, (request) => running.take(request), () => running.works(), (window) => running.endsWith(window))
 	if (!claimed) {
 		console.log("The team runs already. Its window opens.")
@@ -220,7 +225,7 @@ async function team(request: Request) {
 			return startsAnew(args)
 		}
 		if (!first && (await makesWay(args))) return
-		for (const signal of ENDS) process.on(signal, () => running.stop())
+		for (const signal of ENDS) process.on(signal, stop)
 		if (first) {
 			const late = setTimeout(() => first && void notify("The new version starts", "The first time can take a few minutes, because it may have to bring your data along."), FIRST_SAYS_MS)
 			late.unref()
@@ -233,8 +238,9 @@ async function team(request: Request) {
 		release()
 		startsAnew()
 	} finally {
-		// Before a problem is shown, so that the next start doesn't wait for that window.
+		// Before a problem is shown, so that the next start doesn't wait for that window, and a signal ends that one.
 		release()
+		for (const signal of ENDS) process.off(signal, stop)
 	}
 }
 
@@ -364,6 +370,7 @@ class Team {
 	}
 
 	async #start(signal: AbortSignal) {
+		writable()
 		if (!(await this.#setUp(signal))) return this.stop()
 		needOpenCode()
 		// One for as long as the team runs, from before its first server reads them.
@@ -783,6 +790,18 @@ function needOpenCode() {
 	if (!existsSync(opencode)) throw new Problem("OpenCode isn't installed here. Run `bun install` in this folder first.")
 }
 
+/** A link to a disk that isn't connected looks like nothing, and nothing could be put there. */
+function leads(path: string) {
+	if (!existsSync(path) && lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink())
+		throw new Problem(`${path} leads to ${readlinkSync(path)}, and that isn't there. Connect its disk, then try again.`)
+}
+
+/** Fails in words when nothing can be written where the app and its server write. */
+function writable(bytes?: number) {
+	room(home, bytes)
+	room(ownTemporary(), bytes)
+}
+
 function need(program: string, advice: string) {
 	if (!Bun.which(program)) throw new Problem(`\`${program}\` isn't installed. ${advice}`)
 }
@@ -1076,8 +1095,14 @@ async function hasGitHub(password: string) {
 async function ready(server: Bun.Subprocess, password: string, signal?: AbortSignal) {
 	const end = Date.now() + READY_MS
 	let last: unknown
+	let looked = Date.now()
 	while (Date.now() < end) {
 		signal?.throwIfAborted()
+		if (Date.now() - looked > 2000) {
+			// It would never be, and only its log would say why.
+			writable(SOME)
+			looked = Date.now()
+		}
 		const patience = AbortSignal.any([AbortSignal.timeout(ANSWER_MS), ...(signal ? [signal] : [])])
 		if (server.exitCode !== null) throw stopped()
 		try {
@@ -1152,14 +1177,17 @@ async function output(stream: ReadableStream<Uint8Array>) {
 	return Bun.stripANSI(end).trim()
 }
 
-/** Shows a message where the person looks: in the terminal, or in a window of its own. */
-async function tell(message: string) {
+/** Shows a message where the person looks: in the terminal, or in a window of its own. With `again`, that one has a button to try
+ * it again. Returns whether the user wants that. */
+async function tell(message: string, again = false) {
 	console.error(message)
 	// The version before says it, and nobody waits for a window here.
-	if (!desktop || first) return
-	const shown = (await codeOf(["projectile-committing", "--problem", message])) === 0
+	if (!desktop || first) return false
+	const code = await codeOf(["projectile-committing", "--problem", message, ...(again ? ["--again"] : [])])
+	if (again && code === TRIES) return true
 	// What keeps the team's window from opening may keep this one from opening too.
-	if (!shown) await notify("Projectile Committing has a problem", message, "--urgency=critical")
+	if (code !== 0) await notify("Projectile Committing has a problem", message, "--urgency=critical")
+	return false
 }
 
 async function notify(title: string, text: string, ...options: string[]) {
@@ -1177,13 +1205,14 @@ async function codeOf(command: string[], signal?: AbortSignal) {
 	}
 }
 
-try {
-	await main(process.argv.slice(2))
-	process.exit(0)
-} catch (problem) {
-	if (problem instanceof Problem) await tell(problem.message)
-	else if ((problem as NodeJS.ErrnoException).code === "ENOSPC") await tell(`The disk is full, so the team can't start or go on. Its data is in ${home}. Make room there, then open the app again.`)
-	else if (desktop) await tell(`Something went wrong that this app didn't expect.\n\n${(problem as Error).stack ?? problem}`)
-	else throw problem
-	process.exit(1)
+while (true) {
+	try {
+		await main(process.argv.slice(2))
+		process.exit(0)
+	} catch (problem) {
+		const words = inWords(problem, home) ?? (problem instanceof Problem ? problem.message : undefined)
+		if (words === undefined && !desktop) throw problem
+		const asksToOpen = !["stop", "connect"].some((command) => process.argv.includes(command))
+		if (!(await tell(words ?? `Something went wrong that this app didn't expect.\n\n${(problem as Error).stack ?? problem}`, asksToOpen))) process.exit(1)
+	}
 }
