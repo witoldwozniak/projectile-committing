@@ -931,7 +931,7 @@ impl Blind {
                 }
                 return theirs;
             }
-            Command::Changes { directory, .. }
+            Command::Changes { directory, .. } | Command::Within { directory, .. }
                 if self.sessions.values().any(|session| session.directory == *directory && self.hides(&session.id)) =>
             {
                 self.asked.insert(ticket, Asked::Changes);
@@ -1017,7 +1017,9 @@ fn reworded(why: Refusal, words: impl Fn(String) -> String) -> Refusal {
         Refusal::NoRepository(text) => Refusal::NoRepository(words(text)),
         Refusal::Changed(text) => Refusal::Changed(words(text)),
         Refusal::NoFile { why, path } => Refusal::NoFile { why: words(why), path },
-        Refusal::Overwrites { why, files, unclear } => Refusal::Overwrites { why: words(why), files, unclear },
+        Refusal::Overwrites { why, files, unclear, stays, nothing } => {
+            Refusal::Overwrites { why: words(why), files, unclear, stays, nothing }
+        }
         Refusal::Outdated { why, files } => {
             Refusal::Outdated { why: words(why), files: files.into_iter().map(words).collect() }
         }

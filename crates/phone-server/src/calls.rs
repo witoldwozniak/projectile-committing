@@ -44,6 +44,8 @@ const OPENCODE: &[(&str, &str, Care)] = &[
     ("GET", "/api/plugin", Care::Plugins),
     // Whether the plugin runs that holds what is forbidden while no window is open.
     ("POST", "/api/rpc/projectile-committing.setups/version", Care::None),
+    // What changed in a repository inside of a project. The plugin looks into nothing outside of it.
+    ("POST", "/api/rpc/projectile-committing.setups/within", Care::InFolder),
     // Conversations and threads.
     ("GET", "/api/session", Care::None),
     ("POST", "/api/session", Care::MakesSession),
@@ -353,6 +355,7 @@ mod tests {
             assert_eq!(opencode(method, path), Some(Care::None), "{method} {path}");
         }
         assert_eq!(opencode("GET", "/api/fs/read/docs/%C5%BC%C3%B3%C5%82w%20a+b.md"), Some(Care::InFolder));
+        assert_eq!(opencode("POST", "/api/rpc/projectile-committing.setups/within"), Some(Care::InFolder));
         assert_eq!(opencode("POST", "/api/session"), Some(Care::MakesSession));
         assert_eq!(opencode("GET", "/api/permission/request"), Some(Care::InFolder));
         for (method, path) in [

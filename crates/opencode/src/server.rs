@@ -17,20 +17,35 @@ const DEFAULT_SERVER: &str = "http://127.0.0.1:4096";
 /// The variable with the server's password.
 pub const PASSWORD: &str = "OPENCODE_SERVER_PASSWORD";
 
-/// What it held when the program started.
+/// Says that the password comes as the first line of the input instead. Every program of the same user can read the variables
+/// that another one was started with, for as long as that runs, and nobody finds in a pipe what was read from it.
+pub const COMES_BY_INPUT: &str = "PROJECTILE_COMMITTING_PASSWORD_BY_INPUT";
+
+/// What the program was given at its start.
 static KEPT: OnceLock<Option<String>> = OnceLock::new();
 
-/// Reads the server's password and takes it out of the variables, so that no program that is started from here gets it. One
+/// Takes the server's password from the input or out of the variables, so that no program that is started from here gets it. One
 /// that needs it is given [`password`] by name.
 ///
 /// # Safety
 ///
 /// It has to be the first thing that a program does: no other thread may read or change the variables meanwhile.
 pub unsafe fn take_password() {
-    let kept = std::env::var(PASSWORD).ok();
+    let kept = if std::env::var_os(COMES_BY_INPUT).is_some() {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).expect("the password comes by the input");
+        let password = line.trim_end_matches('\n');
+        assert!(!password.is_empty(), "the input ended before the password came");
+        Some(password.to_owned())
+    } else {
+        std::env::var(PASSWORD).ok()
+    };
     assert!(KEPT.set(kept).is_ok(), "it was taken already");
     // SAFETY: there is no other thread, as this function asks for.
-    unsafe { std::env::remove_var(PASSWORD) };
+    unsafe {
+        std::env::remove_var(PASSWORD);
+        std::env::remove_var(COMES_BY_INPUT);
+    }
 }
 
 /// The password that [`take_password`] took.

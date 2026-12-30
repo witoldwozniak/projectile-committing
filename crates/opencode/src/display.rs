@@ -123,7 +123,7 @@ pub fn is_unavailable(error: &WireError) -> bool {
     message.starts_with("RPC is unavailable")
 }
 
-fn refusal(error: &WireError, directory: &str) -> DisplayRefusal {
+pub(crate) fn refusal(error: &WireError, directory: &str) -> DisplayRefusal {
     match &error.kind {
         _ if guard::is_folder_gone(error) => {
             DisplayRefusal::Refused(format!("The folder {directory} isn't there any more."))

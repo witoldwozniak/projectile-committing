@@ -288,9 +288,10 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `keep` | `session`, `path` | `display/keep.json` |
 | `trash` | nothing | `display/trash.json` |
 | `told` | `ids` | `display/told.json` |
+| `discard` | `path` | `display/discard.json` |
 | `back` | `session`, `id` | `display/back.json` |
 
-Each but the last five answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
+Each but the last six answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
 examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `typing-tab`,
 `close`, `show-terminal`, `terminal`, `move`. After every change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
 an older answer never undoes a newer event.
@@ -334,7 +335,10 @@ session of its folder shows it, or an issue or a report of its project has its p
 
 `trash` lists what is there, of all the project's worktrees, and in `new` what is in `.projectile/new/` of the session's
 folder, each with the issue or report that it stays for (`linked`), if there is one. `back` puts a file into
-`.projectile/new/` again. `keep` moves a new file into the session's folder, under the next free name when its own is taken,
+`.projectile/new/` again. `discard` takes the file `path`, which begins in the repository, back to the last commit, also in
+what Git has noted for the next one. What was there goes to the trash, and `id` is its name there, or `null` when the file had been
+deleted. `back` puts that one back to where it was, unless somebody changed the file since. The user threw it away, so its days
+begin at once, and no conversation brings it back. `keep` moves a new file into the session's folder, under the next free name when its own is taken,
 and changes its tabs, which `changed` brings.
 
 The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals, the chats of
@@ -381,7 +385,8 @@ as they were shown, and refuses when one is another by now. `pass` is the agents
 page "Set up". The method `try_key` asks an AI provider whether it knows a key, before it is saved (`setups/try_key.json`). The method
 `check_sign_in` takes the token that the user has saved by now, and answers like `pass`, or refuses with what is wrong.
 `problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is refused with its
-reason. `repository` (`setups/repository.json`) says why Git can't look at the folder. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
+reason. `repository` (`setups/repository.json`) says why Git can't look at the folder. `within` (`setups/within.json`)
+says what changed in a repository inside of it. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
 answered with `rpc.unavailable` while the plugin starts there.
 
 ## Setting up
