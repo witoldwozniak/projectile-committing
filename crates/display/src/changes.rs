@@ -182,9 +182,10 @@ impl All {
         self.0.retain(|id, _| matches!(id, Id::Since(..)) || shown(id));
     }
 
-    /// Lines added and removed.
+    /// Lines added and removed. `None` also when the last look failed: what was there before may be over.
     pub fn counts(&self, id: &Id) -> Option<(u32, u32)> {
-        self.0.get(id).filter(|changes| changes.here.is_some()).map(|changes| changes.counts)
+        let seen = |changes: &&Changes| changes.here.is_some() && changes.problem.is_none();
+        self.0.get(id).filter(seen).map(|changes| changes.counts)
     }
 
     /// Rune also asks for it after it's gone: the pointer leaves a line only once the line isn't drawn any more. Then it gets
@@ -716,11 +717,13 @@ mod tests {
         assert_eq!(read(&format!("{two}{one}")), [two, one]);
         assert!(read("").is_empty());
 
-        let all = asked(&format!("{one}{head}{two}"));
+        let mut all = asked(&format!("{one}{head}{two}"));
         let files = all.state(&id()).files();
         assert_eq!(files.iter().map(|file| file.hunks.len()).collect::<Vec<_>>(), [1, 1]);
         assert!(files.iter().all(|file| file.new_path.as_deref() == Some("a.md")));
         assert_eq!((all.counts(&id()), all.0[&id()].unread), (Some((2, 1)), false));
+        all.failed(&id(), "Git can't read it");
+        assert_eq!(all.counts(&id()), None, "nobody knows them now");
     }
 
     #[test]
