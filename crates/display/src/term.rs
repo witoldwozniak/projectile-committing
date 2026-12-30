@@ -13,7 +13,7 @@ use terminal::{
 };
 use types::{Command, Item};
 
-use crate::{DisplayHost, Seen, frame};
+use crate::{DisplayHost, Focus, Seen, frame};
 
 /// How many lines above the screen can be scrolled back to.
 const BACK: usize = 10_000;
@@ -46,6 +46,9 @@ struct Open {
     drawn: u64,
     #[cfg(test)]
     broken: bool,
+    /// What was typed into it.
+    #[cfg(test)]
+    typed: std::cell::RefCell<String>,
 }
 
 impl Open {
@@ -120,6 +123,12 @@ pub fn is_open<H: DisplayHost>(s: &H, id: &str) -> bool {
     s.display().terminals.open.contains_key(id)
 }
 
+/// What was typed into the terminal `id`.
+#[cfg(test)]
+pub fn typed<H: DisplayHost>(s: &H, id: &str) -> String {
+    s.display().terminals.open.get(id).map(|open| open.typed.borrow().clone()).unwrap_or_default()
+}
+
 /// How many columns the terminal `id` has.
 #[cfg(test)]
 pub fn columns<H: DisplayHost>(s: &H, id: &str) -> u16 {
@@ -148,6 +157,8 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
                         drawn: 0,
                         #[cfg(test)]
                         broken: false,
+                        #[cfg(test)]
+                        typed: std::cell::RefCell::default(),
                     };
                     s.display_mut().terminals.open.insert(id.clone(), open);
                 }
@@ -236,15 +247,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
         .label(name.to_owned())
         .ring_inside(look)
         .cursor(rune::Cursor::Text)
-        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
-            if pastes(ev) {
-                // Rune hands a paste only to fields for text and to the root of the window.
-                let id = typed.clone();
-                tx.read_clipboard(move |s: &mut H, held, _: &mut Tx| paste(s, &id, held.text()));
-                return true;
-            }
-            with(s, &typed, |open| type_in(open, ev, tx)).unwrap_or(false)
-        })
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| take(s, &typed, ev, tx))
         .on_drag(move |s: &mut H, drag: &mut Drag, _: &mut Tx| {
             with(s, &dragged, |open| select(open, drag));
         })
@@ -255,6 +258,40 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
         })
         .children(screen);
     col().w_full().h_full().child(bar).children(question(s, &id)).child(crate::measured::<H>(area, key(&id)))
+}
+
+/// Gives the keyboard to the terminal `name`, once the window is attached to it and it is drawn.
+pub fn focus<H: DisplayHost>(s: &H, session: &str, name: &str, tx: &mut Tx) -> Focus {
+    match find(s, session, name) {
+        Some((_, false)) => Focus::None,
+        Some((id, true)) if s.display().terminals.open.contains_key(&id) => {
+            tx.focus(key(&id), false);
+            Focus::Has
+        }
+        _ => Focus::Later,
+    }
+}
+
+pub fn has_keyboard<H: DisplayHost>(s: &H, session: &str, name: &str, tx: &Tx) -> bool {
+    find(s, session, name).is_some_and(|(id, _)| tx.focus_within(&key(&id)))
+}
+
+/// A key for the terminal `name`, wherever the keyboard is.
+pub fn press<H: DisplayHost>(s: &mut H, session: &str, name: &str, pressed: &KeyEvent, tx: &mut Tx) {
+    if let Some((id, _)) = find(s, session, name) {
+        take(s, &id, pressed, tx);
+    }
+}
+
+/// Returns whether the terminal `id` did something with the key.
+fn take<H: DisplayHost>(s: &mut H, id: &str, pressed: &KeyEvent, tx: &mut Tx) -> bool {
+    if pastes(pressed) {
+        // Rune hands a paste only to fields for text and to the root of the window.
+        let id = id.to_owned();
+        tx.read_clipboard(move |s: &mut H, held, _: &mut Tx| paste(s, &id, held.text()));
+        return true;
+    }
+    with(s, id, |open| type_in(open, pressed, tx)).unwrap_or(false)
 }
 
 fn with<H: DisplayHost, T>(s: &mut H, id: &str, act: impl FnOnce(&Open) -> T) -> Option<T> {
@@ -375,6 +412,10 @@ fn type_in(open: &Open, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let Some(input) = input(ev, tx.key_repeat()) else { return false };
+    #[cfg(test)]
+    if let Key::Text(words) = &ev.key {
+        open.typed.borrow_mut().push_str(words);
+    }
     open.session.scroll(ScrollOp::Bottom);
     open.session.send_key(input);
     true
@@ -578,7 +619,17 @@ mod tests {
         let attach = || {
             let made = TerminalSession::spawn_stream(TerminalConfig::default(), None, std::sync::Arc::new(|| {}));
             let (session, program) = made.unwrap();
-            (Open { of: String::new(), session, size: Cell::new((0, 0)), drawn: 0, broken: false }, program)
+            (
+                Open {
+                    of: String::new(),
+                    session,
+                    size: Cell::new((0, 0)),
+                    drawn: 0,
+                    broken: false,
+                    typed: Default::default(),
+                },
+                program,
+            )
         };
         let ((works, _keeps), (broke, program)) = (attach(), attach());
         program.exit(None);

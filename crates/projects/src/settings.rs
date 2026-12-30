@@ -378,6 +378,13 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
             ),
         ],
     );
+    let works = works.children(s.sums_up().map(|on| {
+        let words = "Sum up projects by itself";
+        let switch = bits::switch(look, "sums-up", words, on).on_press(move |s: &mut H, _: &mut Tx| s.sum_up(!on));
+        let note =
+            "A model reads the agents' new reports while Home is open. When off, it does so only when you click.";
+        line(s, words, note, switch)
+    }));
     let projects = s.store().projects.order().iter().map(|home| {
         let name = s.store().projects.name(home);
         let muted = is.muted.contains(home);

@@ -10,7 +10,7 @@ use rune_theme_opencode::icons;
 use types::Item;
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
-use crate::{DisplayHost, State, attached, changes, files, folder, offers, shown, term, terminals, web};
+use crate::{DisplayHost, State, attached, changes, files, folder, offers, opened, shown, term, terminals, web};
 
 /// The least width in which two things stand beside each other.
 const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
@@ -280,7 +280,7 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
                 .min_w(0.0),
         )
         .child(close);
-    let (session, id) = (session.to_owned(), tab.id.clone());
+    let (session, id, item) = (session.to_owned(), tab.id.clone(), tab.item.clone());
     row()
         .key(format!("tab-{}", tab.id))
         .role("tab")
@@ -303,6 +303,7 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .on_press(move |s: &mut H, _: &mut Tx| {
             s.display_mut().canvases.open(&session, &id);
             crate::ask(s, &session, Ask::Open { tab: id.clone() });
+            opened::by_user(s, &session, &item);
         })
 }
 

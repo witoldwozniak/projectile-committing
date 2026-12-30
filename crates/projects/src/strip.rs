@@ -35,7 +35,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     let here = open(s);
     let strip = Strip { s, look, sums: &sums, here: here.as_deref(), drag: s.projects().drag.as_ref() };
     let mut icons: Vec<El> = Vec::new();
-    // What with the middle of its icon, to point to it when it is out of sight.
+    // What waits, with the middle of its icon, to point to it when it is out of sight.
     let mut waits: Vec<(String, f32)> = Vec::new();
     let mut top = 0.0;
     for (at, spot) in spots.iter().enumerate() {

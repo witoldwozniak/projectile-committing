@@ -669,7 +669,7 @@ impl Opencode {
     }
 
     fn start(&mut self, start: Start) {
-        let Start { session, place, parent, permissions, prompt } = start;
+        let Start { session, place, parent, title, permissions, prompt } = start;
         let directory = match &place {
             Place::Folder(directory) => directory.clone(),
             // Until the server has made it.
@@ -679,17 +679,17 @@ impl Opencode {
             self.talks.insert(session.clone(), Talk::new(session.clone(), directory.clone(), false));
         }
         let prompt = Prompt { permissions: permissions.or(prompt.permissions), ..prompt };
-        self.post(session, directory, prompt, When::Now, Some((place, parent)));
+        self.post(session, directory, prompt, When::Now, Some((place, parent, title)));
     }
 
-    /// `starts` is where a new session works, and who started it.
+    /// `starts` is where a new session works, who started it, and what it is called.
     fn post(
         &mut self,
         session: String,
         directory: String,
         prompt: Prompt,
         when: When,
-        starts: Option<(Place, Option<String>)>,
+        starts: Option<(Place, Option<String>, Option<String>)>,
     ) {
         let info = self.sessions.get(&session);
         let talk = self.talks.get(&session).expect("whoever calls this opened it");
@@ -731,7 +731,9 @@ impl Opencode {
         self.touch(&session);
         let what = match first.filter(|_| !waits) {
             // The first message creates the conversation. One typed right after it waits its turn behind it.
-            Some((place, parent)) => What::Start(Box::new(New { session, place, parent, permissions, prompt: theirs })),
+            Some((place, parent, title)) => {
+                What::Start(Box::new(New { session, place, parent, title, permissions, prompt: theirs }))
+            }
             None => {
                 let unnamed = self.is_unnamed(&session);
                 What::Send { session, permissions, prompt: Box::new(theirs), unnamed }

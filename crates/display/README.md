@@ -18,6 +18,7 @@ it, asks for the content through `host::Host`, and says when the user types.
 | `links.rs` | Where a link leads |
 | `web.rs`, `term.rs` | The browser and the terminal. Not in a browser build, where `elsewhere/` says so |
 | `terminals.rs` | What runs in the terminals, and what they are called |
+| `opened.rs` | What the user opened gets the keyboard, and what they press until then |
 | `gate.rs` | What a web page of the project gets, and that nothing leaves it |
 
 ## A new kind of view
@@ -42,13 +43,16 @@ A view that only reads is done with that. One that changes the file:
 - **Saves the file itself.** The display never writes a file that `draws` names, and has no button for its source, so only
   one of the two brings changes together.
 
-An editor that does everything with its file, from reading it to saying why it can't be opened, has five other methods, and
+An editor that does everything with its file, from reading it to saying why it can't be opened, has seven other methods, and
 they come before `draws`. The display then doesn't read the file, so an editor stays on screen with what the user typed also
 when its file is deleted:
 
 - `edits(file)` says that there is one for it.
 - `edit(file)` is called before each frame while the file is on screen, and opens it.
 - `editor(session, file, over)` draws it. `over`: in the dialog.
+- `focus(file)` gives its editor the keyboard, when the user opened the file. It is called before each frame until the answer
+  isn't `Focus::Later`. What an agent opens never gets it.
+- `pressed(file, key)` hands over what the user pressed before that, in order, right after `Focus::Has`.
 - `left(directory)` names the files with something unsaved that no tab shows. "+" lists them first.
 - `go_to(file, lines)` has it scroll to lines that somebody named, once for each time that they are named.
 

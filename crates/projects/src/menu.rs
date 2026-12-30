@@ -6,6 +6,7 @@ use rune::{Align, El, HasPopup, ScrollSpec, Side, TextEdit, Tx, col};
 
 use crate::doing::{is_away, rests};
 use crate::kept::{Dragged, Item, Target};
+use crate::rename::{self, At};
 use crate::{ProjectsHost, bits, channels, keep, settings, strip};
 
 /// What a menu is about.
@@ -43,8 +44,8 @@ pub fn opens<H: ProjectsHost>(on: El, of: Of, from: String, side: Side) -> El {
 }
 
 pub fn open<H: ProjectsHost>(s: &mut H, of: Of, from: String, side: Side, _: &mut Tx) {
-    // One that works or waits has nothing to put away, so its menu would be empty.
-    if matches!(&of, Of::Channel(session) if !rests(s, session)) {
+    // One that the server doesn't have yet has no name that could be changed, and nothing to put away.
+    if matches!(&of, Of::Channel(session) if s.store().session(session).is_none()) {
         return;
     }
     let name = match &of {
@@ -141,6 +142,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             );
         }
         Of::Channel(session) => {
+            let (id, from) = (session.clone(), menu.from.clone());
+            let act = move |s: &mut H, tx: &mut Tx| rename::begin(s, &id, At::Channels, Some(from.clone()), tx);
+            item("rename", "Rename…", Box::new(act));
             // One that works or waits has nothing to put away.
             if let Some(info) = s.store().session(session).filter(|_| rests(s, session)) {
                 let (id, away) = (session.clone(), is_away(s, info));
