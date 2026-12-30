@@ -294,6 +294,19 @@ pub fn cut() -> Vec<u8> {
     file.into_bytes()
 }
 
+/// One page whose content is `contents`, where "C0" is the first of `streams`: what is said about it, and its bytes.
+#[cfg(test)]
+pub fn contents(contents: &str, streams: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = Writer::default();
+    let parent = writer.add("");
+    let mut named = contents.to_owned();
+    for (at, (about, bytes)) in streams.iter().enumerate() {
+        named = named.replace(&format!("C{at}"), &format!("{} 0 R", writer.stream(about, bytes)));
+    }
+    let page = writer.add(format!("<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 595 842] /Contents {named} >>"));
+    writer.finish(parent, &[page])
+}
+
 /// Files made to do harm: what each does, the file, and how that ends.
 #[cfg(test)]
 pub fn hostile() -> Vec<(&'static str, Vec<u8>, Ends)> {

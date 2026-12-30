@@ -436,10 +436,50 @@ fn a_file_without_its_end_says_so() {
     let words = host::words(&mut drawn);
     assert!(words.contains("The file is damaged, so something is missing on this page"), "{words}");
     assert!(!words.contains("too much to draw"), "{words}");
-    // One that is whole says nothing of that.
-    let mut drawn = shown(samples::long(6));
-    read(&mut drawn);
-    assert!(!host::words(&mut drawn).contains("missing"));
+}
+
+#[test]
+fn only_what_is_lost_is_called_damaged() {
+    let whole = samples::long(3);
+    let behind = |more: &[u8]| [&whole[..], more].concat();
+    let page = "<html><p>This object is about nothing</p></html>\n".repeat(90);
+    let later = "9 0 obj\n<< /Type /Font >>\nendobj\n".repeat(90);
+    let good = [0x78, 0x9c, 0x03, 0, 0, 0, 0, 1];
+    let garbage: Vec<u8> = (0..500_u32).map(|at| (at * 7919 % 251) as u8).collect();
+    let commands = b"0 0 9 9 re f\n1 0 0 rg\n5 5 100 30 re f\n".repeat(50);
+    let mut packer = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut packer, &commands).unwrap();
+    let packed = packer.finish().unwrap();
+    let flate = |bytes| samples::contents("C0", &[("/Filter /FlateDecode", bytes)]);
+    let (file, here) = ("its end is missing", "something is missing on this page");
+    let cases: [(&str, Vec<u8>, Option<&str>); 14] = [
+        ("whole", whole.clone(), None),
+        ("with zeros behind its end", behind(&[0; 3000]), None),
+        ("with a web page behind its end", behind(page.as_bytes()), None),
+        ("cut in a later version", behind(later.as_bytes()), Some(file)),
+        ("without content", samples::contents("null", &[]), None),
+        ("with one content and nothing", samples::contents("[C0 null]", &[("", b"0 0 9 9 re f")]), None),
+        ("with an empty content that is packed", flate(&good), None),
+        ("with a content that isn't there", samples::contents("99 0 R", &[]), Some(here)),
+        ("with one of two that isn't there", samples::contents("[C0 99 0 R]", &[("", b"0 0 9 9 re f")]), Some(here)),
+        ("with garbage", flate(&garbage), Some(here)),
+        ("with a content that is packed", flate(&packed), None),
+        ("without the sum behind it", flate(&packed[..packed.len() - 4]), None),
+        ("with one that breaks off", flate(&packed[..packed.len() / 2]), Some(here)),
+        (
+            "with garbage as one of two",
+            samples::contents("[C0 C1]", &[("", b"0 0 9 9 re f"), ("/Filter /FlateDecode", &garbage)]),
+            Some(here),
+        ),
+    ];
+    for (what, bytes, says) in cases {
+        let mut drawn = shown(bytes);
+        read(&mut drawn);
+        let words = host::words(&mut drawn);
+        for missing in [file, here] {
+            assert_eq!(words.contains(missing), says == Some(missing), "{what}: {words}");
+        }
+    }
 }
 
 #[test]

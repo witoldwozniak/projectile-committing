@@ -1,6 +1,7 @@
 //! What the engine does with a document, one page at a time.
 
-use hayro_syntax::object::{Array, Stream};
+use hayro_syntax::Filter;
+use hayro_syntax::object::{Array, MaybeRef, Object, Stream};
 use reader_core::{
     CancelToken, Document, ErrorKind, Granularity, LinkTarget, NamedAction, PageKind, PixelRect, Point, Query, Rect,
     RenderRequest, Repair, SearchOptions, Selection, TextPage, TextPos,
@@ -93,8 +94,58 @@ fn to(target: LinkTarget) -> To {
     }
 }
 
+/// Whether the end of the file is missing. The engine also thinks so when much else follows on it, as some servers and
+/// programs leave it, and then nothing is lost.
 fn is_cut(doc: &Document) -> bool {
-    doc.repairs().contains(&Repair::Truncated)
+    let pdf = doc.engine_pdf().expect("it was opened with this engine");
+    doc.repairs().contains(&Repair::Truncated) && !has_end(pdf.data().as_ref())
+}
+
+/// Whether a file has its whole end, and no object of a later version behind it.
+fn has_end(file: &[u8]) -> bool {
+    const START: &[u8] = b"startxref";
+    let Some(at) = file.windows(START.len()).rposition(|words| words == START) else { return false };
+    let rest = file[at + START.len()..].trim_ascii_start();
+    let number = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+    let Some(behind) = rest[number..].trim_ascii_start().strip_prefix(b"%%EOF") else { return false };
+    number > 0
+        && !behind
+            .windows(5)
+            .any(|words| words == b" obj\n" || words == b" obj\r" || words == b" obj " || words == b" obj<")
+}
+
+/// Whether something of what `stream` packs can't be read. The engine takes what comes before that, without a word.
+fn is_broken(stream: &Stream<'_>) -> bool {
+    match stream.filters().first() {
+        Some(Filter::FlateDecode) => breaks_off(&stream.raw_data()),
+        _ => stream.decoded_data().is_err(),
+    }
+}
+
+/// Whether what is packed in `packed` has an error in it, or ends too early. A sum that is wrong or missing behind it loses
+/// nothing.
+fn breaks_off(packed: &[u8]) -> bool {
+    // Two bytes say how it is packed, and some programs leave them out.
+    let has_head = matches!(packed, [first, second, ..]
+        if first & 0x0f == 8 && (u16::from(*first) << 8 | u16::from(*second)) % 31 == 0);
+    let packed = if has_head { &packed[2..] } else { packed };
+    let mut unpacks = flate2::Decompress::new(false);
+    let mut out = vec![0; 1 << 16];
+    while unpacks.total_out() < hayro_syntax::max_decoded_len() as u64 {
+        let before = (unpacks.total_in(), unpacks.total_out());
+        // It never takes more than there is.
+        let rest = &packed[before.0 as usize..];
+        match unpacks.decompress(rest, &mut out, flate2::FlushDecompress::None) {
+            Ok(flate2::Status::StreamEnd) => return false,
+            // Some programs write no end, but only this mark of a part that is complete.
+            Ok(_) if (unpacks.total_in(), unpacks.total_out()) == before => {
+                return !packed.ends_with(&[0, 0, 0xff, 0xff]);
+            }
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+    }
+    false
 }
 
 /// Why something of `page` isn't drawn, if that is so. The engine leaves it out without a word.
@@ -104,11 +155,20 @@ fn missing(doc: &Document, page: usize) -> Option<Missing> {
     let Some(page) = pdf.pages().get(page) else { return Some(Missing::Damaged) };
     let raw = page.raw();
     // Several streams can make up the content, and those that can't be read are skipped.
-    let lost = |parts: Array<'_>| parts.raw_iter().count() != parts.iter::<Stream<'_>>().count();
+    let lost = |parts: Array<'_>| {
+        let named = parts.raw_iter().filter(|part| part.as_obj_ref().is_some()).count();
+        named != parts.iter::<Stream<'_>>().count() || parts.iter::<Stream<'_>>().any(|part| is_broken(&part))
+    };
     let damaged = match page.page_stream() {
         Some(content) if content.len() >= limit => return Some(Missing::Large),
-        Some(_) => raw.get::<Array<'_>>(b"Contents").is_some_and(lost),
-        None => raw.contains_key(b"Contents"),
+        Some(content) => match raw.get::<Array<'_>>(b"Contents") {
+            Some(parts) => lost(parts),
+            None => raw.get::<Stream<'_>>(b"Contents").is_some_and(|only| is_broken(&only)),
+        },
+        // Nothing is meant to be there when it says "null".
+        None => {
+            raw.get_raw::<Object<'_>>(b"Contents").is_some_and(|it| !matches!(it, MaybeRef::NotRef(Object::Null(_))))
+        }
     };
     let pictures = &page.resources().x_objects;
     let mut gone = false;

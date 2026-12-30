@@ -308,6 +308,8 @@ impl Viewer {
             Say::Copied { id, .. } | Say::TooMuch { id } if self.copying.as_ref().is_none_or(|now| now.id != id) => {}
             Say::Copied { last, without, .. } => {
                 let copying = self.copying.as_mut().expect("it is the one that is awaited");
+                // Without this it could go on for ever.
+                (last || !bytes.is_empty()).then_some(())?;
                 copying.words.extend(bytes);
                 (copying.words.len() <= limits::COPY && without <= pages).then_some(())?;
                 if last {
@@ -1283,7 +1285,8 @@ mod tests {
         viewer.take(copied(2, false, 0), vec![0xc5]).unwrap();
         viewer.take(copied(2, true, 1), vec![0x82]).unwrap();
         assert_eq!((viewer.copied.take().as_deref(), viewer.copy_ended()), (Some("ł"), Some(Copied::Without(1))));
-        let lies: [(Say, Vec<u8>); 5] = [
+        let lies: [(Say, Vec<u8>); 6] = [
+            (copied(3, false, 0), Vec::new()),
             (Say::Copying { id: 3, done: 3, of: 2 }, Vec::new()),
             (Say::Copying { id: 3, done: 1, of: 4 }, Vec::new()),
             (copied(3, true, 4), Vec::new()),
