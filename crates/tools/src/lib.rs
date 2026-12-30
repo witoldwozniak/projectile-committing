@@ -108,6 +108,9 @@ pub trait ToolsHost: Host {
     /// Takes over what something else wrote.
     fn keep_it(&mut self);
 
+    /// Leaves the page, to where the user was before it.
+    fn back(&mut self, tx: &mut Tx);
+
     /// Opens a terminal on the display with something in it that only the user can do.
     fn terminal(&mut self, run: Run, tx: &mut Tx);
 
@@ -244,6 +247,17 @@ pub fn poll<H: ToolsHost>(s: &mut H, tx: &mut Tx) -> bool {
         s.send(Command::Setups { directory, method: "look".into(), input: serde_json::json!({}) });
     }
     changed
+}
+
+/// Closes the innermost thing that is open on the page. Returns whether there was one.
+pub fn closes<H: ToolsHost>(s: &mut H) -> bool {
+    let is_accounts = matches!(s.place(), Place::Accounts(_));
+    let state = s.tools_mut();
+    if is_accounts {
+        state.accounts.closes()
+    } else {
+        state.deleting.take().is_some() || state.reading.take().is_some()
+    }
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

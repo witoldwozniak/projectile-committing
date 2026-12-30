@@ -370,13 +370,13 @@ fn thread() -> Session {
 }
 
 /// The conversation itself asks for another thing.
-fn next() -> Request {
+fn second() -> Request {
     Request { id: "per_next".into(), session: Some(LIGHTHOUSE_COORDINATOR.into()), ..recordings::approval() }
 }
 
 fn two(look: Look) -> Window {
     let mut stage = approval(look);
-    stage.hear(Update::Asked(next()));
+    stage.hear(Update::Asked(second()));
     ready(stage)
 }
 

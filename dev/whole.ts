@@ -224,7 +224,7 @@ async function run() {
 	await step("The task starts from Home", async () => {
 		await window.click({ key: "to-home" })
 		await window.answer({ key: `start-${task}` })
-		await window.see({ text: "works", within: `task-${task}` })
+		await window.see({ text: "working", within: `task-${task}` })
 	})
 	await step("An approval", async () => {
 		await window.see({ text: "gh pr create" })

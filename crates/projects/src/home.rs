@@ -37,7 +37,6 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     let mut action = places.overview_action;
     // What nobody else drew comes from the tracker's records.
     let places = Places {
-        provider: None,
         overview_action: None,
         tasks: places.tasks.or_else(|| tasks(s)),
         timeline: places.timeline.or_else(|| timeline::view(s)),
@@ -51,7 +50,7 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     let mut all = if first {
         vec![section("first", "First steps", first::steps(s, provider))]
     } else {
-        vec![section("waits", "Waits for you", waits(s))]
+        vec![section("waits", "Needs you", waits(s))]
     };
     // What is going on comes before the projects: with many of them it would be out of sight below their cards. Where nobody
     // wrote a report, there is only the button to ask for one.
@@ -79,7 +78,9 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     }
     all.extend(filled(after));
     // It comes and goes in the first seconds, and moves nothing down here.
-    all.extend(asks::unsure(s).filter(|_| first).map(|words| bits::note(look, words).wrap()));
+    // Whoever has no project yet has no task either, and needn't hear that it is looked for.
+    let looks = s.store().records.offline.is_some() || !s.store().projects.order().is_empty();
+    all.extend(asks::unsure(s).filter(|_| first && looks).map(|words| bits::note(look, words).wrap()));
     timeline::watch(s, bits::page(look, "home", all))
 }
 
@@ -95,7 +96,7 @@ fn waits<H: ProjectsHost>(s: &H) -> Vec<El> {
     let unsure = asks::unsure(s);
     let note = match s.store().waits {
         Waits::Unsure => Some("Something else may wait, but the server didn't say."),
-        Waits::Unknown => Some("Looking for what waits for you."),
+        Waits::Unknown => Some("Looking for what needs you."),
         Waits::Known => (rows.is_empty() && unsure.is_none()).then_some("Nothing."),
     };
     rows.extend(note.map(str::to_owned).into_iter().chain(unsure).map(|words| bits::note(look, words).wrap()));
@@ -147,7 +148,10 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
         return card.child(head);
     }
     let named = pressing(s, home, goings);
-    let none = named.is_empty().then(|| row().px(space::S).child(bits::note(look, "No conversations yet")));
+    let none = named.is_empty().then(|| {
+        let words = if s.store().is_loading(home) { "Loading\u{2026}" } else { "No conversations yet" };
+        row().px(space::S).child(bits::note(look, words))
+    });
     let rows = named.into_iter().take(NAMED).map(|(id, state)| {
         let (mark, said) = words(s, id);
         let aside = match s.store().session(id).filter(|_| state == Doing::Idle) {
@@ -173,9 +177,21 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
 pub fn project_of<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> &'a str {
     let project = record.content.project().and_then(|id| s.store().records.get(id));
     match project.map(|record| &record.content) {
-        Some(Content::Project(project)) => &project.name,
+        Some(Content::Project(project)) => name_of(s, project),
         _ => "A project",
     }
+}
+
+/// What the user calls a project of the tracker.
+pub fn name_of<'a, H: ProjectsHost>(s: &'a H, project: &'a types::tracker::Project) -> &'a str {
+    let projects = &s.store().projects;
+    let listed = projects.order().iter().find(|home| **home == project.directory).map(|home| projects.name(home));
+    listed.or_else(|| projects.given_name(&project.directory)).unwrap_or(&project.name)
+}
+
+/// Whether the user took the project of `record` off the list. Then Home has only what needs them there or is worked on.
+fn is_removed<H: ProjectsHost>(s: &H, record: &Record) -> bool {
+    asks::home_of(s, record).is_some_and(|home| s.store().projects.is_removed(home))
 }
 
 /// The last group of [`Listed::order`] in which something goes on.
@@ -219,16 +235,16 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
         // The plugin for tasks puts the session in once an agent has it.
         let (order, words, color, place) = match (asks::stops(s, record, task), task.state) {
             // One that was stopped just now stays where it was.
-            (Some(Stops::Soon), _) => (1, "is being stopped", look.muted, place),
-            (Some(Stops::Not), _) => (1, "stopped, and its agent works", look.waits, place),
-            (None, _) if waiting.contains(&*record.id) => (0, "waits for you", look.waits, place),
+            (Some(Stops::Soon), _) => (1, "stopping…", look.muted, place),
+            (Some(Stops::Not), _) => (1, "stopped, but its agent still works", look.waits, place),
+            (None, _) if waiting.contains(&*record.id) => (0, "needs you", look.waits, place),
             (None, TaskState::Working) if asks::left(s, record, task) && !starting => {
-                (1, "nobody started it", look.link, place)
+                (1, "not started", look.link, place)
             }
-            (None, TaskState::NeedsUser) if works(task) => (1, "works", look.link, place),
-            (None, TaskState::Working) if task.session.is_some() && !starting => (1, "works", look.link, place),
-            (None, TaskState::Next) if !starting => (2, "next", look.muted, place),
-            (None, _) if starting || task.state == TaskState::Working => (1, "is being started", look.link, place),
+            (None, TaskState::NeedsUser) if works(task) => (1, "working", look.link, place),
+            (None, TaskState::Working) if task.session.is_some() && !starting => (1, "working", look.link, place),
+            (None, TaskState::Next) if !starting => (2, "not started", look.muted, place),
+            (None, _) if starting || task.state == TaskState::Working => (1, "starting…", look.link, place),
             // Of those that ended the last one comes first.
             (None, _) if asks::ended(s, record, task) => {
                 let stopped = users.get(&*record.id).is_some_and(|(what, _)| *what == Happened::Failed);
@@ -237,6 +253,9 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
             }
             _ => continue,
         };
+        if order > WORKS && is_removed(s, record) {
+            continue;
+        }
         // One that waits for the user's word has its buttons above, beside what it gives.
         let talks = task.state == TaskState::NeedsUser && task.session.is_some() && !asks::goes_on(s, record, task);
         let here = !waiting.contains(&*record.id) || talks;
@@ -333,6 +352,8 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
         newest.retain(|known| known.content.project() != record.content.project());
         newest.insert(0, record);
     }
+    let needs = |record: &Record| matches!(&record.content, Content::Report(report) if !report.waits.is_empty());
+    newest.retain(|record| needs(record) || !is_removed(s, record));
     let mut without = asks::can_report(s);
     let can = without.clone();
     without.retain(|home| !newest.iter().any(|record| asks::home_of(s, record) == Some(home)));
@@ -359,7 +380,7 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
             );
         let parts = [
             part("Now", &report.now, look.muted),
-            part("Waits for you", &report.waits, look.waits),
+            part("Needs you", &report.waits, look.waits),
             part("Next", &report.next, look.muted),
         ];
         let card = card(look).key(format!("report-{}", record.id)).padding(space::M).gap(space::XS);

@@ -26,7 +26,13 @@ pub enum Item {
         profile: Profile,
     },
     /// A terminal in the session's folder, by its [`crate::agents::Terminal::name`].
-    Terminal { name: String },
+    Terminal {
+        name: String,
+        /// The harness's own name for it, which no other one can take. An agent doesn't know it, and neither does somebody who
+        /// just started it: the window finds it out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     /// The chat of another session.
     Chat { session: String },
     /// The results of a duel side by side, by the id of its record. Only the user opens it.

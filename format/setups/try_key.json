@@ -1,0 +1,24 @@
+{
+  "about": "Before a key for an AI provider is saved, the plugin asks the provider with it, where that costs nothing. The answer is one of these.",
+  "request": {
+    "method": "try_key",
+    "input": {
+      "service": "anthropic",
+      "key": "sk-lamp-oil-4711"
+    }
+  },
+  "response": {
+    "output": [
+      {
+        "is": "works"
+      },
+      {
+        "is": "wrong"
+      },
+      {
+        "is": "not_tried",
+        "why": "The app doesn't know how to ask this provider."
+      }
+    ]
+  }
+}

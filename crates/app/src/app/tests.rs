@@ -1429,6 +1429,266 @@ fn a_home_folder_that_nobody_named_is_no_project() {
     assert_eq!(app.store.projects.order(), ["/notes", "/work"]);
 }
 
+/// The server has one project for all clones of a repository, and names one folder for it. Whoever clicks on that one must
+/// not write to an agent that works in another.
+#[test]
+fn a_click_on_one_clone_never_opens_a_conversation_of_another() {
+    let mut app = app();
+    let there = |id: &str, directory: &str| {
+        let info = json!({
+            "id": id, "projectID": "p", "title": id, "location": {"directory": directory},
+            "time": {"created": 1, "updated": 1}
+        });
+        parse_session(&info)
+    };
+    let plain = json!({"id": "p", "canonical": "/plain", "vcs": "git", "time": {}});
+    hear(&mut app, Incoming::Projects(vec![parse_project(&plain).unwrap()]));
+    let all = vec![there("ses_plain", "/plain"), there("ses_clone", "/clone")];
+    hear(&mut app, Incoming::Sessions { sessions: all, epoch: 0 });
+    // At first nobody knows where it belongs, and it stands under no project.
+    app.go(Place::Session("ses_clone".into()), &mut Tx::default());
+    assert_eq!(app.home(), "/clone");
+    assert!(!app.store.projects.order().contains(&"/clone".to_owned()) && app.store.is_loading("/plain"));
+    assert_eq!(app.store.conversations("/plain").len(), 1);
+    app.go(Place::Home, &mut Tx::default());
+    app.agents.hear_checkout("p", "/clone", Some("/clone"));
+    listen(&mut app);
+    let mut order = app.store.projects.order().to_vec();
+    order.sort_unstable();
+    assert_eq!(order, ["/clone", "/plain", "/work"], "each has an icon");
+    assert!(!app.store.is_loading("/plain"));
+    for (home, session) in [("/plain", "ses_plain"), ("/clone", "ses_clone"), ("/plain", "ses_plain")] {
+        app.go(Place::Project(home.into()), &mut Tx::default());
+        assert_eq!((app.here(), app.home()), (session, home));
+    }
+    // A new conversation begins in the folder whose name is above it.
+    app.go(Place::New("/clone".into()), &mut Tx::default());
+    let new = app.here().to_owned();
+    assert_eq!((app.directory_of(&new), app.home()), (Some("/clone"), "/clone"));
+}
+
+/// After a start it takes seconds until the server has said where each conversation works, and it may fail to.
+#[test]
+fn until_a_clone_is_known_nobody_is_led_into_it_and_no_words_go_astray() {
+    let begin = || {
+        let mut app = app();
+        let plain = json!({"id": "p", "canonical": "/plain", "vcs": "git", "time": {}});
+        hear(&mut app, Incoming::Projects(vec![parse_project(&plain).unwrap()]));
+        let place = json!({"directory": "/clone"});
+        let time = json!({"created": 9, "updated": 9});
+        let info = json!({"id": "ses_clone", "projectID": "p", "title": "a", "location": place, "time": time});
+        hear(&mut app, Incoming::Sessions { sessions: vec![parse_session(&info)], epoch: 0 });
+        app
+    };
+    let mut app = begin();
+    app.go(Place::Project("/plain".into()), &mut Tx::default());
+    assert_ne!(app.here(), "ses_clone", "its agent works elsewhere, maybe");
+    let here = app.here().to_owned();
+    assert_eq!(app.directory_of(&here), Some("/plain"));
+    // Nor when the window was in it before.
+    app.go(Place::Session("ses_clone".into()), &mut Tx::default());
+    app.go(Place::Project("/plain".into()), &mut Tx::default());
+    assert_ne!(app.here(), "ses_clone");
+    // The server says that it is in the project's own checkout after all.
+    app.agents.hear_checkout("p", "/clone", None);
+    listen(&mut app);
+    app.go(Place::Session("ses_clone".into()), &mut Tx::default());
+    app.go(Place::Home, &mut Tx::default());
+    app.go(Place::Project("/plain".into()), &mut Tx::default());
+    assert_eq!(app.here(), "ses_clone");
+
+    for fails in [false, true] {
+        let mut app = begin();
+        if fails {
+            let why = WireError::new("GET", "/api/worktree", WireKind::Shape("No.".into()));
+            app.agents.hear_no_checkouts("p", why);
+            listen(&mut app);
+            let says = |app: &App| app.trouble().iter().any(|says| says.contains("didn't say which project"));
+            assert!(says(&app), "{:?}", app.trouble());
+            hear(&mut app, Incoming::Reconnected);
+            assert!(!says(&app), "it is asked again");
+        }
+        app.go(Place::Session("ses_clone".into()), &mut Tx::default());
+        app.writing_mut().edit = TextEdit::new("Change the clone");
+        app.note_known();
+        delete(&mut app, "ses_clone");
+        let words = app.text_box.state.drafts().find(|draft| draft.unarrived_text() == "Change the clone");
+        assert_eq!(words.map(|draft| &*draft.directory), Some("/clone"), "failed: {fails}");
+    }
+}
+
+/// What the version before kept for a window with two clones of a repository: the server named only the first one, so the
+/// draft in the other has the first one's folder as that of its project. `{plain}` and `{clone}` are their folders.
+const BEFORE_CLONES: &str = r#"{
+  "projects": {"places": {"{plain}": {"at": 1.0}}, "colors": {"{clone}": 5, "{plain}": 6}, "colored": true, "since": 1},
+  "text-box": {"aside": {}, "drafts": {
+    "ses_clone crashed": "{\"session\":\"ses_clone\",\"window\":\"crashed\",\"directory\":\"{clone}\",\"begun\":true,\"known\":{\"name\":\"ses_clone\",\"folder\":\"{plain}\"},\"written\":{\"text\":\"for the clone\",\"chips\":[]},\"pick\":{}}",
+    "ses_new crashed": "{\"session\":\"ses_new\",\"window\":\"crashed\",\"directory\":\"{clone}\",\"begun\":false,\"written\":{\"text\":\"a new one in the clone\",\"chips\":[]},\"pick\":{}}",
+    "ses_plain crashed": "{\"session\":\"ses_plain\",\"window\":\"crashed\",\"directory\":\"{plain}\",\"begun\":true,\"known\":{\"name\":\"ses_plain\",\"folder\":\"{plain}\"},\"written\":{\"text\":\"for plain\",\"chips\":[]},\"pick\":{}}"
+  }}
+}"#;
+
+struct Here;
+
+impl opencode::Computer for Here {
+    fn ask(&self, _: &str, _: &[&str], _: &str, _: &dyn Fn(&str) -> bool) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn recall(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn keep(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn started(&self, _: u32, _: &str) -> Option<types::Time> {
+        None
+    }
+}
+
+#[test]
+fn only_what_worked_in_a_clone_is_mended() {
+    let folder = crate::kept::tests::nowhere();
+    let at = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    std::fs::create_dir_all(folder.join("plain/.git")).unwrap();
+    std::fs::create_dir_all(folder.join("clone/.git")).unwrap();
+    std::fs::create_dir_all(folder.join("clone/src")).unwrap();
+    std::fs::create_dir_all(folder.join("plain/src")).unwrap();
+    std::fs::create_dir_all(folder.join("tree")).unwrap();
+    std::fs::write(folder.join("tree/.git"), "gitdir: elsewhere").unwrap();
+    let mut app = app();
+    app.agents = opencode::testing::opencode().0.on_computer(std::sync::Arc::new(Here));
+    for (name, right) in [("clone", "clone"), ("clone/src", "clone/src"), ("tree", "plain"), ("plain/src", "plain")] {
+        let mut draft = Draft::new("ses_old".into(), at(name));
+        draft.begin();
+        draft.know(Known { name: None, folder: at("plain") });
+        app.text_box.state.insert(draft);
+        app.mend_clones();
+        assert_eq!(app.text_box.state.draft("ses_old").unwrap().known().unwrap().folder, at(right), "{name}");
+        app.text_box.state.remove("ses_old");
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn what_the_version_before_kept_goes_to_the_right_clone_and_nothing_is_lost() {
+    for deleted in [false, true] {
+        let folder = crate::kept::tests::nowhere();
+        let [plain, clone] = ["plain", "clone"].map(|name| folder.join(name).to_str().unwrap().to_owned());
+        [&plain, &clone].iter().for_each(|one| std::fs::create_dir_all(format!("{one}/.git")).unwrap());
+        let before = BEFORE_CLONES.replace("{plain}", &plain).replace("{clone}", &clone);
+        std::fs::write(folder.join("window.json"), before).unwrap();
+        let (agents, _) = opencode::testing::opencode();
+        let mut app = App::new(Launch {
+            agents: agents.on_computer(std::sync::Arc::new(Here)),
+            tracker: Box::new(tracker::Nowhere::default()),
+            directory: plain.clone(),
+            conversation: Conversation::New(ROOT.into()),
+            start: false,
+            by_chance: false,
+            kept: Kept::read(folder.clone()).unwrap(),
+        });
+        app.attach(std::sync::Arc::new(|| {}));
+        app.poll(0.0, &mut Tx::default());
+        let there = |id: &str, directory: &str| {
+            let place = json!({"directory": directory});
+            parse_session(&json!({"id": id, "projectID": "p", "title": id, "location": place, "time": {"created": 1}}))
+        };
+        let project = json!({"id": "p", "canonical": &plain, "vcs": "git", "time": {}});
+        hear(&mut app, Incoming::Projects(vec![parse_project(&project).unwrap()]));
+        let mut all = vec![there("ses_plain", &plain), there("ses_clone", &clone)];
+        // It may also have been deleted while no window was open.
+        all.truncate(if deleted { 1 } else { 2 });
+        hear(&mut app, Incoming::Sessions { sessions: all, epoch: 0 });
+        if deleted {
+            delete(&mut app, "ses_clone");
+        } else {
+            app.agents.hear_checkout("p", &clone, Some(&clone));
+            listen(&mut app);
+        }
+        let written = |home: &str| {
+            let ours = app.text_box.state.drafts().filter(|draft| app.home_of(draft) == home);
+            let mut all: Vec<_> = ours.map(|draft| (draft.unarrived_text(), draft.directory.clone())).collect();
+            all.retain(|(text, _)| !text.is_empty());
+            all.sort();
+            all
+        };
+        let words = |text: &str, folder: &str| (text.to_owned(), folder.to_owned());
+        assert_eq!(written(&plain), [words("for plain", &plain)], "deleted: {deleted}");
+        let ours = [words("a new one in the clone", &clone), words("for the clone", &clone)];
+        assert_eq!(written(&clone), ours, "deleted: {deleted}");
+        let order = app.store.projects.order();
+        assert!(order.contains(&plain) && order.contains(&clone), "{order:?}");
+        // What each looked like stays.
+        assert_eq!(app.kept.part("projects").unwrap()["colors"], json!({ &plain: 6, &clone: 5 }));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}
+
+#[test]
+fn a_project_that_was_taken_off_the_list_comes_back_only_for_who_asks_for_it() {
+    let begins = |by_chance: bool, team: bool| {
+        let mut app = app();
+        app.by_chance = by_chance;
+        app.opened_by(team.then(|| crate::team::Team::gone("/nowhere".into())), None);
+        let removed = serde_json::json!({ "removed": { "/work": 1, "/lamp": 1 }, "added": { "/new": 1 } });
+        host::Host::keep(&mut app, ::projects::PART, removed);
+        ::projects::poll(&mut app, &mut Tx::default());
+        arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+        app
+    };
+    assert_eq!(begins(true, false).store.projects.order(), ["/new"], "what goes on in one doesn't bring it back");
+    assert_eq!(begins(false, true).store.projects.order(), ["/new"], "the team names a folder that nobody asked for");
+    // Also when it was never on the list.
+    let mut installed = app();
+    installed.opened_by(Some(crate::team::Team::gone("/nowhere".into())), None);
+    arrive(&mut installed, vec![session("ses_a", None, "/lamp", 1)]);
+    assert_eq!(installed.store.projects.order(), ["/lamp"]);
+    knows(&mut installed, session("ses_b", None, "/work", 2));
+    assert!(installed.store.projects.order().contains(&"/work".to_owned()), "somebody works on it");
+    let mut app = begins(false, false);
+    assert_eq!(app.store.projects.order(), ["/work", "/new"], "the window was started in it");
+    ::projects::add_project(&mut app, "/lamp");
+    let mut order = app.store.projects.order().to_vec();
+    order.sort_unstable();
+    assert_eq!(order, ["/lamp", "/new", "/work"]);
+}
+
+#[test]
+fn the_tracker_hears_nothing_of_a_name_that_is_only_for_the_app() {
+    let mut app = app();
+    arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+    let names = serde_json::json!({ "names": { "/lamp": "Lighthouse" } });
+    host::Host::keep(&mut app, ::projects::PART, names);
+    ::projects::poll(&mut app, &mut Tx::default());
+    assert_eq!(app.store.projects.name("/lamp"), "Lighthouse");
+    assert_eq!(app.store.projects.own_name("/lamp"), "lamp");
+}
+
+#[test]
+fn a_chosen_picture_is_copied_and_there_in_the_next_window() {
+    let mut app = app();
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let (file, words) = (folder.join("cat.svg"), folder.join("notes.png"));
+    std::fs::write(&file, "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+    std::fs::write(&words, "my notes").unwrap();
+    use ::projects::ProjectsHost as _;
+    app.take_picture("/lamp", Some(&words));
+    assert!(app.problem.as_ref().is_some_and(|why| why.contains("only PNG, JPEG")), "{:?}", app.problem);
+    assert!(::projects::chosen_pictures(&app).is_empty());
+    app.take_picture("/lamp", Some(&file));
+    assert_eq!(::projects::chosen_pictures(&app).len(), 1);
+    std::fs::remove_dir_all(&folder).unwrap();
+    app.problem = None;
+    // As in the next window: it has only what was kept.
+    app.projects = Default::default();
+    ::projects::poll(&mut app, &mut Tx::default());
+    crate::parts::projects::poll(&mut app, &mut Tx::default());
+    assert_eq!((::projects::chosen_pictures(&app).len(), &app.problem), (1, &None));
+    app.take_picture("/lamp", None);
+    assert!(::projects::chosen_pictures(&app).is_empty());
+}
+
 /// Somebody else changed the task just then. The window stops it again, so there is nothing to tell.
 #[test]
 fn a_stop_that_is_made_again_is_no_error() {
@@ -1605,7 +1865,12 @@ fn a_key_goes_nowhere_when_its_field_goes_and_tab_goes_on_there() {
     }
     types(&mut drawn, "sk-lamp");
     press(&mut drawn, rune::Key::Enter);
-    drawn.update(|s, tx| (0..200).map(types::Ticket).for_each(|ticket| s.hear(&Update::Done(ticket), tx)));
+    let works = || types::accounts::Told::Key(types::accounts::KeyIs::Works);
+    drawn.update(|s, tx| {
+        for ticket in (0..200).map(types::Ticket) {
+            s.hear(&Update::Accounts { ticket, told: works() }, tx);
+        }
+    });
     frames(&mut drawn, 60);
     changed(&mut drawn, Some(vec![service]));
     assert_eq!((drawn.find("service-key").is_none(), keyboard(&drawn)), (true, None));
@@ -1977,7 +2242,7 @@ fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_te
         app.go(Place::Session(THREAD.into()), &mut Tx::default());
         let mut drawn = in_window(app, size);
         (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
-        assert_eq!(host::words(&mut drawn).matches("Go on like that? ").count(), 1, "{case}");
+        assert_eq!(host::words(&mut drawn).matches("Continue anyway? ").count(), 1, "{case}");
         let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there: {case}")).0;
         let whole = |key: &str, high: f32| {
             let [_, y, _, h] = place(key);
@@ -2014,7 +2279,10 @@ fn nothing_that_is_heard_at_the_start_moves_or_takes_away_the_first_button() {
     // Nobody answers at the server's address, which is heard at some moment and would take the place of what is said here.
     hears_of_no_server(&mut app);
     let mut drawn = in_window(app, (1300.0, 900.0));
-    let button = |drawn: &rune::Runtime<App>| drawn.presented("first-conversation").expect("it is there").0;
+    let button = |drawn: &rune::Runtime<App>| {
+        // The button, and the projects below the steps.
+        ["first-conversation", "open-/work"].map(|key| drawn.presented(key).expect("it is there").0)
+    };
     let catalog = |drawn: &mut rune::Runtime<App>, models: Vec<types::Model>| {
         let catalog = Ok(types::Catalog { models, ..types::Catalog::default() });
         let update = types::Update::Catalog { directory: "/work".into(), catalog };
@@ -2028,27 +2296,32 @@ fn nothing_that_is_heard_at_the_start_moves_or_takes_away_the_first_button() {
     };
     frames(&mut drawn, 1);
     let place = button(&drawn);
-    // Empty for a moment, and nobody says that no provider is connected.
+    // Empty for a moment. The step to connect a provider has its place all the time.
     catalog(&mut drawn, Vec::new());
     frames(&mut drawn, 1);
     assert_eq!(button(&drawn), place);
-    assert!(!host::words(&mut drawn).contains("Connect a model provider"));
+    let connected = |drawn: &mut rune::Runtime<App>| {
+        let said = host::words(drawn);
+        assert!(said.contains("Connect an AI provider"), "{said}");
+        said.contains("Connected")
+    };
+    assert!(!connected(&mut drawn));
     let model = types::Model { provider: "p".into(), id: "m".into(), name: "M".into(), ..Default::default() };
     catalog(&mut drawn, vec![model]);
     frames(&mut drawn, 3);
-    assert!(!host::words(&mut drawn).contains("Connect a model provider"));
+    assert!(connected(&mut drawn));
     assert_eq!(button(&drawn), place);
     // It stays empty.
     catalog(&mut drawn, Vec::new());
     frames(&mut drawn, 3);
-    assert!(host::words(&mut drawn).contains("Connect a model provider"));
+    assert!(!connected(&mut drawn));
     assert_eq!(button(&drawn), place);
     // The tracker is away for longer than a moment.
     told.borrow_mut().news.push(types::tracker::Update::Offline("Nobody answers.".into()));
     frames(&mut drawn, 4);
     assert!(host::words(&mut drawn).contains("don't work right now"), "{}", host::words(&mut drawn));
     assert_eq!(button(&drawn), place);
-    let [x, y, w, h] = place;
+    let [[x, y, w, h], _] = place;
     drawn.pointer_down(x + w / 2.0, y + h / 2.0);
     drawn.frame(1.0 / 60.0);
     assert_eq!(drawn.state.page, Page::Talk, "it does something at once");
@@ -2081,7 +2354,7 @@ fn the_card_of_a_worker_stands_in_its_chat_on_the_display_too() {
         let mut drawn = in_window(app, (1300.0, 900.0));
         (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
         assert_eq!(drawn.state.chats(), [ROOT, THREAD]);
-        assert_eq!(host::words(&mut drawn).matches("Go on like that? ").count(), 1, "{waits}");
+        assert_eq!(host::words(&mut drawn).matches("Continue anyway? ").count(), 1, "{waits}");
         let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there: {waits}")).0;
         let ([left, _, width, _], [card, ..]) = (place("chat"), place("waits-task_lamp"));
         assert!(card >= left + width, "it stands on the display: {card} {left} {width}");
@@ -2293,6 +2566,8 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     let field = format!("text-box-{THREAD}/prompt");
     settle(&mut drawn);
     assert!(drawn.find("thread-bar").is_some() && drawn.find(&field).is_none());
+    let coordinator = drawn.state.name(drawn.state.store.root(THREAD));
+    assert!(host::words(&mut drawn).contains(&format!("Write to #{coordinator} instead.")));
 
     // It takes the keyboard from nobody.
     told.borrow_mut().news.push(Update::Record(Box::new(task_of_worker(TaskState::NeedsUser, 2))));
@@ -2343,7 +2618,7 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "Dark red.");
     host::click(&mut drawn, &format!("discard-{THREAD}-own"));
     settle(&mut drawn);
-    assert!(drawn.state.writing().box_is_empty() && host::words(&mut drawn).contains("Thrown away"));
+    assert!(drawn.state.writing().box_is_empty() && host::words(&mut drawn).contains("Discarded"));
     host::click(&mut drawn, &format!("undo-{THREAD}-0"));
     settle(&mut drawn);
     let kept = |drawn: &rune::Runtime<App>| drawn.state.writing().unarrived_text().contains("Dark red.");
@@ -2366,7 +2641,7 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
 #[test]
 fn agents_that_were_held_back_stand_above_the_page_only_without_their_note() {
     let mut app = app();
-    let words = "Two agents started each other 20 times within an hour.";
+    let words = "Two agents set each other to work 20 times within an hour.";
     app.projects.delivery.has(&[(delivery::windows::About::Held, words)]);
     assert_eq!(app.trouble().len(), 1);
     let stop = ::projects::Choice { id: "stop".into(), label: "Stop".into() };
@@ -3344,6 +3619,35 @@ fn what_a_part_says_is_drawn_at_once() {
     assert!(app.poll(4.0, tx) && !app.poll(5.0, tx), "once is enough");
 }
 
+/// The first message goes out after its conversation was made, so it needs the window for longer than others.
+#[test]
+fn a_window_that_closes_waits_for_a_message_on_its_way() {
+    let tx = &mut Tx::default();
+    let sending = || {
+        let mut app = app();
+        exists(&mut app);
+        let id = say(&mut app, "hello");
+        (app, id)
+    };
+    let (mut app, id) = sending();
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    app.closing = Some(Instant::now() - Duration::from_secs(1));
+    app.poll(0.0, tx);
+    assert!(!closing::ends(&app) && closing::layer(&app).is_some());
+    hear(&mut app, Incoming::PromptAccepted { session: ROOT.into(), id });
+    app.poll(0.0, tx);
+    assert!(closing::ends(&app), "the server has it");
+    // One that is refused is in the text box, which is kept.
+    let (mut app, id) = sending();
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    hear(&mut app, Incoming::SendFailed { session: ROOT.into(), id, error: refused() });
+    assert!(closing::ends(&app));
+    // Without a connection nobody would take it.
+    let (mut app, _) = sending();
+    app.store.offline = Some("It isn't running.".into());
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close);
+}
+
 #[test]
 fn a_window_closes_at_once_when_all_is_saved() {
     assert_eq!(closing::asked(&mut app(), &mut Tx::default()), rune::CloseResponse::Close);
@@ -3475,8 +3779,7 @@ fn the_question_about_terminals_names_what_runs_and_both_answers_do_what_they_sa
         app.hear(&Update::Running { ticket, programs: many }, &mut Tx::default());
         let mut drawn = host::draw(app, (900.0, 700.0), crate::view::view);
         let words = host::words(&mut drawn);
-        for says in
-            ["This still runs in a terminal", "bun, in Terminal 1 of #", "and 2 more", "ends when the app closes"]
+        for says in ["This still runs in a terminal", "bun, Terminal 1 in #", "and 2 more", "ends when the app closes"]
         {
             assert!(words.contains(says), "{says}: {words}");
         }
@@ -4068,6 +4371,72 @@ fn what_was_typed_a_second_before_a_crash_is_in_the_next_window() {
     assert_eq!(own(&folder), 0);
 }
 
+/// Replies, corrections, answers and the like, by the part that has the field.
+#[test]
+fn what_is_written_in_fields_is_in_the_next_window_whether_this_one_closes_or_crashes() {
+    use ::conversation::ConversationHost as _;
+    let lefts = [
+        (r#"conversation ["reply","ses_root","msg_1"]"#, "a reply"),
+        (r#"conversation ["edit","ses_root","msg_1"]"#, "a correction"),
+        (r#"approvals ["answer","ses_root","question_1","q1"]"#, "an answer"),
+        (r#"duel ["goal","/work",""]"#, "a goal"),
+    ];
+    for closes in [true, false] {
+        let mut app = app();
+        exists(&mut app);
+        let folder = app.kept.folder().to_owned();
+        for (name, words) in lefts {
+            let of: Value = serde_json::from_str(name.split_once(' ').unwrap().1).unwrap();
+            crate::fields::take_over(&mut app, name, json!({"of": of, "words": words})).unwrap();
+        }
+        let written = crate::fields::written(&app, false);
+        assert_eq!(written.len(), lefts.len());
+        let left = crate::crash::left(&app).expect("it looks again by itself");
+        app.poll(app.clock() + left, &mut Tx::default());
+        if closes {
+            app.quit();
+        } else {
+            until(|| lefts.iter().all(|(_, words)| copied(&folder, words)));
+            crash(app);
+        }
+        let mut next = next_window(&folder);
+        assert_eq!(crate::fields::written(&next, false), written, "closes: {closes}");
+        // It lasts through the window after that, too, and there is one copy of each.
+        next.quit();
+        assert_eq!(copies(&folder).len(), lefts.len());
+        let mut last = next_window(&folder);
+        assert_eq!(crate::fields::written(&last, false), written, "closes: {closes}");
+        // Two windows at once: the second one has nothing of the first.
+        assert!(crate::fields::written(&next_window(&folder), false).is_empty());
+        // What is emptied leaves nothing.
+        *last.conversation_mut() = ::conversation::State::default();
+        *::approvals::ApprovalsHost::approvals_mut(&mut last) = ::approvals::State::default();
+        last.duels = ::duel::State::default();
+        last.quit();
+        assert!(copies(&folder).is_empty());
+    }
+}
+
+/// Each of two windows has an answer to the same question, which the next one doesn't know yet.
+#[test]
+fn what_two_windows_left_in_the_same_field_is_all_there() {
+    let folder = app().kept.folder().to_owned();
+    let window = || next_window(&folder);
+    let name = r#"approvals ["answer","ses_root","question_1","q1"]"#;
+    let of = json!(["answer", "ses_root", "question_1", "q1"]);
+    let mut both = [window(), window()];
+    for (app, words) in both.iter_mut().zip(["the first", "the second"]) {
+        crate::fields::take_over(app, name, json!({"of": of, "words": words})).unwrap();
+    }
+    both.into_iter().for_each(|mut app| app.quit());
+    for _ in 0..2 {
+        let mut next = window();
+        let words = crate::fields::written(&next, false).into_values().map(|field| field.words).collect::<Vec<_>>();
+        assert!(words.len() == 1 && words[0].contains("the first") && words[0].contains("the second"), "{words:?}");
+        next.quit();
+    }
+}
+
 /// Those that read a file whole. The other two write each change into the file at once.
 #[test]
 fn every_editor_gets_back_what_was_done_before_a_crash() {
@@ -4200,7 +4569,9 @@ fn a_disk_that_takes_nothing_is_said_for_as_long_as_it_is_so() {
     // Nothing can be made below a file.
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("unsaved"), "").unwrap();
-    let says = |app: &App| app.chat_trouble().iter().any(|said| said.contains("isn't saved in a file is lost"));
+    let says = |app: &App| {
+        app.chat_trouble().iter().any(|said| said.contains("What you type isn't kept for the next time now"))
+    };
     within(&mut app, 0.0, says);
     // Whatever else goes wrong meanwhile.
     app.hear(

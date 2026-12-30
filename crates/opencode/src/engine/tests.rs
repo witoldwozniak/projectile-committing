@@ -1112,6 +1112,43 @@ fn a_waiting_message_that_is_changed_never_looks_read_with_its_old_text() {
     assert_eq!(talk.waiting.iter().map(|waiting| &*waiting.message.text).collect::<Vec<_>>(), ["New"]);
 }
 
+/// The agent can read a message before the server has said that it took it. Every list was asked for before that then, so none of
+/// them can tell, and none comes after.
+#[test]
+fn a_message_that_is_read_as_soon_as_it_is_sent_does_not_wait_for_good() {
+    for list_comes_last in [false, true] {
+        let (mut code, mut window) = (new(), Window::default());
+        exists(&mut code);
+        code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) });
+        event(&mut code, "session.execution.started", json!({}));
+        let id = code.message_id();
+        let prompt = Prompt { id: id.clone(), text: "Second".into(), ..Prompt::default() };
+        code.send(Command::Send { session: ROOT.into(), prompt, when: When::Now });
+        let waits = |window: &Window| window.0.talk(ROOT).unwrap().waiting.len();
+        window.hear(&mut code);
+        assert_eq!(waits(&window), 1);
+        event(&mut code, "session.inbox.enqueued", json!({"inboxID": id}));
+        let asked = code.talks.get_mut(ROOT).unwrap().ask();
+        let row = Waiting {
+            message: UserMessage { id: id.clone(), text: "Second".into(), ..UserMessage::default() },
+            when: When::Now,
+        };
+        let list = |code: &mut Opencode| {
+            code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(vec![row.clone()]) });
+        };
+        if !list_comes_last {
+            list(&mut code);
+        }
+        event(&mut code, "session.inbox.delivered", json!({"inboxID": id}));
+        if list_comes_last {
+            list(&mut code);
+        }
+        code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+        window.hear(&mut code);
+        assert_eq!(waits(&window), 0, "the list comes last: {list_comes_last}");
+    }
+}
+
 /// The server is down, or stopped the message: it is in the text box again, and nowhere else.
 #[test]
 fn a_changed_message_that_comes_back_to_the_person_does_not_wait_any_more() {
@@ -1731,7 +1768,7 @@ fn what_never_gets_through_is_tried_less_often_and_then_waits_for_the_person() {
         let news = code.poll();
         let said = news.iter().find_map(|news| if let Update::Problem(why) = news { Some(why) } else { None }).unwrap();
         let ends = tried == Some(30 * hour);
-        let words = if ends { "waits for you" } else { "tried again" };
+        let words = if ends { "needs you" } else { "tried again" };
         assert!(said.contains(words) && said.contains("doesn't have it"), "{said}");
         assert_eq!(asked.has(&code, "forget ses_root"), ends);
         code.halts.told_ago(20);
@@ -2065,6 +2102,22 @@ fn a_conversation_that_is_not_on_the_list_is_looked_up() {
     assert!(asked.has(&code, "lookup ses_older"));
 }
 
+/// The server forgets the questions of a folder when it starts Git there.
+#[test]
+fn git_does_not_start_while_an_agent_waits_there() {
+    let mut code = new();
+    exists(&mut code);
+    code.hear_info(session("ses_waits", None, "/other", 2));
+    event(&mut code, "permission.asked", approval("ses_waits"));
+    code.poll();
+    let ticket = code.send(Command::StartGit { directory: "/other".into() });
+    let refused = |update: &Update| matches!(update, Update::Refused { ticket: about, .. } if *about == ticket);
+    assert!(code.poll().iter().any(refused));
+    let elsewhere = code.send(Command::StartGit { directory: "/work".into() });
+    let refused = |update: &Update| matches!(update, Update::Refused { ticket, .. } if *ticket == elsewhere);
+    assert!(!code.poll().iter().any(refused));
+}
+
 /// The window asks for it when it opens it, and for a draft in it too.
 #[test]
 fn one_that_is_gone_is_gone_at_the_first_answer_also_when_it_was_asked_about_twice() {
@@ -2172,4 +2225,63 @@ fn a_page_from_before_the_end_of_a_tool_does_not_start_it_again() {
     assert_eq!(state(window.hear(&mut code)), StepState::Done);
     event(&mut code, "session.step.ended", json!({"assistantMessageID": "msg_2", "finish": "tool-calls"}));
     assert_eq!(state(window.hear(&mut code)), StepState::Done);
+}
+
+#[test]
+fn nobody_is_told_where_a_conversation_works_before_the_server_said_it() {
+    use types::Checkout;
+    let (mut opencode, asked) = opencode();
+    let at = |id: &str, directory: &str, created: i64, parent: Option<&str>| {
+        let place = json!({"directory": directory});
+        let time = json!({"created": created, "updated": created});
+        let info = json!({"id": id, "projectID": "p", "location": place, "time": time, "parentID": parent});
+        theirs::parse_session(&info)
+    };
+    let told = |opencode: &mut Opencode| -> Vec<(String, Checkout)> {
+        let sessions = opencode.poll().into_iter().filter_map(|update| match update {
+            Update::Session(info) => Some((info.id, info.checkout)),
+            _ => None,
+        });
+        // The last word about each counts.
+        let last: std::collections::BTreeMap<String, Checkout> = sessions.collect();
+        last.into_iter().collect()
+    };
+    let sessions = vec![
+        at("ses_a", "/plain", 1, None),
+        at("ses_b", "/clone", 2, None),
+        at("ses_c", "/tree", 3, None),
+        at("ses_d", "/thread", 4, Some("ses_a")),
+    ];
+    opencode.hear(Incoming::Sessions { sessions, epoch: 0 });
+    opencode.poll();
+    let plain = parse_project(&json!({"id": "p", "canonical": "/plain", "vcs": "git", "time": {}})).unwrap();
+    opencode.hear(Incoming::Projects(vec![plain.clone()]));
+    let known = |id: &str, checkout: Checkout| (id.to_owned(), checkout);
+    assert_eq!(told(&mut opencode), [known("ses_b", Checkout::Unknown), known("ses_c", Checkout::Unknown)]);
+    let asks = |opencode: &Opencode| -> Vec<String> {
+        asked.take(opencode).into_iter().filter(|asked| asked.starts_with("checkout")).collect()
+    };
+    // The newest first, and no thread: that belongs where its conversation does.
+    assert_eq!(asks(&opencode), ["checkouts of p: /tree /clone"]);
+
+    // Each answer counts when it comes.
+    opencode.hear_checkout("p", "/clone", Some("/clone"));
+    assert_eq!(told(&mut opencode), [known("ses_b", Checkout::In("/clone".into()))]);
+    let error = WireError::new("GET", "/api/location", WireKind::Shape("No.".into()));
+    opencode.hear_no_checkouts("p", error);
+    // Nothing stays out of sight: it stands under its own folder, which is true in any case.
+    let news = opencode.poll();
+    let says = |update: &Update| matches!(update, Update::Trouble(all) if all.iter().any(|one| one.contains("didn't say which project")));
+    assert!(news.iter().any(says), "{news:?}");
+    let stands = |update: &Update| matches!(update, Update::Session(info) if info.id == "ses_c" && info.checkout == Checkout::In("/tree".into()));
+    assert!(news.iter().any(stands), "{news:?}");
+    opencode.hear(Incoming::Projects(vec![plain.clone()]));
+    opencode.poll();
+    assert!(asks(&opencode).is_empty(), "not again and again");
+    // It is asked anew once the server is reached again. What it said before counts until then.
+    opencode.hear(Incoming::Reconnected);
+    opencode.hear(Incoming::Projects(vec![plain]));
+    let now = told(&mut opencode);
+    assert!(now.contains(&known("ses_b", Checkout::In("/clone".into()))), "{now:?}");
+    assert_eq!(asks(&opencode), ["checkouts of p: /tree /clone"]);
 }

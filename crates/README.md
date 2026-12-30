@@ -97,6 +97,9 @@ the real one gets:
 - `poll`, before each frame, and `key`, for keys that nothing with the focus took.
 - `scenes`, for the gallery.
 
+Every text that a person reads uses the words of [docs/words.md](../docs/words.md). A test in the gallery looks in every
+scene for the words that nobody should see.
+
 The phone draws the same views with `Look::for_touch`. So whatever can be pressed gets `look.row` or `look.icon` as its
 height, and nothing is reachable only by hovering or a right click.
 
@@ -144,6 +147,11 @@ Two windows can change what is kept at the same time: `crates/app/src/kept.rs` m
 entry by entry. So whatever belongs together stands under a key of its own, and an entry of a list that can be there twice
 has an id. A part that keeps only the keys it knows adds the others again
 (`projects::kept::with_unknown`), and `Kept::take` takes something out for one window alone.
+
+What somebody writes in a field and hasn't sent yet, such as a reply or an answer, is in no file of the window's while it
+is open. A part with such a field hands its words out as `host::Field`s and takes them back (`fields` and `take_field`), and
+`crates/app/src/fields.rs` lists these parts. The window copies them to the disk, so they are there again after it closed or
+crashed. A field for something secret must not be among them.
 
 What other parts fill or connect later:
 

@@ -415,7 +415,7 @@ mod tests {
     }
 
     fn question(id: &str) -> Question {
-        let text = "\"Harbor\" and \"Lighthouse\" started each other 20 times within an hour.".into();
+        let text = "\"Harbor\" and \"Lighthouse\" set each other to work 20 times within an hour.".into();
         let title = "Agents write to each other a lot".into();
         Question { id: id.into(), title, text, session: LIGHTHOUSE_COORDINATOR.into() }
     }
@@ -706,16 +706,18 @@ mod tests {
         let (mut app, asked) = hears(vec![Update::Connected], Memory::default());
         let write = Command::Write { directory: "/p".into(), path: "new.md".into(), text: "New".into(), from: None };
         let start = Command::StartTerminal { session: "ses_1".into(), name: "Sign in".into(), command: None };
+        let git = Command::StartGit { directory: "/p".into() };
         app.poll(0.0, &mut Tx::default());
         assert!(app.problem.is_none());
-        for (command, word) in [(write, "Files can't"), (start, "Terminals can't")] {
+        for (command, word) in [(write, "Files can't"), (start, "Terminals can't"), (git, "Git can't")] {
             app.send(command);
             app.poll(0.0, &mut Tx::default());
             assert!(app.problem.take().is_some_and(|why| why.starts_with(word)), "{word}");
         }
         // The programs on the computer see to the last one, and the phone may not know the newest setting.
         let gone_out = |command: &Command| {
-            matches!(command, Command::Write { .. } | Command::StartTerminal { .. } | Command::GoOnAfterRestart(_))
+            use Command::{GoOnAfterRestart, StartGit, StartTerminal, Write};
+            matches!(command, Write { .. } | StartTerminal { .. } | StartGit { .. } | GoOnAfterRestart(_))
         };
         assert!(!asked.borrow().iter().any(gone_out), "{:?}", asked.borrow());
     }
@@ -866,7 +868,7 @@ mod tests {
         use TaskState::{Done, Failed, NeedsUser, Working};
         use types::tracker::Verdict;
         for (states, choice, words, waits) in [
-            ([Working, Working], None, Some("works"), &[][..]),
+            ([Working, Working], None, Some("working"), &[][..]),
             ([Working, NeedsUser], None, Some("Attempt B needs you"), &["duel/duel_1/B"]),
             ([Done, Failed], None, Some("Choose"), &["duel/duel_1"]),
             ([Done, Failed], Some(Verdict::Tie), None, &[]),
@@ -1010,9 +1012,14 @@ mod tests {
                 "one limit in two threads",
                 Box::new(|app| ["ses_a", "ses_b"].iter().for_each(|id| halts(app, id, week()))),
                 1,
-                "2 threads wait",
+                "2 threads stopped",
             ),
-            ("a restart", Box::new(|app| halts(app, "ses_c", types::Halt::Restart)), 1, "Stands still after a restart"),
+            (
+                "a restart",
+                Box::new(|app| halts(app, "ses_c", types::Halt::Restart)),
+                1,
+                "Stopped by a restart. Open it to continue.",
+            ),
             (
                 "a task to agree to",
                 Box::new(|app| task(app, "task_word", None, None, "It gives more than you said.")),
@@ -1058,7 +1065,7 @@ mod tests {
                     app.poll(0.1, &mut Tx::default());
                 }),
                 1,
-                "started each other 20 times",
+                "set each other to work 20 times",
             ),
             (
                 "a duel in which the user chooses",
@@ -1068,7 +1075,7 @@ mod tests {
                     }
                 }),
                 1,
-                "All attempts are through. Choose the best one",
+                "All attempts have finished. Choose the best one",
             ),
         ];
         let quiet = || {
@@ -1140,10 +1147,10 @@ mod tests {
             words.lines().rfind(|line| line.starts_with("Home")).unwrap().to_owned()
         };
         assert_eq!(tab(Waits::Known, false), "Home");
-        assert_eq!(tab(Waits::Known, true), "Home, 1 waits for you");
+        assert_eq!(tab(Waits::Known, true), "Home, 1 needs you");
         for waits in [Waits::Unknown, Waits::Unsure] {
-            assert_eq!(tab(waits, false), "Home, something may wait for you");
-            assert_eq!(tab(waits, true), "Home, 1 or more wait for you");
+            assert_eq!(tab(waits, false), "Home, something may need you");
+            assert_eq!(tab(waits, true), "Home, 1 or more need you");
         }
     }
 }
