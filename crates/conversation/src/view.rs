@@ -20,7 +20,7 @@ use crate::bounds;
 use crate::files::Files;
 use crate::links::{self, Leads};
 use crate::page::{Goes, Page, Row, Turn, What, is_quiet, place, said, when};
-use crate::state::{Asks, Kind, Older, Room, Step, Way, Writing};
+use crate::state::{Asks, Kind, Older, Picked, Room, Step, Way, Writing};
 use crate::steps::{self, dots, files, lines, step};
 use crate::{ConversationHost, dense, icons, offset, ours, state};
 
@@ -522,17 +522,23 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
     let (over, enter, right, tapped, asked) = (on.clone(), on.clone(), on.clone(), on.clone(), on.clone());
     let focused = key.clone();
     let block = if flash { block.fill(s.look().accent.alpha(0.22)) } else { block };
-    // On words, a right click and holding a finger select one and open their own menu, which leads on to this one.
+    // Holding a finger on words selects one and opens a small menu of its own, which leads on to this one. A right click
+    // opens this one at once.
     let words = on.clone();
-    let block = block.selection_menu(
-        |_: &H, _, menu| menu.separator().item(PopupItem::new(MORE, "More for this message")),
-        move |s: &mut H, picked, from, _: &mut Tx| {
-            if picked == MORE {
-                let at = from.point();
-                actions::open_all(s, &words, Some([at.x, at.y]));
-            }
-        },
-    );
+    let block = if pointed && room.by_mouse {
+        block
+    } else {
+        block.selection_menu(
+            |_: &H, _, menu| menu.separator().item(PopupItem::new(MORE, "More for this message")),
+            move |s: &mut H, picked, from, _: &mut Tx| {
+                if picked == MORE {
+                    let at = from.point();
+                    actions::open_all(s, &words, Some([at.x, at.y]));
+                }
+            },
+        )
+    };
+    let selected = key.clone();
     col()
         .w_full()
         .child(block)
@@ -542,11 +548,12 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
         .tab_index(-1)
         .ring_inside(s.look())
         .on_hover_change(move |s: &mut H, is, _: &mut Tx| {
-            let pointed = &mut s.conversation_mut().room_mut(&over.0.session).pointed;
+            let room = s.conversation_mut().room_mut(&over.0.session);
             if is {
-                *pointed = Some(over.0.message.clone());
+                room.pointed = Some(over.0.message.clone());
+                room.by_mouse = true;
             } else {
-                pointed.take_if(|known| *known == over.0.message);
+                room.pointed.take_if(|known| *known == over.0.message);
             }
         })
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
@@ -558,17 +565,28 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
             }
             opens
         })
-        .on_secondary_press(move |s: &mut H, at, _: &mut Tx| actions::open_all(s, &right, Some([at.x, at.y])))
+        .on_secondary_press(move |s: &mut H, at, tx: &mut Tx| {
+            actions::open_on(s, &right, [at.x, at.y], Picked { words: selected_in(tx, &selected), link: None });
+        })
         // For a screen reader, which reads a message with buttons in it by its parts and has none for the message itself.
         .a11y_action("actions", "What can be done with this message", move |s: &mut H, _: &mut Tx| {
             actions::open_all(s, &asked, None);
         })
         // A finger has no place over a message without touching it, so a tap shows the bar. Holding still selects text.
-        .on_press(move |s: &mut H, _: &mut Tx| {
-            s.conversation_mut().room_mut(&tapped.0.session).pointed = Some(tapped.0.message.clone());
+        .on_press(move |s: &mut H, tx: &mut Tx| {
+            let room = s.conversation_mut().room_mut(&tapped.0.session);
+            room.pointed = Some(tapped.0.message.clone());
+            room.by_mouse &= !tx.touch_tap();
         })
         .role("group")
         .children(bar)
+}
+
+/// The words that are selected in the element `key`.
+fn selected_in(tx: &Tx, key: &str) -> Option<String> {
+    let selection = tx.text_selection()?;
+    let is_here = selection.texts().iter().all(|text| text.path().split('/').any(|part| part == key));
+    (is_here && !selection.text().trim().is_empty()).then(|| selection.text().to_owned())
 }
 
 /// The name, the label beside it, the time, and what the user keeps about the messages `ids` of the row.
@@ -692,6 +710,7 @@ fn disguised(look: &Look, words: &str) -> Option<El> {
 fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown {
     let session = Rc::clone(&d.session);
     let (look, coded, files) = (d.look, On::new(&d.session, id), Rc::clone(&d.files));
+    let on = coded.clone();
     let ticked = d.copied.clone().filter(|copied| copied.starts_with(&coded.key("copy-code")));
     let key_of_frames = (format!("{:?}", look.sunken), look.row.to_bits(), ticked.clone());
     let careful: Vec<String> = links::disguised(words).into_iter().map(|(_, leads)| leads).collect();
@@ -720,6 +739,10 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
             let other = tx.mods().cmd;
             s.follow(&session, link, None, other, tx);
         })
+        .on_link_secondary(move |s: &mut H, link, at, _: &mut Tx| {
+            actions::open_on(s, &on, [at.x, at.y], Picked { words: None, link: Some(link.to_owned()) });
+        })
+        .on_link_secondary_key(id)
 }
 
 /// A block of code with a head that says its language and copies it. The head stays in sight while one scrolls through the

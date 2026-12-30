@@ -1860,6 +1860,57 @@ fn a_right_click_opens_the_menu_at_the_pointer_and_the_next_menu_stays_there() {
     assert_eq!(place(&drawn).0, at.0);
 }
 
+/// Clicks with the other button where the text that begins with `words` stands, `across` from its left.
+fn right_click(drawn: &mut Runtime<Window>, words: &str, across: f32) {
+    let is = |element: &rune::ElementInfo| element.text.as_deref().is_some_and(|text| text.starts_with(words));
+    let [x, y, ..] = drawn.elements().into_iter().find(is).expect("it is drawn").rect;
+    drawn.pointer_move(x + across, y + 8.0);
+    run(drawn, 2);
+    drawn.secondary_down(x + across, y + 8.0);
+    drawn.secondary_up(x + across, y + 8.0);
+    run(drawn, 60);
+}
+
+#[test]
+fn a_right_click_on_words_opens_the_menu_of_the_message_at_once() {
+    let mut drawn = scene("conversation/chat");
+    drawn.set_on_popup_menu(Some(|_, _, _| panic!("no other menu stands in the way")));
+    right_click(&mut drawn, "We changed the map", 30.0);
+    assert!(has(&drawn, "do-delete-m08") && !has(&drawn, "do-copy-words-m08"));
+    drawn.key(key(Key::Escape, Mods::NONE));
+    run(&mut drawn, 60);
+    assert!(!has(&drawn, "do-delete-m08"));
+
+    // What is selected can be copied alone.
+    let is = |element: &rune::ElementInfo| element.text.as_deref().is_some_and(|text| text.starts_with("We changed"));
+    let [x, y, ..] = drawn.elements().into_iter().find(is).unwrap().rect;
+    for _ in 0..2 {
+        drawn.pointer_down(x + 30.0, y + 8.0);
+        drawn.pointer_up(x + 30.0, y + 8.0);
+        drawn.frame(FRAME);
+    }
+    right_click(&mut drawn, "We changed the map", 34.0);
+    click(&mut drawn, "do-copy-words-m08");
+    assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "changed");
+    // Not from the menu of another message.
+    run(&mut drawn, 60);
+    right_click(&mut drawn, "Is the lamp test done?", 30.0);
+    assert!(has(&drawn, "do-reply-m10") && !has(&drawn, "do-copy-words-m10"));
+}
+
+#[test]
+fn a_right_click_on_a_link_can_copy_where_it_leads() {
+    let messages =
+        vec![user("m1", 1, "Where?"), reply("m2", 1, 1, vec![text("[The rooms](https://example.com/rooms)")])];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    right_click(&mut drawn, "The rooms", 10.0);
+    assert!(words(&mut drawn).contains("Copy the link") && has(&drawn, "do-reply-m2"));
+    click(&mut drawn, "do-copy-link-m2");
+    assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "https://example.com/rooms");
+    assert_eq!(drawn.state.done, [], "nothing was opened");
+}
+
 #[test]
 fn a_menu_opened_at_the_edge_stays_in_the_chat() {
     let mut stage = chat(Look::dark());
