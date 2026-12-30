@@ -17,6 +17,10 @@ const WAITS: Time = 10 * bits::MINUTE;
 
 /// How high a question above the text box may be. A longer one scrolls.
 const QUESTION: f32 = 160.0;
+/// How much of the window's height the card of a waiting task may take above the text box.
+const CARD: f32 = 0.5;
+/// What of that its buttons, its edges and the line under what scrolls take.
+const AROUND: f32 = 88.0;
 
 /// How much sooner the card of a Worker gets lower than the approval below it.
 const GIVES_WAY: f32 = 1000.0;
@@ -1067,7 +1071,8 @@ pub fn go_on<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
         .into_iter()
         .find(|(_, task, waits)| *waits == Waits::GoOn && task.session.as_deref() == Some(session));
     let card = card(s, held.as_ref()?.0, held.as_ref()?.1, true).shrink().min_h(0.0);
-    let least = space::S + 2.0 * space::M + bits::low(s.look(), size::LOW) + MORE;
+    // One line of what scrolls stays, or nobody could come to its end.
+    let least = space::S + 2.0 * space::M + bits::low(s.look(), size::LOW) + space::XS + text::BODY.line_px() + MORE;
     let place = col().key(format!("go-on-{session}")).w_full().min_h(least).shrink_by(GIVES_WAY);
     Some(place.px(space::S).pt(space::S).child(card))
 }
@@ -1120,8 +1125,14 @@ fn asked<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String>
     Some(format!("{}: {}", name_of(s, &asked.made.by), event.why.as_ref()?))
 }
 
+/// How high what a card in a thread says may get. What usual tasks say fits, so that one click answers.
+fn room() -> f32 {
+    rune::memo::window_size().map_or(QUESTION, |(_, high)| (high * CARD - AROUND).max(QUESTION))
+}
+
 /// A task that waits for the user's word. Everything that they agree to stands below the buttons, whole.
-/// `in_thread`: there is little room, so that scrolls, and the buttons stay in sight.
+/// `in_thread`: there is little room, so what doesn't fit scrolls, the buttons stay in sight, and the task starts only once
+/// the end of it was.
 pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: bool) -> El {
     let look = s.look();
     let line = |name: &str, words: String, color| {
@@ -1144,7 +1155,10 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
     let badge = (!in_thread).then(|| look::badge(look, home::project_of(s, record)));
     let asked_for = group().child(title).children(badge);
     let stop = can_stop(s, record, task).then(|| stop(s, record, task));
-    let buttons = group().children(stop).child(start(s, record, task));
+    // Somebody can change the task while it is read.
+    let key = format!("gives-{}-{}", record.id, record.revision);
+    let start = if in_thread { start_once_read(s, record, task, &key) } else { start(s, record, task) };
+    let buttons = group().children(stop).child(start);
     let goal = rune::text(task.goal.clone()).font(text::BODY).color(look.text).wrap_anywhere();
     // A task that a Coordinator started, for example.
     let unknown = goes_on && !s.projects().kept().agreed.contains_key(&record.id);
@@ -1154,7 +1168,7 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
     let first = rights.into_iter().chain(changed).chain([goal]);
     let said = asked(s, record, task).map(|words| said(s, &record.id, words));
     let all = col().w_full().shrink_by(0.0).gap(space::XS).children(first).children(gives).children(said);
-    let all = if in_thread { scrolls(s, format!("gives-{}", record.id), QUESTION, all) } else { all };
+    let all = if in_thread { scrolls(s, key, room(), all) } else { all };
     col()
         .key(format!("waits-{}", record.id))
         .role("group")
@@ -1292,7 +1306,8 @@ pub fn scrolls<H: ProjectsHost>(s: &H, key: String, most: f32, what: El) -> El {
         true => bits::note(look, "The end"),
         false => bits::note(look, "More below, scroll to read it").color(look.waits),
     });
-    let area = col().key(key.clone()).w_full().max_h(most).min_h(0.0).shrink().scroll(rune::ScrollSpec::default());
+    let area = col().key(key.clone()).w_full().max_h(most).min_h(text::BODY.line_px()).shrink();
+    let area = area.scroll(rune::ScrollSpec::default());
     let area = area.on_at_bottom(move |s: &mut H, end| {
         let asks = &mut s.projects_mut().asks;
         // What fits is at its end from the start, and has no line under it.
@@ -1352,7 +1367,13 @@ pub fn start_once_read<H: ProjectsHost>(s: &H, record: &Record, task: &Task, key
         .label(format!("{name}, after you have read all of it: {}", task.goal))
         .help("Scroll to the end of the task first")
         .opacity(0.5)
-        .on_press(|s: &mut H, _: &mut Tx| s.say("Read the task to its end first: there is more below.".into()))
+        .on_press({
+            // A low window with other things in it can leave no room to scroll there.
+            let home = if goes_on(s, record, task) { " The card on Home shows all of it." } else { "" };
+            move |s: &mut H, _: &mut Tx| {
+                s.say(format!("Read the task to its end first: there is more below.{home}"));
+            }
+        })
 }
 
 /// Whether the user has seen all that the task gives now: they made it or agreed to it, and nobody changed it since.

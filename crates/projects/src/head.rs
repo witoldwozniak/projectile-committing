@@ -20,9 +20,12 @@ fn task<'a, H: ProjectsHost>(s: &'a H, session: &str) -> Option<(&'a Record, &'a
     (!asks::in_duel(s, record)).then_some((record, task))
 }
 
-/// Whether the button that stops the thread `session` stands there, so nobody else needs one.
+/// Whether the button that stops the thread `session` stands there, so nobody else needs one. After the click on it, too: another
+/// one would look as if that hadn't counted.
 pub fn stops<H: ProjectsHost>(s: &H, session: &str) -> bool {
-    task(s, session).is_some_and(|(record, task)| has_buttons(s, record, task) && asks::can_stop(s, record, task))
+    task(s, session).is_some_and(|(record, task)| {
+        has_buttons(s, record, task) && (asks::can_stop(s, record, task) || asks::stopping(s, record, task))
+    })
 }
 
 /// One that is held back has them on its card above the text box, beside what they agree to.

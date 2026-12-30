@@ -263,7 +263,7 @@ async fn read(server: &Server, shared: &Shared, ticket: Ticket, what: What) -> R
             Update::Running { ticket, programs: crate::running::in_terminals(server, &sessions)? }
         }
         What::BackgroundOutput { session, id } => {
-            let Some(directory) = shell_folder(server, shared, &session, &id).await.map_err(failed)? else {
+            let Some(directory) = shell_folder(server, shared, &session, &id, None).await.map_err(failed)? else {
                 return Err(Refusal::Failed("The command has ended.".into()));
             };
             let (text, cut) = written(server, &directory, &id).await.map_err(failed)?;
@@ -720,39 +720,84 @@ fn output(directory: &str, id: &str, cursor: u64, limit: u64) -> String {
     format!("/api/shell/{}/output{place}&cursor={cursor}&limit={limit}", encode(id))
 }
 
-/// The folder in which the server runs the command `id`. `None`: it doesn't run it, whatever the list says.
-async fn shell_folder(server: &Server, shared: &Shared, session: &str, id: &str) -> Result<Option<String>, WireError> {
-    let gone = |error: &WireError| error.status() == Some(404);
+/// The folder in which the server runs the command `id`. `None`: it doesn't run it, whatever the list says. `since`: when it was
+/// started, to look also where its conversation was before it moved.
+async fn shell_folder(
+    server: &Server,
+    shared: &Shared,
+    session: &str,
+    id: &str,
+    since: Option<Time>,
+) -> Result<Option<String>, WireError> {
     let known = hold(&shared.shells).get(id).cloned();
     if let Some(folder) = known {
-        match server.get(&output(&folder, id, 0, 1)).await {
-            Ok(_) => return Ok(Some(folder)),
-            Err(error) if gone(&error) => {}
-            Err(error) => return Err(error),
-        }
+        return Ok(runs_in(server, &folder, id).await?.then_some(folder));
     }
     let info = match server.get(&format!("/api/session/{}", encode(session))).await {
         Ok(info) => info,
-        Err(error) if gone(&error) => return Ok(None),
+        Err(error) if error.status() == Some(404) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let Some(folder) = info["data"]["location"]["directory"].as_str() else { return Ok(None) };
-    match server.get(&output(folder, id, 0, 1)).await {
-        Ok(_) => {
-            hold(&shared.shells).insert(id.to_owned(), folder.to_owned());
-            Ok(Some(folder.to_owned()))
+    let mut found = None;
+    if let Some(folder) = info["data"]["location"]["directory"].as_str()
+        && runs_in(server, folder, id).await?
+    {
+        found = Some(folder.to_owned());
+    } else if let Some(since) = since {
+        for folder in left(server, session, since).await? {
+            if runs_in(server, &folder, id).await? {
+                found = Some(folder);
+                break;
+            }
         }
-        Err(error) if gone(&error) => Ok(None),
+    }
+    if let Some(folder) = &found {
+        hold(&shared.shells).insert(id.to_owned(), folder.clone());
+    }
+    Ok(found)
+}
+
+async fn runs_in(server: &Server, folder: &str, id: &str) -> Result<bool, WireError> {
+    match server.get(&output(folder, id, 0, 1)).await {
+        Ok(_) => Ok(true),
+        Err(error) if error.status() == Some(404) => Ok(false),
         Err(error) => Err(error),
+    }
+}
+
+/// The folders that the conversation left `since` then, the newest first.
+async fn left(server: &Server, session: &str, since: Time) -> Result<Vec<String>, WireError> {
+    const PAGE: usize = 100;
+    let of = format!("/api/session/{}/message?limit={PAGE}", encode(session));
+    let mut folders = Vec::new();
+    let mut path = format!("{of}&order=desc");
+    loop {
+        let page = server.get(&path).await?;
+        let rows = page["data"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let moves = rows.iter().filter(|row| row["type"] == "location-switched");
+        folders.extend(moves.filter_map(|row| row["previous"]["location"]["directory"].as_str().map(str::to_owned)));
+        // A reply that takes long to begin has an earlier time than what comes before it, so one alone says nothing.
+        let is_older = |row: &Value| row["time"]["created"].as_f64().is_some_and(|at| (at as Time) < since);
+        match page["cursor"]["next"].as_str() {
+            Some(next) if rows.len() >= PAGE && !rows.iter().all(is_older) => {
+                path = format!("{of}&cursor={}", encode(next))
+            }
+            _ => return Ok(folders),
+        }
     }
 }
 
 async fn running(server: &Server, shared: &Shared) -> Result<Vec<Background>, WireError> {
     let mut found = Vec::new();
     for command in listed(server).await? {
-        // One that can't be looked up is said rather than left out.
-        if !matches!(shell_folder(server, shared, &command.session, &command.id).await, Ok(None)) {
-            found.push(command);
+        if hold(&shared.ended).contains(&command.id) {
+            continue;
+        }
+        match shell_folder(server, shared, &command.session, &command.id, Some(command.started)).await {
+            // It never comes back, and the list has it for good.
+            Ok(None) => _ = hold(&shared.ended).insert(command.id),
+            // One that can't be looked up is said rather than left out.
+            Ok(Some(_)) | Err(_) => found.push(command),
         }
     }
     Ok(found)
@@ -773,11 +818,11 @@ async fn background(server: &Server, shared: &Shared, ticket: Option<Ticket>) ->
 /// who did it.
 async fn stop_background(server: &Server, shared: &Shared, session: &str, id: &str) -> Result<(), WireError> {
     let command = listed(server).await?.into_iter().find(|one| one.id == id && one.session == session);
-    let runs = shell_folder(server, shared, session, id).await?.is_some();
-    let Some(command) = command.filter(|_| runs) else {
-        // It has ended by itself, or with an earlier server.
+    // Otherwise it has ended by itself, or with an earlier server.
+    let Some(command) = command else { return Ok(()) };
+    if shell_folder(server, shared, session, id, Some(command.started)).await?.is_none() {
         return Ok(());
-    };
+    }
     let quoted: Vec<String> = command.command.lines().map(|line| format!("> {line}")).collect();
     let text = format!(
         "The user stops this command, which you left running in the background:\n{}\nDon't start it again unless they ask \

@@ -35,3 +35,14 @@ pub fn has_keyboard<H: DisplayHost>(_: &H, _: &str, _: &str, _: Option<&str>, _:
 }
 
 pub fn press<H: DisplayHost>(_: &mut H, _: &str, _: &str, _: Option<&str>, _: &KeyEvent, _: &mut Tx) {}
+
+/// No terminal runs here, so a tab's menu never finds one to copy from, paste into or end: these answer for the builder.
+pub(crate) fn has_selection<H: DisplayHost>(_: &H, _: &str) -> bool {
+    false
+}
+
+pub(crate) fn copy_selection<H: DisplayHost>(_: &mut H, _: &str, _: &mut Tx) {}
+
+pub(crate) fn paste_clipboard<H: DisplayHost>(_: &str, _: &mut Tx) {}
+
+pub(crate) fn end_terminal<H: DisplayHost>(_: &mut H, _: &str) {}

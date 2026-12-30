@@ -77,6 +77,12 @@ become in the [plan](plan.md).
   when the team can't start without it, and otherwise from the settings or the palette ([more](../crates/setup/README.md)).
 - **Editors.** Documents, sheets, whiteboards, slides, tables of data, designs and 3D builds open on the display and can be
   changed there, by you and by an agent at the same time. Each is an ordinary file, and `+` on the display makes a new one.
+- **Terminals.** A terminal runs a shell on this computer, drawn by the app itself. The other mouse button over it opens a
+  menu with "Copy" (only when text is marked), "Paste" and "End it". A full-screen program that has taken the mouse, such as
+  an editor, gets that button itself instead; the same three then stand in the menu of the terminal's tab (the other button on
+  the tab), so there is always a way to them with the mouse. "Paste" asks first when what it holds could run on its own, and
+  from a tab that is behind it brings the terminal to the front before pasting, so nothing runs where nobody sees it. A paste
+  too large for the terminal is refused with a word, not dropped in silence.
 - **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists
   the app's commands with what each does. A key puts a draft aside for later, and the up arrow brings back earlier
   messages. What you wrote and didn't send is still there after the window was closed or crashed, and so is what you

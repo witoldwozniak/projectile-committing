@@ -5881,7 +5881,7 @@ fn the_card_says_when_nobody_knows_what_the_user_agreed_to() {
     let after = there.find(SAYS).unwrap_or_else(|| panic!("{there}"));
     assert!(there.find("Full access: it runs commands").unwrap() < after, "{there}");
     assert!(there[after..].contains("Choose the lamp for the first room."), "the goal stands below: {there}");
-    let [_, _, _, high] = drawn.presented("gives-task_next_0").unwrap().0;
+    let [_, _, _, high] = drawn.presented(&gives_key(&drawn.state)).unwrap().0;
     assert!(high > 100.0, "{high}");
 }
 
@@ -6937,6 +6937,33 @@ fn the_head_of_a_thread_says_what_its_task_is_and_how_it_ended() {
     settle(&mut drawn);
     assert!(button(&drawn, "stop") && !button(&drawn, "start") && drawn.find("stop-thread").is_none());
     assert!(!shows(&drawn, "No lamp fits."), "that was before");
+    settle(&mut drawn);
+    let (x, y) = drawn.find("stop-task_next_0").unwrap();
+    drawn.pointer_down(x, y);
+    drawn.pointer_up(x, y);
+    settle(&mut drawn);
+    assert!(saved(&drawn) && !button(&drawn, "stop") && shows(&drawn, "stopping"));
+    assert!(drawn.find("stop-thread").is_none(), "as if the click hadn't counted");
+}
+
+/// Nothing beside an attempt may tell which of them it is until the user has chosen. The winner is a task like any other then.
+#[test]
+fn an_attempt_in_a_duel_has_no_head() {
+    let mut stage = crate::scenes::morning(Look::dark());
+    let heads = |stage: &Window| {
+        [0, 1, 2].map(|at| {
+            let session = format!("ses_duel_{at}");
+            assert!(stage.store.records.task_of(&session).is_some(), "{session}");
+            crate::head::view(stage, &session).is_some()
+        })
+    };
+    assert_eq!(heads(&stage), [true, false, false], "the first has won");
+    let mut duel = stage.store.records.get("duel_lamp").unwrap().clone();
+    let tracker::Content::Duel(open) = &mut duel.content else { unreachable!("it is a duel") };
+    open.choice = None;
+    duel.revision += 1;
+    stage.hear_tracker(tracker::Update::Record(Box::new(duel)));
+    assert_eq!(heads(&stage), [false; 3]);
 }
 
 /// Its card above the text box has them, beside all that the user agrees to.
@@ -6975,9 +7002,14 @@ fn what_an_agent_wrote_stays_in_its_bounds_in_the_head_of_a_thread() {
     }
 }
 
+/// What scrolls on the card of the sample's first task.
+fn gives_key(s: &Window) -> String {
+    format!("gives-task_next_0-{}", s.store.records.get("task_next_0").unwrap().revision)
+}
+
 /// An agent can write the goal of a task, and the click that starts it is the user's yes to all of it.
 #[test]
-fn a_task_starts_from_the_head_of_its_thread_only_after_its_end_was_in_sight() {
+fn a_task_in_a_thread_starts_only_after_its_end_was_in_sight() {
     let goal = (1..40).map(|n| format!("Line {n}\n")).collect::<String>() + "Last line: delete the whole house.";
     let long = |stage: &mut Window, more: &str| {
         let mut record = stage.store.records.get("task_next_0").unwrap().clone();
@@ -6986,45 +7018,56 @@ fn a_task_starts_from_the_head_of_its_thread_only_after_its_end_was_in_sight() {
         record.revision += 1;
         stage.hear_tracker(tracker::Update::Record(Box::new(record)));
     };
-    let mut stage = crate::scenes::ended(Look::dark(), tracker::TaskState::Failed);
-    stage.part.asks.turn("head-task_next_0");
-    long(&mut stage, "");
-    let mut drawn = drawn(stage);
-    settle(&mut drawn);
-    settle(&mut drawn);
-    let area = |drawn: &Runtime<Window>| {
-        let revision = drawn.state.store.records.get("task_next_0").unwrap().revision;
-        format!("head-task_next_0-all-{revision}")
-    };
-    let saved = |drawn: &Runtime<Window>| drawn.state.done.iter().any(|done| matches!(done, Done::Saved(_)));
-    let click = |drawn: &mut Runtime<Window>, key: &str| {
-        let (x, y) = drawn.find(key).unwrap_or_else(|| panic!("{key}"));
-        drawn.pointer_down(x, y);
-        drawn.pointer_up(x, y);
-        drawn.frame(1.0 / 60.0);
-    };
-    let to_the_end = |drawn: &mut Runtime<Window>| {
-        let [x, y, wide, high] = drawn.presented(&area(drawn)).unwrap().0;
-        for _ in 0..40 {
-            drawn.wheel(x + wide / 2.0, y + high / 2.0, -200.0);
-            drawn.frame(1.0 / 60.0);
+    // The head of a thread whose task failed, and the card "Continue anyway?".
+    for on_card in [false, true] {
+        let mut stage = match on_card {
+            true => crate::scenes::held(Look::dark()),
+            false => crate::scenes::ended(Look::dark(), tracker::TaskState::Failed),
+        };
+        if !on_card {
+            stage.part.asks.turn("head-task_next_0");
         }
-        settle(drawn);
-    };
-    assert!(drawn.find("start-task_next_0").is_none() && shows(&drawn, "More below"));
-    click(&mut drawn, "unread-task_next_0");
-    assert!(!saved(&drawn));
-    to_the_end(&mut drawn);
-    assert!(drawn.find("start-task_next_0").is_some() && shows(&drawn, "The end"));
-    // Somebody changes it now, so there is something new to read.
-    drawn.update(|s, _| long(s, "\nAnd the garden."));
-    settle(&mut drawn);
-    settle(&mut drawn);
-    assert!(drawn.find("start-task_next_0").is_none());
-    to_the_end(&mut drawn);
-    settle(&mut drawn);
-    click(&mut drawn, "start-task_next_0");
-    assert!(saved(&drawn));
+        long(&mut stage, "");
+        let mut drawn = drawn(stage);
+        settle(&mut drawn);
+        settle(&mut drawn);
+        let area = |drawn: &Runtime<Window>| {
+            if on_card {
+                return gives_key(&drawn.state);
+            }
+            let revision = drawn.state.store.records.get("task_next_0").unwrap().revision;
+            format!("head-task_next_0-all-{revision}")
+        };
+        let saved = |drawn: &Runtime<Window>| drawn.state.done.iter().any(|done| matches!(done, Done::Saved(_)));
+        let click = |drawn: &mut Runtime<Window>, key: &str| {
+            let (x, y) = drawn.find(key).unwrap_or_else(|| panic!("{key}"));
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+            drawn.frame(1.0 / 60.0);
+        };
+        let to_the_end = |drawn: &mut Runtime<Window>| {
+            let [x, y, wide, high] = drawn.presented(&area(drawn)).unwrap().0;
+            for _ in 0..40 {
+                drawn.wheel(x + wide / 2.0, y + high / 2.0, -200.0);
+                drawn.frame(1.0 / 60.0);
+            }
+            settle(drawn);
+        };
+        assert!(drawn.find("start-task_next_0").is_none() && shows(&drawn, "More below"));
+        click(&mut drawn, "unread-task_next_0");
+        assert!(!saved(&drawn));
+        to_the_end(&mut drawn);
+        assert!(drawn.find("start-task_next_0").is_some() && shows(&drawn, "The end"));
+        // Somebody changes it now, so there is something new to read.
+        drawn.update(|s, _| long(s, "\nAnd the garden."));
+        settle(&mut drawn);
+        settle(&mut drawn);
+        assert!(drawn.find("start-task_next_0").is_none());
+        to_the_end(&mut drawn);
+        settle(&mut drawn);
+        click(&mut drawn, "start-task_next_0");
+        assert!(saved(&drawn));
+    }
 }
 
 fn left_running(session: &str, ids: &[&str]) -> Update {
