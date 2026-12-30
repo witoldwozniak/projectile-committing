@@ -9,6 +9,7 @@ beforeEach(() => {
 	home = mkdtempSync(join(tmpdir(), "projectile-committing-rules-"))
 	mkdirSync(join(home, "app/team/config/plugins/deep"), { recursive: true })
 	for (const file of ["app/team/config/rules.json", "app/team/config/plugins/deep/one.ts", "app/program"]) writeFileSync(join(home, file), "it")
+	utimesSync(join(home, "app/program"), 1, 1)
 })
 afterEach(() => rmSync(home, { recursive: true, force: true }))
 
@@ -21,7 +22,7 @@ async function noticed(does: () => void, every: number) {
 	const rules = watchRules([at("app/team/config")], [at("app/program")], (path) => {
 		times++
 		said.resolve(path)
-	}, every)
+	}, every, 5)
 	await Bun.sleep(30)
 	const began = Date.now()
 	expect(rules.changed()).toBeUndefined()
@@ -51,6 +52,10 @@ const ATTACKS: [string, () => void][] = [
 	["the folder is replaced by a link to it", () => {
 		renameSync(at("app/team/config"), at("other"))
 		symlinkSync(at("other"), at("app/team/config"))
+	}],
+	["the program changes in place and gets its old time", () => {
+		writeFileSync(at("app/program"), "at")
+		utimesSync(at("app/program"), 1, 1)
 	}],
 	["the program is replaced", () => {
 		writeFileSync(at("new"), "it")
