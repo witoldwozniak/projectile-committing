@@ -12,7 +12,7 @@ use crate::{ApprovalsHost, meant, named, time};
 
 /// How many threads there are before they scroll, and how tall the choices get.
 const THREADS: f32 = 5.2;
-const CHOICES: f32 = 196.0;
+const CHOICES: f32 = 224.0;
 
 /// How a thread goes on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,8 +82,7 @@ fn cost(catalog: &Catalog, provider: &str) -> (&'static str, bool) {
 
 fn banked<H: ApprovalsHost>(s: &H, provider: &str) -> Vec<BankedReset> {
     let told = s.store().plans.iter().flatten().find(|plan| plan.provider == provider);
-    let told = told.and_then(|plan| plan.resets.clone());
-    let mut resets = told.or_else(|| s.settings().resets.get(provider).cloned()).unwrap_or_default();
+    let mut resets = told.and_then(|plan| plan.resets.clone()).unwrap_or_default();
     resets.retain(|reset| reset.until > s.now());
     resets.sort_by_key(|reset| reset.until);
     resets

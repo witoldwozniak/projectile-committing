@@ -506,6 +506,7 @@ export class Duels {
 				}
 				await this.around.do(winner, [
 					{ keep: { key: `question:${winner}`, value: "" } },
+					{ keep: { key: `over:${winner}`, value: "" } },
 					{ keep: { key: `nudged:${winner}`, value: "0" } },
 					{ change: { as, task: winner, session, set: { state: "working" } } },
 					{ tell: { session, id: this.around.message(changed.at, id, "won"), text: won(now, parent !== undefined), label: "Your attempt was chosen", wake: true } },
