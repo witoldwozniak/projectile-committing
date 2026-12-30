@@ -140,10 +140,55 @@ window.addEventListener(
   (event) => {
     const field = document.activeElement as HTMLElement | null
     const target = event.target as Element
-    if (target.closest("canvas, [aria-busy=true]") && field?.isContentEditable) event.preventDefault()
+    if (target.closest(`canvas, ${COVER}`) && field?.isContentEditable) event.preventDefault()
   },
   true,
 )
+
+/** A click on that gray picture is meant for the cell below it. Without it, what is typed next would replace another cell. */
+let early: MouseEvent | undefined
+const COVER = "[aria-busy=true]"
+
+/** Gives the click to the cells, if they are there. */
+function passOn() {
+  if (!early || !document.documentElement.dataset.ready) return
+  const { clientX, clientY } = early
+  // The cells are there before the gray picture over them is gone.
+  const cells = document.elementsFromPoint(clientX, clientY).find((one) => one.matches("canvas"))
+  if (!cells && !document.querySelector("canvas")) return
+  early = undefined
+  if (!cells) return
+  const at = { clientX, clientY, bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true }
+  cells.dispatchEvent(new PointerEvent("pointerdown", { ...at, buttons: 1 }))
+  cells.dispatchEvent(new PointerEvent("pointerup", at))
+}
+
+function waitForCells() {
+  passOn()
+  if (early) requestAnimationFrame(waitForCells)
+}
+
+window.addEventListener(
+  "mousedown",
+  (event) => {
+    const waits = !!early
+    early = event.button === 0 && (event.target as Element).closest(COVER) ? event : undefined
+    if (early && !waits) requestAnimationFrame(waitForCells)
+  },
+  true,
+)
+for (const kind of ["keydown", "beforeinput"])
+  window.addEventListener(
+    kind,
+    (event) => {
+      passOn()
+      // The cells aren't there yet, and the key would go into another one.
+      if (!early) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    },
+    true,
+  )
 
 // The tests wait for this: nothing hears a key before it.
 api.addEvent(api.Event.LifeCycleChanged, ({ stage }) => {

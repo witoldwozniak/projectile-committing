@@ -122,6 +122,22 @@ test("typing before the first calculation is done loses no value", async () => {
   await it.close()
 })
 
+test("a click before the cells are drawn picks the cell, and the next key doesn't replace another", async () => {
+  const it = await open("early.sheet.json", text)
+  await it.page.reload({ waitUntil: "commit" })
+  const at = place(3, 0)
+  await it.page.waitForFunction(([x, y]) => !!document.elementFromPoint(x!, y!)?.closest("[aria-busy=true]"), at, { polling: 1 })
+  await it.page.mouse.click(...at)
+  await it.page.locator("html[data-ready]").waitFor()
+  await sleep(200)
+  await it.page.keyboard.type("1")
+  await it.page.keyboard.press("Enter")
+  const now = () => it.json().sheets.main.cellData
+  await until(() => now()[3]?.[0]?.v === 1, "it is saved")
+  expect(now()[0][0]).toMatchObject(cells[0][0])
+  await it.close()
+})
+
 /** B1 is the count, and the price in A1 is only known to another program. */
 const bought = (count: number) => {
   const all = { 0: { 0: { f: '=SHOPPRICE("X",B1)', v: 12.5, t: 2 }, 1: { v: count, t: 2 }, 2: { f: "=A1*B1", v: 37.5, t: 2 } } }
