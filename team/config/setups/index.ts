@@ -5,6 +5,7 @@
 import { existsSync, realpathSync, statSync } from "node:fs"
 import { join, resolve } from "node:path"
 import type { Plugin } from "@opencode/plugin"
+import { withoutFront } from "../../front/front.ts"
 import type { Automation } from "./automations.ts"
 import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
@@ -203,7 +204,8 @@ const plugin: Plugin.Plugin = {
 				for (const name of secret) env[name] = values[name]
 				Object.assign(env, ownPass())
 				const never = [...reaches(all.tools)].filter(([, reach]) => reach === "never").map(([tool]) => tool)
-				env.PATH = `${refusing(shells, never, env.PATH ?? "")}:${env.PATH ?? ""}`
+				const path = withoutFront(env.PATH ?? "")
+				env.PATH = `${refusing(shells, never, path)}:${path}`
 				return { env, secret, envrc }
 			}
 

@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { marked, PLAIN, temporary } from "./config/setups/ours.ts"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, ended, send, works, type Request, type Work } from "./control.ts"
+import { inFront } from "./front/front.ts"
 import { HOME as home, moveOldHome, narrow, OLD_HOME, ownTemporary } from "./home.ts"
 import { Problem } from "./problem.ts"
 import { REPOSITORY } from "./repository.ts"
@@ -711,7 +712,7 @@ function serve(env: Env) {
 	need("setpriv", "Install it with `sudo dnf install util-linux`.")
 	return Bun.spawn(["setpriv", "--pdeathsig", "TERM", opencode, "serve", "--print-logs", "--hostname", "127.0.0.1", "--port", String(PORT)], {
 		cwd: project,
-		env,
+		env: inFront(env),
 		stdin: "ignore",
 		stdout: output,
 		stderr: output,

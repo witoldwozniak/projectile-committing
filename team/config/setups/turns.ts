@@ -2,6 +2,7 @@
 // when one is only half there: `worktree add`, `list` and `remove`, `switch -C`, `branch -D`, `fetch` and `gc`.
 
 import { join } from "node:path"
+import { OURS } from "../../front/front.ts"
 import { type Ran, run } from "./run.ts"
 
 type Options = Parameters<typeof run>[1]
@@ -40,7 +41,7 @@ export async function alone(words: string[], options: Options, seconds = WAITS_S
 	// What is wrong is said by the command itself.
 	if (found.exit !== 0) return patient(["git", ...words], options)
 	const lock = join(found.out.trim(), LOCK)
-	const ran = await patient(["flock", "--close", "--wait", String(seconds), "--conflict-exit-code", String(WAITED), lock, "git", ...words], options)
+	const ran = await patient(["flock", "--close", "--wait", String(seconds), "--conflict-exit-code", String(WAITED), lock, "git", ...words], { ...options, env: { ...options.env, ...OURS } })
 	if (ran.exit !== WAITED && !ran.late) return ran
 	const why = `It took too long. Other worktrees of this repository are made or removed one after the other, and one of them may still be at it: whoever does that holds ${lock}.`
 	return { ...ran, errors: [ran.errors.trim(), why].filter(Boolean).join("\n\n") }
