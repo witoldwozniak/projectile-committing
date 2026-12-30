@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { match, type Rule } from "../setups/denied.ts"
-import { allows, END, granted, type Mode, MODES, modeOf, overlap, OWN, rules } from "./modes.ts"
+import { allows, END, granted, loosens, type Mode, MODES, modeOf, overlap, OWN, rules } from "./modes.ts"
 
 const rule = (action: string, resource: string, effect: Rule["effect"]): Rule => ({ action, resource, effect })
 const decide = (all: readonly Rule[], action: string, resource: string) => all.findLast((one) => match(action, one.action) && match(resource, one.resource))?.effect ?? "ask"
@@ -88,9 +88,22 @@ test("a role that may edit only some places edits there as the mode says, and no
 		] as const) {
 			for (const file of free) expect([action, places, file, says("accept_edits", [...places], file, action)]).toEqual([action, places, file, "allow"])
 			for (const file of asks) expect([action, places, file, says("accept_edits", [...places], file, action)]).toEqual([action, places, file, "ask"])
-			for (const file of [...free, ...asks]) expect([says("ask_first", [...places], file, action), says("full_access", [...places], file, action)]).toEqual(["ask", "allow"])
+			// "Ask first" reads as "accept edits" does, and asks about every change.
+			for (const file of free) expect([action, places, file, says("ask_first", [...places], file, action)]).toEqual([action, places, file, action === "read" ? "allow" : "ask"])
+			for (const file of asks) expect([action, places, file, says("ask_first", [...places], file, action)]).toEqual([action, places, file, "ask"])
+			for (const file of [...free, ...asks]) expect(says("full_access", [...places], file, action)).toBe("allow")
 		}
 		for (const mode of MODES) for (const file of ["src/a", ".env", "src/.env", ".env.example", "docs"]) expect([mode, file, says(mode, ["docs/*"], file, action)]).toEqual([mode, file, "deny"])
+	}
+})
+
+test("files from which Git or OpenCode runs something ask before a change, and are free to read", () => {
+	for (const mode of ["ask_first", "accept_edits"] as const) {
+		for (const file of [".git", ".git/config", ".git/hooks/pre-commit", "sub/.git", "sub/.git/config", "/elsewhere/.git/config", ".opencode/plugins/a.ts", "sub/.opencode/x", "opencode.json", "sub/opencode.jsonc", ".claude/settings.json", ".agents/skills/a/SKILL.md"]) {
+			expect([mode, file, allows(mode, [], "edit", [file]), allows(mode, [], "read", [file])]).toEqual([mode, file, false, true])
+			expect([mode, file, allows(mode, [], "edit", ["src/a.ts", file])]).toEqual([mode, file, false])
+		}
+		for (const file of [".gitignore", ".github/a.yml", "src/a.ts"]) expect([mode, file, allows(mode, [], "edit", [file])]).toEqual([mode, file, mode === "accept_edits"])
 	}
 })
 
@@ -103,7 +116,7 @@ test("no agent can give more than its own session has", () => {
 				expect(grant.refused).not.toBe("")
 				continue
 			}
-			// Without a mode the settings hold, and only the first mode is never milder than they are.
+			// Without a mode the settings hold, and only the first mode can keep to them.
 			if (own === undefined) expect([undefined, "ask_first"]).toContain(grant.mode)
 			else {
 				expect(grant.mode).toBe(asked ?? own)
@@ -112,6 +125,33 @@ test("no agent can give more than its own session has", () => {
 		}
 	expect("refused" in granted("full_access", undefined)).toBe(true)
 	expect("refused" in granted("accept_edits", "ask_first")).toBe(true)
+})
+
+test("the first mode is only milder than settings that ask about looking", () => {
+	const roles = [
+		[],
+		[rule("*", "*", "allow"), rule("external_directory", "*", "ask"), rule("read", "*.env", "ask"), rule("read", "*.env.*", "ask"), rule("read", "*.env.example", "allow")],
+	]
+	const [nothing, usual] = roles as [Rule[], Rule[]]
+	expect(loosens(usual)).toBe(false)
+	expect(loosens([...usual, rule("shell", "gh pr merge *", "deny"), rule("task_start", "*", "deny"), rule("task_start", "builder", "allow"), rule("edit", "*", "deny")])).toBe(false)
+	expect(loosens([...usual, rule("read", "*.env*", "deny"), rule("*", "secret*", "deny")])).toBe(false)
+	// Nobody said anything, and OpenCode asks then.
+	expect(loosens(nothing)).toBe(true)
+	for (const own of [rule("read", "*", "ask"), rule("read", "diary/*", "ask"), rule("grep", "*", "ask"), rule("*", "*", "ask")]) expect([own, loosens([...usual, own])]).toEqual([own, true])
+	// Whatever the rules are: when it says no, nothing is freer.
+	const next = numbers(13)
+	const pick = <T>(all: readonly T[]) => all[Math.floor(next.next().value! * all.length)]!
+	let kept = 0
+	for (let round = 0; round < 5000; round++) {
+		const more = Array.from({ length: Math.floor(next.next().value! * 5) }, () => rule(pick(["read", "grep", "glob", "edit", "*"]), pick(["*", "a", "b*", "bc", "*.env"]), pick(["allow", "ask", "deny"] as const)))
+		const agents = [...usual, ...more]
+		if (loosens(agents)) continue
+		kept++
+		for (const action of ["read", "grep", "glob", "edit", "shell"])
+			for (const resource of ["a", "bc", "x.env", "other"]) expect([agents, action, resource, STRICT.indexOf(decide([...agents, ...rules("ask_first", agents)], action, resource)) >= STRICT.indexOf(decide(agents, action, resource))]).toEqual([agents, action, resource, true])
+	}
+	expect(kept).toBeGreaterThan(1000)
 })
 
 test("a mode that can't be read is the strictest one", () => {
@@ -128,6 +168,9 @@ test("a lower mode allows by itself what a session of that mode may do, and noth
 		if (decide(agents, action, resource) === "deny") expect(allows(mode, agents, action, ["a", resource])).toBe(false)
 	}
 	expect(allows("accept_edits", [], "read", ["src/a.ts"])).toBe(true)
+	for (const action of ["read", "glob", "grep"]) expect([action, allows("ask_first", [], action, ["src/a.ts"])]).toEqual([action, true])
+	for (const action of ["edit", "shell", "webfetch", "external_directory", "something_new"]) expect([action, allows("ask_first", [], action, ["src/a.ts"])]).toEqual([action, false])
+	for (const file of [".env", "app/.env", ".env.local"]) expect([file, allows("ask_first", [], "read", ["src/a.ts", file])]).toEqual([file, false])
 	for (const action of ["read", "edit"]) {
 		expect(allows("accept_edits", [], action, ["src/a.ts", ".env.example"])).toBe(true)
 		for (const file of [".env", "app/.env", ".env.local"]) expect([action, file, allows("accept_edits", [], action, ["src/a.ts", file])]).toEqual([action, file, false])
