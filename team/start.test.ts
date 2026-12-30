@@ -68,6 +68,9 @@ const tracker = Bun.serve({
 writeFileSync(HOME + "/.local/share/projectile-committing/tracker.json", JSON.stringify({ url: "http://127.0.0.1:" + tracker.port, tokens: { agents: "agents-token" } }))
 `
 
+/** A window hears there that it is to close, and does. When a test wants that, it asks the user first, and stays. */
+const HEARS = `while read -r said; do echo "$said $$" >> "$HOME/heard"; [ -e "$HOME/asks-first" ] || : > "$HOME/closes-$$"; done <&3 &`
+
 let home: string
 let port: number
 let script: string
@@ -104,7 +107,8 @@ beforeEach(async () => {
 		echo $$ >> "$HOME/pids"
 		echo "$*" >> "$HOME/windows"
 		if [ -e "$HOME/crash" ]; then echo "the reason" >&2; exit 101; fi
-		while [ ! -e "$HOME/close" ]; do sleep 0.05; done`,
+		${HEARS}
+		while [ ! -e "$HOME/close" ] && [ ! -e "$HOME/closes-$$" ]; do [ ! -e "$HOME/restarts-$$" ] || exit 12; sleep 0.05; done`,
 	)
 })
 
@@ -154,7 +158,7 @@ function start(...given: (string | Record<string, string>)[]) {
 			...extra,
 		},
 		stdin: "pipe",
-		stdout: args[0] === "connect" ? "pipe" : "ignore",
+		stdout: ["connect", "stop"].includes(args[0]!) || extra.HEARD ? "pipe" : "ignore",
 		stderr: "ignore",
 		// A process group of its own, like that of a terminal.
 		detached: true,
@@ -200,10 +204,12 @@ async function ask(path: string, body?: object) {
 }
 
 /** What the team says to a window that asks whether all ends with it (`crates/app/src/team.rs`). */
-function ends(window: number) {
+const ends = (window: number) => says({ kind: "ends", window })
+
+function says(request: object) {
 	return new Promise<string>((resolve, reject) => {
 		let said = ""
-		const socket = reach(join(home, ".local/share/projectile-committing/control.sock"), () => socket.write(`{"kind":"ends","window":${window}}\n`))
+		const socket = reach(join(home, ".local/share/projectile-committing/control.sock"), () => socket.write(`${JSON.stringify(request)}\n`))
 		socket.on("data", (data) => (said += data))
 		socket.on("error", reject)
 		socket.on("close", () => resolve(said))
@@ -549,7 +555,7 @@ test("a project with secrets that can't be read is said in the first window, and
 	mkdirSync(join(home, ".config/projectile-committing"), { recursive: true })
 	const setups = (secrets: object) => writeFileSync(join(home, ".config/projectile-committing/setups.json"), JSON.stringify({ general: { secrets }, projects: {} }))
 	program("pass-cli", `case "$*" in *command-center-github*) echo ghp_test;; *) echo "no such item" >&2; exit 1;; esac`)
-	program("projectile-committing", `echo "$PROJECTILE_COMMITTING_TEAM $PROJECTILE_COMMITTING_CONTROL $PROJECTILE_COMMITTING_SAYS" | tr '\\n' ' ' >> "$HOME/windows"; echo >> "$HOME/windows"; exec sleep 60`)
+	program("projectile-committing", `echo "$PROJECTILE_COMMITTING_TEAM $PROJECTILE_COMMITTING_CONTROL $PROJECTILE_COMMITTING_SAYS" | tr '\\n' ' ' >> "$HOME/windows"; echo >> "$HOME/windows"; read -r close <&3`)
 	setups({ LAMP: "pass://work/lamp/token" })
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
@@ -1292,6 +1298,128 @@ test("stop closes the window and the server", async () => {
 	expect(await start("stop").exited).toBe(1)
 })
 
+const heard = () => written("heard").split("\n").filter(Boolean)
+const saidBy = (child: Bun.Subprocess) => new Response(child.stdout as ReadableStream).text()
+const asksFirst = () => writeFileSync(join(home, "asks-first"), "")
+
+test("a stop asks each window to close, and waits for the user as long as they need", async () => {
+	asksFirst()
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await start("--desktop", "--new").exited
+	await until("the second window", () => windows().length === 2)
+	const stop = start("stop")
+	expect([await saidBy(stop), await stop.exited]).toEqual(["A window asks before it closes. `bun start stop` again stops the team at once.\n", 0])
+	const [first, second] = pids()
+	expect(heard().sort()).toEqual([`close ${first}`, `close ${second}`].sort())
+	// Only one of them asks about what runs in terminals.
+	expect([await ends(second!), await ends(first!)]).toEqual(["yes\n", "no\n"])
+	await until("the notice", () => written("notices").includes("waits for your answer"))
+	writeFileSync(join(home, `closes-${second}`), "")
+	await until("that window's end", () => commandOf(String(second)) === "")
+	expect([team.exitCode, await serverRuns()]).toEqual([null, true])
+	writeFileSync(join(home, `closes-${first}`), "")
+	expect(await team.exited).toBe(0)
+	expect([await serverRuns(), written("problems")]).toEqual([false, ""])
+})
+
+test("a window that the user keeps open calls the stop off, and the next stop asks again", async () => {
+	asksFirst()
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await start("stop").exited
+	// Somebody else can't do that.
+	await says({ kind: "stays", window: 1 })
+	expect(await says({ kind: "stops" })).toBe("yes\n")
+	await says({ kind: "stays", window: pids()[0]! })
+	expect(await says({ kind: "stops" })).toBe("no\n")
+	await start("stop").exited
+	expect([heard().length, team.exitCode, await serverRuns()]).toEqual([2, null, true])
+	// Whoever opens a window wants the team too.
+	await start("--desktop").exited
+	await until("the second window", () => windows().length === 2)
+	expect(await says({ kind: "stops" })).toBe("no\n")
+	await start("stop").exited
+	await start("stop").exited
+	expect(await team.exited).toBe(0)
+})
+
+test("the second stop ends the windows at once", async () => {
+	asksFirst()
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await start("stop").exited
+	const asked = Date.now()
+	await stopFromMenu(0)
+	expect(await team.exited).toBe(0)
+	expect(Date.now() - asked).toBeLessThan(5000)
+	expect([commandOf(String(pids()[0])), questions(), written("problems")]).toEqual(["", [], ""])
+})
+
+test("Ctrl+C asks the windows too, and all goes on meanwhile; the second one stops at once", async () => {
+	asksFirst()
+	const team = start({ HEARD: "1" })
+	const said = saidBy(team)
+	await until("the window", () => windows().length === 1)
+	// A terminal sends it to every program that it started.
+	process.kill(-team.pid, "SIGINT")
+	await until("the question", () => heard().length === 1)
+	await Bun.sleep(2000)
+	expect([team.exitCode, await serverRuns(), commandOf(String(pids()[0])) !== ""]).toEqual([null, true, true])
+	process.kill(-team.pid, "SIGINT")
+	expect(await team.exited).toBe(0)
+	expect(await said).toContain("A window asks before it closes. Ctrl+C again stops the team at once.\n")
+	expect([await serverRuns(), commandOf(String(pids()[0])), written("problems")]).toEqual([false, "", ""])
+})
+
+test("before the app starts anew for one window, the others are asked", async () => {
+	asksFirst()
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await start("--desktop").exited
+	await until("the second window", () => windows().length === 2)
+	const [first, second] = pids()
+	writeFileSync(join(home, `restarts-${first}`), "")
+	await until("the question", () => heard().length === 1)
+	expect(heard()).toEqual([`close ${second}`])
+	// That one asked about the terminals.
+	expect(await ends(second!)).toBe("no\n")
+	await says({ kind: "stays", window: second! })
+	await Bun.sleep(500)
+	expect([team.exitCode, await serverRuns(), windows().length]).toEqual([null, true, 2])
+})
+
+test("a team that the user stops doesn't come back because a window wanted to start anew", async () => {
+	asksFirst()
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await start("stop").exited
+	writeFileSync(join(home, `restarts-${pids()[0]}`), "")
+	// There is no installed app here, so a new start would fail.
+	expect([await team.exited, written("problems")]).toEqual([0, ""])
+})
+
+test("a window that wants the app to start anew hears when another one stays open", async () => {
+	asksFirst()
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await start("--desktop").exited
+	await until("the second window", () => windows().length === 2)
+	const [first, second] = pids()
+	await says({ kind: "restart", window: first! })
+	await until("the question", () => heard().length === 2)
+	expect(heard().sort()).toEqual([`close ${first}`, `close ${second}`].sort())
+	expect([await ends(first!), await ends(second!)]).toEqual(["no\n", "no\n"])
+	await says({ kind: "stays", window: second! })
+	await until("what comes of it", () => heard().length === 3)
+	expect([heard()[2], team.exitCode, await serverRuns()]).toEqual([`goes on ${first}`, null, true])
+	// A stop isn't a restart afterwards.
+	await start("stop").exited
+	for (const pid of [first, second]) writeFileSync(join(home, `closes-${pid}`), "")
+	expect(await team.exited).toBe(0)
+	expect(windows()).toHaveLength(2)
+})
+
 /** Starts a terminal in a conversation that nothing was sent in yet. Without `line`, a shell waits in it. */
 const terminal = (line?: string, shell = ["sh", "-c"]) =>
 	ask("experimental/session/ses_d3f000000ffe265J40Jfe9sSnG/terminal", {
@@ -1482,11 +1610,14 @@ test("a stop during the start doesn't wait for a server that never answers", asy
 	expect(written("problems")).toBe("")
 })
 
-test("signing out of the desktop ends the server without a message", async () => {
+test("signing out of the desktop ends the server without a message or a question", async () => {
+	writeFileSync(join(home, "asks-first"), "")
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
+	const asked = Date.now()
 	process.kill(-team.pid, "SIGTERM")
 	expect(await team.exited).toBe(0)
+	expect([Date.now() - asked < 5000, heard()]).toEqual([true, []])
 	expect(await serverRuns()).toBe(false)
 	expect(written("problems")).toBe("")
 })
@@ -1529,6 +1660,19 @@ test("connecting a provider says when it can't be read whether agents are at wor
 	expect(team.exitCode).toBeNull()
 })
 
+test("who keeps a window open doesn't connect a provider, and the team goes on", async () => {
+	asksFirst()
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	const connects = connect("y")
+	await until("the question", () => heard().length === 1)
+	await Bun.sleep(2000)
+	await says({ kind: "stays", window: pids()[0]! })
+	const { said, code } = await connects
+	expect(said).toContain("A window of the app asks before it closes. Answer there.\n")
+	expect([code, team.exitCode, await serverRuns()]).toEqual([1, null, true])
+})
+
 test("whoever stopped the team to connect a provider hears that it's stopped, also when the start fails", async () => {
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
@@ -1564,7 +1708,8 @@ function version(name: string, where: "app" | "next", does = "") {
 	echo "${name} $(printf %s "$PROJECTILE_COMMITTING_SAYS" | tr '\\n' ' ')" >> "$HOME/versions"
 	echo $PPID > "$HOME/team-of-${name}"
 	${does}
-	while [ ! -e "$HOME/close-${name}" ]; do sleep 0.05; done
+	${HEARS}
+	while [ ! -e "$HOME/close-${name}" ]; do [ ! -e "$HOME/closes-$$" ] || exit 0; sleep 0.05; done
 	exit "$(cat "$HOME/close-${name}")"`)
 }
 

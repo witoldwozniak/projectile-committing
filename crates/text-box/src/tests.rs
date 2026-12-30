@@ -654,6 +654,27 @@ fn a_message_waits_for_the_files_that_are_read() {
     assert!(matches!(last(&drawn), Done::Said(why) if why.contains("still being read")));
 }
 
+/// Rune leaves the picture out, and only says that there was one.
+#[test]
+fn a_picture_that_is_too_large_to_paste_is_said_to_be() {
+    for (text, offered, says) in [
+        ("", "image/png", Some("This picture is too large to paste. Save it as a file and add that.")),
+        ("", "image/avif", Some("This kind of picture can't be pasted. Save it as a file and add that.")),
+        ("A table", "image/png", None),
+        ("", "application/x-lamp", None),
+    ] {
+        let mut drawn = on(window(Look::dark(), HARBOR));
+        drawn.paste_content(ClipboardContent::new(text).with_offered_types(vec![offered.into()]));
+        drawn.frame(FRAME);
+        let said = drawn.state.done.iter().find_map(|done| match done {
+            Done::Said(why) => Some(why.as_str()),
+            _ => None,
+        });
+        assert_eq!(said, says, "{offered}");
+        assert_eq!(self::text(&drawn), text, "{offered}");
+    }
+}
+
 #[test]
 fn a_change_takes_no_files_and_says_so() {
     let mut drawn = on(window(Look::dark(), HARBOR));
@@ -3408,6 +3429,22 @@ fn the_keys_do_nothing_in_a_list_without_entries() {
             assert!(drawn.state.part.menu.is_some(), "{kind:?} after {key:?}");
         }
     }
+}
+
+/// In a low window the models scroll. The name of the list and its search stay, and it doesn't lie over the text box.
+#[test]
+fn a_list_without_room_for_all_keeps_its_search_and_leaves_the_text_box() {
+    let mut drawn = draw(window(Look::dark(), HARBOR), (760.0, 260.0), crate::scenes::draw);
+    drawn.update(|s, tx| crate::menu::open(s, HARBOR, Kind::Model, tx));
+    drawn.frame(1.0);
+    let sides = |key: String| {
+        let found = drawn.elements().into_iter().find(|element| element.key.as_deref() == Some(&*key));
+        let [_, y, _, high] = found.unwrap_or_else(|| panic!("{key} is drawn")).rect;
+        (y, y + high)
+    };
+    let (menu, search) = (sides(format!("menu-{HARBOR}")), sides(format!("menu-search-{HARBOR}")));
+    let button = sides(format!("model-{HARBOR}"));
+    assert!(menu.0 >= 0.0 && search.0 > menu.0 && menu.1 <= button.0, "{menu:?} {search:?} {button:?}");
 }
 
 /// The middle of everything with a name that is on screen.

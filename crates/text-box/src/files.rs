@@ -257,7 +257,19 @@ pub fn paste<H: TextBoxHost>(s: &mut H, session: &str, pasted: &ClipboardContent
         return true;
     }
     // A word processor puts a picture of the text beside it.
-    let Some(picture) = pasted.image().filter(|_| pasted.text().is_empty()) else { return false };
+    if !pasted.text().is_empty() {
+        return false;
+    }
+    let Some(picture) = pasted.image() else {
+        // Rune leaves out one with more than 64 megapixels or 32 MB, and only says what the clipboard offers.
+        let offers = |kind: &str| pasted.offered_types().iter().any(|offered| offered.starts_with(kind));
+        if offers("image/png") {
+            s.say("This picture is too large to paste. Save it as a file and add that.".into());
+        } else if offers("image/") {
+            s.say("This kind of picture can't be pasted. Save it as a file and add that.".into());
+        }
+        return offers("image/");
+    };
     if is_changing(s, session) {
         s.say(not_to_a_change("The picture"));
         return true;

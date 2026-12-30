@@ -392,6 +392,13 @@ fn bar<H: PdfHost>(look: &Look, viewer: &Viewer, key: &str, finding: bool) -> El
     let fit = button("fit", says, glyph, |viewer| {
         viewer.set_fit(if viewer.fit() == Fit::Page { Fit::Width } else { Fit::Page });
     });
+    let (page, pages) = (viewer.page() + 1, viewer.pages());
+    let (page_words, zoom) = (format!("Page {page} of {pages}"), format!("{:.0} %", viewer.zoom() * 100.0));
+    // Seven buttons, the two of these, and what is between them all. Without room for that, the page alone is said.
+    let wide = |words: &str| rune::text::measure(words, &[], text::SMALL, None).0.ceil();
+    let needs = 7.0 * look.icon + wide(&page_words) + wide(&zoom) + 9.0 * space::XS + 2.0 * space::S;
+    let narrow = viewer.room().is_some_and(|([width, _], _)| width < needs);
+    let (page_words, zoom) = if narrow { (format!("{page} of {pages}"), None) } else { (page_words, Some(zoom)) };
     row()
         .w_full()
         .h(size::HEADING)
@@ -401,16 +408,10 @@ fn bar<H: PdfHost>(look: &Look, viewer: &Viewer, key: &str, finding: bool) -> El
         .px(space::S)
         .child(button("before", "Page before", &icons::CHEVRON_LEFT, |v| v.go_to(v.page().saturating_sub(1))))
         .child(button("next", "Next page", &icons::CHEVRON_RIGHT, |v| v.go_to(v.page() + 1)))
-        .child(
-            words(format!("Page {} of {}", viewer.page() + 1, viewer.pages()))
-                .truncate()
-                .shrink()
-                .min_w(0.0)
-                .key(format!("pdf-page-{key}")),
-        )
+        .child(words(page_words).truncate().shrink().min_w(0.0).key(format!("pdf-page-{key}")))
         .child(el().grow(1.0))
         .child(button("smaller", "Smaller", &icons::MINUS, Viewer::zoom_out))
-        .child(words(format!("{:.0} %", viewer.zoom() * 100.0)).truncate().shrink().min_w(0.0))
+        .children(zoom.map(words))
         .child(button("larger", "Larger", &icons::PLUS, Viewer::zoom_in))
         .child(fit)
         .child(if finding { find.fill(look.selected) } else { find })

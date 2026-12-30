@@ -73,10 +73,9 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     let look = s.look();
     let says = "No agent can answer yet, because no AI provider is connected. Sign in with a subscription, such as that for Claude or \
                 ChatGPT, or paste a key. What you wrote here stays.";
-    let connect = small_button(look, &format!("connect-{session}"), "Connect an AI provider")
-        .shrink_by(0.0)
-        .fill(look.accent)
-        .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Accounts(None), tx));
+    let connect = small_button(look, &format!("connect-{session}"), "Connect an AI provider");
+    let connect =
+        look::main(look, connect).shrink_by(0.0).on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Accounts(None), tx));
     let panel = col().key(format!("no-provider-{session}")).role("status").w_full().padding(space::M).gap(space::S);
     let panel = panel.radius(corner::ROW).border(size::LINE, look.line).fill(look.raised).items_start();
     Some(panel.child(rune::text(says).font(text::BODY).color(look.text).w_full().wrap()).child(connect))

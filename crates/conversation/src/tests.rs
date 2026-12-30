@@ -860,6 +860,39 @@ fn a_key_that_was_refused_leads_to_its_service() {
     }
 }
 
+/// The harness says which files are others after a reply than before, whoever changed them.
+#[test]
+fn a_file_that_the_agent_can_not_have_changed_is_not_said_to_be_its_work() {
+    let change = types::Change {
+        path: "guide.md".into(),
+        change: types::ChangeKind::Modified,
+        added: 1,
+        removed: 0,
+        patch: None,
+    };
+    let edit = types::Step { changes: vec![change], ..step("b", "edit", "guide.md", StepState::Done) };
+    let unnamed = step("b", "edit", "guide.md", StepState::Failed);
+    let shown = |steps: Vec<types::Step>| {
+        let parts = steps.into_iter().map(|step| Part::Step(Box::new(step))).chain([text("Done.")]).collect();
+        let mut answer = reply("m2", 1, 1, parts);
+        let Message::Reply(one) = &mut answer else { unreachable!() };
+        one.changed = vec!["guide.md".into(), "mine.md".into()];
+        words(&mut open(with(Look::dark(), vec![user("m1", 1, "Go."), answer], Vec::new())))
+    };
+    let read = || step("a", "read", "guide.md", StepState::Done);
+    let nothing = shown(vec![read()]);
+    assert!(!nothing.contains("changed") && !nothing.contains("mine.md"), "{nothing}");
+    let one = shown(vec![read(), edit.clone()]);
+    assert!(one.contains("1 file changed") && !one.contains("mine.md"), "{one}");
+    // Nobody knows what these did.
+    for unclear in
+        [step("c", "shell", "Tidy up", StepState::Done), step("c", "lamps_light", "", StepState::Done), unnamed]
+    {
+        let both = shown(vec![edit.clone(), unclear]);
+        assert!(both.contains("2 files changed") && both.contains("mine.md"), "{both}");
+    }
+}
+
 #[test]
 fn what_somebody_stopped_is_no_failure() {
     let mut stopped = reply("m2", 1, 1, vec![text("I start."), does("a", StepState::Stopped)]);
@@ -1317,6 +1350,15 @@ fn a_file_in_backticks_opens_when_the_agent_worked_with_it() {
 }
 
 #[test]
+fn files_are_looked_for_anew_when_the_folder_of_a_conversation_changes() {
+    let read = types::Step { input: json!({"path": "/work/tower/lamp.rs"}), ..step("a", "read", "", StepState::Done) };
+    let messages = vec![user("m1", 1, "Where?"), reply("m2", 1, 1, vec![Part::Step(Box::new(read))])];
+    let s = with(Look::dark(), messages, Vec::new());
+    let link = |directory: &str| s.part.files(&s.store, ROOM, directory).link("lamp.rs");
+    assert_eq!((link("/work/harbor"), link("/work/tower").as_deref()), (None, Some("lamp.rs")));
+}
+
+#[test]
 fn a_finger_sees_where_a_link_leads_and_a_pointer_too() {
     let messages = vec![user("m1", 1, "Where?"), reply("m2", 1, 1, vec![text("On [the web](https://example.com/a).")])];
     let mut drawn = open(with(Look::dark(), messages, Vec::new()));
@@ -1703,6 +1745,75 @@ fn a_menu_stays_open_when_the_next_reply_begins() {
     assert!(has(&drawn, "do-react-m2") && has(&drawn, "bar-m2"));
 }
 
+/// A picture of one color.
+fn png(name: &str, wide: u32, high: u32) -> types::Attachment {
+    let picture = rune::ClipboardImage::from_rgba(wide, high, &[90, 120, 200, 255].repeat((wide * high) as usize));
+    let picture = picture.expect("it is one").png().to_vec();
+    let letters = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let three = |bytes: &[u8]| {
+        let all = bytes.iter().chain([0; 3].iter()).take(3).fold(0_u32, |all, byte| all << 8 | u32::from(*byte));
+        let letter =
+            |at: usize| if at > bytes.len() { '=' } else { letters[(all >> (18 - 6 * at) & 63) as usize] as char };
+        (0..4).map(letter).collect::<String>()
+    };
+    let data = Some(picture.chunks(3).map(three).collect());
+    types::Attachment { name: name.into(), mime: "image/png".into(), data }
+}
+
+#[test]
+fn pictures_show_in_the_message_whole_and_no_larger_than_they_are() {
+    let mut asks = user("m01", 1, "Which one?");
+    let broken = types::Attachment { data: Some("aGk=".into()), ..png("broken.png", 1, 1) };
+    if let Message::User(message) = &mut asks {
+        message.files = vec![png("wide.png", 1600, 400), png("high.png", 300, 900), png("small.png", 60, 40), broken];
+    }
+    let mut s = with(Look::dark(), vec![asks], Vec::new());
+    s.settings.file_links = types::FileLinks::Dialog;
+    let mut drawn = open(s);
+    let size = |drawn: &Runtime<Window>, at: usize| {
+        let ([_, _, wide, high], _) = drawn.presented(&format!("attached-m01--{at}")).expect("it is drawn");
+        (wide.round(), high.round())
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while size(&drawn, 0) != (400.0, 100.0) || size(&drawn, 1) != (100.0, 300.0) || size(&drawn, 2) != (60.0, 40.0) {
+        assert!(std::time::Instant::now() < end, "{:?}", [0, 1, 2, 3].map(|at| size(&drawn, at)));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        drawn.update(|s, tx| _ = poll(s, tx));
+        run(&mut drawn, 2);
+    }
+    // What can't be read still has its name.
+    assert!(words(&mut drawn).contains("broken.png"));
+    click(&mut drawn, "attached-m01--1");
+    let item = Item::Attached { session: ROOM.into(), message: "m01".into(), step: None, at: 1 };
+    assert_eq!(drawn.state.done, [Done::Showed(item, host::Beside::Over)]);
+}
+
+/// A conversation can have hundreds of them.
+#[test]
+fn only_pictures_near_the_ones_in_sight_are_read() {
+    let messages = (0..80).map(|at| {
+        let mut one = user(&format!("m{at:03}"), 1, "One more.");
+        if let Message::User(message) = &mut one {
+            message.files = vec![png("lamp.png", 300, 300)];
+        }
+        one
+    });
+    let mut drawn = open(with(Look::dark(), messages.collect(), Vec::new()));
+    let read = |drawn: &mut Runtime<Window>| {
+        for _ in 0..20 {
+            drawn.update(|s, tx| _ = poll(s, tx));
+            run(drawn, 2);
+        }
+        drawn.state.part.pictures.names()
+    };
+    let last = read(&mut drawn);
+    assert!((1..40).contains(&last.len()) && last.iter().all(|name| !name.contains("m000")), "{last:?}");
+    drawn.wheel(300.0, 400.0, 1e6);
+    run(&mut drawn, 60);
+    let first = read(&mut drawn);
+    assert!((1..40).contains(&first.len()) && first.iter().all(|name| !name.contains("m079")), "{first:?}");
+}
+
 #[test]
 fn a_step_that_returned_only_a_picture_names_it() {
     let files = vec![types::Attachment { name: "map.png".into(), mime: "image/png".into(), data: None }];
@@ -1943,6 +2054,32 @@ fn rewinding_gives_back_the_files_of_the_message_with_its_words() {
     // One without its content can't be sent again, so that is said.
     let done = back("", &[file("lost.png", None)], "Its files come back");
     assert!(matches!(&done[..], [Done::Said(says)] if says.contains("lost.png")), "{done:?}");
+}
+
+/// Also when the question about the files comes in between. What somebody else wrote isn't the user's to send again.
+#[test]
+fn a_rewind_that_leaves_the_files_gives_back_only_what_the_user_wrote() {
+    let map = types::Attachment { name: "map.png".into(), mime: "image/png".into(), data: Some("TWFw".into()) };
+    let inserted = |what| Done::Inserted(ROOM.into(), what);
+    let mine = [inserted(host::Insert::Text("See this.".into())), inserted(host::Insert::Attachment(map.clone()))];
+    let theirs = types::Author::Agent("ses_first".into());
+    for (by, back) in [(types::Author::User, &mine[..]), (theirs, &[])] {
+        let mut messages = queued();
+        let Message::User(said) = &mut messages[3] else { panic!() };
+        (said.text, said.files, said.by) = ("See this.".into(), vec![map.clone()], by);
+        let mut s = with(Look::dark(), messages, Vec::new());
+        crate::actions::open(&mut s, &On::new(ROOM, "m3"), crate::state::Kind::Rewind);
+        let mut drawn = open(s);
+        run(&mut drawn, 60);
+        assert_eq!(words(&mut drawn).contains("come back"), !back.is_empty());
+        click(&mut drawn, "rewind-files");
+        overwrites(&mut drawn, &["src/map.rs"], &[]);
+        show_for(&mut drawn, 0.6);
+        click(&mut drawn, &format!("keep-files-{ROOM}"));
+        drawn.state.done.clear();
+        drawn.update(|s, tx| tell(s, Update::Done(Ticket(2)), tx));
+        assert_eq!(drawn.state.done, back);
+    }
 }
 
 /// Otherwise they stand in the conversation and in the text box, and are sent twice.
