@@ -2902,8 +2902,8 @@ fn a_task_that_nobody_would_start_stays_as_it_is() {
     assert!(refused(Some(Err("It is busy.".into()))).contains("It is busy."));
     // A skill with this name isn't the plugin.
     let skill = types::Shortcut {
-        id: "skill:update-now".into(),
-        name: UPDATE_NOW.into(),
+        id: "skill:report".into(),
+        name: REPORT.into(),
         description: String::new(),
         kind: types::ShortcutKind::Skill,
         from: types::ShortcutFrom::User,
@@ -3823,7 +3823,7 @@ fn a_report_that_came_while_the_tracker_was_away_ends_the_wait() {
 
 /// The words of a server can be long.
 #[test]
-fn update_now_stays_in_the_window_beside_a_long_reason() {
+fn the_button_for_a_report_stays_in_the_window_beside_a_long_reason() {
     let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1000.0, 3000.0));
     settle(&mut drawn);
     click(&mut drawn, "update-/work/lighthouse");
