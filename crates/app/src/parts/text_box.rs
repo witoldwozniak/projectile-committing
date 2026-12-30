@@ -31,7 +31,8 @@ impl TextBoxHost for App {
         self.kept.take(part, change)
     }
     fn chat_with_keyboard(&self) -> Option<String> {
-        (self.page == Page::Talk).then(|| self.talks_in().to_owned())
+        // An Escape that was for a program in a terminal would stop the agent.
+        (self.page == Page::Talk && !crate::keyboard::types_for_nobody(self)).then(|| self.talks_in().to_owned())
     }
     fn answers_to(&self, session: &str) -> Option<El> {
         ::projects::asked_here(self, session)

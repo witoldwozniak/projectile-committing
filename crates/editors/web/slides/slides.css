@@ -17,7 +17,7 @@
 .slides li button[aria-current] { outline: 2px solid var(--accent); outline-offset: 1px; }
 .slides li button:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
 .slides li button::after { content: attr(data-number); position: absolute; left: 4px; bottom: 4px; padding: 0 5px;
-  border-radius: 4px; font-size: 11px; line-height: 16px; color: #fff; background: #000a; }
+  border-radius: 4px; font-size: 12px; line-height: 16px; color: #fff; background: #000a; }
 .slides .stage, .design .stage { flex: 1; min-width: 0; position: relative; overflow: hidden; }
 .slides .stage iframe { position: absolute; top: 0; left: 0; border: 0; transform-origin: 0 0; background: #fff; }
 .slides .none, .design .none { position: absolute; inset: 0; display: grid; place-content: center; margin: 0;
@@ -28,7 +28,7 @@
   background: var(--raised); border: 1px solid var(--line); box-shadow: 0 6px 20px #0006; }
 .slides .menu[hidden] { display: none; }
 .slides .menu button { height: auto; text-align: left; padding: 6px 10px; }
-.slides .menu small { display: block; color: var(--muted); font-size: 12px; }
+.slides .menu small { display: block; color: var(--muted); font-size: 13px; }
 .slides.presents { position: fixed; inset: 0; z-index: 10; background: #000; }
 .slides.presents header, .slides.presents nav { display: none; }
 .bar { position: absolute; z-index: 2; display: flex; gap: 2px; padding: 4px; border-radius: 6px;

@@ -199,7 +199,7 @@ fn dialog(s: &App, title: &str, lines: Vec<String>, words: &str, anyway: fn(&mut
         .key("closing")
         .role("alertdialog")
         .label(title.to_owned())
-        .w(420.0)
+        .w(480.0)
         .padding(space::L)
         .gap(space::M)
         .radius(look::corner::MENU)
