@@ -1,4 +1,4 @@
-// The OpenCode plugin that says which version of a Claude model answers. Claude Code calls its models "Opus" or "Sonnet", and which
+// The OpenCode plugin that says which version of a Claude model answers. Claude Code calls its models by a bare name, and which
 // version that is changes with an update. OpenCode asks it for that too and keeps the answer, but shows only the bare name.
 //
 // It reads the one entry with that list out of OpenCode's database, because a plugin can't get at the storage of another. So a name
