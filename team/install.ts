@@ -9,7 +9,7 @@ import { launcher, menuEntry, START } from "./desktop/files.ts"
 import { HOME, moveOldHome } from "./home.ts"
 import { BLOOD, blood, computer, installer, INSTALLER, missing, noDownload, plan } from "./needs.ts"
 import { Problem } from "./problem.ts"
-import { intoMenu, menuFolder, places, started, type Built } from "./versions.ts"
+import { intoMenu, menuFolder, places, endFirstStart, type Built } from "./versions.ts"
 
 /** The window calls itself this (`APP_ID` in ../crates/app/src/main.rs), and the desktop finds its icon by it. */
 const ID = "dev.witoldwozniak.projectile-committing"
@@ -209,7 +209,7 @@ if (existsSync(app) && (waits || !held)) {
 	if (existsSync(app)) renameSync(app, old)
 	renameSync(fresh, app)
 	// Whatever was to be said about another version doesn't hold for this one.
-	started()
+	endFirstStart()
 	rmSync(returned, { force: true })
 	try {
 		intoMenu(app)

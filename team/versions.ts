@@ -150,7 +150,7 @@ async function firstStart(app: string, args: string[], first: string, log: strin
 		if (child.exitCode !== null || child.signalCode !== null) {
 			// The user closed it before it said that it runs.
 			if (child.exitCode === 0) {
-				started(first)
+				endFirstStart(first)
 				return
 			}
 			return words() || `It ended with ${child.exitCode ?? child.signalCode}.`
@@ -171,7 +171,7 @@ export function lives(first = places().first) {
 }
 
 /** The new version runs, so there is no going back any more. */
-export function started(first = places().first) {
+export function endFirstStart(first = places().first) {
 	rmSync(first, { force: true })
 }
 
@@ -188,7 +188,7 @@ async function goBack(why: string, home: string, args: string[]) {
 		writeFileSync(returned, JSON.stringify({ commit, why, restored } satisfies Returned), { mode: 0o600 })
 		renameSync(app, failed)
 		renameSync(old, app)
-		started(first)
+		endFirstStart(first)
 		rmSync(failed, { recursive: true, force: true })
 	} finally {
 		held.close()

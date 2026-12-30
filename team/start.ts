@@ -15,7 +15,7 @@ import { author as readAuthor } from "./setup/git.ts"
 import { lacks } from "./setup/rows.ts"
 import { here } from "./setup/run.ts"
 import { inTerminals } from "./terminals.ts"
-import { intoMenu, isInstalled, lives, places, putInPlace, started, startsAnew, WATCHED, type Returned } from "./versions.ts"
+import { endFirstStart, intoMenu, isInstalled, lives, places, putInPlace, startsAnew, WATCHED, type Returned } from "./versions.ts"
 
 /** Where Proton Pass keeps the GitHub token of the team. The item has the program's old name, because whoever set the
  * team up made it. */
@@ -222,7 +222,7 @@ function hasStarted() {
 	if (!first) return
 	first = false
 	watched?.()
-	started()
+	endFirstStart()
 	try {
 		intoMenu(places().app)
 	} catch (problem) {
