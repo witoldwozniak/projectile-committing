@@ -96,6 +96,7 @@ fn without_a_result_there_is_no_tie() {
 fn what_becomes_of_the_winner_is_said_apart_from_its_attempt() {
     use TaskState::{Done, Failed, NeedsUser, Working};
     let (worker, lead) = (crate::scenes::session("lamp", 0), "ses_coordinator".to_owned());
+    let (chat, user) = ("ses_chat".to_owned(), "user".to_owned());
     let long = "Make the lamp turn once every ten seconds. ".repeat(9);
     type Says<'a> = Option<(&'a String, Happened)>;
     type Goes<'a> = &'a [(TaskState, Says<'a>)];
@@ -119,7 +120,7 @@ fn what_becomes_of_the_winner_is_said_apart_from_its_attempt() {
     let done = (Done, Some((&worker, Happened::Finished)));
     let review = "the work waits for the review and the merge.";
     let failed = "But its agent couldn't bring the work to the review: The branch is protected.";
-    let cases: [(Goes, &str, bool); 9] = [
+    let cases: [(Goes, &str, bool); 11] = [
         (&[], "You chose A. Its work goes on to review.", false),
         (&[(Working, None)], "You chose A. Its agent prepares the work for the review now.", false),
         (&[(NeedsUser, None)], "prepares the work for the review and needs you.", true),
@@ -133,6 +134,12 @@ fn what_becomes_of_the_winner_is_said_apart_from_its_attempt() {
         ),
         // Every agent can write that, and only the Coordinator merges.
         (&[done, (Done, Some((&worker, Happened::Merged)))], review, false),
+        (&[done, (Done, Some((&chat, Happened::Merged)))], review, false),
+        (
+            &[(Failed, Some((&user, Happened::Failed)))],
+            "Then you stopped its agent, so the work isn't at the review.",
+            true,
+        ),
         (&[(Done, Some((&"ses_other".to_owned(), Happened::Finished)))], "Its work goes on to review.", false),
     ];
     for goal in ["Make the lamp turn", &long] {

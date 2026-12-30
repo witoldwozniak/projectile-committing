@@ -105,7 +105,10 @@ pub(crate) fn empty(look: Look) -> Window {
     window.store.arrange(&[HOME.to_owned()]);
     let coordinator =
         types::Session { id: "ses_coordinator".into(), directory: HOME.into(), ..types::Session::default() };
+    let other = types::Session { id: "ses_chat".into(), agent: Some("builder".into()), ..coordinator.clone() };
+    let coordinator = types::Session { agent: Some(types::COORDINATOR.into()), ..coordinator };
     hear(&mut window, Update::Session(Box::new(coordinator)));
+    hear(&mut window, Update::Session(Box::new(other)));
     let project = Project { name: "lighthouse".into(), directory: HOME.into(), state: ProjectState::Active };
     record(&mut window, PROJECT, Author::User, Content::Project(project));
     let provider = |id: &str, name: &str, subscription| Provider {
@@ -224,7 +227,7 @@ pub(crate) fn says(window: &mut Window, name: &str, at: usize, what: Happened, t
     says_as(window, "tasks", name, at, what, text, why);
 }
 
-/// The same, made by the conversation `by`. After the choice the program for tasks doesn't sign any more.
+/// The same, made by the conversation `by`, or by the "user". After the choice the program for tasks doesn't sign any more.
 pub(crate) fn says_as(
     window: &mut Window,
     by: &str,
@@ -246,7 +249,7 @@ pub(crate) fn says_as(
         at: BEGAN + 50 * MINUTE,
     };
     let id = format!("event_{name}_{at}_{}", window.part.revision);
-    record(window, &id, Author::Agent(by.into()), Content::Event(event));
+    record(window, &id, if by == "user" { Author::User } else { Author::Agent(by.into()) }, Content::Event(event));
 }
 
 pub(crate) const GOAL: &str = "Make the lamp turn once every ten seconds, and stop it when the door is open.";
