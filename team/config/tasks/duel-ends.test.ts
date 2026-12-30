@@ -37,7 +37,7 @@ test("the worktrees of the others go after their time, their commits stay, and w
 	const commit = world.git(trees[1]!, "rev-parse", "HEAD")
 	world.answer("chose yours", end("Open."))
 	await world.choose(duel, { winner: attempts[0]! })
-	const decided = async (id: string) => (await world.events(id)).filter(({ text }) => text.startsWith("The worktree"))
+	const decided = async (id: string) => (await world.events(id)).filter(({ text }) => text.startsWith("The separate copy"))
 	await until("the worktree of the second to go", async () => !existsSync(trees[1]!) && (await decided(attempts[1]!)).length > 0, 30_000).catch(async (problem) => {
 		throw new Error(`${problem.message}: ${JSON.stringify([await decided(attempts[1]!), await decided(attempts[2]!), await state(task), existsSync(trees[1]!), await world.sessions(trees[1]!)])}`)
 	})
