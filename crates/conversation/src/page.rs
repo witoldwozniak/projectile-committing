@@ -520,6 +520,16 @@ impl Turn {
         })
     }
 
+    /// Whether a single thought is all there is besides the answer.
+    pub fn only_thought(&self, talk: &Talk) -> bool {
+        let parts = || self.replies(talk).flat_map(|reply| reply.parts.iter());
+        let thoughts = parts().filter(|part| matches!(part, Part::Reasoning { text, .. } if !text.trim().is_empty()));
+        let steps = parts().any(|part| matches!(part, Part::Step(_)));
+        let texts = self.replies(talk).filter(|reply| reply.parts.iter().any(is_said) && !is_quiet(reply));
+        let failed = self.replies(talk).any(|reply| reply.failure.is_some() && !self.is_last(talk, reply));
+        thoughts.count() == 1 && !steps && !failed && texts.count() <= 1
+    }
+
     /// A turn in which the agent only decided to stay quiet isn't shown, whatever it thought before.
     fn is_shown(&self, talk: &Talk) -> bool {
         let quiet = |reply: &Reply| is_quiet(reply) && reply.steps().next().is_none() && reply.failure.is_none();

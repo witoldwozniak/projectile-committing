@@ -3128,3 +3128,78 @@ fn a_step_that_did_not_do_it_says_so_without_a_click_and_an_open_one_stays_in_it
     let marks = shown.lines().map(|line| line.matches('\u{301}').count()).max();
     assert!(shown.contains("What to do") && (1..20).contains(&marks.unwrap()), "{marks:?}");
 }
+
+/// Follows a turn from its beginning to its end, with `before` before its answer, and returns where the answer stood in
+/// each picture after its last word, and how often "Thinking" was said on the way.
+fn to_its_end(rows: i64, before: impl Fn(bool) -> Vec<Part>) -> (Vec<f32>, Vec<usize>) {
+    let earlier =
+        |n: i64| [user(&format!("m{n:02}"), n, "Light?"), reply(&format!("m{n:02}r"), n, 1, vec![text("Yes.")])];
+    let mut messages: Vec<Message> = (0..rows).flat_map(earlier).collect();
+    messages.push(user("v1", rows, "And now?"));
+    let mut s = with(Look::dark(), messages, Vec::new());
+    s.hear(Update::Works { session: ROOM.into(), works: true });
+    let mut drawn = open(s);
+    run(&mut drawn, 60);
+    let mut thinking = vec![words(&mut drawn).matches("Thinking").count()];
+    let says = "The lamp turns.\n\nIt is dim at night, and bright at dusk.\n\nThe end.";
+    let answered = || before(true).into_iter().chain([text(says)]).collect::<Vec<_>>();
+    let mut stood = Vec::new();
+    for message in [
+        unfinished(reply("v2", rows, 4, before(false))),
+        unfinished(reply("v2", rows, 4, before(true))),
+        unfinished(reply("v2", rows, 4, answered())),
+        reply("v2", rows, 4, answered()),
+    ] {
+        let done = matches!(&message, Message::Reply(reply) if reply.completed.is_some());
+        let message = Update::Message { session: ROOM.into(), message: Box::new(message) };
+        drawn.update(|s, tx| tell(s, message, tx));
+        run(&mut drawn, 60);
+        thinking.push(words(&mut drawn).matches("Thinking").count());
+        stood.extend(done.then(|| top(&drawn, "text-v2")));
+    }
+    drawn.update(|s, tx| tell(s, Update::Works { session: ROOM.into(), works: false }, tx));
+    for _ in 0..60 {
+        run(&mut drawn, 1);
+        stood.push(top(&drawn, "text-v2"));
+    }
+    (stood, thinking)
+}
+
+fn think(done: bool) -> Part {
+    Part::Reasoning { text: "Is it dusk?".into(), started: START, completed: done.then_some(START + 4000) }
+}
+
+#[test]
+fn an_answer_stays_where_it_is_when_the_turn_ends() {
+    let still = |stood: &[f32]| stood.iter().all(|at| (at - stood[0]).abs() < 0.5);
+    let up = |stood: &[f32]| stood.windows(2).all(|two| two[1] <= two[0] + 0.5);
+    let steps = |done| vec![does("a", StepState::Done), does("b", StepState::Done), think(done)];
+    let wrote = |done| {
+        let mut one = step("w", "write", "lamp.md", StepState::Done);
+        one.changes = vec![crate::scenes::change("lamp.md", 3, 1)];
+        vec![Part::Step(Box::new(one)), think(done)]
+    };
+    // In a short conversation, and in one that is scrolled to its end.
+    for rows in [1, 12] {
+        let (nothing, _) = to_its_end(rows, |_| Vec::new());
+        assert!(still(&nothing), "{rows}: {nothing:?}");
+        let (thought, _) = to_its_end(rows, |done| vec![think(done)]);
+        assert!(still(&thought), "{rows}: {thought:?}");
+        let (worked, _) = to_its_end(rows, steps);
+        assert!(up(&worked) && (rows == 1 || still(&worked)), "{rows}: {worked:?}");
+        let (changed, _) = to_its_end(rows, wrote);
+        assert!(up(&changed), "{rows}: {changed:?}");
+        let leap = changed.windows(2).map(|two| two[0] - two[1]).fold(0.0, f32::max);
+        assert!(leap < 20.0, "the card grows: {leap}, {changed:?}");
+    }
+}
+
+#[test]
+fn thinking_is_said_once_and_then_how_long_it_took() {
+    // Before the first word, while it thinks aloud, after that, while it answers, and when the answer is there.
+    let (_, thinking) = to_its_end(1, |done| vec![think(done)]);
+    assert_eq!(thinking, [1, 1, 0, 0, 0]);
+    let (_, thinking) =
+        to_its_end(1, |done| vec![does("a", StepState::Done)].into_iter().chain(done.then(|| think(true))).collect());
+    assert_eq!(thinking, [1, 1, 0, 0, 0], "between a step and the next");
+}
