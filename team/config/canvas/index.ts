@@ -194,7 +194,7 @@ const plugin: Plugin.Plugin = {
 			async heir(directory, path) {
 				for (const id of await store.showing(path)) {
 					if ((await stands(id)) === "ended") continue
-					// The display of one that was deleted is forgotten, so this one hasn't begun. It may be in this folder.
+					// One that isn't known hasn't begun, or was deleted within a week while nobody listened. It may be in this folder.
 					if (((await session(id))?.location.directory ?? directory) === directory) return id
 				}
 				return undefined
