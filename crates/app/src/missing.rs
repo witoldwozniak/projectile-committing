@@ -54,7 +54,7 @@ pub fn view(s: &App) -> Option<El> {
             .focusable(true)
             .shrink_by(0.0)
             // For a finger all of the row, and with a mouse no higher than a line.
-            .min_h(if look.icon >= size::TOUCH { look.icon } else { 22.0 })
+            .min_h(if look.icon >= size::TOUCH { look.icon } else { size::LOW })
             .center()
             .px(space::S)
             .radius(corner::ROW)

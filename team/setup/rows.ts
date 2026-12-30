@@ -4,7 +4,7 @@
 import type { Setups } from "../config/setups/setup.ts"
 import type { Computer } from "../needs.ts"
 import { Problem } from "../problem.ts"
-import { claude, models, protonPass, token, tools } from "./accounts.ts"
+import { claude, closed, models, protonPass, token, tools } from "./accounts.ts"
 import { agents } from "./agents.ts"
 import { claudeUpdate } from "./claude.ts"
 import { git } from "./git.ts"
@@ -97,14 +97,14 @@ export interface Row {
 	title: string
 	/** Why it is needed, in one sentence. */
 	why: string
-	/** Changes nothing. */
-	check(at: At): Promise<State>
+	/** Changes nothing. `undefined`: there is nothing to say, and the row doesn't show. */
+	check(at: At): Promise<State | undefined>
 	/** Throws a {@link Problem} with what to say when it didn't work. No secret may go to `say`. */
 	do?(at: At, given: Record<string, string>, say: Say): Promise<void>
 }
 
 /** In the order in which they stand in the window. */
-export const ROWS: Row[] = [uses, git, models, passCli(), protonPass, token, agents, claude, claudeUpdate, tools, sound]
+export const ROWS: Row[] = [uses, git, models, passCli(), protonPass, token, agents, claude, claudeUpdate, tools, closed, sound]
 
 /** The click on a button, with what was typed. */
 export interface Do {
@@ -122,9 +122,9 @@ export function look(at: At, rows = ROWS): Promise<Shown[]> {
 		rows.map(async (row) => {
 			const { id, group, title, why } = row
 			const state = await row.check(at).catch((problem: Error): State => ({ state: "unknown", says: problem.message }))
-			return { id, group, title, why, ...state }
+			return state && { id, group, title, why, ...state }
 		}),
-	)
+	).then((all) => all.filter((row) => row !== undefined))
 }
 
 /** Whether something is missing without which the team can't start. */
@@ -140,7 +140,7 @@ export async function carryOut(at: At, { id, given, shown }: Do, say: Say, rows 
 	try {
 		const now = await row.check(at)
 		// It came in another way, such as by a terminal.
-		if (now.state === "there" && now.button === undefined) return
+		if (!now || (now.state === "there" && now.button === undefined)) return
 		if (now.shows !== shown) return "Something else is missing by now than what stood here. Look at it again, then click once more."
 		await row.do(at, given, say)
 	} catch (problem) {

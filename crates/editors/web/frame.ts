@@ -355,7 +355,7 @@ function say(words: string, buttons: Record<string, () => void> = {}) {
   bar.setAttribute("role", "alert")
   bar.style.cssText =
     "position:fixed;inset:0 0 auto;z-index:9999;display:flex;gap:12px;align-items:center;padding:8px 16px;" +
-    "background:#222327;color:#dfe0e3;border-bottom:1px solid #28282d;font:14px/20px system-ui,sans-serif"
+    "background:#222327;color:#dfe0e3;border-bottom:1px solid #28282d;font:15px/20px system-ui,sans-serif"
   const text = document.createElement("span")
   text.textContent = words
   text.style.flex = "1"

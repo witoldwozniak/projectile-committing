@@ -105,7 +105,7 @@ mod tests {
     #[test]
     fn a_finger_gets_larger_buttons() {
         for look in [Look::dark(), Look::lighter()] {
-            for (look, row, icon) in [(look, size::ROW, 28.0), (look.for_touch(), size::TOUCH, size::TOUCH)] {
+            for (look, row, icon) in [(look, size::ROW, size::BUTTON), (look.for_touch(), size::TOUCH, size::TOUCH)] {
                 let drawn = host::draw(look, (200.0, 200.0), buttons);
                 let middle = |key: &str| drawn.find(key).unwrap().1;
                 assert_eq!((middle("button"), middle("icon")), (row / 2.0, row + icon / 2.0));

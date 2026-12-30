@@ -9,8 +9,8 @@ use crate::{Editor, EditorsHost, File, Focus, merge};
 
 /// How wide the text gets at most, so that lines stay easy to read.
 const WIDTH: f32 = 760.0;
-const WRITING: TextStyle = TextStyle::new(15.0, 400.0).lh(WRITING_LINE);
-const WRITING_LINE: f32 = 24.0;
+const WRITING: TextStyle = TextStyle::new(16.0, 400.0).lh(WRITING_LINE);
+const WRITING_LINE: f32 = 26.0;
 /// The sizes of the first three levels of headings. The others are as big as the text.
 const HEADINGS: [f32; 3] = [24.0, 20.0, 17.0];
 
@@ -236,7 +236,7 @@ fn spans(text: &str, look: &Look) -> Vec<Span> {
         let inner = line.trim_start();
         let fenced = ["```", "~~~"].into_iter().find(|mark| inner.starts_with(mark));
         if fence.is_some() || fenced.is_some() {
-            spans.push(Span::new(start, end).mono().size(13.0).color(look.muted));
+            spans.push(Span::new(start, end).mono().size(text::CODE.size).color(look.muted));
             fence = if fence.is_none() { fenced } else { fence.filter(|open| fenced != Some(open)) };
             continue;
         }
@@ -488,7 +488,7 @@ fn reading<H: EditorsHost>(s: &H, session: &str, doc: &Doc, place: &(String, Str
             replace(&mut doc.edit, at + 1..at + 2, if done { "x" } else { " " });
             wrote(s, &ticked, tx);
         })
-        .build(&s.look().kit())
+        .render(&look::markdown(&s.look().kit()))
 }
 
 /// A picture on a button, drawn with lines.
