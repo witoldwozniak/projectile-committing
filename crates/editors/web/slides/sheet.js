@@ -52,8 +52,13 @@ export class Sheet {
     const turn = (this.turn = (this.turn ?? 0) + 1);
     const loaded = new Promise((done) => this.frame.addEventListener("load", done, { once: true }));
     this.frame.srcdoc = paper.safe(this.style + MARKS, this.how);
+    this.loads = true;
     await loaded;
     if (turn !== this.turn) return;
+    this.loads = false;
+    // Picked on the page that was still there.
+    if (this.picked) this.again = this.#known(this.picked);
+    this.#letGo();
     this.paper = paper;
     this.stale = false;
     paper.bind(this.page);
@@ -61,6 +66,8 @@ export class Sheet {
     this.on.drawn?.();
     this.frame.contentWindow.scrollTo(left, top);
     this.#pickAgain();
+    if (this.opens && this.picked) this.#editPicked();
+    this.opens = false;
   }
 
   /** How to find `shown` on the page that comes after this one. */
@@ -109,6 +116,10 @@ export class Sheet {
       const target = this.#target(event.target);
       if (target) this.pick(target);
       else this.unpick();
+    });
+    page.addEventListener("mousedown", (event) => {
+      // A double click beside a text would select the whole page.
+      if (event.detail > 1 && !this.editing?.contains(event.target)) event.preventDefault();
     });
     page.addEventListener("dblclick", (event) => {
       if (this.editing) return;
@@ -174,6 +185,7 @@ export class Sheet {
 
   unpick() {
     this.#letGo();
+    this.opens = false;
     this.again = undefined;
     this.bar.hidden = true;
   }
@@ -189,6 +201,12 @@ export class Sheet {
   }
 
   edit(shown) {
+    if (this.loads) {
+      // This page is about to go, with all that would be typed there. The text is opened on the next one.
+      if (shown !== this.picked) this.pick(shown);
+      this.opens = true;
+      return;
+    }
     this.unpick();
     this.editing = shown;
     this.before = shown.innerHTML;

@@ -84,6 +84,10 @@ fn an_icon_dropped_on_another_makes_a_folder_and_beside_it_moves() {
     assert_eq!(strip_of(&drawn.state), "Li(GaHa)(OrMu)");
     drag(&mut drawn, "project-/work/garden", "project-/work/lighthouse", -18.0);
     assert_eq!(strip_of(&drawn.state), "GaLi(Ha)(OrMu)");
+    drag(&mut drawn, "project-/work/lighthouse", "to-home", 0.0);
+    assert_eq!(strip_of(&drawn.state), "LiGa(Ha)(OrMu)", "whatever is above the first one means the top");
+    drag(&mut drawn, "project-/work/garden", "project-/work/lighthouse", -6.0);
+    assert_eq!(strip_of(&drawn.state), "GaLi(Ha)(OrMu)");
     assert!(drawn.state.part.drag.is_none(), "nothing is dragged any more");
     // It is there in the next window.
     let kept: Kept = serde_json::from_value(drawn.state.kept[kept::PART].clone()).unwrap();
@@ -105,6 +109,64 @@ fn a_folder_opens_closes_and_still_says_that_something_is_new() {
     click(&mut drawn, "folder-1");
     settle(&mut drawn);
     assert!(drawn.find("project-/work/garden").is_some());
+}
+
+/// Types a letter. Before the next frame takes it in, `change` happens.
+fn letter_then(drawn: &mut Runtime<Window>, change: impl FnOnce(&mut Window)) {
+    drawn.key(KeyEvent { key: Key::Text("q".into()), mods: Mods::NONE });
+    // `Runtime::update` would draw before the letter is taken in.
+    change(&mut drawn.state);
+    drawn.frame(1.0 / 60.0);
+}
+
+/// It was typed before the field was gone from the screen, and comes after.
+#[test]
+fn a_letter_that_comes_too_late_goes_nowhere() {
+    let mut finds = drawn(project(Look::dark()));
+    finds.update(|s, tx| finder::open(s, Mode::Search, tx));
+    settle(&mut finds);
+    letter_then(&mut finds, |_| ());
+    assert_eq!(finds.state.part.finder.as_ref().unwrap().query.text, "q", "the field has the keyboard");
+    letter_then(&mut finds, |s| s.part.finder = None);
+    // Both keys are pressed within one frame.
+    finds.update(|s, tx| finder::open(s, Mode::Search, tx));
+    settle(&mut finds);
+    finds.key(KeyEvent { key: Key::Escape, mods: Mods::NONE });
+    letter_then(&mut finds, |_| ());
+    assert!(finds.state.part.finder.is_none());
+
+    let mut stage = project(Look::dark());
+    stage.place = Place::Session("ses_garden".into());
+    let mut names = drawn(stage);
+    for key in ["project-menu", "menu-folder", "folder-name"] {
+        click(&mut names, key);
+        settle(&mut names);
+    }
+    let name = |names: &Runtime<Window>| names.state.part.menu.as_ref().unwrap().name.text.clone();
+    let before = name(&names);
+    letter_then(&mut names, |_| ());
+    let after = name(&names);
+    assert_ne!(after, before, "the field has the keyboard");
+    letter_then(&mut names, |s| s.part.menu.as_mut().unwrap().of = menu::Of::Project("/work/garden".into()));
+    assert_eq!(name(&names), after, "another menu is open");
+
+    let mut stage = project(Look::dark());
+    stage.place = Place::Session("ses_garden".into());
+    let mut names = drawn(stage);
+    for key in ["project-menu", "menu-folder", "folder-name"] {
+        click(&mut names, key);
+        settle(&mut names);
+    }
+    letter_then(&mut names, |s| s.part.menu = None);
+
+    let mut resets = drawn(usage(Look::dark()));
+    for key in ["add-reset-claude", "reset-date"] {
+        click(&mut resets, key);
+        settle(&mut resets);
+    }
+    letter_then(&mut resets, |_| ());
+    assert!(resets.state.part.usage.date() == Some("q"), "the field has the keyboard");
+    letter_then(&mut resets, |s| s.part.usage = usage::State::default());
 }
 
 #[test]
@@ -324,6 +386,42 @@ fn a_folder_becomes_a_project_by_its_whole_path() {
     drawn.frame(0.1);
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert_eq!(drawn.state.done, [Done::Went(Place::New("/work/new".into()))]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_picked_opens_under_its_own_name() {
+    let home = std::env::temp_dir().join(format!("picked-{}", std::process::id()));
+    let (folder, link) = (home.join("harbor"), home.join("link"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    let folder = folder.canonicalize().unwrap().to_str().unwrap().to_owned();
+    let picked = |answers: &[Option<std::path::PathBuf>]| {
+        let mut drawn = drawn(project(Look::dark()));
+        click(&mut drawn, "add-project");
+        for answer in answers {
+            click(&mut drawn, "pick-folder");
+            assert_eq!(drawn.file_dialog().expect("the window is open").0, rune::FileDialogKind::Folder);
+            drawn.resolve_file_dialog(answer.clone()).unwrap();
+            drawn.frame(0.1);
+            assert!(!drawn.state.part.picks);
+        }
+        drawn.state.done
+    };
+    assert_eq!(picked(&[None]), [], "it was closed again");
+    assert_eq!(picked(&[None, Some(link)]), [Done::Went(Place::New(folder))]);
+
+    let mut drawn = drawn(project(Look::dark()));
+    click(&mut drawn, "add-project");
+    drawn.update(|s, _| finder::write(s, "/work/typed"));
+    drawn.frame(0.1);
+    click(&mut drawn, "pick-folder");
+    drawn.resolve_file_dialog(Some(home.join("gone"))).unwrap();
+    drawn.frame(0.1);
+    assert!(words(&mut drawn).contains("gone can't be opened"));
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert_eq!(drawn.state.done, [Done::Went(Place::New("/work/typed".into()))], "what was typed is still there");
+    std::fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
@@ -981,6 +1079,18 @@ fn a_window_starts_from_what_another_one_kept() {
     stage.kept.insert(kept::PART.into(), serde_json::to_value(&other).unwrap());
     columns::swap(&mut stage, &mut Tx::default());
     assert_eq!(stage.part.kept, Kept { swapped: true, ..other });
+}
+
+#[test]
+fn a_menu_of_the_other_button_stands_at_the_pointer() {
+    let mut drawn = drawn(project(Look::dark()));
+    let (x, y) = drawn.find("project-/work/orchard").unwrap();
+    drawn.pointer_move(x, y);
+    drawn.secondary_down(x, y);
+    drawn.secondary_up(x, y);
+    settle(&mut drawn);
+    let ([left, top, ..], _) = drawn.presented("menu").expect("it is open");
+    assert_eq!((left, top), (x, y));
 }
 
 #[test]

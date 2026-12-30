@@ -222,6 +222,7 @@ fn carry_out<H: EditorsHost>(s: &mut H, place: &At, told: Value, tx: &mut Tx) ->
     match (told, session) {
         (Told::Say(words), _) => s.say(words),
         (Told::Keep(value), _) => keep(s, place, value),
+        (Told::Present(on), _) => return s.present(place, on, tx),
         (Told::Comment { lines, about, text }, Some(session)) => {
             let insert = match lines {
                 Some(lines) => Insert::Comment { path: path.clone(), lines, text: format!("On \"{about}\": {text}") },

@@ -1,6 +1,6 @@
 .slides, .design { height: 100%; display: flex; flex-direction: column; min-width: 0; }
-.slides header, .design header { display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 8px; flex: none;
-  border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.slides header, .design header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 40px; padding: 5px 8px;
+  box-sizing: border-box; flex: none; border-bottom: 1px solid var(--line); }
 .slides .where, .design .where { color: var(--muted); padding: 0 8px; white-space: nowrap; }
 .slides .gap, .design .gap { flex: 1; }
 .slides main { flex: 1; min-height: 0; display: flex; }
@@ -23,6 +23,12 @@
 .slides .none, .design .none { position: absolute; inset: 0; display: grid; place-content: center; margin: 0;
   color: var(--muted); }
 .slides .none[hidden], .design .none[hidden] { display: none; }
+.slides .export { position: relative; }
+.slides .menu { position: absolute; z-index: 5; right: 0; top: 32px; display: flex; flex-direction: column; padding: 4px; border-radius: 6px;
+  background: var(--raised); border: 1px solid var(--line); box-shadow: 0 6px 20px #0006; }
+.slides .menu[hidden] { display: none; }
+.slides .menu button { height: auto; text-align: left; padding: 6px 10px; }
+.slides .menu small { display: block; color: var(--muted); font-size: 12px; }
 .slides.presents { position: fixed; inset: 0; z-index: 10; background: #000; }
 .slides.presents header, .slides.presents nav { display: none; }
 .bar { position: absolute; z-index: 2; display: flex; gap: 2px; padding: 4px; border-radius: 6px;
@@ -30,4 +36,4 @@
 .bar[hidden], .bar form[hidden], .bar .away, .bar button[hidden] { display: none; }
 .bar form { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .bar textarea { width: 260px; resize: vertical; }
-@media (max-width: 620px) { .slides nav { display: none; } }
+@media (max-width: 620px) { .slides nav { display: none; } .slides .menu { right: auto; left: 0; } }
