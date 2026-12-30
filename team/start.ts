@@ -12,6 +12,7 @@ import { inFront, started } from "./front/front.ts"
 import { HOME as home, moveOldHome, narrow, OLD_HOME, ownTemporary } from "./home.ts"
 import { Problem } from "./problem.ts"
 import { REPOSITORY } from "./repository.ts"
+import { watchRules, type Rules } from "./rules.ts"
 import { author as readAuthor } from "./setup/git.ts"
 import { lacks } from "./setup/rows.ts"
 import { here } from "./setup/run.ts"
@@ -144,13 +145,16 @@ async function connect() {
 	}
 }
 
+/** Where the rules of the agents are, and what holds them to those (`rules.ts`). */
+const RULES = [join(import.meta.dir, "config"), join(import.meta.dir, "front"), join(import.meta.dir, "../crates/delivery/plugin")]
+
 /** What says to a window what setting up needs, and does it (`setup/run.ts`). */
 const setup = JSON.stringify([process.execPath, ...PLAIN, join(import.meta.dir, "setup/run.ts")])
 
 /** Starts the server for the team, or for connecting a provider. `signal` ends what the start is doing, and `before` is done
  * right before the server starts. */
 async function start(signal?: AbortSignal, before?: (password: string) => Promise<void>) {
-	if (!existsSync(opencode)) throw new Problem("OpenCode isn't installed here. Run `bun install` in this folder first.")
+	needOpenCode()
 	need("git", "Install it with `sudo dnf install git`.")
 	need("gh", "Install it with `sudo dnf install gh`.")
 	const author = await gitAuthor()
@@ -268,6 +272,7 @@ class Team {
 	/** What was asked for before the server was ready. */
 	readonly #early: Request[] = []
 	#server: Bun.Subprocess | undefined
+	#rules: Rules | undefined
 	/** The programs beside the window, by their logs. */
 	readonly #beside = new Map<string, Bun.Subprocess>()
 	/** Set when the server is ready. */
@@ -318,6 +323,7 @@ class Team {
 			this.#server?.kill()
 			// What a start was doing ends with it. The problem that this causes isn't one, and another was thrown already.
 			await started.catch(() => {})
+			this.#rules?.end()
 			const open = [...this.#windows]
 			this.#windows.clear()
 			for (const window of open) window.kill()
@@ -342,6 +348,13 @@ class Team {
 
 	async #start(signal: AbortSignal) {
 		if (!(await this.#setUp(signal))) return this.stop()
+		needOpenCode()
+		// One for as long as the team runs, from before its server reads them.
+		this.#rules = watchRules(RULES, [opencode], (path) => {
+			// At once, and not as it would like to end: every moment counts in which it could go on without its rules.
+			this.#server?.kill("SIGKILL")
+			this.#end.reject(new Problem(`The team was stopped, because ${path} changed or went away while it ran. The rules of the agents are there, and without them an agent could do everything. If that was you, such as with \`git pull\`, open the app again. If not, look what an agent ran last before you do.`))
+		})
 		const { server, password, says, noGitHub, pass } = await start(signal, async (password) => {
 			void this.#keep(["projectile-committing-delivery"], deliveryLog, password, true).catch(this.#end.reject)
 			if (!(await tracked(signal))) console.error(NO_TRACKER)
@@ -638,6 +651,10 @@ function lastWords(file: number) {
 	} catch (problem) {
 		return `What it wrote can't be read: ${(problem as Error).message}`
 	}
+}
+
+function needOpenCode() {
+	if (!existsSync(opencode)) throw new Problem("OpenCode isn't installed here. Run `bun install` in this folder first.")
 }
 
 function need(program: string, advice: string) {

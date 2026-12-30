@@ -154,6 +154,8 @@ function standIn(does: string) {
 		mkdirSync(dirname(join(home, "team", file)), { recursive: true })
 		copyFileSync(join(import.meta.dir, file), join(home, "team", file))
 	}
+	// It has rules of the agents too, and has to be there.
+	mkdirSync(join(home, "crates/delivery/plugin"), { recursive: true })
 	writeFileSync(opencode, `#!/bin/sh\nexec ${process.execPath} -e '${does}'\n`)
 	chmodSync(opencode, 0o755)
 }
@@ -475,16 +477,21 @@ test("nothing that the user set for another OpenCode reaches the team", async ()
 	const agents = async () => {
 		await until("the window", () => written("windows") !== "")
 		const query = new URLSearchParams({ "location[directory]": project() })
-		const said = JSON.stringify([await ask(`agent?${query}`), await ask(`mcp?${query}`)])
+		// These come a moment later than the roles.
+		let servers: string[] = []
+		await until("the MCP servers", async () => (servers = (await ask(`mcp?${query}`)).map(({ name }: { name: string }) => name).sort()).includes("looks"))
+		const said = JSON.stringify([await ask(`agent?${query}`), servers])
 		await ask("session", { agent: "builder", location: { directory: project() } })
 		return said
 	}
-	const first = start("--desktop")
+	program("looks", `env | grep -i '^opencode_' | cut -d= -f1 | grep -v PRINT_LOGS | sort | tr '\\n' ' ' > "$HOME/looked"; mv "$HOME/looked" "$HOME/server-has"; exec sleep 60`)
+	const looks = serverWith({ mcp: { servers: { looks: { type: "local", command: ["looks"] } } } })
+	const first = start(looks, "--desktop")
 	const wanted = await agents()
 	expect(wanted).toContain("builder")
 	writeFileSync(join(home, "close"), "")
 	await first.exited
-	for (const name of ["close", "windows"]) rmSync(join(home, name))
+	for (const name of ["close", "windows", "server-has"]) rmSync(join(home, name), { force: true })
 
 	const variables = {
 		OPENCODE_CONFIG: file("mine.json", "by_file"),
@@ -500,13 +507,13 @@ test("nothing that the user set for another OpenCode reaches the team", async ()
 		OPENCODE_OF_TOMORROW: "1",
 		opencode_config: "small",
 	}
-	const team = start(variables, "--desktop")
+	const team = start({ ...looks, ...variables }, "--desktop")
 	expect(await agents()).toBe(wanted)
 	for (const program of ["window", "delivery"]) expect([program, written(`${program}-has`)]).toEqual([program, "OPENCODE_SERVER_URL "])
 	expect(["usual", "by_file", "by_content", "by_folder", "other.db"].filter((name) => existsSync(join(home, name)))).toEqual([])
-	const [server] = running("opencode", `--port\0${port}\0`)
-	const has = readFileSync(`/proc/${server}/environ`, "utf8").split("\0").filter((line) => /^opencode_/i.test(line)).map((line) => line.split("=")[0]!).sort()
-	expect(has).toEqual(["OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_PROJECT_DISABLE", "OPENCODE_DISABLE_FREE_MODELS", "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_SERVER_PASSWORD"])
+	// A program that the server starts has what the server has, but for its password. The server itself may let nobody look.
+	await until("the program that looks", () => written("server-has") !== "")
+	expect(written("server-has").trim().split(" ")).toEqual(["OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_PROJECT_DISABLE", "OPENCODE_DISABLE_FREE_MODELS", "OPENCODE_DISABLE_MODELS_FETCH"])
 	writeFileSync(join(home, "close"), "")
 	expect(await team.exited).toBe(0)
 })
@@ -1564,4 +1571,25 @@ test("a note that a power cut left half written keeps nobody from starting", asy
 		expect([written("problems"), versions()]).toEqual(["", ["two "]])
 		await close("two")
 	}
+})
+
+test("when the rules of the agents go away under a team, its server is gone before it can do without them", async () => {
+	version("one", "app")
+	openApp()
+	await until("the window", () => versions().length === 1)
+	const server = running("opencode", `--port\0${port}\0`)[0]!
+	renameSync(join(kept().app, "team/config"), join(home, "taken"))
+	const since = Date.now()
+	await until("the end of the server", () => commandOf(String(server)) === "")
+	expect(Date.now() - since).toBeLessThan(1000)
+	await until("the reason", () => written("problems") !== "")
+	expect(written("problems")).toContain("team/config changed or went away while it ran")
+	expect(await serverRuns()).toBe(false)
+})
+
+test("without OpenCode the start says what to do", async () => {
+	standIn("")
+	rmSync(join(home, "team/node_modules"), { recursive: true })
+	expect(await start("--desktop").exited).toBe(1)
+	expect(written("problems")).toContain("OpenCode isn't installed here. Run `bun install` in this folder first.")
 })
