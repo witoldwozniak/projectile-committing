@@ -70,6 +70,7 @@ fn a_restart_asks_before_it_cuts_off_an_agent_or_a_terminal() {
             let said = words(&mut drawn);
             assert!(said.contains(if terminal { "make, Terminal 1 in #" } else { "An agent, in #" }), "{said}");
             assert!(said.contains("Restart anyway") && drawn.state.closing.is_none(), "{said}");
+            closing::is_read(&drawn.state);
             click(&mut drawn, button);
             assert_eq!((drawn.state.restarting, drawn.state.closing.is_some()), (goes, goes));
             drawn.frame(0.2);
@@ -78,15 +79,15 @@ fn a_restart_asks_before_it_cuts_off_an_agent_or_a_terminal() {
 }
 
 #[test]
-fn whoever_closes_the_window_instead_of_an_answer_gets_no_restart() {
+fn closing_the_window_is_no_answer_to_whether_it_may_restart() {
     let mut app = app();
     app.store.apply(types::Update::Works { session: "ses_one".into(), works: true });
     let tx = &mut Tx::default();
     closing::restarts(&mut app, tx);
     answered(&mut app, Vec::new());
     closing::poll(&mut app, tx);
-    assert_eq!(closing::asked(&mut app, tx), CloseResponse::Close);
-    assert!(!app.restarting);
+    assert_eq!(closing::asked(&mut app, tx), CloseResponse::Defer);
+    assert!(app.restarting && closing::layer(&app).is_some(), "the question stands");
 }
 
 #[test]
@@ -103,12 +104,14 @@ fn closing_the_window_asks_before_it_stops_a_build() {
     assert_eq!(answer, CloseResponse::Defer);
     drawn.frame(0.1);
     assert!(words(&mut drawn).contains("A new version of the app is being built"));
+    closing::is_read(&drawn.state);
     click(&mut drawn, "closing-stay");
     assert!(drawn.state.leaves.is_none());
-    // A second time doesn't mean at once, because the first was answered.
+    // Once it is answered, it is asked again.
     drawn.update(|s, tx| answer = closing::asked(s, tx));
     assert_eq!(answer, CloseResponse::Defer);
     drawn.frame(0.2);
+    closing::is_read(&drawn.state);
     click(&mut drawn, "closing-anyway");
     assert!(drawn.state.leaves.is_none(), "nothing else is asked where no team ends");
 }

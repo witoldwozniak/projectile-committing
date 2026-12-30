@@ -43,6 +43,9 @@ impl ProjectsHost for Window {
         true
     }
     fn listed(&self) -> bool {
+        #[cfg(test)]
+        return !self.part.unlisted;
+        #[cfg(not(test))]
         true
     }
     fn open_duel(&mut self, duel: &str, _: &mut Tx) {
@@ -128,6 +131,13 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
+        Scene::new(
+            "projects/early",
+            "A request is here before the conversation that it comes from",
+            (900.0, 520.0),
+            early,
+            draw,
+        ),
         Scene::new("projects/first", "Nothing was written yet, and there is no project", (900.0, 520.0), first, draw),
         Scene::new("projects/work", "Tasks to start, and reports to ask for", (1300.0, 1300.0), work, draw),
         Scene::new("projects/many", "Home with 13 projects", (1400.0, 1500.0), many, draw),
@@ -459,6 +469,17 @@ fn found(look: Look) -> Window {
 }
 
 /// A question has the place of the text box, so its commands can't do anything.
+/// As in the first moments after a start.
+pub(crate) fn early(look: Look) -> Window {
+    let mut stage = start(look);
+    let asks = types::Request { id: "req_early".into(), session: Some(EARLY.into()), ..types::recordings::approval() };
+    stage.hear(Update::Asked(asks));
+    stage
+}
+
+/// The conversation of that request.
+pub(crate) const EARLY: &str = "ses_early";
+
 fn waiting(look: Look) -> Window {
     let mut stage = project(look);
     stage.part.no_text_box = true;

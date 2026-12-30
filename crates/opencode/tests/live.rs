@@ -772,16 +772,21 @@ fn going_back_names_what_a_thread_changed() {
     let write = |path: &str| json!({"tools": [{"name": "write", "input": {"path": path, "content": "new\n"}}]});
     let start_thread = json!({"tools": [{"name": "subagent", "input":
         {"agent": "general", "description": "Write", "prompt": "In the thread"}}]});
+    // While the step that started the thread hasn't ended, it sees the file too, and then nobody can tell who changed it.
+    let wait = json!({"tools": [{"name": "shell", "input":
+        {"command": "until [ -e ../ended ]; do sleep 0.1; done", "description": "Wait"}}]});
     let rules = json!({"rules": [
         {"said": "Hello", "turns": [{"text": "Hi."}]},
-        {"said": "In the thread", "turns": [write("thread.md"), {"text": "Thread done."}]},
+        {"said": "In the thread", "turns": [wait, write("thread.md"), {"text": "Thread done."}]},
         {"said": "<background-result", "turns": [{"text": "I heard."}], "again": true},
         {"said": "Begin", "turns": [write("own.md"), start_thread, {"text": "Started."}]},
     ]});
     let mut live = start(&rules);
-    let session = live.say_first("Hello");
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello");
     until_said(&mut live, &session, "Hi.");
     let to = live.say(&session, "Begin", When::Now);
+    until_said(&mut live, &session, "Started.");
+    std::fs::write(live.project.join("../ended"), "").unwrap();
     until_said(&mut live, &session, "I heard.");
     let (own, thread) = (live.project.join("own.md"), live.project.join("thread.md"));
     let back = |overwrite| Command::Rewind { session: session.clone(), to: to.clone(), files: true, overwrite };

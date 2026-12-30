@@ -374,6 +374,40 @@ fn what_the_server_did_not_answer_is_asked_again() {
     assert!(window.hear(&mut code).trouble.is_empty() && !code.outstanding());
 }
 
+/// The client's list ends after the newest 500. They are shown at once, but only the rest makes it all of them.
+#[test]
+fn older_conversations_follow_the_newest_500() {
+    let (mut code, asked) = asking();
+    let mut window = Window::default();
+    let row = |at: usize| session(&format!("ses_{at}"), None, "/a", 1);
+    code.hear_lists((0..3).map(row).collect());
+    window.hear(&mut code);
+    asked.take(&code);
+    let epoch = code.sessions.now();
+    // Another 500 are newer now, so that none of the three is among them.
+    code.hear(Incoming::Sessions { sessions: (10..510).map(row).collect(), epoch });
+    assert_eq!(asked.take(&code), ["older conversations"], "the three aren't gone because they are old");
+    let news = code.poll();
+    assert_eq!(news.last(), Some(&Update::NewestSessions), "after the conversations themselves");
+    assert!(!news.contains(&Update::AllSessions));
+    news.into_iter().for_each(|update| window.0.apply(update));
+    assert!(window.0.session("ses_509").is_some() && window.0.session("ses_2").is_some());
+
+    code.hear_call(Heard::AllSessions { epoch, sessions: Err(refused()) });
+    let trouble = &window.hear(&mut code).trouble;
+    assert!(trouble.iter().any(|why| why.starts_with("The older conversations didn't load: ")), "{trouble:?}");
+    code.ask_again();
+    assert!(asked.take(&code).contains(&"conversations".to_owned()));
+
+    let all = (1..3).chain(10..700).map(row).collect();
+    code.hear_call(Heard::AllSessions { epoch, sessions: Ok(all) });
+    let news = code.poll();
+    assert!(news.iter().any(|news| matches!(news, Update::AllSessions)));
+    news.into_iter().for_each(|update| window.0.apply(update));
+    assert!(window.0.trouble.is_empty() && window.0.session("ses_699").is_some());
+    assert_eq!(asked.take(&code), ["details", "lookup ses_0"], "only what isn't on the whole list may be gone");
+}
+
 /// Whatever fails and wherever the person reads of it.
 #[test]
 fn no_reason_shows_the_method_the_address_or_the_status_of_a_call() {
