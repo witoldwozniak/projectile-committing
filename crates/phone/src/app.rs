@@ -686,7 +686,7 @@ impl App {
     /// Runs the command that lets the Coordinator write a report, after what it does now.
     fn ask_for_a_report(&mut self, Wanted { home, session }: Wanted) {
         self.ask_for(&session);
-        let shortcut = Some(format!("command:{}", projects::UPDATE_NOW));
+        let shortcut = Some(format!("command:{}", projects::REPORT));
         let prompt = Prompt { id: self.agents.message_id(), shortcut, ..Prompt::default() };
         projects::report_asked(self, &home, prompt.id.clone());
         self.send(Command::Send { session, prompt, when: When::Queued });
