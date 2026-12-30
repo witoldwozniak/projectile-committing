@@ -165,6 +165,16 @@ fn is_done(state: &State, place: &At) -> bool {
     state.files.get(place).is_none_or(|file| file.is_saved() && !file.is_saving())
 }
 
+/// Whether something of the user's isn't in the file `path` of `directory` yet, or in one below it.
+pub fn is_unsaved(state: &State, directory: &str, path: &str) -> bool {
+    let below = format!("{path}/");
+    let is_in = |(of, one): &&At| of == directory && (one == path || one.starts_with(&below));
+    let open = state.files.keys().chain(state.docs.keys());
+    #[cfg(not(target_arch = "wasm32"))]
+    let open = open.chain(state.pages.keys()).chain(state.parts.keys());
+    open.filter(is_in).any(|place| !is_done(state, place))
+}
+
 /// Looks from time to time what is in the trash of the project that is open, so that [`notice`] can tell of it.
 fn look<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
     let Place::Session(session) = s.place() else { return };
