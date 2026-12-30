@@ -61,6 +61,10 @@ const OPENCODE: &[(&str, &str, Care)] = &[
     ("POST", "/api/session/{ses}/view", Care::None),
     ("POST", "/api/experimental/session/{ses}/wait", Care::None),
     ("GET", "/api/experimental/session/{ses}/context/usage", Care::None),
+    // The commands that agents left running: which there are, what one wrote, and its end.
+    ("GET", "/api/experimental/job", Care::None),
+    ("GET", "/api/shell/{sh}/output", Care::InFolder),
+    ("POST", "/api/experimental/job/{sh}/cancel", Care::None),
     // What a message can do: wait in the queue, run a command of the user's, be told to an agent, make a copy. Going back
     // isn't among them, because it can change files.
     ("GET", "/api/session/{ses}/inbox", Care::None),
