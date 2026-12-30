@@ -17,6 +17,7 @@ it, asks for the content through `host::Host`, and says when the user types.
 | `attached.rs` | Pictures, PDFs and text that came with a message |
 | `links.rs` | Where a link leads |
 | `web.rs`, `term.rs` | The browser and the terminal. Not in a browser build, where `elsewhere/` says so |
+| `shortcuts.rs` | What the keys of the window do here. The list of all is `crates/host/src/keys.rs` |
 | `terminals.rs` | What runs in the terminals, and what they are called |
 | `opened.rs` | What the user opened gets the keyboard, and what they press until then |
 | `gate.rs` | What a web page of the project gets, and that nothing leaves it |
