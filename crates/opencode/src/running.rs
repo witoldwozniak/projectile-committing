@@ -7,15 +7,12 @@ use opencode_kit::client::Server;
 use serde_json::Value;
 use types::agents::{Refusal, Running};
 
-use crate::server::encode;
+use crate::files::{is_shell, list_of, name_of};
 
 /// How many conversations are asked at the same time for what runs in them.
 const AT_ONCE: usize = 16;
 /// How long all of them together may take. The window that closes waits a little longer (`crates/app/src/closing.rs`).
 const ANSWERS: Duration = Duration::from_millis(2500);
-/// What stands in a terminal's foreground when nothing runs in it.
-const SHELLS: [&str; 13] =
-    ["sh", "bash", "zsh", "fish", "dash", "ash", "ksh", "mksh", "csh", "tcsh", "nu", "xonsh", "elvish"];
 
 /// What runs in the terminals of `sessions`. OpenCode's client blocks its thread, so asking many at the same time takes as
 /// many threads.
@@ -25,7 +22,7 @@ pub(crate) fn in_terminals(server: &Server, sessions: &[String]) -> Result<Vec<R
         let mut found = Vec::new();
         for session in sessions {
             // OpenCode's own list of terminals leaves out what runs.
-            let path = format!("/api/experimental/session/{}/terminal", encode(session));
+            let path = list_of(session);
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(Refusal::Failed("OpenCode took too long to say what runs in terminals.".into()));
@@ -54,16 +51,11 @@ pub(crate) fn in_terminals(server: &Server, sessions: &[String]) -> Result<Vec<R
 
 /// What the terminal `info` runs besides its shell.
 fn runs_in(session: &str, info: &Value) -> Option<Running> {
-    if info["status"] != "running" {
+    if info["status"] != "running" || is_shell(info) {
         return None;
     }
-    let program = info["foregroundProcess"].as_str();
-    // One that signs somebody in has a line before its name.
-    if program.is_some_and(|name| SHELLS.contains(&name.trim_start_matches('-'))) {
-        return None;
-    }
-    let terminal = info["userTitle"].as_str().or(info["title"].as_str()).unwrap_or_default().to_owned();
-    Some(Running { session: session.to_owned(), terminal, program: program.map(str::to_owned) })
+    let program = info["foregroundProcess"].as_str().map(str::to_owned);
+    Some(Running { session: session.to_owned(), terminal: name_of(info), program })
 }
 
 #[cfg(test)]

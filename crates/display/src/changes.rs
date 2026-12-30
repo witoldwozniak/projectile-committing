@@ -32,7 +32,12 @@ struct Changes {
     problem: Option<String>,
     /// Something may have changed since.
     old: bool,
-    asked: bool,
+    /// When it was asked for, on the window's clock, until the answer comes.
+    asked: Option<f64>,
+    /// When it is asked for again although nobody said that something changed.
+    again: f64,
+    /// What came last, so that the same again costs nothing.
+    last: Vec<Change>,
     /// A part of it isn't written like a change, so it may do more than it shows.
     unread: bool,
     /// What it does besides its lines, such as moving the file.
@@ -49,6 +54,12 @@ struct Long {
     /// The most letters in it without a place to break the line, or [`usize::MAX`] when Rune cuts it anyway.
     run: usize,
 }
+
+/// So many seconds after an answer the changes are asked for again while they are on screen: nobody tells the window what the
+/// user does in their own editor.
+const LOOK: f64 = 5.0;
+/// And at least so many times as long as the answer took.
+const RESTS: f64 = 10.0;
 
 /// Rune draws no more bytes of a line than these (`MAX_SHAPED_LINE_BYTES` in its `diff/view/rows.rs`).
 const SHAPED: usize = 4096;
@@ -72,6 +83,11 @@ fn long(kind: LineKind, text: &str) -> Option<Long> {
 impl All {
     pub fn arrived(&mut self, id: &Id, changes: &[Change]) {
         let entry = self.0.entry(id.clone()).or_default();
+        entry.asked = None;
+        if entry.here.is_some() && entry.problem.is_none() && entry.last == changes {
+            return;
+        }
+        entry.last = changes.to_vec();
         let files: Vec<_> = changes.iter().flat_map(|change| parse(&spelled(&patch(change)))).collect();
         entry.long = HashMap::new();
         let mut lines = Vec::new();
@@ -95,7 +111,7 @@ impl All {
         }
         entry.counts = changes.iter().fold((0, 0), |(more, less), change| (more + change.added, less + change.removed));
         entry.hidden = changes.iter().filter_map(hidden).collect();
-        (entry.problem, entry.asked) = (None, false);
+        entry.problem = None;
         (entry.unread, entry.notes) = (twice, changes.iter().filter_map(endings).collect());
     }
 
@@ -136,14 +152,26 @@ impl All {
 
     pub fn failed(&mut self, id: &Id, why: &str) {
         let entry = self.0.entry(id.clone()).or_default();
-        (entry.problem, entry.asked) = (Some(why.to_owned()), false);
+        (entry.problem, entry.asked) = (Some(why.to_owned()), None);
+    }
+
+    /// The answer to `id` came just now, so the next question has time.
+    pub fn answered(&mut self, id: &Id, now: f64) {
+        let Some(entry) = self.0.get_mut(id) else { return };
+        let took = entry.asked.map_or(0.0, |asked| now - asked);
+        entry.again = now + LOOK.max(took * RESTS);
+    }
+
+    /// The user opens it, so it is asked for at once.
+    pub fn opened(&mut self, id: &Id) {
+        self.0.entry(id.clone()).or_default().old = true;
     }
 
     /// Something may have changed. What a request would do stays the same, and once it's answered nobody can say it again.
     pub fn gap(&mut self) {
         for (id, changes) in &mut self.0 {
             changes.old = matches!(id, Id::Since(..)) || changes.here.is_none();
-            changes.asked = false;
+            changes.asked = None;
         }
     }
 
@@ -446,14 +474,24 @@ fn whole<H: DisplayHost>(s: &H, id: &Id, row_of: DiffRowMeta, room: &str) -> Opt
     Some(if let Some(color) = color { shown.fill(color.alpha(0.12)) } else { shown })
 }
 
-/// Asks for the changes when they aren't here or may be old.
-pub fn need<H: DisplayHost>(s: &mut H, id: &Id) {
+/// Asks for the changes when they aren't here or may be old, and again from time to time. Call it before each frame while they
+/// are on screen.
+pub fn need<H: DisplayHost>(s: &mut H, id: &Id, tx: &mut Tx) {
+    let now = s.clock();
     let entry =
         s.display_mut().changes.0.entry(id.clone()).or_insert_with(|| Changes { old: true, ..Changes::default() });
-    if entry.asked || !entry.old {
+    if entry.asked.is_some() {
         return;
     }
-    (entry.old, entry.asked) = (false, true);
+    // What a request would do stays the same.
+    let is_due = matches!(id, Id::Since(..)) && now >= entry.again;
+    if !entry.old && !is_due {
+        if matches!(id, Id::Since(..)) {
+            tx.wake_after(std::time::Duration::from_secs_f64(entry.again - now));
+        }
+        return;
+    }
+    (entry.old, entry.asked) = (false, Some(now));
     let command = match id.clone() {
         Id::Since(directory, since) => Command::Changes { directory, since },
         Id::Asked(request, path) => Command::AskedChange { request, path },

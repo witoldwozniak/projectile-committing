@@ -6,7 +6,6 @@ use opencode_kit::async_task::sleep_async;
 use opencode_kit::client::{Server, UploadError, data_url};
 use opencode_kit::integration::location_query;
 use opencode_kit::persistent_pty::TerminalCreate;
-use opencode_kit::pty::PtyStatus;
 use opencode_kit::wire_error::{WireError, WireKind};
 use serde_json::{Value, json};
 use types::agents::{Entry, Refusal, Since, Terminal, Update};
@@ -74,7 +73,7 @@ pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Tick
     let result = match what {
         What::Terminals { session } => return terminals(server, shared, ticket, session).await,
         What::StartTerminal { session, folder, name, command } => {
-            let terminal = TerminalCreate::new(name);
+            let terminal = TerminalCreate::new(&*name);
             let terminal = match command {
                 // The server ends a terminal with its program, so the person's shell follows.
                 Some(command) => {
@@ -95,7 +94,20 @@ pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Tick
                 Ok(folder) => server.terminal_create(&session, &terminal.cwd(folder)).await,
                 Err(error) => Err(error),
             };
-            return changed_terminals(server, shared, ticket, started.map(|_| ()), Some(session)).await;
+            // The title from the start goes as soon as the shell sets its own, and only one that is given later stays.
+            let named = match started {
+                Ok(info) => server.terminal_rename(&info.id, Some(&name)).await.map(|_| ()),
+                Err(error) => return vec![refused(ticket, terminal_refusal(&error))],
+            };
+            let Err(error) = named else {
+                return changed_terminals(server, shared, ticket, Ok(()), Some(session)).await;
+            };
+            // It runs all the same.
+            let mut heard = terminals(server, shared, None, session).await;
+            let why = terminal_refusal(&error);
+            let why = format!("The terminal runs, but it may lose its name: {}", why.words());
+            heard.push(refused(ticket, Refusal::Failed(why)));
+            return heard;
         }
         What::EndTerminal { terminal, session } => {
             let ended = server.terminal_remove(&terminal).await;
@@ -443,16 +455,41 @@ fn mime(path: &str, bytes: &[u8]) -> &'static str {
 
 // Terminals
 
+/// What stands in a terminal's foreground when nothing runs in it.
+const SHELLS: [&str; 13] =
+    ["sh", "bash", "zsh", "fish", "dash", "ash", "ksh", "mksh", "csh", "tcsh", "nu", "xonsh", "elvish"];
+
+/// The address of the list of a conversation's terminals.
+pub(crate) fn list_of(session: &str) -> String {
+    format!("/api/experimental/session/{}/terminal", encode(session))
+}
+
+/// Whether only a shell is in front, which waits. One that signs somebody in has a line before its name.
+pub(crate) fn is_shell(info: &Value) -> bool {
+    info["foregroundProcess"].as_str().is_some_and(|name| SHELLS.contains(&name.trim_start_matches('-')))
+}
+
+/// What somebody called the terminal, or else its shell.
+pub(crate) fn name_of(info: &Value) -> String {
+    info["userTitle"].as_str().or(info["title"].as_str()).unwrap_or_default().to_owned()
+}
+
+fn terminal(info: &Value) -> Terminal {
+    let text = |key: &str| info[key].as_str().unwrap_or_default().to_owned();
+    let runs = info["status"] == "running";
+    let program = info["foregroundProcess"].as_str().filter(|_| runs && !is_shell(info)).map(str::to_owned);
+    Terminal { id: text("id"), name: name_of(info), folder: text("cwd"), program, runs }
+}
+
 async fn terminals(server: &Server, shared: &Shared, ticket: Option<Ticket>, session: String) -> Vec<Heard> {
     let look = shared.look();
-    match server.terminal_list(&session).await {
+    // OpenCode's own list leaves out what runs.
+    match server.get(&list_of(&session)).await {
         Ok(list) => {
-            let terminals = list.into_iter().map(|info| Terminal {
-                id: info.id,
-                name: info.user_title.unwrap_or(info.title),
-                runs: matches!(info.status, PtyStatus::Running),
-            });
-            vec![Heard::Terminals { session, look, terminals: terminals.collect() }]
+            let Some(list) = list["data"].as_array() else {
+                return vec![refused(ticket, Refusal::Failed("OpenCode's list of terminals isn't one.".into()))];
+            };
+            vec![Heard::Terminals { session, look, terminals: list.iter().map(terminal).collect() }]
         }
         Err(error) => vec![refused(ticket, terminal_refusal(&error))],
     }
@@ -486,6 +523,25 @@ fn terminal_refusal(error: &WireError) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_says_what_runs_in_it_besides_its_shell() {
+        let info = |status: &str, program: Value| {
+            json!({"id": "pty_1", "title": "keeper@tower:/", "userTitle": "Terminal 1", "cwd": "/work", "status": status,
+                "foregroundProcess": program})
+        };
+        for (status, program, wanted) in [
+            ("running", json!("bun"), (Some("bun"), true)),
+            ("running", json!("-zsh"), (None, true)),
+            ("running", Value::Null, (None, true)),
+            ("exited", json!("bun"), (None, false)),
+            ("odd", json!("bun"), (None, false)),
+        ] {
+            let found = terminal(&info(status, program));
+            assert_eq!((found.program.as_deref(), found.runs), wanted, "{status}");
+            assert_eq!((&*found.id, &*found.name, &*found.folder), ("pty_1", "Terminal 1", "/work"));
+        }
+    }
 
     #[test]
     fn a_file_that_was_not_taken_has_a_reason_without_the_clients_words() {

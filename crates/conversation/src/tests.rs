@@ -1375,8 +1375,7 @@ fn a_menu_with_little_room_scrolls_to_its_last_entry() {
         drawn.set_viewport((SIZE.0, height), 1.0);
         run(&mut drawn, 60);
         for y in [20.0, height / 2.0, height - 20.0] {
-            crate::actions::open_all(&mut drawn.state, &On::new(ROOM, "m08"), Some([200.0, y]));
-            drawn.request_redraw();
+            drawn.update(move |s, _| crate::actions::open_all(s, &On::new(ROOM, "m08"), Some([200.0, y])));
             run(&mut drawn, 60);
             let ([_, top, _, high], _) = drawn.presented(&format!("menu-{ROOM}")).expect("it is open");
             assert!(top >= 0.0 && top + high <= height, "{height}, {y}: {top}, {high}");

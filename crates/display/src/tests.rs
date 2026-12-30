@@ -237,15 +237,251 @@ fn the_open_tab_and_plus_stay_in_view_when_tabs_need_more_room() {
 }
 
 #[test]
-fn what_plus_opens_wraps_in_a_narrow_display() {
+fn what_can_be_opened_has_one_column_in_a_narrow_display() {
     let stage = shows(Look::dark(), &[]);
     let Item::Chat { session } = thread(&stage) else { unreachable!() };
     let thread = format!("open-chat-{session}");
-    let mut drawn = drawn(stage, (320.0, 700.0));
-    let at = |key: &str| drawn.find(key).expect("it is drawn");
-    assert!(at(&thread).0 < 320.0 && at(&thread).1 > at("open-files").1, "it is on a line below");
-    click(&mut drawn, &thread);
-    assert_eq!(asked(&drawn.state).last().unwrap().1["item"]["session"], session);
+    for (width, columns) in [(320.0, 1), (900.0, 2)] {
+        let mut drawn = drawn(shows(Look::dark(), &[]), (width, 1000.0));
+        let elements = drawn.elements();
+        let rect = |key: &str| elements.iter().find(|one| one.path.ends_with(key)).expect("it is drawn").rect;
+        let tiles = look::Kind::ALL.map(|kind| rect(&format!("new-{}", kind.name())));
+        let mut lefts: Vec<i32> = tiles.iter().map(|[x, ..]| *x as i32).collect();
+        // All rows begin at one edge.
+        let rows = ["open-changes", "open-files", "open-browser", "open-terminal", "open-duel", "trash", &thread];
+        assert!(rows.iter().all(|row| rect(row)[0] as i32 == lefts[0]), "{width}");
+        lefts.sort_unstable();
+        lefts.dedup();
+        assert_eq!(lefts.len(), columns, "{width}");
+        assert!(tiles.iter().all(|[x, _, wide, _]| *x >= 0.0 && x + wide <= width), "{width}: {tiles:?}");
+        click(&mut drawn, &thread);
+        assert_eq!(asked(&drawn.state).last().unwrap().1["item"]["session"], session);
+    }
+}
+
+/// In the middle of an empty display, whatever its size.
+#[test]
+fn what_can_be_opened_stands_in_the_middle_of_an_empty_display() {
+    for size in [(900.0, 1100.0), (1300.0, 1400.0)] {
+        let drawn = drawn(shows(Look::dark(), &[]), size);
+        let lists = drawn.elements().into_iter().filter(|one| one.path.contains("/within/"));
+        let all: Vec<[f32; 4]> =
+            lists.map(|one| one.rect).filter(|[_, _, wide, high]| *wide > 0.0 && *high > 0.0).collect();
+        let edge = |at: usize, end: bool| {
+            let ends = all.iter().map(|rect| if end { rect[at] + rect[at + 2] } else { rect[at] });
+            ends.reduce(if end { f32::max } else { f32::min }).unwrap()
+        };
+        let (left, right) = (edge(0, false), size.0 - edge(0, true));
+        let (top, bottom) = (edge(1, false) - look::size::HEADING - look::size::LINE, size.1 - edge(1, true));
+        assert!((left - right).abs() < 2.0 && (top - bottom).abs() < 2.0, "{left} {right}, {top} {bottom}");
+    }
+}
+
+/// Each says what it does to a screen reader, and Tab gets there.
+#[test]
+fn all_that_can_be_opened_works_with_the_keyboard() {
+    let mut drawn = drawn(busy(Look::dark()), (900.0, 1200.0));
+    let mut reached = Vec::new();
+    for _ in 0..40 {
+        drawn.key(KeyEvent { key: rune::Key::Tab, mods: rune::Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+        let focused = drawn.elements().into_iter().find(|one| one.focused).map(|one| one.path.to_string());
+        reached.extend(focused);
+    }
+    let rows = ["night.md", "open-changes", "open-files", "display-address", "open-terminal"];
+    let rows = rows.into_iter().chain(["open-terminal-pty_0", "open-duel", "new-Document", "new-Whiteboard", "trash"]);
+    for row in rows {
+        assert!(reached.iter().any(|path| path.contains(row)), "{row}: {reached:?}");
+    }
+    let says = words(&mut drawn);
+    for name in ["Changes, 5 lines added, 1 removed", "New terminal", "Terminal lighthouse", "docs/night.md, not saved"]
+    {
+        assert!(says.contains(name), "{name}: {says}");
+    }
+}
+
+#[test]
+fn a_click_beside_the_address_is_enough_to_type_one() {
+    let mut drawn = drawn(shows(Look::dark(), &[]), (900.0, 1000.0));
+    click(&mut drawn, "open-browser");
+    let key = |key| KeyEvent { key, mods: rune::Mods::NONE };
+    drawn.key(key(rune::Key::Text("example.org".into())));
+    drawn.key(key(rune::Key::Enter));
+    drawn.frame(1.0 / 60.0);
+    let page = asked(&drawn.state).last().unwrap().1["item"]["address"].as_str().unwrap().to_owned();
+    assert_eq!(drawn.state.part.mine.0[&page].address, "https://example.org");
+}
+
+#[test]
+fn only_terminals_that_run_are_offered_by_a_short_name() {
+    let mut drawn = drawn(busy(Look::dark()), (900.0, 1200.0));
+    let says = words(&mut drawn);
+    assert!(says.contains("Terminal lighthouse") && says.contains("Terminal vim in lighthouse"), "{says}");
+    assert!(!says.contains("Sign-in"), "it has ended");
+    click(&mut drawn, "open-terminal-pty_0");
+    assert_eq!(asked(&drawn.state).last().unwrap().1["item"]["name"], "Terminal 1", "the name by which it is found");
+}
+
+/// The harness doesn't say when a program begins or ends in one.
+#[test]
+fn what_runs_in_a_terminal_is_looked_at_again_while_its_name_is_on_screen() {
+    let count = |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Terminals { .. }))).count();
+    let answers = |s: &mut Window, program: Option<&str>| {
+        let (folder, program) = ("/work/lighthouse".into(), program.map(str::to_owned));
+        let one = Terminal { id: "pty_1".into(), name: "Terminal 1".into(), folder, program, runs: true };
+        let update = Update::Terminals { session: ROOT.into(), terminals: vec![one] };
+        s.hear(update.clone());
+        hear(s, &update, &mut Tx::default());
+    };
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    answers(&mut stage, Some("bun"));
+    let mut drawn = drawn(stage, LONE);
+    assert!(words(&mut drawn).contains("bun in lighthouse"), "on its tab");
+    let s = &mut drawn.state;
+    let before = count(s);
+    let after = |s: &mut Window, seconds: f64| {
+        s.clock += seconds;
+        poll(s, &mut Tx::default());
+        count(s) - before
+    };
+    assert_eq!(after(s, 1.0), 0);
+    assert_eq!(after(s, 5.0), 1);
+    assert_eq!(after(s, 5.0), 1, "the first has no answer yet");
+    answers(s, None);
+    assert_eq!(after(s, 5.0), 2);
+    drawn.update(|_, _| {});
+    drawn.frame(1.0 / 60.0);
+    assert!(!words(&mut drawn).contains("bun in lighthouse"));
+    // Without a terminal and without the list, nobody sees one.
+    let mut stage = shows(Look::dark(), &[&[(a("docs/guide.md"), true)]]);
+    let before = count(&stage);
+    stage.clock += 60.0;
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(count(&stage), before);
+}
+
+/// A letter in each frame, while the server starts the terminal and the window attaches to it.
+#[test]
+fn whoever_opens_a_terminal_and_types_at_once_types_into_it() {
+    let mut drawn = drawn(shows(Look::dark(), &[]), LONE);
+    let terminal =
+        |id: &str, name: &str| Terminal { id: id.into(), name: name.into(), runs: true, ..Default::default() };
+    click(&mut drawn, "open-terminal");
+    let letters = "abcdefghijklmnopqrst";
+    for (at, letter) in letters.chars().enumerate() {
+        drawn.update(|s, tx| {
+            if at == 4 {
+                let tab =
+                    json!({"id": "1", "item": {"kind": "terminal", "name": "Terminal 2"}, "by": "user", "shown": 9});
+                let sides = json!([{"open": "1", "tabs": [tab]}]);
+                let canvas = json!({"revision": 9, "next": 2, "front": 0, "ratio": 0.5, "sides": sides});
+                hear(s, &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) }, tx);
+            }
+            if at == 8 {
+                let terminals = vec![terminal("pty_1", "Terminal 1"), terminal("pty_2", "Terminal 2")];
+                s.hear(Update::Terminals { session: ROOT.into(), terminals });
+            }
+            poll(s, tx);
+        });
+        // As the window hands it on: first to what is opening, and then to what has the keyboard.
+        let key = KeyEvent { key: rune::Key::Text(letter.into()), mods: rune::Mods::NONE };
+        let mut taken = false;
+        drawn.update(|s, tx| taken = press(s, &key, tx));
+        if !taken {
+            drawn.key(key);
+        }
+        drawn.frame(1.0 / 60.0);
+    }
+    assert_eq!(term::typed(&drawn.state, "pty_2"), letters);
+    assert!(!is_opening(&drawn.state));
+    assert!(drawn.elements().iter().any(|one| one.focused && one.path.ends_with("terminal-pty_2")));
+}
+
+/// What was opened may never come, and then the letters go nowhere else either.
+#[test]
+fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
+    let key = |key| KeyEvent { key, mods: rune::Mods::NONE };
+    let mut stage = shows(Look::dark(), &[]);
+    let terminal = Item::Terminal { name: "Terminal 9".into() };
+    show(&mut stage, ROOT, terminal.clone(), Beside::Tab, &mut Tx::default());
+    assert!(press(&mut stage, &key(rune::Key::Text("l".into())), &mut Tx::default()));
+    stage.clock += 9.0;
+    poll(&mut stage, &mut Tx::default());
+    assert!(is_opening(&stage));
+    stage.clock += 2.0;
+    poll(&mut stage, &mut Tx::default());
+    assert!(!is_opening(&stage));
+    assert!(matches!(stage.done.last(), Some(Done::Said(words)) if words.contains("what you typed for it is lost")));
+    // Escape and a click elsewhere do it at once.
+    show(&mut stage, ROOT, terminal.clone(), Beside::Tab, &mut Tx::default());
+    assert!(!press(&mut stage, &key(rune::Key::Escape), &mut Tx::default()) && !is_opening(&stage));
+    // A file that no editor opens takes no keyboard.
+    show(&mut stage, ROOT, a("src/lamp.rs"), Beside::Tab, &mut Tx::default());
+    assert!(!is_opening(&stage));
+}
+
+/// Nobody tells the window what the user does in their own editor or in a terminal.
+#[test]
+fn what_changed_is_asked_for_again_while_it_is_on_screen_and_when_it_is_opened() {
+    let count = |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Changes { .. }))).count();
+    let after = |s: &mut Window, seconds: f64| {
+        s.clock += seconds;
+        poll(s, &mut Tx::default());
+        count(s)
+    };
+    let answers = |s: &mut Window, added: u32| {
+        let last = s.done.iter().rposition(|done| matches!(done, Done::Sent(Command::Changes { .. }))).unwrap();
+        let change = types::Change {
+            path: "note.rs".into(),
+            change: types::ChangeKind::Modified,
+            added,
+            removed: 0,
+            patch: None,
+        };
+        let changes = vec![change];
+        hear(s, &Update::Changes { ticket: Ticket(last as u64 + 1), changes }, &mut Tx::default());
+    };
+    for mut stage in [shows(Look::dark(), &[]), shows(Look::dark(), &[&[(changes(), true)]])] {
+        assert_eq!(count(&stage), 1);
+        assert_eq!(after(&mut stage, 4.0), 1);
+        assert_eq!(after(&mut stage, 2.0), 2);
+        assert_eq!(after(&mut stage, 60.0), 2, "it has no answer yet");
+        answers(&mut stage, 7);
+        // It took a minute, so it rests for ten.
+        assert_eq!(after(&mut stage, 500.0), 2);
+        assert!(words(&mut drawn(stage, LONE)).contains('7'));
+    }
+    // The first click doesn't wait for that.
+    let mut stage = shows(Look::dark(), &[]);
+    show(&mut stage, ROOT, changes(), Beside::Tab, &mut Tx::default());
+    assert_eq!(after(&mut stage, 0.0), 2);
+    // Nobody sees them.
+    let mut stage = shows(Look::dark(), &[&[(a("docs/guide.md"), true)]]);
+    assert_eq!(after(&mut stage, 60.0), 0);
+}
+
+/// Nobody asked for it, so nobody hears that it didn't work.
+#[test]
+fn what_the_rows_say_is_asked_once_and_quietly() {
+    let mut stage = shows(Look::dark(), &[]);
+    let count = |s: &Window| {
+        let is = |done: &&Done| matches!(done, Done::Sent(Command::Changes { .. } | Command::Terminals { .. }));
+        s.done.iter().filter(is).count()
+    };
+    assert_eq!(count(&stage), 2);
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(count(&stage), 2);
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    let from = stage.done.len();
+    poll(&mut stage, &mut Tx::default());
+    let asked: Vec<u64> = (from as u64 + 1..=stage.done.len() as u64).collect();
+    assert_eq!(count(&stage), 4);
+    let refused = |ticket| Update::Refused { ticket: Ticket(ticket), why: Refusal::Failed("no Git here".into()) };
+    let quiet = asked.iter().filter(|ticket| shows_itself(&stage.part, &refused(**ticket)));
+    assert_eq!(quiet.count(), 2);
+    // With something open and "+" closed, nobody sees the rows.
+    let closed = shows(Look::dark(), &[&[(a("docs/guide.md"), true)]]);
+    assert_eq!(count(&closed), 0);
 }
 
 #[test]
@@ -452,7 +688,8 @@ fn what_can_be_opened_scrolls_and_begins_with_what_is_not_saved() {
     assert!(height(&page, &last) < 220.0, "{}", height(&page, &last));
     // With room, it leaves some to what is shown.
     let page = drawn(deleted(Look::dark()), LONE);
-    assert!(height(&page, "open-left-docs/night.md") > LONE.1 / 2.0);
+    let sheet = page.elements().into_iter().find(|one| one.path.ends_with("display-sheet")).expect("it is open").rect;
+    assert!(sheet[1] + sheet[3] < LONE.1 / 2.0, "{sheet:?}");
 }
 
 #[test]
@@ -1555,7 +1792,7 @@ fn a_terminal_of_a_new_conversation_opens_at_once_and_stays() {
 #[test]
 fn a_new_terminal_gets_a_name_that_is_free() {
     let mut stage = shows(Look::dark(), &[]);
-    let terminals = vec![Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true }];
+    let terminals = vec![Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true, ..Default::default() }];
     stage.hear(Update::Terminals { session: ROOT.into(), terminals });
     stage.done.clear();
     let mut drawn = drawn(stage, LONE);

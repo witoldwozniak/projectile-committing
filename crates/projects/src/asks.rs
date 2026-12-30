@@ -34,7 +34,7 @@ const TAKES: Time = bits::MINUTE;
 const AGAIN: Time = bits::DAY;
 
 /// The command that the team's plugin for tasks brings along. A server that has it starts tasks too.
-pub const UPDATE_NOW: &str = "update-now";
+pub const REPORT: &str = "report";
 
 #[derive(Default)]
 pub struct Asks {
@@ -102,7 +102,7 @@ struct Asked {
 }
 
 /// A report that the user wants: `session` is the conversation of the project's Coordinator. The window runs
-/// [`UPDATE_NOW`] there and says with [`sent`] as which message.
+/// [`REPORT`] there and says with [`sent`] as which message.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wanted {
     pub home: String,
@@ -389,8 +389,8 @@ fn ask<H: ProjectsHost>(s: &mut H, home: &str) {
     asks.wanted.push(Wanted { home: home.to_owned(), session });
 }
 
-/// "Update now" for the project in the folder `home`, or how it stands with the report that was asked for.
-pub fn update_now<H: ProjectsHost>(s: &H, home: &str) -> El {
+/// "Ask for a report" for the project in the folder `home`, or how it stands with the report that was asked for.
+pub fn ask_for_a_report<H: ProjectsHost>(s: &H, home: &str) -> El {
     let look = s.look();
     let asked = s.projects().asks.reports.get(home);
     let words = match asked {
@@ -400,7 +400,7 @@ pub fn update_now<H: ProjectsHost>(s: &H, home: &str) -> El {
         None => None,
     };
     let home = home.to_owned();
-    let button = small(look, &format!("update-{home}"), "Update now")
+    let button = small(look, &format!("update-{home}"), "Ask for a report")
         .help("Asks the project's coordinator for a report")
         .on_press(move |s: &mut H, _: &mut Tx| ask(s, &home));
     row()
@@ -446,7 +446,7 @@ fn nobody_would<H: ProjectsHost>(s: &H, home: &str, what: &str) -> Option<String
         None => unknown(),
         Some(Err(why)) => Some(format!("Whether the server can {what} couldn't be read: {why}")),
         Some(Ok(catalog)) => {
-            let has = |one: &types::Shortcut| one.kind == ShortcutKind::Command && one.name == UPDATE_NOW;
+            let has = |one: &types::Shortcut| one.kind == ShortcutKind::Command && one.name == REPORT;
             let words = format!("The server can't {what}, because the team's plugin for tasks isn't there.");
             (!catalog.shortcuts.iter().any(has)).then_some(words)
         }
