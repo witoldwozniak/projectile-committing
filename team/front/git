@@ -34,19 +34,20 @@ shift
 
 # The settings that name a program, as Git spells them.
 programs='^(core\.(fsmonitor|sshcommand|askpass|gitproxy|pager|editor|alternaterefscommand|hookspath)|sequence\.editor'
-programs+='|filter\..*\.(clean|smudge|process|required)|merge\..*\.driver|hook\..*\.command|submodule\..*\.update'
+programs+='|diff\.external|diff\..*\.(command|textconv)|filter\..*\.(clean|smudge|process|required)'
+programs+='|merge\..*\.driver|hook\..*\.command|submodule\..*\.update'
 programs+='|credential\.(.*\.)?helper|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|remote\..*\.(uploadpack|receivepack)'
 programs+='|lfs\.extension\..*\.(clean|smudge)|lfs\.customtransfer\..*\.path|lfs\.(.*\.)?standalonetransferagent|gc\.recentobjectshook|protocol\.ext\.allow)$'
 
 # Puts into `REPLY` what takes the place of one that the settings outside of the repository don't have. It does what Git does
-# without the setting, or nothing.
+# without the setting, or nothing. Without a command for differences, Git stops where it was told to use one.
 instead() {
 	REPLY=
 	case $1 in
 		core.fsmonitor | filter.*.required) REPLY=false ;;
 		core.sshcommand) REPLY=ssh ;;
 		core.gitproxy) REPLY=none ;;
-		core.pager | lfs.extension.*) REPLY=cat ;;
+		core.pager | lfs.extension.* | diff.*.textconv) REPLY=cat ;;
 		core.editor | sequence.editor | hook.*) REPLY=: ;;
 		core.alternaterefscommand) REPLY=true ;;
 		core.hookspath) REPLY=/dev/null ;;
