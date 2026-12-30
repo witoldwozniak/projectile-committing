@@ -4,7 +4,7 @@ import english from "@univerjs/preset-sheets-core/locales/en-US"
 import { CommandType, LocaleType, createUniver } from "@univerjs/presets"
 import type { ICellData, IWorkbookData } from "@univerjs/presets"
 import { connect, redoWithBoth, stay, tell } from "../frame"
-import { type Book, Stored } from "./stored"
+import { type Book, type Move, Stored } from "./stored"
 import "./style.css"
 
 stay()
@@ -91,8 +91,9 @@ const changed = connect({
   },
 })
 
-api.addEvent(api.Event.CommandExecuted, ({ type, id, options }) => {
+api.addEvent(api.Event.CommandExecuted, ({ type, id, params, options }) => {
   if (type !== CommandType.MUTATION) return
+  stored?.moved(id, params as Move)
   if (!options?.fromFormula && !options?.onlyLocal && !NOT_THE_USER.test(id)) changedByUser = true
   changed()
 })

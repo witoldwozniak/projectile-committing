@@ -9,6 +9,8 @@ export interface Cell {
   t?: unknown
   f?: string | null
   si?: string | null
+  /** A text with formats of its own. */
+  p?: { body?: { dataStream?: string } } | null
 }
 type Cells = Record<string, Record<string, Cell | null> | null>
 export interface Book {
@@ -52,7 +54,7 @@ class Reader {
   /** `instead` says what a cell with a lost value has instead, if anybody knows. */
   constructor(
     readonly book: Book,
-    private readonly instead: (key: string) => Cell | undefined = () => undefined,
+    private readonly instead: (key: string, at: string) => Cell | undefined = () => undefined,
   ) {
     this.byName = new Map(Object.entries(book.sheets).map(([id, sheet]) => [(sheet.name ?? "").toLowerCase(), id]))
     for (const [sheet, row, column, cell] of this.formulas())
@@ -83,6 +85,8 @@ class Reader {
         const without = part.replace(PLACE, (...found) => {
           const [, on, c1, left, r1, top, c2, end, r2, bottom, wc1, wide1, wc2, wide2, wr1, tall1, wr2, tall2] = found as string[]
           const name = on?.replace(/^'|'$/g, "").replaceAll("''", "'")
+          // Two sheets, and all between them.
+          if (name?.includes(":")) isClear = false
           const from = name === undefined ? sheet : this.byName.get(name.toLowerCase())
           const y = (fixed: string | undefined, text: string) => Number(text) - 1 + (fixed ? 0 : down)
           const x = (fixed: string | undefined, text: string) => columnOf(text) + (fixed ? 0 : right)
@@ -95,12 +99,14 @@ class Reader {
           inputs.push(values ?? "")
           return "\u0001"
         })
+        // The place is one end of a range, or the first cell of what a formula spills, or means the cell in this row.
+        if (/[:@]\s*\u0001|\u0001\s*[:#]/.test(without)) isClear = false
         // Any other word that isn't a function is a name, which can stand for cells.
         if (/[\p{L}_][\p{L}\p{N}_.]*(?!\s*\(|[\p{L}\p{N}_.])/u.test(without.replace(/\b(TRUE|FALSE)\b/gi, "").replace(/\d+(\.\d+)?e[+-]?\d+/gi, "")) || without.includes("["))
           isClear = false
-        return without
+        return without.replace(/\s+/g, "").toUpperCase()
       })
-      return isClear ? JSON.stringify([outside.join("").replace(/\s+/g, "").toUpperCase(), inputs]) : undefined
+      return isClear ? JSON.stringify([outside.join(""), inputs]) : undefined
     } finally {
       this.open.delete(at)
     }
@@ -135,16 +141,46 @@ class Reader {
 
   /** `null` for an empty cell, `undefined` for a result that nobody knows. */
   private value(sheet: string, row: number, column: number, cell: Cell | null | undefined): unknown {
-    if (!isFormula(cell)) return cell?.v ?? null
+    if (!isFormula(cell)) return cell?.p?.body?.dataStream?.trimEnd() ?? cell?.v ?? null
     if (!isLost(cell!.v)) return cell!.v
     const key = this.key(sheet, row, column, cell!)
-    return key === undefined ? undefined : this.instead(key)?.v
+    return key === undefined ? undefined : this.instead(key, `${sheet} ${row} ${column}`)?.v
   }
+}
+
+interface Range {
+  startRow: number
+  endRow: number
+  startColumn: number
+  endColumn: number
+}
+/** What Univer says about a change of where cells are. */
+export interface Move {
+  subUnitId?: string
+  range?: Partial<Range>
+  from?: { subUnitId: string }
+  to?: { subUnitId: string }
+  fromRange?: Range
+  toRange?: Range
+}
+
+/** A result of the file, in its cell. It goes along when that is moved. */
+interface Spot {
+  sheet: string
+  row: number
+  column: number
+  key: string
+  cell: Cell
 }
 
 /** The values of one file as it was opened. */
 export class Stored {
-  private readonly byKey = new Map<string, Cell>()
+  /** `null`: cells with this key have different values, as of a function that draws lots or asks for the weather. */
+  private readonly byKey = new Map<string, Cell | null>()
+  /** Where those cells are now. */
+  private spots: Spot[] = []
+  /** What went with its rows or columns, for when the user takes that back. */
+  private readonly gone: { where: string; spots: Spot[] }[] = []
   /** The key of each result, and for one that an agent left behind the key that it belongs to. */
   private readonly keys = new Map<string, string>()
 
@@ -154,6 +190,7 @@ export class Stored {
     before?: Stored,
   ) {
     const now = new Reader(book)
+    const all: Spot[] = []
     for (const [sheet, row, column, cell] of now.formulas()) {
       if (isLost(cell.v)) continue
       const key = now.key(sheet, row, column, cell)
@@ -164,17 +201,63 @@ export class Stored {
       const at = `${sheet} ${row} ${column}`
       const belongs = (isSame && before!.keys.get(at)) || key
       this.keys.set(at, belongs)
-      if (belongs === key) this.byKey.set(key, { v: cell.v, t: cell.t })
+      if (belongs !== key) continue
+      const has = this.byKey.get(key)
+      if (has === undefined) this.byKey.set(key, { v: cell.v, t: cell.t })
+      else if (has && has.v !== cell.v) this.byKey.set(key, null)
+      all.push({ sheet, row, column, key, cell: { v: cell.v, t: cell.t } })
+    }
+    this.spots = all.filter(({ key }) => this.byKey.get(key) === null)
+  }
+
+  /** Univer has carried out `id`, which may have moved cells. */
+  moved(id: string, { subUnitId, range, from, to, fromRange, toRange }: Move) {
+    const what = /^sheet\.mutation\.(?:(insert|remove)-(row|col)s?|(?:move|reorder)-(?:range|rows|columns))$/.exec(id)
+    if (!what || !this.spots.length && !this.gone.length) return
+    const [, change, line] = what
+    if (change) {
+      const is = line === "row" ? "row" : "column"
+      const [first, last] = line === "row" ? [range!.startRow!, range!.endRow!] : [range!.startColumn!, range!.endColumn!]
+      const [count, where] = [last - first + 1, `${subUnitId} ${line} ${first} ${last}`]
+      const on = (spot: Spot, from: number) => spot.sheet === subUnitId && spot[is] >= from
+      if (change === "insert") {
+        for (const spot of this.spots) if (on(spot, first)) spot[is] += count
+        if (this.gone.at(-1)?.where === where) this.spots.push(...this.gone.pop()!.spots)
+      } else {
+        const goes = (spot: Spot) => on(spot, first) && spot[is] <= last
+        this.gone.push({ where, spots: this.spots.filter(goes) })
+        this.spots = this.spots.filter((spot) => !goes(spot))
+        for (const spot of this.spots) if (on(spot, first)) spot[is] -= count
+      }
+    } else if (id.endsWith("move-range") && from && to && fromRange && toRange) {
+      const isIn = (spot: Spot, sheet: string, area: Range) =>
+        spot.sheet === sheet && spot.row >= area.startRow && spot.row <= area.endRow && spot.column >= area.startColumn && spot.column <= area.endColumn
+      const carried = this.spots.filter((spot) => isIn(spot, from.subUnitId, fromRange))
+      this.spots = this.spots.filter((spot) => carried.includes(spot) || !isIn(spot, to.subUnitId, toRange))
+      for (const spot of carried) {
+        spot.sheet = to.subUnitId
+        spot.row += toRange.startRow - fromRange.startRow
+        spot.column += toRange.startColumn - fromRange.startColumn
+      }
+    } else {
+      // Which one went where isn't followed, and a wrong value is worse than none.
+      this.spots = this.spots.filter((spot) => spot.sheet !== subUnitId)
+      this.gone.length = 0
     }
   }
 
   /** Puts the values that the file had in place of errors in `book`, where they still hold. */
   fill(book: Book) {
-    const now = new Reader(book, (key) => this.byKey.get(key))
+    const own = new Map(this.spots.map((spot) => [`${spot.sheet} ${spot.row} ${spot.column}`, spot]))
+    const find = (key: string, at: string) => {
+      const [has, spot] = [this.byKey.get(key), own.get(at)]
+      return has === null ? (spot?.key === key ? spot.cell : undefined) : has
+    }
+    const now = new Reader(book, find)
     const lost = [...now.formulas()].filter(([, , , cell]) => isLost(cell.v))
     const found = lost.map(([sheet, row, column, cell]) => {
       const key = now.key(sheet, row, column, cell)
-      return key === undefined ? undefined : this.byKey.get(key)
+      return key === undefined ? undefined : find(key, `${sheet} ${row} ${column}`)
     })
     lost.forEach(([, , , cell], at) => {
       const had = found[at]

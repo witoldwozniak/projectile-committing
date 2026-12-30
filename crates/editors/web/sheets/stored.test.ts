@@ -42,6 +42,14 @@ test("a value goes with its cell, and a sheet that comes is another one", () => 
   expect(value(there, "main", 1, 0)).toBe(N)
 })
 
+test("a formula is the same with other spaces and capitals, but not when they are in a text", () => {
+  const kept = (formula: string) =>
+    value(new Stored(book({ Main: { A1: ['=GET("a B",B1)', 7] } })).fill(book({ Main: { A1: [formula, N] } })), "main", 0, 0)
+  expect(kept('=get( "a B", b1 )')).toBe(7)
+  expect(kept('=GET("a b",B1)')).toBe(N)
+  expect(kept('=GET("aB",B1)')).toBe(N)
+})
+
 test("a formula that says less than it needs keeps nothing", () => {
   for (const formula of ["=RATE*2", "=INDIRECT(\"A1\")", "=ROW()*FX(1)", "=Table[Sum]", "=A9"]) {
     const has = { Main: { A9: [formula, 7] as [string, unknown] } }
@@ -81,6 +89,54 @@ test("a result that an agent left behind isn't taken for one", () => {
   expect(value(new Stored(book(more), new Stored(book(agent), first)).fill(lost()), "main", 0, 2)).toBe(N)
   const again = book({ Main: { ...file.Main, C1: ["=A1*B1", N] } })
   expect(value(new Stored(book(file), left).fill(again), "main", 0, 2)).toBe(37.5)
+})
+
+const twins = (above: number, first: unknown, second: unknown) =>
+  book({ Main: { [`A${above + 1}`]: ["=DRAWN()", first], [`A${above + 2}`]: ["=DRAWN()", second], B9: 1 } })
+
+test("of cells with the same formula and different values each keeps its own, where that is known", () => {
+  const both = (book: Book, above = 0) => [value(book, "main", above, 0), value(book, "main", above + 1, 0)]
+  const stored = new Stored(twins(0, "first", "second"))
+  expect(both(stored.fill(twins(0, N, N)))).toEqual(["first", "second"])
+  // Two rows more above them, and one of those goes.
+  stored.moved("sheet.mutation.insert-row", { subUnitId: "main", range: { startRow: 0, endRow: 1 } })
+  stored.moved("sheet.mutation.remove-rows", { subUnitId: "main", range: { startRow: 0, endRow: 0 } })
+  expect(both(stored.fill(twins(1, N, N)), 1)).toEqual(["first", "second"])
+  // The first one goes with its row, and comes back.
+  const row = { subUnitId: "main", range: { startRow: 1, endRow: 1 } }
+  stored.moved("sheet.mutation.remove-rows", row)
+  expect(value(stored.fill(twins(0, N, N)), "main", 1, 0)).toBe("second")
+  stored.moved("sheet.mutation.insert-row", row)
+  expect(both(stored.fill(twins(1, N, N)), 1)).toEqual(["first", "second"])
+  // The first is cut and put below the second.
+  const at = (row: number) => ({ startRow: row, endRow: row, startColumn: 0, endColumn: 0 })
+  const cut = { from: { subUnitId: "main" }, to: { subUnitId: "main" }, fromRange: at(1), toRange: at(3) }
+  stored.moved("sheet.mutation.move-range", cut)
+  expect(both(stored.fill(twins(2, N, N)), 2)).toEqual(["second", "first"])
+  // After sorting nobody knows which is which.
+  stored.moved("sheet.mutation.reorder-range", { subUnitId: "main" })
+  expect(both(stored.fill(twins(2, N, N)), 2)).toEqual([N, N])
+  // With the same value it doesn't matter.
+  expect(both(new Stored(twins(0, 5, 5)).fill(twins(4, N, N)), 4)).toEqual([5, 5])
+})
+
+test("a place that is a part of something else can't be told", () => {
+  for (const formula of ["=FX(Q1:Q4!B2)", "=FX('Q1:Q4'!B2)", "=FX(A1:INDEX(B1:B4,3))", "=FX(INDEX(B1:B4,3):A1)", "=FX(A1#)", "=FX(@A:A)"]) {
+    const has = { Main: { A9: [formula, 7] as [string, unknown], A1: 1, B2: 1 }, Q4: { B2: 1 } }
+    const lost = new Stored(book(has)).fill(book({ Main: { ...has.Main, A9: [formula, N] }, Q4: { B2: 1 } }))
+    expect(value(lost, "main", 8, 0), formula).toBe(N)
+  }
+})
+
+test("a formatted text counts as an input", () => {
+  const formatted = (text: string, result: unknown) => {
+    const all = book({ Main: { B1: ["=FX(A1)", result] } })
+    all.sheets.main!.cellData![0]![0] = { p: { body: { dataStream: `${text}\r\n` } } }
+    return all
+  }
+  const stored = () => new Stored(formatted("old", 7))
+  expect(value(stored().fill(formatted("old", N)), "main", 0, 1)).toBe(7)
+  expect(value(stored().fill(formatted("new", N)), "main", 0, 1)).toBe(N)
 })
 
 test("ten thousand of them take a moment", () => {

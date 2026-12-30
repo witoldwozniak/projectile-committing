@@ -173,3 +173,36 @@ test("the note about an error lets clicks through to the cells under it", async 
   await until(() => it.json().sheets.main.cellData[0][1].v === 8, "it is typed in B1")
   await it.close()
 })
+
+test("cells with the same formula each keep their own value, wherever they go", async () => {
+  const cellData = {
+    0: { 0: { f: '=IMPORTXML("u","//p")', v: "first", t: 1 }, 2: { p: { id: "p", documentStyle: {}, body: { dataStream: "words\r\n" } } } },
+    1: { 0: { f: '=IMPORTXML("u","//p")', v: "second", t: 1 }, 2: { f: "=NOTHING(C1)", v: 7, t: 2 } },
+  }
+  const it = await open("twins.sheet.json", JSON.stringify({ ...JSON.parse(text), sheets: { main: { ...sheet, cellData } } }))
+  const { page } = it
+  await turned(page, 1)
+  await sleep(2500)
+  const now = (row: number, column = 0) => it.json().sheets.main.cellData[row]?.[column]?.v
+  await type(page, 5, 1, "1")
+  await until(() => now(5, 1) === 1, "it is typed")
+  expect([now(0), now(1), now(1, 2)]).toEqual(["first", "second", 7])
+  // A row above them.
+  await page.mouse.click(20, 124 + 12, { button: "right" })
+  await page.getByText("rows above").click({ position: { x: 8, y: 8 } })
+  await until(() => now(2) !== undefined, "they are further down")
+  expect([now(1), now(2)]).toEqual(["first", "second"])
+  // The first is cut and put below the second.
+  await page.mouse.click(...place(1, 0))
+  await sleep(300)
+  await page.keyboard.press("Control+x")
+  await page.mouse.click(...place(4, 0))
+  await sleep(300)
+  await page.keyboard.press("Control+v")
+  await until(() => now(4) !== undefined, "it is there")
+  expect([now(1), now(2), now(4)]).toEqual([undefined, "second", "first"])
+  await page.keyboard.press("Control+z")
+  await until(() => now(1) !== undefined, "it is back")
+  expect([now(1), now(2), now(4)]).toEqual(["first", "second", undefined])
+  await it.close()
+})
