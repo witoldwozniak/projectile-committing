@@ -143,6 +143,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/many", "Home with 13 projects", (1400.0, 1500.0), many, draw),
         Scene::new("projects/one", "Home with one project", (1400.0, 900.0), one, draw),
         Scene::new("projects/answer", "A thread whose Worker asked the user something", (1300.0, 500.0), answer, draw),
+        Scene::new("projects/running", "Commands that an agent left running", (1300.0, 700.0), running, draw),
         Scene::new("projects/done", "The thread of a task that is done", (1300.0, 500.0), done, draw),
         Scene::new("projects/failed", "One that failed, with all about it", (1300.0, 700.0), failed, draw),
         Scene::new("projects/held", "A Worker that is held back after a missed change", (1300.0, 640.0), held, draw),
@@ -881,6 +882,34 @@ pub(crate) fn answer(look: Look) -> Window {
     stage
 }
 
+/// What the commands of the scene wrote.
+pub(crate) const WROTE: &str = "  ready in 312 ms\n\n  Local:   http://localhost:3000/\n  page reload src/lamp.ts";
+
+/// Two commands of the open conversation, with the output of the first.
+pub(crate) fn running(look: Look) -> Window {
+    let mut stage = project(look);
+    let Place::Session(session) = stage.place() else { unreachable!("a conversation is open") };
+    let command = |id: &str, command: &str| types::agents::Background {
+        id: id.into(),
+        session: session.clone(),
+        command: command.into(),
+        started: 1,
+    };
+    let runs = vec![command("sh_1", "bun run dev --port 3000"), command("sh_2", "cargo watch -x test\n# all night")];
+    tell(&mut stage, Update::Background(runs));
+    stage.part.background.open(&session, "sh_1");
+    poll(&mut stage, &mut Tx::default());
+    let asked = stage.part.background.asked("sh_1").expect("it is read");
+    tell(&mut stage, Update::BackgroundOutput { ticket: asked, text: WROTE.into(), cut: true });
+    stage
+}
+
+/// Tells the store and this part.
+pub(crate) fn tell(stage: &mut Window, update: Update) {
+    stage.hear(update.clone());
+    hear(stage, &update, &mut Tx::default());
+}
+
 fn done(look: Look) -> Window {
     ended(look, tracker::TaskState::Done)
 }
@@ -1039,7 +1068,7 @@ pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
             let above =
                 col().w_full().child(heading(s, &session, to_display, !alone)).children(crate::head(s, &session));
             let chat = col().child(above).child(empty("The chat"));
-            let chat = chat.children(next_line(s, &session)).child(foot);
+            let chat = chat.children(still_running(s, &session)).children(next_line(s, &session)).child(foot);
             let chat = chat.h_full();
             if alone { chat } else { columns(s, room, chat, empty("The display")) }
         }

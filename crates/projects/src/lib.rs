@@ -5,6 +5,7 @@
 //! What the user puts away, groups and moves is in [`kept`], which outlives the window.
 
 mod asks;
+mod background;
 mod bits;
 mod channels;
 mod columns;
@@ -96,6 +97,7 @@ pub struct State {
     travel: travel::Travel,
     notes: notes::Notes,
     asks: asks::Asks,
+    background: background::Shown,
     settled: settled::Settled,
     steady: steady::Steady,
     tasks: task::Tasks,
@@ -573,6 +575,11 @@ pub fn go_on<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     asks::go_on(s, session)
 }
 
+/// What the agent of `session` left running, in a line above the text box. `None`: nothing.
+pub fn still_running<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
+    background::line(s, session)
+}
+
 /// What needs the user next, somewhere else, after they answered something in `session`. It stands above the text box for a
 /// while and never takes the keyboard.
 pub fn next_line<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
@@ -621,6 +628,7 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
     usage::hear(s, update);
     settings::hear(s, update);
     asks::hear(s, update);
+    background::hear(s, update);
     rename::hear(s, update);
     if let Update::Gone(session) = update {
         finder::gone(s, session);
@@ -669,6 +677,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= whence::poll(s, tx);
     changed |= task::poll(s);
     changed |= next::poll(s, tx);
+    background::poll(s, tx);
     changed |= read_thread(s);
     changed |= notes::poll(s, tx);
     changed |= steady::poll(s, tx);
