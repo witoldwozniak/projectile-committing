@@ -71,6 +71,11 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
             let content = col().gap(space::S).child(head.child(action)).child(content);
             Part { key: key.to_owned(), about: 200.0, content }
         });
+        // The button in the heading keeps its place under the pointer, too.
+        let places = places.map(|part| match &*part.key {
+            "tasks" => Part { content: steady::watch::<H>(part.content), ..part },
+            _ => part,
+        });
         places.collect::<Vec<_>>()
     };
     // Each has its place, whether it has much in it or little: what needs the user, what came while they were away, what goes
@@ -382,7 +387,7 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
         look::button(look, "all-tasks", &format!("Show {left} more"))
             .on_press(|s: &mut H, _: &mut Tx| s.projects_mut().asks.all = true)
     });
-    Some(steady::watch::<H>(card(look).key("task-list")).padding(space::XS).children(rows).children(others))
+    Some(card(look).key("task-list").padding(space::XS).children(rows).children(others))
 }
 
 /// Whether the window has no room for more than the title, the state and the buttons in a row of a task.

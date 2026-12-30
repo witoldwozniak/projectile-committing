@@ -10,7 +10,7 @@ use rune::{El, Tx, row};
 use types::tracker::Task;
 
 use crate::waits::{self, Waiting};
-use crate::{ProjectsHost, bits, settled};
+use crate::{ProjectsHost, asks, bits, settled};
 
 /// How long the line stays, in seconds.
 const STAYS: f64 = 30.0;
@@ -34,7 +34,7 @@ enum Leads {
 }
 
 /// Its name, the conversation in which it can be answered, what it says, and where a click on it leads.
-fn about(waiting: &Waiting) -> (String, Option<String>, String, Leads) {
+fn about<H: ProjectsHost>(s: &H, waiting: &Waiting) -> (String, Option<String>, String, Leads) {
     let home = Leads::To(Place::Home);
     let talk = |session: &str| Leads::To(Place::Session(session.to_owned()));
     let own = |session: &str| Some(session.to_owned());
@@ -51,9 +51,14 @@ fn about(waiting: &Waiting) -> (String, Option<String>, String, Leads) {
         Waiting::Note(_) => ("note".into(), None, "A question about messages between agents".into(), home),
         Waiting::Word(record, Task { goal, session, .. }) => {
             let leads = session.as_deref().map_or(home, talk);
-            (record.id.clone(), session.clone(), goal.clone(), leads)
+            // A thread is called like its task.
+            let words = if session.is_some() { "Continue anyway?" } else { goal };
+            (record.id.clone(), session.clone(), words.to_owned(), leads)
         }
-        Waiting::Talk(record, task, session) => (record.id.clone(), own(session), task.goal.clone(), talk(session)),
+        Waiting::Talk(record, task, session) => {
+            let words = asks::question(s, record).unwrap_or_else(|| task.goal.clone());
+            (record.id.clone(), own(session), words, talk(session))
+        }
         Waiting::Moved(draft, _) => {
             (draft.session.clone(), own(&draft.session), "A message that isn't sent".into(), talk(&draft.session))
         }
@@ -74,7 +79,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let clock = s.clock();
     let now = match s.place() {
         Place::Session(here) => {
-            let waiting = waits::all(s).iter().map(about).collect::<Vec<_>>();
+            let waiting = waits::all(s).iter().map(|waiting| about(s, waiting)).collect::<Vec<_>>();
             let of_here = waiting.into_iter().filter(|(_, session, ..)| is_here(s, session.as_deref(), &here));
             let of_here = of_here.map(|(name, ..)| name).collect::<HashSet<_>>();
             Some((here, of_here))
@@ -105,7 +110,8 @@ pub fn line<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     let next = &s.projects().next;
     next.until.filter(|_| next.here.as_ref().is_some_and(|(here, _)| here == session))?;
     let all = waits::all(s);
-    let mut elsewhere = all.iter().map(about).filter(|(_, of, ..)| !is_here(s, of.as_deref(), session));
+    let mut elsewhere =
+        all.iter().map(|waiting| about(s, waiting)).filter(|(_, of, ..)| !is_here(s, of.as_deref(), session));
     let (_, of, words, leads) = elsewhere.next()?;
     let more = match elsewhere.count() {
         0 => String::new(),

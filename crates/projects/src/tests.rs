@@ -745,6 +745,57 @@ fn a_night_becomes_entries_below_a_count_and_above_the_line() {
     assert!(words(&mut drawn).contains("New since your last visit") && drawn.find("more-old").is_some());
 }
 
+/// A task that asks the user, whose Worker stands under no other conversation, because the user started it on Home.
+fn asks_alone() -> Window {
+    let mut stage = worked_on(tracker::TaskState::NeedsUser, vec![]);
+    let info = types::Session { parent: None, ..stage.store.session("ses_first_room").unwrap().clone() };
+    stage.hear(Update::Session(Box::new(info)));
+    let waiting: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+    waiting.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+    for (at, what) in [tracker::Happened::Started, tracker::Happened::Asked].into_iter().enumerate() {
+        let event = tracker::Event {
+            project: "project_lighthouse".into(),
+            task: Some("task_next_0".into()),
+            who: tracker::Author::Agent("ses_first_room".into()),
+            what,
+            text: "Which cloth may I use?".into(),
+            why: None,
+            asks: None,
+            leads_to: None,
+            at: stage.now - 10 + at as i64,
+        };
+        let by = tracker::Author::Agent("ses_first_room".into());
+        let event = tracker::sample(&format!("event_{at}"), by, stage.now, tracker::Content::Event(event));
+        stage.hear_tracker(tracker::Update::Record(Box::new(event)));
+    }
+    stage
+}
+
+/// "Needs you" has its question already.
+#[test]
+fn a_task_that_asks_is_no_news_and_not_still_going() {
+    let stage = asks_alone();
+    let said = timeline::summary(&stage, &timeline::entries(&stage), 0);
+    assert!(!said.contains("still going"), "{said}");
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    assert!(drawn.find("entry-task_next_0").is_none());
+    click(&mut drawn, "narrow");
+    settle(&mut drawn);
+    assert!(drawn.find("entry-task_next_0").is_some() && words(&mut drawn).contains(", asked: Which cloth may I use?"));
+}
+
+/// Its last message can be just "I wait."
+#[test]
+fn a_worker_without_a_coordinator_shows_its_question_too() {
+    let mut stage = asks_alone();
+    stage.place = Place::Session("ses_first_room".into());
+    let mut drawn = drawn_in(stage, (1300.0, 900.0));
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(drawn.find("asked-here").is_some() && said.contains("Which cloth may I use?"), "{said}");
+}
+
 /// The title says the task, so the line below it says what came out, once.
 #[test]
 fn an_entry_says_the_result_and_not_the_task_again() {
@@ -3172,6 +3223,30 @@ fn nothing_that_others_do_moves_a_row_under_the_pointer() {
     }
 }
 
+/// What happened above it gets another entry with whatever an agent does.
+#[test]
+fn the_button_for_a_new_task_stays_under_the_pointer() {
+    let mut drawn = drawn_in(asks_alone(), (1300.0, 3000.0));
+    settle(&mut drawn);
+    let place = |drawn: &Runtime<Window>| drawn.presented("new-task").map(|(place, _)| place).unwrap();
+    let hears = |drawn: &mut Runtime<Window>, task: &str| {
+        let mut event = drawn.state.store.records.get("event_0").unwrap().clone();
+        let tracker::Content::Event(what) = &mut event.content else { panic!("it is an event") };
+        (event.id, what.task) = (format!("event_of_{task}"), Some(task.into()));
+        drawn.update(|s, _| s.hear_tracker(tracker::Update::Record(Box::new(event))));
+        (0..4).for_each(|_| settle(drawn));
+    };
+    let before = place(&drawn);
+    let (x, y) = drawn.find("new-task").unwrap();
+    drawn.pointer_move(x, y);
+    drawn.frame(1.0 / 60.0);
+    hears(&mut drawn, "task_next_1");
+    assert_eq!(place(&drawn), before);
+    drawn.pointer_move(1.0, 1.0);
+    (0..4).for_each(|_| settle(&mut drawn));
+    assert!(place(&drawn)[1] > before[1], "then the entry shows");
+}
+
 /// While somebody is at the list, the row doesn't get higher for a word that something changed. So the click says it.
 #[test]
 fn a_task_that_somebody_changed_starts_only_after_its_row_said_so() {
@@ -4899,13 +4974,10 @@ fn only_the_worker_itself_brings_up_the_card_and_only_for_its_own_task() {
             event.why = Some("Not what it asked.".into());
         });
         hears(&mut stage, not_theirs);
-        let home = place == Place::Home;
         stage.place = place;
         let (card, said) = look(stage);
         assert!(!card && said.contains(sample::QUESTION), "{said}");
-        // Only among what happened, where the Coordinator is named.
-        let told: Vec<&str> = said.lines().filter(|line| line.contains("Not what it asked.")).collect();
-        assert!(told.len() == usize::from(home) && told.iter().all(|line| line.contains(", asked: ")), "{told:?}");
+        assert!(!said.contains("Not what it asked."), "{said}");
     }
 
     // These don't end that it is held back.

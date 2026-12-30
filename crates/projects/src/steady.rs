@@ -189,7 +189,7 @@ pub fn shown<H: ProjectsHost>(s: &H, rows: usize) -> usize {
     shown.get()
 }
 
-/// Notices the pointer on `list`, which has the rows.
+/// Notices the pointer on `list`, which has the rows and their heading.
 pub fn watch<H: ProjectsHost>(list: El) -> El {
     let list = list.on_hover_change(|s: &mut H, over, _: &mut Tx| {
         let clock = s.clock();

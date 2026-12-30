@@ -130,8 +130,11 @@ pub fn duels<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
 
 /// The task that waits for an answer of the user in the conversation `session` of its Worker. That has a text box for as long.
 pub fn answers<'a, H: ProjectsHost>(s: &'a H, session: &str) -> Option<&'a Record> {
-    // Only a thread has none otherwise, and looking through all records takes long.
-    s.store().family.parent(session)?;
+    // Looking through all records takes long. A Worker that the user started on Home stands under no other conversation, and
+    // is known by what it waits for.
+    if s.store().family.parent(session).is_none() && !asks::asking(s).contains(session) {
+        return None;
+    }
     if s.store().works(session) {
         return None;
     }

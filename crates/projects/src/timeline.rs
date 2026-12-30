@@ -7,11 +7,11 @@ use host::Place;
 use look::{corner, motion, size, space, text};
 use rune::{Align, Color, El, TextEdit, Tx, col, el, row, spacer};
 use types::Time;
-use types::tracker::{Author, Content, Duel, Event, Happened, LeadsTo, Record, Task, Verdict};
+use types::tracker::{Author, Content, Duel, Event, Happened, LeadsTo, Record, Task, TaskState, Verdict};
 
 use crate::bits::{self, count, matches};
 use crate::kept::Looked;
-use crate::{ProjectsHost, asks, home, keep};
+use crate::{ProjectsHost, asks, home, keep, waits};
 
 /// How many entries come at once.
 const STEP: usize = 30;
@@ -111,6 +111,10 @@ impl Entry<'_> {
     /// How the task stands after all of this, when the events say so. A duel stands as its winner does: what became of the
     /// others is over.
     fn ends(&self) -> Option<&Event> {
+        // It stands still, whatever it did before.
+        if self.last().what == Happened::Asked && self.task.is_some_and(|task| task.state == TaskState::NeedsUser) {
+            return Some(self.last());
+        }
         let winner = match self.duel.map(|duel| &duel.choice) {
             None => None,
             Some(Some(Verdict::Winner(winner))) => Some(winner),
@@ -412,7 +416,10 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             }
         });
     let summary = row().w_full().items_center().gap(space::S).child(summary).children(before).child(narrow);
-    let fitting: Vec<&Entry> = all.iter().filter(|entry| fits(s, entry)).collect();
+    // What stands under "Needs you" is said there. Whoever looks for something finds it here, too.
+    let above = if narrows { HashSet::new() } else { waits::tasks_above(s) };
+    let fitting: Vec<&Entry> =
+        all.iter().filter(|entry| fits(s, entry) && !above.contains(entry.key.as_str())).collect();
     let (new, old): (Vec<&Entry>, Vec<&Entry>) = fitting.iter().partition(|entry| entry.at() > line);
     let more = |key: &str, left: usize, which: fn(&mut State) -> &mut usize| {
         (left > 0).then(|| {
@@ -440,7 +447,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .child(rule())
         .child(rune::text("New since your last visit").font(text::SMALL).color(look.text).nowrap())
         .child(rule());
-    let nothing = fitting.is_empty().then(|| bits::note(look, "Nothing found."));
+    let nothing = (fitting.is_empty() && narrows).then(|| bits::note(look, "Nothing found."));
     let list = col()
         .key("timeline")
         .role("list")
