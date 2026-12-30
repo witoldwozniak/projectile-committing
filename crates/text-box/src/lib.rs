@@ -543,7 +543,10 @@ fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let model = picks(Kind::Model, "model", choice::model_name(s, session), help);
     let efforts = !choice::efforts(s, session, "").is_empty();
     let effort = efforts.then(|| {
-        let effort = now.model.and_then(|model| model.effort).unwrap_or_else(|| "default effort".into());
+        let effort = now.model.and_then(|model| model.effort).unwrap_or_else(|| {
+            // On a phone the word would push the microphone onto a line of its own.
+            if for_touch(look) { "default".into() } else { "default effort".into() }
+        });
         picks(Kind::Effort, "effort", effort, format!("Effort ({})", keyboard::EFFORT.shown()))
     });
     let mode = now.permissions.map_or("as set up", choice::mode_name).to_owned();

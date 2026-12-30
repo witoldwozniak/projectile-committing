@@ -397,7 +397,7 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
         .modal_tx(true, close::<H>)
         .on_escape(close::<H>)
         .w_full()
-        .max_w(720.0)
+        .max_w(800.0)
         .h_full()
         .max_h(980.0)
         .fill(look.chat)

@@ -91,7 +91,7 @@ fn waits<H: ProjectsHost>(s: &H) -> Vec<El> {
         Waits::Unknown => Some("Looking for what waits for you."),
         Waits::Known => (rows.is_empty() && unsure.is_none()).then_some("Nothing."),
     };
-    rows.extend(note.map(str::to_owned).into_iter().chain(unsure).map(|words| bits::note(look, words)));
+    rows.extend(note.map(str::to_owned).into_iter().chain(unsure).map(|words| bits::note(look, words).wrap()));
     vec![col().w_full().gap(space::XS).motion(motion::ASIDE).children(rows)]
 }
 
