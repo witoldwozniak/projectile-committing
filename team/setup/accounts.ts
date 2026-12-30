@@ -260,3 +260,17 @@ export const token: Row = {
 		})
 	},
 }
+
+/** Shows only when it didn't work, which should never be. */
+export const closed: Row = {
+	id: "closed",
+	group: "extra",
+	title: "The team's sign-ins",
+	why: "The server keeps its password and the team's sign-ins to itself.",
+	async check(at) {
+		if (!at.server) return undefined
+		const { output } = await server<{ output: { closed: boolean } }>(at, `${RPC}/version`, {})
+		if (output.closed) return undefined
+		return { state: "missing", says: "This computer doesn't let the server close itself to other programs. Each program that runs as you, also a script that an agent started, can read the server's password and the team's token for GitHub." }
+	},
+}
