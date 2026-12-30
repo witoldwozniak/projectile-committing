@@ -71,8 +71,9 @@ Once a Worker has ended its task with `task_end`, nobody looks at it any more. S
 can read, write to another agent and say a last sentence, and after `last_words_seconds` its run is ended. That holds until
 the user writes to it or starts the task again, or the Coordinator has it go on with `task_go_on`. What the user wrote while the
 task was being ended counts too, as soon as the Worker has read it. After the words of the user it holds again from the end of
-the run that they began, or from the next `task_end`. One that failed or was stopped may still go on, so there it doesn't. A
-message of another agent wakes it only to answer.
+the run that they began, or from the next `task_end`, or from a stop of the user. A run that failed may still go on, so there it
+doesn't, and neither when it is ended while it tries a used-up limit again: "Go on" does that first. After a stop of the user
+`task_go_on` is refused too, until they write to the Worker again. A message of another agent wakes it only to answer.
 
 A change of a task is made on top of what it says at that moment. When the user has ended it meanwhile, the change is dropped,
 with the event and the message that belong to it.
