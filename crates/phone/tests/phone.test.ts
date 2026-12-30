@@ -392,9 +392,11 @@ for (const first of ["reason", "deletion"])
 		await page.keyboard.insertText(`Paint the window, ${first}`)
 		await touch(page, "button", /^Send$/)
 		await until("the deletion", () => deleted === 204)
+		const why = first === "reason" ? "No room for a window." : "The conversation was deleted before the agent read it."
+		await until("why it wasn't sent", async () => (await drawn(page)).includes(why))
+		// Whatever comes after that changes nothing.
 		await Bun.sleep(2500)
 		if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-${first}.png` })
-		const why = first === "reason" ? "No room for a window." : "The conversation was deleted before the agent read it."
 		expect(await drawn(page)).toContain(why)
 		// For the user it never began, so nothing says where the words were.
 		if (first === "reason") expect(await drawn(page)).not.toContain("which was deleted")
