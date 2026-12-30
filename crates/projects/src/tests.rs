@@ -661,6 +661,109 @@ fn a_task_that_somebody_works_on_is_not_among_the_proposals() {
     assert!(all.iter().any(alone));
 }
 
+/// A request is often here before the lists are. No wrong name stands there then, and the row doesn't jump when the right one
+/// comes.
+#[test]
+fn a_request_says_no_wrong_project_or_channel_while_they_are_not_known() {
+    use crate::scenes::{EARLY, early};
+    const ROW: &str = "waits-req_early";
+    let row = |drawn: &mut Runtime<Window>| {
+        let [_, y, _, height] = drawn.presented(ROW).unwrap().0;
+        let label = drawn.elements().into_iter().find(|one| one.key.as_deref() == Some(ROW)).unwrap().label.unwrap();
+        (label, y, height)
+    };
+    // Where the words of the rows stand.
+    let stand = |drawn: &Runtime<Window>| {
+        let words = drawn
+            .elements()
+            .into_iter()
+            .filter(|one| one.text.as_deref() == Some("Wants to run: git push origin lamp"));
+        words.map(|one| one.rect).collect::<Vec<_>>()
+    };
+    let wrong = |said: &str| said.contains("New channel") || said.contains("A project");
+    let known = |stage: &Window| {
+        let land = stage.store.session("ses_land").unwrap().clone();
+        Update::Session(Box::new(types::Session { id: EARLY.into(), title: "lantern".into(), ..land }))
+    };
+
+    let mut drawn = drawn_in(early(Look::dark()), (1300.0, 3000.0));
+    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let (label, y, height) = row(&mut drawn);
+    assert!(label.starts_with("Wants to run") && !label.contains('#'), "what it asks is there at once: {label}");
+    let before = stand(&drawn);
+    assert_eq!(before.len(), 2);
+    let update = known(&drawn.state);
+    drawn.update(move |s, _| s.hear(update));
+    settle(&mut drawn);
+    assert_eq!(row(&mut drawn), (format!("{label} Lighthouse  #lantern"), y, height));
+    assert_eq!(stand(&drawn), before, "nothing jumps");
+
+    // Nobody says it, so what is known stands there after a while, and nobody has to touch the window for that.
+    let mut drawn = drawn_in(early(Look::dark()), (1300.0, 3000.0));
+    (0..200).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    assert_eq!(row(&mut drawn), (label.clone(), y, height));
+    let wakes = drawn.wake_deadline().expect("a resting window looks again");
+    assert!(wakes <= drawn.state.clock + 1.0, "{wakes} {}", drawn.state.clock);
+    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    assert_eq!(row(&mut drawn), (format!("{label} Its project isn't known"), y, height));
+    assert!(!wrong(&words(&mut drawn)));
+    click(&mut drawn, ROW);
+    assert_eq!(drawn.state.place, Place::Request("req_early".into()));
+}
+
+/// Only a request whose conversation is unknown waits for a name, from its first moment on.
+#[test]
+fn what_is_known_of_a_conversation_stands_there_at_once() {
+    use crate::whence::{Whence, session};
+    let mut stage = crate::scenes::early(Look::dark());
+    assert!(matches!(session(&stage, crate::scenes::EARLY), Whence::Loading), "the window hasn't looked yet");
+    let land = stage.store.session("ses_land").unwrap().clone();
+    let checkout = types::Checkout::Unknown;
+    let info = types::Session {
+        id: "ses_copy".into(),
+        title: "copy".into(),
+        parent: None,
+        checkout,
+        directory: "/copy".into(),
+        ..land
+    };
+    stage.hear(Update::Session(Box::new(info)));
+    assert!(matches!(session(&stage, "ses_copy"), Whence::From(None, Some(name)) if name == "#copy"));
+}
+
+/// Before the projects are listed, a folder inside one looks like a project of its own.
+#[test]
+fn a_request_does_not_take_a_folder_for_a_project_before_the_projects_are_listed() {
+    let label = |listed: bool, frames: usize| {
+        let mut stage = start(Look::dark());
+        let land = stage.store.session("ses_land").unwrap().clone();
+        let directory = "/elsewhere/deep".to_owned();
+        let info = types::Session {
+            id: "ses_deep".into(),
+            title: "deep".into(),
+            parent: None,
+            project: None,
+            directory,
+            checkout: types::Checkout::Own,
+            ..land
+        };
+        stage.store.apply(Update::Session(Box::new(info)));
+        stage.store.apply(Update::Asked(types::Request {
+            id: "req_deep".into(),
+            session: Some("ses_deep".into()),
+            ..types::recordings::approval()
+        }));
+        stage.part.unlisted = !listed;
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        (0..frames).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        let mut elements = drawn.elements().into_iter();
+        elements.find(|one| one.key.as_deref() == Some("waits-req_deep")).unwrap().label.unwrap()
+    };
+    assert!(label(true, 1).ends_with("deep  #deep"), "{}", label(true, 1));
+    assert!(!label(false, 60).contains("deep"));
+    assert!(label(false, 300).ends_with("deep  #deep"));
+}
+
 #[test]
 fn a_name_that_is_cut_is_whole_under_the_pointer() {
     let long = "Draw the stairs of the lighthouse again, with a rail on both sides";

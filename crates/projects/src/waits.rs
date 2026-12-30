@@ -11,6 +11,7 @@ use types::tracker::{Author, Content, Duel, Record, Task, TaskState};
 use types::{Ask, Deleted, Draft, Request, Session, State as Doing, UsedUpBy};
 
 use crate::bits::count;
+use crate::whence::{self, Whence};
 use crate::{ProjectsHost, asks, bits, doing, home, icons, menu, notes};
 
 pub enum Waiting<'a> {
@@ -206,11 +207,13 @@ pub fn tasks_above<H: ProjectsHost>(s: &H) -> HashSet<&str> {
 
 pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
     let store = s.store();
-    let of = |session: &str| (store.home(session), Some(format!("#{}", s.name(session))));
+    let of = |session: &str| whence::session(s, session);
     match waiting {
         Waiting::Request(request) => {
-            let name = request.session.as_deref().map(|id| format!("#{}", s.name(id)));
-            let from = (store.home_of_request(request), name);
+            let from = match &request.session {
+                Some(session) => of(session),
+                None => whence::folder(s, store.home_of_request(request), None),
+            };
             line(s, &request.id, from, request.words(), None, Place::Request(request.id.clone()))
         }
         // The question itself is asked in the threads, by the part "Approvals and questions".
@@ -243,7 +246,7 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
             let home = Some(store.projects.around(&draft.directory));
             let words = draft.words.clone().unwrap_or_default();
             let place = Place::Session(draft.session.clone());
-            line(s, &draft.session, (home, None), words, Some(was_in.says()), place)
+            line(s, &draft.session, whence::folder(s, home, None), words, Some(was_in.says()), place)
         }
         Waiting::Left(session, state) => {
             let words = if *state == Doing::Unsent { "Your message wasn't sent" } else { "The agent failed" };
@@ -260,41 +263,41 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
             };
             let key = letter.map_or_else(|| record.id.clone(), |letter| format!("{}-{letter}", record.id));
             let id = record.id.clone();
-            let from = (asks::home_of(s, record), Some("Duel".to_owned()));
+            let from = whence::folder(s, asks::home_of(s, record), Some("Duel".to_owned()));
             entry(s, &key, from, goal, Some(asks), "Answer", move |s: &mut H, tx: &mut Tx| s.open_duel(&id, tx))
         }
     }
 }
 
-/// `from` is the project's folder and the conversation, and `asks` what is asked, where `words` don't say it. What the user
-/// wrote themselves has nothing to answer.
-fn line<H: ProjectsHost>(
-    s: &H,
-    key: &str,
-    (home, name): (Option<&str>, Option<String>),
-    words: String,
-    asks: Option<String>,
-    place: Place,
-) -> El {
+/// `asks` is what is asked, where `words` don't say it. What the user wrote themselves has nothing to answer.
+fn line<H: ProjectsHost>(s: &H, key: &str, from: Whence, words: String, asks: Option<String>, place: Place) -> El {
     let does =
         if matches!(&place, Place::Session(session) if doing::moved(s, session).is_some()) { "Open" } else { "Answer" };
-    entry(s, key, (home, name), words, asks, does, move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx))
+    entry(s, key, from, words, asks, does, move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx))
 }
 
 fn entry<H: ProjectsHost>(
     s: &H,
     key: &str,
-    (home, name): (Option<&str>, Option<String>),
+    from: Whence,
     words: String,
     asks: Option<String>,
     does: &'static str,
     press: impl Fn(&mut H, &mut Tx) + 'static,
 ) -> El {
     let look = s.look();
-    let project = home.map(|home| s.store().projects.name(home)).unwrap_or("A project");
-    let from = name.map_or_else(|| project.to_owned(), |name| format!("{project}  {name}"));
+    let (icon, from) = match from {
+        Whence::Loading => (whence::no_icon(look), None),
+        Whence::From(home, name) => {
+            let icon = home.map_or_else(|| whence::no_icon(look), |home| icons::icon(s, home, size::PROJECT));
+            let project = home.map(|home| s.store().projects.name(home).to_owned());
+            let names: Vec<String> = project.into_iter().chain(name).collect();
+            (icon, Some(if names.is_empty() { "Its project isn't known".to_owned() } else { names.join("  ") }))
+        }
+    };
     let asks = asks.map(|asks| bits::flat(&asks));
-    let label = [Some(&words), asks.as_ref(), Some(&from)].into_iter().flatten().cloned().collect::<Vec<_>>().join(" ");
+    let label =
+        [Some(&words), asks.as_ref(), from.as_ref()].into_iter().flatten().cloned().collect::<Vec<_>>().join(" ");
     let asks = asks.map(|asks| bits::note(look, asks).color(look.text).max_lines(3).wrap_anywhere());
     bits::pressable(look, format!("waits-{key}"), label)
         .w_full()
@@ -302,17 +305,17 @@ fn entry<H: ProjectsHost>(
         .padding(space::M)
         .fill(look.raised)
         .hover(look.selected)
-        .child(match home {
-            Some(home) => icons::icon(s, home, size::PROJECT),
-            None => look::project(look, project, size::PROJECT),
-        })
+        .child(icon)
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .child(rune::text(words).font(text::NAME).color(look.text).max_lines(2).wrap_anywhere())
                 .children(asks)
-                .child(bits::note(look, from).truncate()),
+                .child(match from {
+                    Some(from) => bits::note(look, from).truncate(),
+                    None => whence::no_names(look),
+                }),
         )
         .child(rune::text(does).font(text::SMALL).color(look.waits).nowrap())
         .on_press(press)

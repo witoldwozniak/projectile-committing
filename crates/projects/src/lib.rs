@@ -34,6 +34,7 @@ mod timeline;
 mod travel;
 mod usage;
 mod waits;
+mod whence;
 mod work;
 
 use host::keys::{self, Shortcut};
@@ -97,6 +98,7 @@ pub struct State {
     steady: steady::Steady,
     tasks: task::Tasks,
     next: next::Next,
+    missing: whence::Missing,
     /// Where a letter goes whose field was closed just then.
     nowhere: rune::TextEdit,
     pictures: icons::Pictures,
@@ -123,6 +125,9 @@ pub struct State {
     /// The user of a test is somewhere else.
     #[cfg(test)]
     away: bool,
+    /// In a test, the lists of projects and conversations aren't here yet.
+    #[cfg(test)]
+    unlisted: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -599,6 +604,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     usage::poll(s, tx);
     changed |= settings::poll(s, tx) | settings::poll_page(s, tx);
     changed |= asks::poll(s, tx);
+    changed |= whence::poll(s, tx);
     changed |= task::poll(s);
     changed |= next::poll(s, tx);
     changed |= read_thread(s);

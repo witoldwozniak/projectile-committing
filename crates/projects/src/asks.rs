@@ -10,7 +10,7 @@ use types::tracker::{
 };
 use types::{Command, Refusal, ShortcutKind, Ticket, Time, Update};
 
-use crate::{ProjectsHost, bits, home, keep, settled, steady, task, waits};
+use crate::{ProjectsHost, bits, home, keep, settled, steady, task, waits, whence};
 
 /// How long a report is waited for. An agent has to write it, after what it does now.
 const WAITS: Time = 10 * bits::MINUTE;
@@ -980,7 +980,7 @@ pub fn changed_since<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Op
 
 fn name_of<H: ProjectsHost>(s: &H, author: &Author) -> String {
     match author {
-        Author::Agent(session) => format!("#{}", s.name(session)),
+        Author::Agent(session) => whence::agent(s, session),
         Author::Program(name) => name.clone(),
         Author::User => "You".into(),
     }
@@ -1181,7 +1181,7 @@ pub fn proposals<H: ProjectsHost>(s: &H, agent: &str, tasks: &[(&Record, &Task)]
     let look = s.look();
     let key = format!("proposals-{agent}-{}", tasks[0].1.project);
     let open = s.projects().asks.unfolded.contains(&key);
-    let title = format!("#{} proposes {} tasks", s.name(agent), tasks.len());
+    let title = format!("{} proposes {} tasks", whence::agent(s, agent), tasks.len());
     let goals: Vec<String> = tasks.iter().take(GOALS).map(|(_, task)| bits::flat(&task.goal)).collect();
     let goals = goals.join(" · ");
     let turns = key.clone();
