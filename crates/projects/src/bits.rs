@@ -97,11 +97,11 @@ pub fn page(look: &Look, key: &str, content: Vec<El>) -> El {
 
 /// Switches something on and off. `says` stands beside it.
 pub fn switch(look: &Look, key: &str, says: &str, on: bool) -> El {
-    let knob = el().size(14.0, 14.0).radius(7.0).fill(look.on_fill);
+    let knob = el().size(18.0, 18.0).radius(9.0).fill(look.on_fill);
     let track = row()
-        .size(34.0, 20.0)
+        .size(42.0, 24.0)
         .shrink_by(0.0)
-        .radius(10.0)
+        .radius(12.0)
         .items_center()
         .px(3.0)
         .fill(if on { look.accent } else { look.selected })
@@ -132,7 +132,7 @@ pub fn choice<S: 'static, T: Copy + PartialEq + 'static>(
 
 /// A button with a picture that fits into a row.
 pub fn small(look: &Look, key: &str, says: &str, glyph: &'static Icon) -> El {
-    look::icon_button(look, key, says, glyph).size(low(look, 22.0), low(look, 22.0))
+    look::icon_button(look, key, says, glyph).size(low(look, size::LOW), low(look, size::LOW))
 }
 
 /// A button with a picture that shows only while the row around it has the pointer or the keyboard.
@@ -171,10 +171,14 @@ pub fn with_edges<S: 'static>(look: &Look, name: &str, list: El, at: Option<Scro
         let to = to?.to_owned();
         let (key, glyph) = if up { ("above", &UP) } else { ("below", &DOWN) };
         let says = if up { "Something waits for you further up" } else { "Something waits for you further down" };
-        let pill =
-            row().size(28.0, 18.0).center().radius(9.0).fill(look.waits).child(icon(glyph, 14.0).color(look.side));
+        let pill = row()
+            .size(32.0, 20.0)
+            .center()
+            .radius(10.0)
+            .fill(look.waits)
+            .child(icon(glyph, size::SMALL_SIGN).color(look.side));
         let mark =
-            pressable(look, format!("{name}-{key}"), says).help(says).h(low(look, 22.0)).px(space::S).child(pill);
+            pressable(look, format!("{name}-{key}"), says).help(says).h(low(look, size::LOW)).px(space::S).child(pill);
         let mark = mark.on_press(move |_: &mut S, tx: &mut Tx| tx.scroll_into_view(to.clone()));
         let (top, bottom) = if up { (Some(0.0), None) } else { (None, Some(0.0)) };
         Some(row().pin(Some(0.0), top, Some(0.0), bottom).justify_center().child(mark))
@@ -193,7 +197,7 @@ pub fn badge(look: &Look, count: usize, unsure: bool) -> El {
     };
     let fill = if count > 0 { look.waits } else { look.muted };
     let words = rune::text(words).font(text::BADGE).color(look.side).nowrap();
-    row().min_w(18.0).h(18.0).px(space::XS).center().radius(9.0).fill(fill).border(2.0, look.side).child(words)
+    row().min_w(20.0).h(20.0).px(space::XS).center().radius(10.0).fill(fill).border(2.0, look.side).child(words)
 }
 
 /// Without line breaks, for a place that shows only the beginning of `words`.
@@ -229,6 +233,25 @@ pub fn date(at: Time) -> String {
 /// The time of day, with the date in front when it isn't today.
 pub fn when(now: Time, at: Time) -> String {
     if date(now) == date(at) { clock(at) } else { format!("{} {}", date(at), clock(at)) }
+}
+
+const DAYS: [&str; 7] = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"];
+
+/// The day of a moment to come: "" for today, "tomorrow", "on Thursday" within a week, and "on Jan 5" after that.
+pub fn day(now: Time, at: Time) -> String {
+    let days = |at: Time| (at + Time::from(LocalTime::at(at).offset) * 1000).div_euclid(DAY);
+    match days(at) - days(now) {
+        ..=0 => String::new(),
+        1 => "tomorrow".to_owned(),
+        // 1970 began on a Thursday.
+        2..=6 => format!("on {}", DAYS[days(at).rem_euclid(7) as usize]),
+        _ => format!("on {}", date(at)),
+    }
+}
+
+/// Such as "at 07:00" for today, or "on Thursday at 07:00".
+pub fn moment(now: Time, at: Time) -> String {
+    [day(now, at), format!("at {}", clock(at))].join(" ").trim_start().to_owned()
 }
 
 /// "1 task" or "3 tasks".

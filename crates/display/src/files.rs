@@ -6,12 +6,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use look::{Look, space, text, unseen};
-use rune::{El, ImageCache, TextEdit, Tx, Waker, col, row};
+use rune::{El, ImageCache, LineFill, PointerEvent, TextEdit, Tx, Waker, col, row};
 use rune_kit::markdown::Markdown;
 use rune_kit::syntax::lang_for_path;
 use rune_kit::{
-    Cell, CodeEditor, GutterEvent, GutterLineFill, GutterPhase, SourceAnchor, Table, TableColumn, TableState,
+    Cell, CodeEditor, GutterEvent, GutterLineFill, GutterMarker, GutterPhase, MarkerEvent, SourceAnchor, Table,
+    TableColumn, TableState,
 };
+use rune_theme_opencode::icons;
 use serde::{Deserialize, Serialize};
 use types::{Attachment, Command, Item, Refusal, Time};
 
@@ -49,7 +51,13 @@ struct File {
     layouts: record::Layouts,
     /// What somebody named in each view, by its key.
     aims: HashMap<String, Aim>,
+    /// The view and the line, counted from 0, that the pointer is on.
+    pointed: Option<(String, usize)>,
 }
+
+/// How strongly the numbers of named lines are filled, and the lines that a comment is about.
+const NAMED: f32 = 0.45;
+const MARKED: f32 = 0.15;
 
 /// The lines that somebody named in a view, and the [`Seen::shown`] they were scrolled to for.
 #[derive(Default)]
@@ -343,6 +351,17 @@ impl Files {
     }
 
     /// Where the text of `id` begins on screen.
+    /// The line that the pointer is on.
+    #[cfg(test)]
+    pub fn pointed(&self, id: &Id) -> Option<usize> {
+        self.known[id].pointed.as_ref().map(|(_, line)| *line)
+    }
+
+    #[cfg(test)]
+    pub fn layout(&self, id: &Id) -> rune_kit::CodeLayoutHandle {
+        self.known[id].layouts.of(&key(Some("0"), &id.1))
+    }
+
     #[cfg(test)]
     pub fn top(&self, id: &Id) -> f32 {
         self.known[id].layouts.of(&key(Some("0"), &id.1)).text_rect().expect("it is drawn")[1]
@@ -575,7 +594,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
             (Some(Kind::Markdown), Some(words)) => markdown(s, look, &key, session, id, words),
             (Some(Kind::Table(_)), Some(words)) => table(s, look, &key, id, words),
             (Some(Kind::Page), Some(_)) => web::page(s, session, id),
-            (_, Some(words)) => editor::<H>(look, &key, session, id, known, words, s.writes()),
+            (_, Some(words)) => editor(s, &key, session, id, known, words),
             (_, None) => {
                 frame::note(look, "Nothing here can show this file", "It isn't text, and no view knows its kind.")
             }
@@ -608,6 +627,12 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
         .children(words.and_then(|words| state(s, words)))
         .children(s.other(id))
         .children(toggle);
+    // Only a text has lines to stand below.
+    let comment = if words.is_some() && files.formatted(id).is_none() {
+        comment::over(s, session, &id.1, &known.layouts.of(&key), &format!("{key}/scroll"))
+    } else {
+        comment::bar(s, session, Some(&id.1))
+    };
     col()
         .key(key)
         .w_full()
@@ -616,7 +641,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
         .children(words.and_then(|words| question::<H>(look, id, words)))
         .children(words.and_then(|words| frame::unseen(look, &words.hidden)))
         .child(col().w_full().grow(1.0).min_h(0.0).child(content))
-        .children(comment::bar(s, session, Some(&id.1)))
+        .children(comment)
 }
 
 /// Whether what the user typed is saved, and whether agents wait.
@@ -727,7 +752,7 @@ fn markdown<H: DisplayHost>(s: &H, look: &Look, key: &str, session: &str, id: &I
             crate::follow(s, &session, link, Some(&file), other, tx);
         })
         .on_link_key((id, "display"))
-        .build(&look.kit());
+        .render(&look::markdown(&look.kit()));
     let page = col().w_full().max_w(760.0).padding(space::XL).child(words);
     scrolled(key, page)
 }
@@ -777,20 +802,28 @@ pub fn typed<H: DisplayHost>(s: &mut H, id: &Id, text: &str) {
     }
 }
 
-fn editor<H: DisplayHost>(
-    look: &Look,
-    key: &str,
-    session: &str,
-    id: &Id,
-    known: &File,
-    words: &Words,
-    writes: bool,
-) -> El {
+fn editor<H: DisplayHost>(s: &H, key: &str, session: &str, id: &Id, known: &File, words: &Words) -> El {
+    let (look, writes) = (s.look(), s.writes());
     let (edited, typed, commented) = (id.clone(), id.clone(), (session.to_owned(), id.1.clone()));
-    let fill = known.aims.get(key).and_then(|aim| aim.lines).map(|(first, last)| {
-        GutterLineFill::new(first.saturating_sub(1) as usize, last.saturating_sub(1) as usize)
-            .bg(look.accent.alpha(0.45))
+    let index = |line: u32| line.saturating_sub(1) as usize;
+    let fill = |(first, last): (u32, u32), strong: f32| {
+        GutterLineFill::new(index(first), index(last)).bg(look.accent.alpha(strong))
+    };
+    let named = known.aims.get(key).and_then(|aim| aim.lines).map(|lines| fill(lines, NAMED));
+    let on = s.display().comments.of(session).filter(|comment| comment.path == id.1).map(|comment| comment.lines);
+    let marks = on.map(|(first, last)| {
+        // Rune counts in bytes here, and up to the end of the last line.
+        let begins = |line: usize| words.edit.text.split_inclusive('\n').take(line).map(str::len).sum::<usize>();
+        let until = begins(index(last) + 1);
+        let until = until - usize::from(words.edit.text[..until].ends_with('\n'));
+        LineFill::new(begins(index(first)), until).bg(look.accent.alpha(MARKED))
     });
+    // A comment is begun at the line under the pointer.
+    let plus = known.pointed.as_ref().filter(|(view, _)| view == key).map(|(_, line)| {
+        GutterMarker::new("comment", *line, &icons::PLUS_SMALL).color(look.link).help("Comment on this line")
+    });
+    let (layout, pointed, view) = (known.layouts.of(key), id.clone(), key.to_owned());
+    let (left, marked) = (id.clone(), commented.clone());
     let editor = CodeEditor::new(&words.edit)
         .key(key.to_owned())
         .read_only(!writes)
@@ -798,7 +831,14 @@ fn editor<H: DisplayHost>(
         .style(text::CODE)
         .wrap(matches!(kind::of(&id.1, Some("")), Kind::Markdown))
         .layout_handle(&known.layouts.of(key))
-        .gutter_line_fills(fill)
+        .gutter_line_fills(named.into_iter().chain(on.map(|lines| fill(lines, NAMED))))
+        .line_fills(marks)
+        .gutter_marker_lanes(1)
+        .markers(plus)
+        .on_marker_press(move |s: &mut H, at: MarkerEvent, tx: &mut Tx| {
+            let line = u32::try_from(at.line + 1).unwrap_or(u32::MAX);
+            comment::begin(s, &marked.0, &marked.1, (line, line), tx);
+        })
         .on_edit_opt(move |s: &mut H| s.display_mut().files.words_mut(&edited).map(|words| &mut words.edit))
         .on_change(move |s: &mut H, _: &mut Tx| took(s, &typed))
         // The numbers of the lines are for comments: a click for one line, and a drag for several.
@@ -813,5 +853,24 @@ fn editor<H: DisplayHost>(
     // The editor itself scrolls only when it is told how high it is.
     let room = col().key(format!("{key}/scroll")).w_full().h_full().scroll(rune::ScrollSpec { stick_bottom: false });
     let room = room.child(editor.build(&look.kit()).w_full().grow(1.0).shrink_by(0.0));
+    let room = room
+        .on_pointer_move_local(move |s: &mut H, at: PointerEvent, tx: &mut Tx| {
+            let line = || {
+                let ([_, top, _, height], y) = (layout.text_rect()?, at.window_y);
+                (top..top + height).contains(&y).then(|| layout.visual_row_at_y(y - top)).flatten()
+            };
+            let now = line().map(|row| (view.clone(), row.source_line));
+            let known = s.display_mut().files.known.get_mut(&pointed);
+            // Nothing is drawn while it moves along one line.
+            match known.filter(|known| known.pointed != now) {
+                Some(known) => known.pointed = now,
+                None => tx.live_only(),
+            }
+        })
+        .on_hover_change(move |s: &mut H, inside, _: &mut Tx| {
+            if !inside && let Some(known) = s.display_mut().files.known.get_mut(&left) {
+                known.pointed = None;
+            }
+        });
     record::placed::<H>(room, record::inner_key(key))
 }

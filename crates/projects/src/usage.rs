@@ -1,13 +1,13 @@
-//! What the agents use up: the limits of each subscription with its banked resets, and the tokens and the money, for each
-//! project, thread, task and model.
+//! What the agents use up: the limits of each subscription, the banked resets that it tells, and the tokens and the money, for
+//! each project, thread, task and model.
 
 use std::collections::HashMap;
 
 use host::Place;
 use look::{Look, corner, motion, size, space, text};
-use rune::{Align, Color, El, LocalTime, TextEdit, Tx, col, el, row, spacer};
+use rune::{Color, El, Tx, col, el, row, spacer};
 use types::tracker::Content;
-use types::{BankedReset, Command, Limit, Plan, Refusal, Spent, Ticket, Time, Tokens, Update, UsageOf};
+use types::{BankedReset, Command, Limit, Pace, Plan, Refusal, Spent, Ticket, Time, Tokens, Update, UsageOf};
 
 use crate::bits::{self, DAY};
 use crate::doing::home_of;
@@ -40,9 +40,6 @@ pub struct State {
     asked: HashMap<Ticket, String>,
     /// The project whose threads are shown.
     open: Option<String>,
-    /// The provider that a banked reset is entered for, and its date.
-    entering: Option<(String, TextEdit)>,
-    wrong_date: bool,
     limits: Limits,
 }
 
@@ -74,16 +71,6 @@ impl State {
     #[cfg(test)]
     pub fn open_threads(&mut self, home: &str) {
         self.open = Some(home.to_owned());
-    }
-
-    #[cfg(test)]
-    pub fn write_date(&mut self, date: &str) {
-        self.entering.as_mut().expect("a reset is entered").1 = TextEdit::new(date);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn date(&self) -> Option<&str> {
-        self.entering.as_ref().map(|(_, date)| &*date.text)
     }
 
     /// The questions that weren't answered yet.
@@ -216,10 +203,27 @@ fn color(look: &Look, percent: f64) -> Color {
     }
 }
 
-fn bar(look: &Look, percent: Option<f64>, height: f32) -> El {
+/// How much was used. `gone` is how much of the limit's time has gone, from 0 to 1, for a thin mark: as long as the bar ends
+/// before it, the limit lasts.
+fn bar(look: &Look, percent: Option<f64>, gone: Option<f64>, height: f32) -> El {
     let part = percent.unwrap_or(0.0) as f32 / 100.0;
     let filled = el().h_full().w_frac(part).fill(color(look, percent.unwrap_or(0.0))).radius(height / 2.0);
-    row().w_full().h(height).radius(height / 2.0).fill(look.selected).child(filled.motion(motion::GROW))
+    let mark = gone.map(|gone| {
+        let line = el().w(2.0).h_full().shrink_by(0.0).radius(1.0).fill(look.text);
+        let before = el().w_frac(gone as f32);
+        row().pin(Some(0.0), Some(-MARK), Some(0.0), Some(-MARK)).child(before).child(line)
+    });
+    let track = row().w_full().h(height).radius(height / 2.0).fill(look.selected).child(filled.motion(motion::GROW));
+    el().w_full().h(height).child(track).children(mark)
+}
+
+/// How far the mark stands out of the bar, above and below.
+const MARK: f32 = 3.0;
+
+/// The number that stands beside a bar. One that isn't used up yet never says so.
+fn used(limit: &Limit) -> Option<String> {
+    let most = if limit.used_up { 100.0 } else { 99.0 };
+    percent(limit).map(|percent| format!("{:.0}%", percent.round().min(most)))
 }
 
 /// The limit that is closest to running out, for the panel at the bottom left. `None` until the harness told of any.
@@ -233,7 +237,7 @@ pub fn closest<H: ProjectsHost>(s: &H) -> Option<El> {
         None if plans.is_empty() => return None,
         None => ("Limits".to_owned(), None),
     };
-    let said = value.map_or("unknown".to_owned(), |value| format!("{value:.0}% used"));
+    let said = closest.and_then(|(_, limit)| used(limit)).map_or("unknown".to_owned(), |used| format!("{used} used"));
     let said = old(s).map_or(said.clone(), |from| format!("{said}, from {from}"));
     let line = row()
         .w_full()
@@ -242,7 +246,7 @@ pub fn closest<H: ProjectsHost>(s: &H) -> Option<El> {
         .child(bits::note(look, said.clone()).nowrap());
     let view = bits::pressable(look, "closest-limit", format!("{words}: {said}. Open the usage page"))
         .w_full()
-        .child(col().w_full().gap(space::XS).child(line).child(bar(look, value, 4.0)))
+        .child(col().w_full().gap(space::XS).child(line).child(bar(look, value, None, 4.0)))
         .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Usage, tx));
     Some(view)
 }
@@ -271,7 +275,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         s.projects_mut().usage.period = period;
         ask(s);
     });
-    let head = row().w_full().items_center().child(bits::title(look, "Tokens and cost")).child(spacer()).child(period);
+    let head = row().w_full().flex_wrap().items_center().gap(space::S);
+    let head = head.child(bits::title(look, "Tokens and cost")).child(spacer()).child(period.min_w(0.0).shrink());
     let all =
         col().w_full().gap(space::XS).child(bits::note(look, "By model")).child(by_model(s, &name_of(&UsageOf::All)));
     let projects = &s.store().projects;
@@ -282,7 +287,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         let folder = home.clone();
         let head = amount(s, format!("usage-{home}"), &project.name, told, 0.0)
             .expanded(open)
-            .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, 12.0))
+            .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, size::ARROW))
             .on_press(move |s: &mut H, _: &mut Tx| {
                 s.projects_mut().usage.open = (!open).then(|| folder.clone());
                 if !open {
@@ -302,158 +307,114 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     bits::page(look, "usage", vec![limits, spent])
 }
 
+/// What a plan's pace comes to, in one sentence, when that can be said honestly. `read` is when its numbers were read.
+fn pace<H: ProjectsHost>(s: &H, plan: &Plan, read: Time) -> Option<String> {
+    // While one is used up, what the others do says nothing.
+    if plan.limits.iter().any(|limit| limit.used_up) {
+        return None;
+    }
+    let told = plan.limits.iter().filter(|limit| limit.percent.is_some());
+    let count = told.clone().count();
+    let only = count == 1;
+    let paces: Vec<(&Limit, Pace)> = told.filter_map(|limit| Some((limit, limit.pace(read)?))).collect();
+    let ends = paces.iter().filter_map(|(limit, pace)| match pace {
+        Pace::Ends(at) => Some((*at, *limit)),
+        Pace::Lasts => None,
+    });
+    if let Some((at, limit)) = ends.min_by_key(|(at, _)| *at) {
+        let what = if only { "it's".to_owned() } else { format!("the limit \u{201c}{}\u{201d} is", limit.name) };
+        // The hour of an end that is days away is more than anybody knows.
+        let day = bits::day(s.now(), at);
+        let when = if day.is_empty() { bits::moment(s.now(), at) } else { day };
+        return Some(format!("At this pace {what} used up {when}"));
+    }
+    if paces.is_empty() {
+        return None;
+    }
+    if only {
+        return Some("On track: at this pace it lasts until the reset".to_owned());
+    }
+    if paces.len() == count {
+        return Some("On track: at this pace all of them last until they reset".to_owned());
+    }
+    // It is too early for the others. The longest one is what a person plans with.
+    let (limit, _) = paces.iter().rev().max_by_key(|(limit, _)| limit.lasts)?;
+    Some(format!("On track: at this pace the limit \u{201c}{}\u{201d} lasts until the reset", limit.name))
+}
+
 fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
     let look = s.look();
-    let limits = plan.limits.iter().map(|limit| {
-        let value = percent(limit);
-        let left = value.map_or("unknown".to_owned(), |value| format!("{:.0}% left", 100.0 - value));
-        let renews =
-            limit.renews.map_or("renews: unknown".to_owned(), |at| format!("renews {}", bits::when(s.now(), at)));
-        let name = bits::body(look, limit.name.clone()).truncate().w(150.0).shrink_by(0.0);
+    // Numbers that are old say nothing of the pace now.
+    let read = s.projects().usage.limits.told.unwrap_or(s.now());
+    let pace = pace(s, plan, read).filter(|_| old(s).is_none());
+    let limits = plan.limits.iter().filter(|limit| percent(limit).is_some()).map(|limit| {
+        // Once it has renewed, the number is that of the round before, until the limits are read again.
+        let over = limit.renews.is_some_and(|at| at <= s.now());
+        let (value, number) = if over { (None, None) } else { (percent(limit), used(limit)) };
+        let gone = limit.gone(s.now());
+        let resets = match limit.renews {
+            Some(at) if over => {
+                format!("It was reset {}. What was used since isn't known yet", bits::moment(s.now(), at))
+            }
+            Some(at) => format!("Resets {}", bits::moment(s.now(), at)),
+            None => "The provider doesn't say when it resets".to_owned(),
+        };
+        let said = number.clone().map_or("unknown".to_owned(), |number| format!("{number} used"));
+        let time = gone.map(|gone| format!(", {:.0}% of its time has gone", gone * 100.0)).unwrap_or_default();
+        let name = col()
+            .w(NAME)
+            .shrink()
+            .min_w(0.0)
+            .child(bits::body(look, limit.name.clone()).wrap_anywhere())
+            .child(bits::note(look, resets.clone()).wrap());
         row()
+            .key(format!("limit-{}-{}", plan.provider, limit.name))
+            .role("group")
+            .label(format!("{}: {said}{time}. {resets}", limit.name))
             .w_full()
-            .h(bits::low(look, 26.0))
+            .min_h(bits::low(look, 44.0))
             .items_center()
             .gap(space::M)
             .child(name)
-            .child(el().grow(1.0).child(bar(look, value, 6.0)))
-            .child(bits::body(look, left).nowrap().w(70.0).shrink_by(0.0))
-            .child(bits::note(look, renews).nowrap().w(130.0).shrink_by(0.0))
+            .child(el().grow(1.0).min_w(60.0).child(bar(look, value, gone, 6.0)))
+            .child(bits::body(look, number.unwrap_or_default()).nowrap().w(46.0).shrink_by(0.0))
     });
-    let none = plan.limits.is_empty().then(|| bits::note(look, "The provider doesn't tell its limits."));
-    let ours = plan.resets.is_none();
-    let entered = s.settings().resets.get(&plan.provider);
-    let resets = plan.resets.as_ref().or(entered).map(Vec::as_slice).unwrap_or_default();
-    // One that expired is lost, and counts no more.
-    let resets: Vec<&BankedReset> = resets.iter().filter(|reset| reset.until > s.now()).collect();
-    let words = match (resets.len(), ours) {
-        (0, true) => "Banked resets: the provider doesn't tell. Enter yours, if you have any.".to_owned(),
-        (0, false) => "No banked resets".to_owned(),
-        (n, _) => format!("{}:", bits::count(n, "banked reset, lost on", "banked resets, lost on")),
-    };
-    let dates = resets.into_iter().enumerate().map(|(at, reset)| {
-        let date = rune::text(bits::date(reset.until)).font(text::SMALL).color(look.text).nowrap();
-        let chip = row()
-            .h(bits::low(look, 24.0))
-            .items_center()
-            .gap(space::XS)
-            .px(space::S)
-            .radius(corner::ROW)
-            .fill(look.selected);
-        let (provider, gone) = (plan.provider.clone(), reset.clone());
-        let remove = ours.then(|| {
-            look::icon_button(look, &format!("drop-reset-{}-{at}", plan.provider), "Remove", &bits::CLOSE)
-                .size(bits::low(look, 18.0), bits::low(look, 18.0))
-                .on_press(move |s: &mut H, _: &mut Tx| {
-                    let mut settings = s.settings().clone();
-                    if let Some(resets) = settings.resets.get_mut(&provider)
-                        && let Some(at) = resets.iter().position(|reset| *reset == gone)
-                    {
-                        resets.remove(at);
-                    }
-                    s.change_settings(settings);
-                })
-        });
-        chip.child(date).children(remove)
-    });
-    let state = &s.projects().usage;
-    let field = state.entering.as_ref().filter(|(provider, _)| *provider == plan.provider).map(|(_, date)| {
-        let wrong = state.wrong_date.then(|| {
-            rune::text("Write the last day as 2027-01-31.").font(text::SMALL).color(look.failed).role("alert")
-        });
-        let edits = plan.provider.clone();
-        let field = rune::text_input(date, text::SMALL)
-            .key("reset-date")
-            .label("The last day of the reset, such as 2027-01-31")
-            .placeholder("2027-01-31", look.muted)
-            .color(look.text)
-            .caret(look.text, look.accent)
-            .w(110.0)
-            .h(bits::low(look, 24.0))
-            .align_y(Align::Center)
-            .px(space::S)
-            .radius(corner::ROW)
-            .fill(look.sunken)
-            .border(size::LINE, look.line)
-            .on_edit_opt(move |s: &mut H| {
-                // A letter can be on its way while the field goes.
-                let usage = &mut s.projects_mut().usage;
-                usage.wrong_date = false;
-                usage.entering.as_mut().filter(|(provider, _)| *provider == edits).map(|(_, date)| date)
-            })
-            .on_submit(|s: &mut H, _: &mut Tx| enter(s));
-        let save = look::button(look, "save-reset", "Save")
-            .h(bits::low(look, 24.0))
-            .fill(look.selected)
-            .on_press(|s: &mut H, _: &mut Tx| enter(s));
-        row().items_center().gap(space::S).child(field).child(save).children(wrong)
-    });
-    let provider = plan.provider.clone();
-    let add = (ours && field.is_none()).then(|| {
-        look::button(look, &format!("add-reset-{provider}"), "Enter a banked reset")
-            .h(bits::low(look, 24.0))
-            .fill(look.selected)
-            .on_press(move |s: &mut H, tx: &mut Tx| {
-                s.projects_mut().usage.entering = Some((provider.clone(), TextEdit::new("")));
-                s.projects_mut().usage.wrong_date = false;
-                tx.focus_when_shown("reset-date", true);
-            })
-    });
-    let banked = row()
-        .w_full()
-        .flex_wrap()
-        .items_center()
-        .gap(space::S)
-        .child(bits::note(look, words))
-        .children(dates)
-        .children(field)
-        .children(add);
+    let limits: Vec<El> = limits.collect();
+    let none = limits.is_empty().then(|| bits::note(look, "The provider doesn't tell its limits."));
+    let sentence = pace.map(|words| rune::text(words).font(text::BODY).color(look.text).wrap());
     col()
         .key(format!("plan-{}", plan.provider))
         .w_full()
         .padding(space::M)
-        .gap(space::XS)
+        .gap(space::S)
         .radius(corner::ROW)
         .fill(look.raised)
         .child(rune::text(plan.name.clone()).font(text::NAME).color(look.text))
+        .children(sentence)
         .children(none)
         .children(limits)
-        .child(banked)
+        .children(plan.resets.as_ref().map(|resets| banked(s, resets)))
 }
 
-fn enter<H: ProjectsHost>(s: &mut H) {
-    let Some((provider, date)) = &s.projects().usage.entering else { return };
-    let Some(until) = end_of(date.text.trim()).filter(|until| *until > s.now()) else {
-        s.projects_mut().usage.wrong_date = true;
-        return;
-    };
-    let mut settings = s.settings().clone();
-    let resets = settings.resets.entry(provider.clone()).or_default();
-    resets.push(BankedReset::new(until));
-    resets.sort_by_key(|reset| reset.until);
-    s.projects_mut().usage.entering = None;
-    s.change_settings(settings);
-}
+/// How wide the name of a limit is, with when it resets below it.
+const NAME: f32 = 216.0;
 
-/// The last minute of a day such as "2027-01-31" on the user's clock.
-fn end_of(date: &str) -> Option<Time> {
-    let mut parts = date.split('-').map(|part| part.parse::<i64>().ok());
-    let (Some(Some(year)), Some(Some(month)), Some(Some(day)), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return None;
+/// The banked resets that a provider tells, and until when each can be used.
+fn banked<H: ProjectsHost>(s: &H, resets: &[BankedReset]) -> El {
+    let look = s.look();
+    // One that expired is lost, and counts no more.
+    let resets: Vec<&BankedReset> = resets.iter().filter(|reset| reset.until > s.now()).collect();
+    let words = match resets.len() {
+        0 => "No banked resets".to_owned(),
+        n => format!("{}:", bits::count(n, "banked reset, lost on", "banked resets, lost on")),
     };
-    if !(1970..3000).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    // Days since 1970, counted in years that begin in March, so that the leap day is the last.
-    let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
-    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 1 - 719_468;
-    let end = (days + 1) * DAY - bits::MINUTE;
-    let end = end - i64::from(LocalTime::at(end).offset) * 1000;
-    let read = LocalTime::at(end);
-    // The 31st of a month with 30 days would be the next month's first.
-    (i64::from(read.day) == day && i64::from(read.month) == month).then_some(end)
+    let dates = resets.into_iter().map(|reset| {
+        let date = rune::text(bits::date(reset.until)).font(text::SMALL).color(look.text).nowrap();
+        let chip =
+            row().h(bits::low(look, size::LOW)).items_center().px(space::S).radius(corner::ROW).fill(look.selected);
+        chip.child(date)
+    });
+    row().w_full().flex_wrap().items_center().gap(space::S).child(bits::note(look, words)).children(dates)
 }
 
 // Tokens and money
@@ -520,32 +481,51 @@ fn amount<H: ProjectsHost>(s: &H, key: String, name: &str, told: Told, inset: f3
         Some(None) => ("…".to_owned(), String::new()),
         None => (String::new(), String::new()),
     };
+    // Where both don't fit, the numbers go below the name.
+    let numbers = row()
+        .max_w_frac(1.0)
+        .shrink()
+        .items_baseline()
+        .flex_wrap()
+        .gap(space::M)
+        .child(bits::note(look, tokens.clone()).nowrap())
+        .min_w(0.0)
+        .child(bits::body(look, money.clone()).key(format!("cost-{key}")).wrap().max_w_frac(1.0).shrink().min_w(0.0));
+    let words = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .flex_wrap()
+        .items_baseline()
+        .gap(space::XS)
+        .child(bits::body(look, name).wrap_anywhere().max_lines(2).min_w(0.0))
+        .child(spacer())
+        .child(numbers);
     bits::pressable(look, key, format!("{name}: {tokens}, {money}"))
         .w_full()
-        .h(look.row)
+        .min_h(look.row)
+        .py(space::XS)
         .gap(space::M)
         .pl(space::S + inset)
         .pr(space::S)
-        .child(bits::body(look, name).truncate().grow(1.0).min_w(0.0))
-        .child(bits::note(look, tokens).nowrap())
-        .child(bits::body(look, money).nowrap())
+        .child(words)
 }
 
-/// Without a provider it is no model, but the use of a duel that runs ([`types::blind::RUNS`]).
-fn named(model: &types::ModelChoice) -> String {
-    if model.provider.is_empty() { model.id.clone() } else { format!("{}/{}", model.provider, model.id) }
+/// What a model is called. One that no catalog has goes by its own id, and so does the use of a duel that runs, which is no
+/// model ([`types::blind::RUNS`]).
+fn named<H: ProjectsHost>(s: &H, model: &types::ModelChoice) -> String {
+    s.store().model(model).map_or_else(|| model.id.clone(), |model| model.name.clone())
 }
 
 fn by_model<H: ProjectsHost>(s: &H, name: &str) -> El {
     let look = s.look();
-    let list = match s.projects().usage.told.get(name) {
-        Some(Some(Ok(spent))) if spent.is_empty() => return bits::note(look, "Nothing was used."),
-        Some(Some(Ok(spent))) => spent.clone(),
+    let mut list: Vec<Spent> = match s.projects().usage.told.get(name) {
+        Some(Some(Ok(spent))) => spent.iter().filter(|spent| tokens(&spent.tokens) > 0).cloned().collect(),
         Some(Some(Err(why))) => return bits::note(look, format!("Unknown: {why}")).wrap(),
         Some(None) | None => return bits::note(look, "Asking."),
     };
-    let most = list.iter().map(|spent| tokens(&spent.tokens)).max().unwrap_or(1).max(1);
-    let mut list = list;
+    let Some(most) = list.iter().map(|spent| tokens(&spent.tokens)).max() else {
+        return bits::note(look, "Nothing was used.");
+    };
     list.sort_by_key(|spent| std::cmp::Reverse(tokens(&spent.tokens)));
     let rows = list.iter().map(|spent| {
         let total = Total::of([spent]);
@@ -558,24 +538,44 @@ fn by_model<H: ProjectsHost>(s: &H, name: &str) -> El {
             short(t.output + t.reasoning)
         );
         let bar = el().h(6.0).w_frac(share.max(0.004)).radius(3.0).fill(look.accent);
-        row()
-            .w_full()
-            .h(look.row)
-            .items_center()
+        // The same model can be paid for in two ways, through two providers.
+        let name = named(s, &spent.model);
+        let twice = list.iter().filter(|other| named(s, &other.model) == name).count() > 1;
+        let by = s.store().model(&spent.model).map_or(&spent.model.provider, |model| &model.provider_name);
+        let name = if twice && !by.is_empty() { format!("{name} ({by})") } else { name };
+        let numbers = row()
+            .items_baseline()
             .gap(space::M)
-            .px(space::S)
-            .child(bits::body(look, named(&spent.model)).truncate().w(190.0).shrink_by(0.0))
-            .child(row().grow(1.0).items_center().child(bar))
             .child(bits::note(look, format!("{} tokens", short(total.tokens))).nowrap().help(parts))
-            .child(bits::body(look, total.money()).nowrap())
+            .child(bits::body(look, total.money()).nowrap());
+        let words = row()
+            .w_full()
+            .flex_wrap()
+            .items_baseline()
+            .gap(space::S)
+            .child(bits::body(look, name).wrap_anywhere().min_w(0.0))
+            .child(spacer())
+            .child(numbers);
+        col().w_full().gap(space::XS).px(space::S).py(space::S).child(words).child(row().w_full().child(bar))
     });
     let sum = Total::of(&list);
     let sum = row()
         .w_full()
+        .flex_wrap()
+        .gap(space::S)
         .px(space::S)
         .child(rune::text("Together").font(text::NAME).color(look.text))
         .child(spacer())
-        .child(rune::text(format!("{} tokens, {}", short(sum.tokens), sum.money())).font(text::NAME).color(look.text));
+        .child(
+            rune::text(format!("{} tokens, {}", short(sum.tokens), sum.money()))
+                .key("usage-sum")
+                .font(text::NAME)
+                .color(look.text)
+                .wrap()
+                .max_w_frac(1.0)
+                .shrink()
+                .min_w(0.0),
+        );
     col().w_full().children(rows).child(sum)
 }
 
@@ -588,13 +588,17 @@ fn threads<H: ProjectsHost>(s: &H, home: &str) -> El {
     for id in sessions {
         let told = told.get(&name_of(&UsageOf::Session(id.clone())));
         let used = match told {
-            Some(Some(Ok(spent))) => Total::of(spent).tokens,
+            Some(Some(Ok(spent))) => match Total::of(spent).tokens {
+                // It was open in this time, and nothing was asked in it.
+                0 => continue,
+                used => used,
+            },
             _ => 0,
         };
         rows.push((used, id, told));
     }
     rows.sort_by_key(|(used, ..)| std::cmp::Reverse(*used));
-    let none = rows.is_empty().then(|| row().px(space::XL).child(bits::note(look, "Nothing ran in this time.")));
+    let none = rows.is_empty().then(|| row().px(space::XL).child(bits::note(look, "Nothing was used in this time.")));
     work::did("records");
     let tasks = s.store().records.iter().filter_map(|record| match &record.content {
         Content::Task(task) => Some((task.session.as_deref()?, task.goal.as_str())),
@@ -618,19 +622,6 @@ fn threads<H: ProjectsHost>(s: &H, home: &str) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_date_is_the_end_of_that_day_on_the_users_clock() {
-        for (date, wanted) in
-            [("2027-01-31", (2027, 1, 31)), ("2028-02-29", (2028, 2, 29)), ("2027-12-1", (2027, 12, 1))]
-        {
-            let at = LocalTime::at(end_of(date).unwrap());
-            assert_eq!((at.year, at.month, at.day, at.hour, at.minute), (wanted.0, wanted.1, wanted.2, 23, 59));
-        }
-        for wrong in ["", "2027-02-29", "2027-04-31", "2027-13-01", "31.01.2027", "2027-01", "2027-01-31-1"] {
-            assert_eq!(end_of(wrong), None, "{wrong}");
-        }
-    }
 
     #[test]
     fn what_is_paid_and_what_a_subscription_covers_stay_apart() {

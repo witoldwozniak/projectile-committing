@@ -81,7 +81,10 @@ priv fn cause(error: sql.Error) -> str needs { std.sys.Stdio } {
     }
 }
 
-priv fn broken(doing: str, error: sql.Error) -> StoreError needs { std.sys.Stdio } {
+priv fn broken(doing: str, error: sql.Error) -> StoreError needs { std.sys.Stdio, Wedged } {
+    // A full disk can leave the package's connection wedged: it won't open again in this program, and every call, reads
+    // too, then fails with `Transaction`. The tracker stops so that it is started anew; the file is whole.
+    if error is .Transaction { Wedged.note() }
     StoreError { message: "The records couldn't be $doing. ${cause(error)}" }
 }
 
@@ -128,8 +131,10 @@ pub fn prepare(note: Option<Note>, fresh: str) needs { sql.Db } fails { StoreErr
         }
     } catch {
         StoreError { message, unsure } => fail StoreError { message, unsure }
+        // Whether the file is really damaged, or the disk is full, or it can't be reached, is told apart where the folder
+        // can be probed (`trouble` in main.blood). Here, without that, nothing is called damaged.
         error => fail StoreError {
-            message: "The records are damaged or are no SQLite file ($error). To put a backup in their place, first remove tracker.sqlite-wal and tracker.sqlite-shm if they are there, then copy it to tracker.sqlite."
+            message: "The records couldn't be read or changed ($error). The disk may be full, or they can't be reached. Nothing was changed."
         }
     }
 }
@@ -139,20 +144,25 @@ pub fn prepare(note: Option<Note>, fresh: str) needs { sql.Db } fails { StoreErr
 priv fn safely() needs { sql.sqlite.Sqlite } fails { sql.Error } { sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")? }
 
 /// A change broke. If it broke while it was brought to disk, it may be there all the same.
-priv fn broke(error: sql.Error, was_committing: bool, doubt: std.sync.Atomic<bool>) -> StoreError needs { std.sys.Stdio } {
-    if !was_committing { return broken("written", error) }
+priv fn broke(error: sql.Error, was_committing: bool, doubt: std.sync.Atomic<bool>) -> StoreError needs { std.sys.Stdio, Wedged } {
+    // A wedged connection (`Transaction`) is never merely unsure: the change didn't happen and never will in this program.
+    // Say so plainly and set the alarm, rather than leave a doubt that the change might be on disk.
+    if !was_committing || error is .Transaction { return broken("written", error) }
     doubt.store(true, .Release)
     StoreError { message: "It isn't known whether this was saved: the disk didn't confirm it. ${cause(error)}", unsure: true }
 }
 
 /// After a doubt, writes everything into the main file and waits for the disk, so that nothing depends on what failed.
-priv fn settle(doubt: std.sync.Atomic<bool>) needs { sql.sqlite.Sqlite, std.sys.Stdio } fails { StoreError } {
+priv fn settle(doubt: std.sync.Atomic<bool>) needs { sql.sqlite.Sqlite, std.sys.Stdio, Wedged } fails { StoreError } {
     if !doubt.load(.Acquire) { return }
     let still = "It isn't known whether the last changes are saved"
     let status = try {
         safely()?
         sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)?
-    } catch { error => fail StoreError { message: "$still: the disk doesn't confirm them. ${cause(error)}", unsure: true } }
+    } catch { error => {
+        if error is .Transaction { Wedged.note() }
+        fail StoreError { message: "$still: the disk doesn't confirm them. ${cause(error)}", unsure: true }
+    } }
     if status.busy != 0 { fail StoreError { message: "$still: another program reads the file. Try again.", unsure: true } }
     doubt.store(false, .Release)
 }
@@ -161,7 +171,7 @@ priv fn next_revision(tx: sql.Tx) -> i64 needs { sql.Db } fails { sql.Error } {
     tx.scalar<i64>(sql"SELECT coalesce(max(revision), 0) + 1 FROM records")?
 }
 
-pub layer Store.Sqlite: Store needs { sql.Db, sql.sqlite.Sqlite, std.sys.Stdio } {
+pub layer Store.Sqlite: Store needs { sql.Db, sql.sqlite.Sqlite, std.sys.Stdio, Wedged } {
     /// Whether a change may stand in the file without being safe on disk.
     let doubt: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
 
