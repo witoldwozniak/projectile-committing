@@ -728,17 +728,21 @@ mod tests {
     /// A narrow window shows the chat or the display.
     #[test]
     fn escape_stops_the_agent_also_when_no_text_box_is_on_screen() {
-        let (mut drawn, asked) = working();
-        drawn.set_viewport((500.0, 700.0), 1.0);
-        run(&mut drawn, 1);
-        drawn.update(|s, tx| {
-            let item = Item::File { path: "lamp.md".into(), lines: None };
-            super::super::display::show(s, item, host::Beside::Tab, tx);
-        });
-        run(&mut drawn, 60);
-        assert!(drawn.find(&format!("text-box-{HERE}")).is_none(), "only the display shows");
-        asked.take(&drawn.state.agents);
-        escape(&mut drawn);
-        assert!(asked.take(&drawn.state.agents).iter().any(|asked| *asked == format!("stop {HERE}")));
+        // A document that is still opening gets the keyboard, and the key is for that. The other file never does.
+        for (path, stops) in [("lamp.txt", true), ("lamp.md", false)] {
+            let (mut drawn, asked) = working();
+            drawn.set_viewport((500.0, 700.0), 1.0);
+            run(&mut drawn, 1);
+            drawn.update(|s, tx| {
+                let item = Item::File { path: path.into(), lines: None };
+                super::super::display::show(s, item, host::Beside::Tab, tx);
+            });
+            run(&mut drawn, 60);
+            assert!(drawn.find(&format!("text-box-{HERE}")).is_none(), "only the display shows");
+            asked.take(&drawn.state.agents);
+            escape(&mut drawn);
+            let stopped = asked.take(&drawn.state.agents).iter().any(|asked| *asked == format!("stop {HERE}"));
+            assert_eq!(stopped, stops, "{path}");
+        }
     }
 }
