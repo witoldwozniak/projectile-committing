@@ -323,11 +323,16 @@ impl Kept {
 
     /// Keeps `content` in a file of its own, which is named by it. `known`: that is its name, when it is still there.
     pub fn keep_file(&mut self, known: Option<&str>, content: &str) -> Result<String, String> {
-        if let Some(known) = known.filter(|known| self.folder.join(known).is_file()) {
+        // Whether it is whole is only looked at when it is read. One of another size certainly isn't.
+        let is_there = |name: &str| {
+            let file = fs::metadata(self.folder.join(name));
+            file.is_ok_and(|file| file.is_file() && file.len() == content.len() as u64)
+        };
+        if let Some(known) = known.filter(|known| is_there(known)) {
             return Ok(known.to_owned());
         }
         let name = attached(content);
-        if !self.folder.join(&name).is_file() {
+        if !is_there(&name) {
             write_text(&self.folder, &name, content)?;
         }
         Ok(name)
@@ -723,6 +728,10 @@ pub fn write_bytes(folder: &Path, name: &str, bytes: &[u8]) -> Result<(), String
         .and_then(|()| create(&new))
         .and_then(|mut to| to.write_all(bytes).and_then(|()| to.sync_all()))
         .and_then(|()| fs::rename(&new, &file));
+    if written.is_err() {
+        // On a full disk half of it takes the room that is missing. It may not even have been made.
+        fs::remove_file(&new).ok();
+    }
     written.map_err(|problem| format!("{} can't be written: {problem}", file.display()))
 }
 
@@ -1118,6 +1127,18 @@ pub mod tests {
         // It is written again when it went away in between.
         assert_eq!(two.keep_file(Some(&name), "a picture"), Ok(name.clone()));
         assert_eq!(there(), 1);
+
+        // Half of it, or what a failed write left, is no file.
+        fs::write(folder.join(&name), "a pic").unwrap();
+        one.keep_file(Some(&name), "a picture").unwrap();
+        assert_eq!(one.kept_file(&name).as_deref(), Ok("a picture"));
+        assert!(write_bytes(&folder.join(&name), "x", b"y").is_err());
+        let block = folder.join("block");
+        fs::create_dir(&block).unwrap();
+        fs::write(block.join("in it"), "").unwrap();
+        assert!(write_bytes(&folder, "block", b"y").is_err(), "a folder that isn't empty stands there");
+        let left = fs::read_dir(&folder).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap());
+        assert_eq!(left.filter(|name| name.ends_with(".new")).count(), 0);
 
         // Only what is as it was, and nothing outside of the folder.
         fs::write(folder.join(&name), "a pic").unwrap();

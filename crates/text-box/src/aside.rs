@@ -101,9 +101,12 @@ pub(crate) fn bring_back<H: TextBoxHost>(s: &mut H, session: &str, name: &str) {
         return;
     }
     match keep::take_aside(s, name) {
-        Ok(Some(back)) => {
+        Ok(Some((back, lost))) => {
             let draft = s.text_box_mut().draft_mut(session).expect("it is ready");
             draft.bring(back).expect("it is ready");
+            if !lost.is_empty() {
+                s.say(keep::missing(&lost));
+            }
         }
         // Another text box took it since the list was drawn.
         Ok(None) => {}

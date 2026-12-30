@@ -217,8 +217,9 @@ pub(crate) fn put_aside<H: TextBoxHost>(s: &mut H, written: &Written) -> Result<
     })
 }
 
-/// Takes the draft `name` out of those that were put aside. Another window may have taken it already.
-pub(crate) fn take_aside<H: TextBoxHost>(s: &mut H, name: &str) -> Result<Option<Written>, String> {
+/// Takes the draft `name` out of those that were put aside, and names its files that nobody has any more. `None`: another
+/// window has taken it already.
+pub(crate) fn take_aside<H: TextBoxHost>(s: &mut H, name: &str) -> Result<Option<(Written, Vec<String>)>, String> {
     let taken = change(s, |kept| {
         let written: Result<Written, String> = one(kept.aside.get(name)?);
         // Its files go with it, so they are read first.
@@ -228,12 +229,17 @@ pub(crate) fn take_aside<H: TextBoxHost>(s: &mut H, name: &str) -> Result<Option
     })?;
     let Some((mut written, has_files)) = taken.transpose()? else { return Ok(None) };
     if !has_files {
-        return Ok(Some(written));
+        return Ok(Some((written, Vec::new())));
     }
-    written.files.iter_mut().try_for_each(|file| take_stored(s, file))?;
+    let mut lost = Vec::new();
+    written.files.retain_mut(|file| {
+        // One that can't be read may still be where it came from. Otherwise it is told of.
+        take_stored(s, file).ok();
+        fill(file, &mut lost)
+    });
     // Another window may have taken it meanwhile.
     let is_ours = change(s, |kept| kept.aside.remove(name).is_some())?;
-    Ok(is_ours.then_some(written))
+    Ok(is_ours.then_some((written, lost)))
 }
 
 /// What has to be written.
@@ -366,6 +372,13 @@ pub fn save<H: TextBoxHost>(s: &mut H) {
             }
         }
     });
+    // Another window with the same file may have let go of it right before this one named it.
+    for session in &changed {
+        if let Some(mut draft) = s.text_box_mut().drafts.remove(session) {
+            stored = stored.and(store(s, draft.all_files().flatten()));
+            s.text_box_mut().drafts.insert(session.clone(), draft);
+        }
+    }
     // The words are kept, whatever became of the files.
     let done = done.and(stored);
     let keeping = &mut s.text_box_mut().keeping;
@@ -508,15 +521,18 @@ pub fn restore<H: TextBoxHost>(s: &mut H) -> bool {
         says.push(format!("{count} of another window can't be read ({why}). It is under + in \"Saved drafts\"."));
     }
     if !lost.is_empty() {
-        let names = lost.join(", ");
-        says.push(format!(
-            "These files of a draft couldn't be kept while the window was closed. Add them again: {names}"
-        ));
+        says.push(missing(&lost));
     }
     if !says.is_empty() {
         s.say(says.join(" "));
     }
     true
+}
+
+/// What to say about files of a draft that nobody has any more.
+pub(crate) fn missing(lost: &[String]) -> String {
+    let names = lost.join(", ");
+    format!("These files of a draft couldn't be kept while the window was closed. Add them again: {names}")
 }
 
 /// Puts the content back into `file` from the file of its own.

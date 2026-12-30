@@ -4817,12 +4817,41 @@ fn a_draft_with_large_pictures_can_be_saved_for_later() {
     };
     assert_eq!(save_for_later(), (Vec::new(), true, None));
     let (files, _, problem) = save_for_later();
-    assert_eq!((files, problem), (vec![picture], None));
+    assert_eq!((files, problem), (vec![picture.clone()], None));
     // Nobody needs the file for a moment. With the next save the draft has it again.
     text_box::save(&mut drawn.state);
     let kept = Kept::read(folder).unwrap().part("text-box").unwrap().to_string();
     let name = &kept[kept.find("draft-").unwrap()..][..74];
     assert!(drawn.state.kept.kept_file(name).is_ok());
+
+    // The words come back without the picture, when that is gone or isn't what was kept.
+    for broken in [false, true] {
+        drawn.state.problem = None;
+        drawn.state.text_box.state.remove(ROOT);
+        let mut draft = Draft::new(ROOT.into(), "/work".into());
+        (draft.edit, draft.edit.focused) = (TextEdit::new("See this."), true);
+        drawn.state.text_box.state.insert(draft);
+        text_box::insert(&mut drawn.state, ROOT, host::Insert::Attachment(picture.clone()), &mut Tx::default());
+        let press = |drawn: &mut rune::Runtime<App>| {
+            let key =
+                rune::KeyEvent { key: rune::Key::Command('s'), mods: rune::Mods { ctrl: true, ..rune::Mods::NONE } };
+            drawn.key(key.clone());
+            drawn.key_up(key);
+            drawn.frame(1.0);
+        };
+        press(&mut drawn);
+        let file = std::fs::read_dir(drawn.state.kept.folder()).unwrap().map(|file| file.unwrap());
+        let file = { file }.find(|file| file.file_name().to_string_lossy().starts_with("draft-")).unwrap().path();
+        if broken {
+            std::fs::write(&file, "A").unwrap()
+        } else {
+            std::fs::remove_file(&file).unwrap()
+        }
+        press(&mut drawn);
+        let draft = drawn.state.text_box.state.draft(ROOT).unwrap();
+        assert_eq!((draft.edit.text.as_str(), draft.files.len()), ("See this.", 0), "{broken}");
+        assert!(drawn.state.problem.as_ref().is_some_and(|said| said.contains("A.png")), "{broken}");
+    }
 }
 
 #[test]
