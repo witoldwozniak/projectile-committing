@@ -4,7 +4,8 @@
 //! What Univer doesn't know, or fills in by itself, doesn't reach the file ([`merge::onto`]). The values of formulas do,
 //! with the user's next change, because an agent that reads the file can't calculate them. Only looking at a sheet writes
 //! nothing. A value that the file has and Univer can't calculate, such as one from another program or of a function that it
-//! doesn't know, stays until the user writes over it: the page shows an error there, and the file keeps the value.
+//! doesn't know, stays as long as the formula and all that it is calculated from are the same (`web/sheets/stored.ts`): the
+//! page shows an error there, and the file keeps the value. After that nobody knows it, and the file has the error too.
 
 use std::collections::HashSet;
 

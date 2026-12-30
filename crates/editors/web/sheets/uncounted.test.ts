@@ -81,3 +81,95 @@ test("a kept value moves with its cell", async () => {
   expect(now()[1][3]).toEqual({ f: "=A2*2", v: 25, t: 2 })
   await it.close()
 })
+
+const place = (row: number, column: number) => [46 + 88 * column + 44, 124 + 24 * row + 12] as const
+
+test("a kept value outlasts formatting, and being typed over or emptied and brought back", async () => {
+  const it = await opened()
+  const now = () => it.json().sheets.main.cellData
+  const { page } = it
+  await page.mouse.click(...place(0, 0))
+  await sleep(300)
+  await page.keyboard.press("Control+b")
+  await until(() => now()[0][0].s, "it is bold")
+  expect(now()[0][0]).toMatchObject(cells[0][0])
+  await page.keyboard.press("Delete")
+  await until(() => !now()[0][0]?.f, "it is empty")
+  expect(now()[0][3].v).toBe(0)
+  await page.keyboard.press("Control+z")
+  await until(() => now()[0][0]?.f && now()[0][3].v === 25, "it is back")
+  expect(now()[0][0]).toMatchObject(cells[0][0])
+  await type(page, 0, 0, "4")
+  await until(() => now()[0][3].v === 8, "the number is there")
+  await page.keyboard.press("Control+z")
+  await until(() => now()[0][0].f && now()[0][3].v === 25, "the formula is back")
+  expect(now()[0][0]).toMatchObject(cells[0][0])
+  expect(it.text()).not.toContain('"custom"')
+  await it.close()
+})
+
+test("typing before the first calculation is done loses no value", async () => {
+  const it = await open("costs.sheet.json", text)
+  await turned(it.page, 1)
+  await it.page.locator("html[data-ready]").waitFor()
+  await it.page.mouse.click(...place(3, 0))
+  await it.page.keyboard.type("1")
+  await it.page.keyboard.press("Enter")
+  const now = () => it.json().sheets.main.cellData
+  await until(() => now()[3]?.[0]?.v === 1, "it is saved")
+  await sleep(3000)
+  expect(now()[0]).toMatchObject({ 0: cells[0][0], 2: cells[0][2], 3: cells[0][3] })
+  await it.close()
+})
+
+/** B1 is the count, and the price in A1 is only known to another program. */
+const bought = (count: number) => {
+  const all = { 0: { 0: { f: '=SHOPPRICE("X",B1)', v: 12.5, t: 2 }, 1: { v: count, t: 2 }, 2: { f: "=A1*B1", v: 37.5, t: 2 } } }
+  return JSON.stringify({ ...JSON.parse(text), sheets: { main: { ...sheet, cellData: all } } })
+}
+
+test("a value whose inputs have changed isn't kept", async () => {
+  const it = await open("bought.sheet.json", bought(3))
+  await turned(it.page, 1)
+  await sleep(2500)
+  const now = () => it.json().sheets.main.cellData[0]
+  await type(it.page, 0, 1, "10")
+  await until(() => now()[1].v === 10 && now()[2].v === "#NAME?", "nobody knows it")
+  expect(now()[0].v).toBe("#NAME?")
+  // With the old number the old result holds again.
+  await it.page.keyboard.press("Control+z")
+  await until(() => now()[1].v === 3 && now()[2].v === 37.5, "it is known again")
+  expect(now()[0].v).toBe(12.5)
+  await it.close()
+})
+
+test("a value that an agent left as it was, with other inputs, isn't kept either", async () => {
+  const it = await open("bought.sheet.json", bought(3))
+  await turned(it.page, 1)
+  await sleep(2500)
+  it.write(bought(4))
+  await turned(it.page, 2)
+  await sleep(2500)
+  // Looking still writes nothing.
+  expect(it.text()).toBe(bought(4))
+  await type(it.page, 4, 0, "1")
+  const now = () => it.json().sheets.main.cellData
+  await until(() => now()[4]?.[0]?.v === 1, "it is saved")
+  await until(() => now()[0][2].v === "#NAME?", "nobody knows it")
+  expect(now()[0][0].v).toBe("#NAME?")
+  await it.close()
+})
+
+test("the note about an error lets clicks through to the cells under it", async () => {
+  const it = await opened()
+  await it.page.mouse.move(...place(0, 0))
+  const note = it.page.getByText("Invalid name error")
+  await note.waitFor()
+  const at = (await note.boundingBox())!
+  expect(at.x).toBeGreaterThan(46 + 88)
+  await it.page.mouse.click(...place(0, 1), { delay: 30 })
+  await it.page.keyboard.type("8")
+  await it.page.keyboard.press("Enter")
+  await until(() => it.json().sheets.main.cellData[0][1].v === 8, "it is typed in B1")
+  await it.close()
+})

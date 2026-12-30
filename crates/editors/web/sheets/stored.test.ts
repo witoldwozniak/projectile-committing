@@ -1,0 +1,88 @@
+import { expect, test } from "@playwright/test"
+import { type Book, type Cell, Stored } from "./stored"
+
+/** A book whose sheets have these cells, by their names. A text that starts with "=" is a formula: `["=A1", 5]`. */
+function book(sheets: Record<string, Record<string, unknown>>): Book {
+  const all = Object.entries(sheets).map(([name, cells]) => {
+    const cellData: Record<string, Record<string, Cell>> = {}
+    for (const [place, what] of Object.entries(cells)) {
+      const [, column, row] = /^([A-Z])(\d+)$/.exec(place)!
+      const cell = Array.isArray(what) ? { f: what[0], v: what[1] } : { v: what }
+      ;(cellData[Number(row) - 1] ??= {})[column!.charCodeAt(0) - 65] = cell
+    }
+    return [name.toLowerCase(), { name, cellData }]
+  })
+  return { sheets: Object.fromEntries(all) }
+}
+const value = (book: Book, sheet: string, row: number, column: number) => book.sheets[sheet]!.cellData![row]![column]!.v
+const N = "#NAME?"
+
+const file = { Main: { A1: ['=FINANCE("X")', 12.5], B1: 3, C1: ["=A1*B1", 37.5], D1: ["=C1+1", 38.5], A2: ["=Gone!A1", "there"], B2: ["=SUM($A$1:B1)", 15.5] } }
+
+test("a value holds as long as all that it is calculated from is the same", () => {
+  const stored = new Stored(book(file))
+  const lost = (more: object) =>
+    stored.fill(book({ Main: { A1: ['=FINANCE("X")', N], B1: 3, C1: ["=A1*B1", N], D1: ["=C1+1", N], A2: ["=Gone!A1", N], B2: ["=SUM($A$1:B1)", N], ...more } }))
+  const all = (book: Book) => [value(book, "main", 0, 0), value(book, "main", 0, 2), value(book, "main", 0, 3), value(book, "main", 1, 0), value(book, "main", 1, 1)]
+  expect(all(lost({}))).toEqual([12.5, 37.5, 38.5, "there", 15.5])
+  // While it is calculated there is none.
+  expect(all(lost({ A1: ['=FINANCE("X")', undefined] }))).toEqual([12.5, 37.5, 38.5, "there", 15.5])
+  expect(all(lost({ B1: 10 }))).toEqual([12.5, N, N, "there", N])
+  // Another formula, and one that isn't known.
+  expect(all(lost({ A1: ['=FINANCE("Y")', N] }))).toEqual([N, N, N, "there", N])
+  // The person calculates it by hand.
+  expect(all(lost({ A1: 12.5 }))).toEqual([12.5, 37.5, 38.5, "there", 15.5])
+})
+
+test("a value goes with its cell, and a sheet that comes is another one", () => {
+  const stored = new Stored(book(file))
+  const moved = stored.fill(book({ Main: { A2: ['=FINANCE("X")', N], B2: 3, C2: ["=A2*B2", N], A3: ["=Gone!A1", N] } }))
+  expect([value(moved, "main", 1, 0), value(moved, "main", 1, 2), value(moved, "main", 2, 0)]).toEqual([12.5, 37.5, "there"])
+  const there = stored.fill(book({ Main: { A2: ["=Gone!A1", N] }, Gone: { A1: 5 } }))
+  expect(value(there, "main", 1, 0)).toBe(N)
+})
+
+test("a formula that says less than it needs keeps nothing", () => {
+  for (const formula of ["=RATE*2", "=INDIRECT(\"A1\")", "=ROW()*FX(1)", "=Table[Sum]", "=A9"]) {
+    const has = { Main: { A9: [formula, 7] as [string, unknown] } }
+    const lost = new Stored(book(has)).fill(book({ Main: { A9: [formula, N] } }))
+    expect(value(lost, "main", 8, 0), formula).toBe(N)
+  }
+  for (const formula of ["=FX(TRUE,1.5e3)", '=FX("A1 [b] name")', "=FX(B:B)", "=FX(3:4)", "=FX('Main'!B2)", "=LOG10(FX(1))"]) {
+    const has = { Main: { A9: [formula, 7] as [string, unknown], B2: 1 } }
+    const lost = new Stored(book(has)).fill(book({ Main: { A9: [formula, N], B2: 1 } }))
+    expect(value(lost, "main", 8, 0), formula).toBe(7)
+  }
+})
+
+test("a formula that was filled in along a column is read from its first cell", () => {
+  const filled = (values: unknown[], other = 2): Book => ({
+    sheets: { m: { name: "M", cellData: {
+      0: { 0: { v: 1 }, 1: { f: "=FX(A1,$A$1)", si: "s", v: values[0] } },
+      1: { 0: { v: other }, 1: { si: "s", v: values[1] } },
+    } } },
+  })
+  const both = (book: Book) => [value(book, "m", 0, 1), value(book, "m", 1, 1)]
+  expect(both(new Stored(filled([10, 20])).fill(filled([N, N])))).toEqual([10, 20])
+  expect(both(new Stored(filled([10, 20])).fill(filled([N, N], 3)))).toEqual([10, N])
+})
+
+test("a result that an agent left behind isn't taken for one", () => {
+  const agent = { Main: { ...file.Main, B1: 4 } }
+  const lost = () => book({ Main: { ...agent.Main, A1: ['=FINANCE("X")', N], C1: ["=A1*B1", N] } })
+  expect(value(new Stored(book(agent), book(file)).fill(lost()), "main", 0, 2)).toBe(N)
+  expect(value(new Stored(book(agent), book(file)).fill(lost()), "main", 0, 0)).toBe(12.5)
+  // One that they have given another value counts.
+  const right = { Main: { ...agent.Main, C1: ["=A1*B1", 50] } }
+  expect(value(new Stored(book(right), book(file)).fill(lost()), "main", 0, 2)).toBe(50)
+})
+
+test("ten thousand of them take a moment", () => {
+  const many = (value: (at: number) => unknown): Book => {
+    const rows = Array.from({ length: 10_000 }, (_, at) => [at, { 0: { v: at }, 1: { f: `=FX(A${at + 1})`, v: value(at) }, 2: { f: "=FX(A:A)", v: value(-1) } }])
+    return { sheets: { m: { name: "M", cellData: Object.fromEntries(rows) } } }
+  }
+  const [stored, began] = [new Stored(many((at) => at + 1)), performance.now()]
+  expect(value(stored.fill(many(() => N)), "m", 9_999, 1)).toBe(10_000)
+  expect(performance.now() - began).toBeLessThan(5_000)
+})

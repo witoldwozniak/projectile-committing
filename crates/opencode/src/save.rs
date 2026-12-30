@@ -66,7 +66,11 @@ echo; echo beside; numbers "$t"; numbers "$n"
 
 /// Moves the new file `$2` into the place `$1`. `$3` is how large it has to be, and `$4` the sum of the file that is there, or
 /// nothing when there is none. Two windows can do this at the same moment, so whoever compares holds a lock until the new one is
-/// in its place. One that a dead server left counts for two minutes at most.
+/// in its place. One that a dead server left counts for two minutes at most. Two that find it at once could each take away the
+/// lock of the other, so whoever has it writes its name in it and looks whether it is still there before the last step.
+///
+/// The shell itself makes the lock, and with `set -C` only when there is none. `mkdir` can't: the one of Ubuntu 26.04 (uutils)
+/// also says that it went well when somebody else made the folder in the same moment.
 const PLACE: &str = r#"
 t=$(printf "$1") && n=$(printf "$2") || exit 1
 gone() { rm -f "$n"; echo; echo "$1"; exit; }
@@ -75,22 +79,27 @@ sync "$n" 2>/dev/null
 l="$(dirname "$t")/.projectile-saving-lock-$(printf "%s" "$t" | cksum | cut -d " " -f 1)"
 tries=0
 none=0
-until mkdir "$l" 2>/dev/null; do
-  if [ -d "$l" ]; then none=0; else none=$((none + 1)); fi
+until (set -C; : > "$l") 2>/dev/null; do
+  if [ -e "$l" ]; then none=0; else none=$((none + 1)); fi
   [ "$none" -lt 5 ] || gone full
-  [ -n "$(find "$l" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$l" 2>/dev/null
+  [ -n "$(find "$l" -maxdepth 0 -mmin +1 2>/dev/null)" ] && { rm -f "$l" 2>/dev/null || rmdir "$l" 2>/dev/null; }
   tries=$((tries + 1))
   [ "$tries" -lt 60 ] || gone busy
   sleep 0.05 2>/dev/null || sleep 1
 done
-unlock() { rmdir "$l" 2>/dev/null; }
+me=$2
+printf %s "$me" 2>/dev/null > "$l"
+mine() { [ -f "$l" ] && { [ ! -s "$l" ] || [ "$(cat "$l")" = "$me" ]; }; }
+unlock() { mine && rm -f "$l"; }
 trap unlock EXIT
 trap "exit 1" TERM INT HUP
 if [ -n "$4" ]; then
   [ ! -L "$t" ] && [ "$(echo $(cksum < "$t"))" = "$4" ] || gone changed
+  mine || gone busy
   mv -f "$n" "$t" 2>/dev/null || gone no
 else
   if [ -e "$t" ] || [ -L "$t" ]; then gone changed; fi
+  mine || gone busy
   ln "$n" "$t" 2>/dev/null && rm -f "$n" || mv -n "$n" "$t"
   [ ! -e "$n" ] || gone changed
 fi
@@ -332,7 +341,7 @@ mod tests {
         let known = known.arg("-c").arg("printf %s \"$1\" | cksum | cut -d ' ' -f 1");
         let named = known.arg("sh").arg(folder.at("a.md")).output().unwrap();
         let lock = folder.at(&format!("{BESIDE}lock-{}", String::from_utf8(named.stdout).unwrap().trim()));
-        std::fs::create_dir(&lock).unwrap();
+        std::fs::write(&lock, "").unwrap();
         let ran = std::process::Command::new("touch").args(["-t", "202001010000", &lock]).status();
         assert!(ran.unwrap().success());
         let there = std::fs::read_to_string(folder.at("a.md")).unwrap();
@@ -346,7 +355,8 @@ mod tests {
         let folder = Folder::new();
         std::fs::write(folder.at("a.md"), "one").unwrap();
         // It can never be made, and there is none, as on a full disk.
-        let begins = |script: &str| script.replace("until mkdir \"$l\"", "until false");
+        let begins = |script: &str| script.replace("until (set -C; : > \"$l\")", "until false");
+        assert_ne!(begins(PLACE), PLACE);
         std::fs::write(folder.at("beside"), "two").unwrap();
         let args = [&*numbers(&folder.at("a.md")), &numbers(&folder.at("beside")), "3", &sum(b"one")];
         assert_eq!(folder.run(&begins(PLACE), &args), ["full"]);
@@ -356,8 +366,28 @@ mod tests {
         let stops = PLACE.replace("trap \"exit 1\" TERM INT HUP\n", "trap \"exit 1\" TERM INT HUP\nkill -TERM $$\n");
         assert_ne!(stops, PLACE);
         folder.run(&stops, &args);
-        let left = std::fs::read_dir(&folder.0).unwrap().filter(|one| one.as_ref().unwrap().path().is_dir());
-        assert_eq!(left.count(), 0, "the lock is gone");
+        let locks = || {
+            let all = std::fs::read_dir(&folder.0).unwrap().map(|one| one.unwrap().path());
+            all.filter(|one| one.to_string_lossy().contains("saving-lock")).collect::<Vec<_>>()
+        };
+        assert_eq!(locks(), <[std::path::PathBuf; 0]>::default(), "the lock is gone");
+        // Somebody else has taken it away and has one now.
+        std::fs::write(folder.at("beside"), "two").unwrap();
+        let has = "trap \"exit 1\" TERM INT HUP\n";
+        let taken = PLACE.replace(has, &format!("{has}printf other > \"$l\"\n"));
+        assert_ne!(taken, PLACE);
+        assert_eq!(folder.run(&taken, &args), ["busy"]);
+        assert_eq!(std::fs::read_to_string(folder.at("a.md")).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(&locks()[0]).unwrap(), "other", "theirs stays");
+        // An older version made folders, and one that was left goes too.
+        let lock = locks().remove(0);
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        let ran = std::process::Command::new("touch").args(["-t", "202001010000"]).arg(&lock).status();
+        assert!(ran.unwrap().success());
+        let said = folder.place("a.md", Some("one"), "two", 3);
+        assert_eq!(said, ("done".to_owned(), Some("two".to_owned())));
+        assert_eq!(locks(), <[std::path::PathBuf; 0]>::default());
     }
 
     #[cfg(unix)]
