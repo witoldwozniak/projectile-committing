@@ -167,9 +167,20 @@ for (const event of [api.Event.SheetEditStarted, api.Event.SheetEditEnded]) api.
 // Univer has no pictures here, and would leave one out without a word.
 window.addEventListener(
   "paste",
-  ({ clipboardData }) => {
+  (event) => {
+    const { clipboardData, target } = event
+    const [text, html] = ["text/plain", "text/html"].map((kind) => clipboardData?.getData(kind) ?? "")
+    if (html && !/<table/i.test(html) && /\n./.test(text)) {
+      // Univer puts paragraphs of other programs into one cell, one right behind the other. As lines, each gets its own.
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      const lines = new DataTransfer()
+      lines.setData("text/plain", text)
+      target?.dispatchEvent(new ClipboardEvent("paste", { clipboardData: lines, bubbles: true, cancelable: true }))
+      return
+    }
     const isPicture = [...(clipboardData?.files ?? [])].some(({ type }) => type.startsWith("image/"))
-    if (isPicture && !clipboardData!.getData("text/plain")) void tell({ say: "A sheet can't hold pictures here, so nothing was pasted." })
+    if (isPicture && !text) void tell({ say: "A sheet can't hold pictures here, so nothing was pasted." })
   },
   true,
 )
