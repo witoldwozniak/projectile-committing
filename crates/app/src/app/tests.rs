@@ -1194,7 +1194,13 @@ fn a_question_about_files_is_not_said_twice() {
             host::click(&mut drawn, key);
         }
         // Its ticket is the newest, and there aren't many.
-        let why = types::Refusal::Overwrites { why: "Files.".into(), files: vec!["a".into()], unclear: Vec::new() };
+        let why = types::Refusal::Overwrites {
+            why: "Files.".into(),
+            files: vec!["a".into()],
+            unclear: Vec::new(),
+            stays: Vec::new(),
+            nothing: false,
+        };
         let refused = |ticket| Update::Refused { ticket: types::Ticket(ticket), why: why.clone() };
         let ours =
             (0..1000).rev().find(|ticket| crate::parts::conversation::shows_itself(&drawn.state, &refused(*ticket)));
@@ -1390,6 +1396,13 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     let letters = |one: &String| one.starts_with("Reactions and replies may not reach the agents.");
     assert_eq!(all.iter().map(letters).collect::<Vec<_>>(), [true, true, false, false], "{all:?}");
     assert_eq!(all[2], "The program that delivers to agents says: There are no sounds.");
+    app.store.offline = Some("connection refused".into());
+    let ended = "The part of the app that runs the agents stopped. It is started again.";
+    app.projects.delivery.has(&[(About::NoServer, ended)]);
+    assert_eq!(app.trouble(), [ended]);
+    let again = "The part of the app that runs the agents stopped and was started again.";
+    app.projects.delivery.has(&[(About::NewServer, again)]);
+    assert_eq!(app.trouble(), ["connection refused", again]);
     app.projects.delivery.has(&[harness, no_tracker]);
     app.store.offline = Some(gone.into());
     told.borrow_mut().news.push(types::tracker::Update::Offline("The work tracker stopped.".into()));

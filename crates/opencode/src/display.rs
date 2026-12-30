@@ -123,7 +123,7 @@ pub fn is_unavailable(error: &WireError) -> bool {
     message.starts_with("RPC is unavailable")
 }
 
-fn refusal(error: &WireError) -> DisplayRefusal {
+pub(crate) fn refusal(error: &WireError) -> DisplayRefusal {
     match &error.kind {
         // An OpenCode too old for plugins like it answers 404.
         WireKind::Status { status: 404, .. } => DisplayRefusal::NoPlugin,

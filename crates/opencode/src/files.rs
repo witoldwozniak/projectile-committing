@@ -49,6 +49,10 @@ pub(crate) enum What {
         directory: String,
         since: Since,
     },
+    Within {
+        directory: String,
+        path: String,
+    },
     StartGit {
         directory: String,
     },
@@ -214,7 +218,26 @@ async fn read(server: &Server, shared: &Shared, ticket: Ticket, what: What) -> R
             Update::Written { ticket, version: version(text.as_bytes()) }
         }
         What::Changes { directory, since } => {
-            Update::Changes { ticket, changes: changes(server, shared, &directory, since).await? }
+            let mut changes = changes(server, shared, &directory, since).await?;
+            count_within(server, &directory, &mut changes).await;
+            Update::Changes { ticket, changes }
+        }
+        What::Within { directory, path } => {
+            let input = json!({ "path": path, "whole": true });
+            let answer = display::ask(display::SETUPS, server, &directory, "within", &input).await;
+            let answer = answer.map_err(|error| match display::refusal(&error) {
+                types::agents::DisplayRefusal::NoPlugin => Refusal::Failed(
+                    "The app can't look into it here. Start the app again, and if that doesn't help, install it anew."
+                        .into(),
+                ),
+                types::agents::DisplayRefusal::Refused(why) => Refusal::Failed(why),
+                types::agents::DisplayRefusal::Failed(_) => refusal(&error),
+            })?;
+            let rows = answer["files"].as_array();
+            let rows = rows.ok_or_else(|| Refusal::Failed("What changed in it can't be read.".into()))?;
+            let mut changes: Vec<Change> = rows.iter().filter_map(change).collect();
+            count_within(server, &directory, &mut changes).await;
+            Update::Changes { ticket, changes }
         }
         #[cfg(not(target_arch = "wasm32"))]
         What::Running { sessions } => {
@@ -301,6 +324,38 @@ fn unseen(directory: &str, answer: &Value) -> Option<Refusal> {
     }))
 }
 
+/// In so many repositories of a project somebody looks. Each takes Git a moment.
+const WITHIN: usize = 20;
+
+/// Has the plugin count what changed in the repositories among `changes`. OpenCode isn't asked: it would load their folders, with
+/// whatever plugins lie there.
+async fn count_within(server: &Server, directory: &str, changes: &mut [Change]) {
+    let repositories = changes.iter_mut().filter_map(|change| match &mut change.change {
+        ChangeKind::Repository { changed } => Some((&change.path, changed)),
+        _ => None,
+    });
+    for (path, changed) in repositories.take(WITHIN) {
+        let input = json!({ "path": path, "whole": false });
+        match display::ask(display::SETUPS, server, directory, "within", &input).await {
+            Ok(answer) => *changed = answer["changed"].as_u64().and_then(|count| u32::try_from(count).ok()),
+            // Nobody else knows.
+            Err(error) if display::is_unavailable(&error) => return,
+            // Git can't read this one. The click tells why.
+            Err(_) => {}
+        }
+    }
+}
+
+/// Whether a row is about a repository inside of this one. Git names a new one like a folder, and one that it knows of has a mode
+/// of its own. Of one that was taken away there is nothing to look into.
+fn is_repository(path: &str, patch: &str) -> bool {
+    let heading = patch.split("\n@@ ").next().unwrap_or_default();
+    let mode = |line: &str| {
+        ["new file mode ", "index "].iter().any(|word| line.starts_with(word)) && line.ends_with(" 160000")
+    };
+    path.ends_with('/') || !heading.contains("\ndeleted file mode ") && heading.lines().any(mode)
+}
+
 fn no_file(path: &str) -> Refusal {
     Refusal::NoFile { why: format!("There is no file {path}."), path: path.to_owned() }
 }
@@ -316,9 +371,13 @@ fn entries(rows: &Value) -> Result<Vec<Entry>, Refusal> {
 
 pub(crate) fn change(row: &Value) -> Option<Change> {
     let count = |key: &str| row[key].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+    let path = row["file"].as_str()?;
     Some(Change {
-        path: row["file"].as_str()?.to_owned(),
+        path: path.to_owned(),
         change: match row["status"].as_str() {
+            _ if is_repository(path, row["patch"].as_str().unwrap_or_default()) => {
+                ChangeKind::Repository { changed: None }
+            }
             Some("added") => ChangeKind::Added,
             Some("deleted") => ChangeKind::Deleted,
             _ => ChangeKind::Modified,
@@ -619,6 +678,22 @@ fn terminal_refusal(error: &WireError) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repository_is_told_from_a_file_by_its_mode() {
+        let heading = |lines: &str| format!("diff --git a/a b/a\n{lines}\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n");
+        for (path, patch, wanted) in [
+            ("a/", String::new(), true),
+            ("a", heading("index 1a2b3c4..5d6e7f8 160000") + "-Subproject commit 1\n+Subproject commit 2\n", true),
+            ("a", heading("new file mode 160000\nindex 0000000..5d6e7f8"), true),
+            ("a", heading("deleted file mode 160000\nindex 5d6e7f8..0000000"), false),
+            // The number of a content can end in the same way, and what a file says isn't its heading.
+            ("a", heading("new file mode 100644\nindex 0000000..a160000"), false),
+            ("a", heading("index 1a2b3c4..5d6e7f8 100644") + "+index 1 160000\n", false),
+        ] {
+            assert_eq!(is_repository(path, &patch), wanted, "{path} {patch}");
+        }
+    }
 
     #[test]
     fn a_terminal_says_what_runs_in_it_besides_its_shell() {
