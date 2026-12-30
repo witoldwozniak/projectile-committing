@@ -36,6 +36,8 @@ pub const NAME: &str = "Projectile Committing";
 const LAST_WAIT: Duration = Duration::from_secs(2);
 /// Where they are kept when that isn't enough.
 const UNSAVED: &str = "tracker";
+/// So many messages stay above the last one. Whoever leaves more than that open doesn't read them.
+const EARLIER: usize = 4;
 /// Seconds until what couldn't be written is tried again.
 const WRITES_AGAIN: f64 = 10.0;
 /// How many seconds the tracker may be away before the person is told. After a crash it is back sooner.
@@ -132,6 +134,11 @@ pub struct App {
     opened: Vec<String>,
     /// The last thing that went wrong outside a conversation.
     pub problem: Option<String>,
+    /// What was said before that and nobody closed, the newest first. A message says why something is lost or didn't work, and
+    /// another one soon after it doesn't mean that it was read.
+    pub earlier: Vec<String>,
+    /// When one was closed last.
+    closed: Option<f64>,
     /// Something was said that may not be drawn yet.
     said: bool,
     /// The title that the window has.
@@ -230,6 +237,8 @@ impl App {
             starts: true,
             opened: Vec::new(),
             problem,
+            earlier: Vec::new(),
+            closed: None,
             said: false,
             titled: String::new(),
             focused: false,
@@ -301,7 +310,7 @@ impl App {
             }
         };
         if let Some(told) = told.filter(|_| !projects::says_itself(self, update)) {
-            self.problem = Some(told);
+            self.says(told);
         }
     }
 
@@ -309,7 +318,7 @@ impl App {
     pub fn opened_by(&mut self, team: Option<Team>, says: Option<String>) {
         self.team = team;
         if let Some(says) = says {
-            self.problem = Some(self.problem.take().map_or(says.clone(), |problem| format!("{problem} {says}")));
+            self.says(says);
         }
     }
 
@@ -641,7 +650,7 @@ impl App {
 
     fn hear(&mut self, update: &Update, tx: &mut Tx) {
         match update {
-            Update::Problem(problem) => self.problem = Some(problem.clone()),
+            Update::Problem(problem) => self.says(problem.clone()),
             // What a part shows in its place isn't said twice, and doesn't push out what is said already.
             Update::Refused { .. }
                 if projects::shows_itself(self, update)
@@ -651,8 +660,9 @@ impl App {
                     || approvals::shows_itself(self, update)
                     || display::shows_itself(self, update)
                     || voice::shows_itself(self, update)
+                    || text_box::shows_itself(self, update)
                     || closing::shows_itself(self, update) => {}
-            Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
+            Update::Refused { why, .. } => self.says(why.words().to_owned()),
             Update::Projects(_) => {
                 self.lists.0 = true;
                 self.arrange();
@@ -725,11 +735,12 @@ impl App {
     /// the person last saw it, and an agent can name a thread that the harness hasn't described yet.
     pub fn open(&mut self, session: &str, tx: &mut Tx) {
         if !self.has_draft(session) {
-            self.problem = Some(if self.store.is_gone(session) {
-                "This conversation or thread was deleted.".into()
+            let why = if self.store.is_gone(session) {
+                "This conversation or thread was deleted."
             } else {
-                "This conversation or thread is still loading. Try again in a moment.".into()
-            });
+                "This conversation or thread is still loading. Try again in a moment."
+            };
+            self.says(why.into());
             return;
         }
         self.bring(session.to_owned(), tx);
@@ -970,7 +981,7 @@ impl App {
             self.text_box.state.insert(Draft::new(session.to_owned(), folder.clone()));
         }
         if !comments.is_empty() {
-            self.problem = self.problem.take().and_then(|problem| ::display::still_unfinished(self, problem));
+            self.says_still(::display::still_unfinished);
         }
         for comment in comments {
             text_box::insert(self, session, comment, tx);
@@ -1056,7 +1067,7 @@ impl App {
                 keyboard::goes_nowhere(self, tx);
             }
             if self.store.family.parent(&gone).is_some() {
-                self.problem = Some("This thread was deleted.".into());
+                self.says("This thread was deleted.".into());
             }
         }
         self.let_go(&gone);
@@ -1065,9 +1076,7 @@ impl App {
     /// Something else is under the pointer now, so a click on its way isn't meant for it.
     fn moved(&mut self, tx: &mut Tx) {
         // It was true where they were.
-        if let Some(kept) = self.problem.as_ref().and_then(|line| line.strip_suffix(GOES_HERE)) {
-            self.problem = Some(kept.to_owned());
-        }
+        self.says_still(|_, line| Some(line.strip_suffix(GOES_HERE).map_or(line.clone(), str::to_owned)));
         if (self.page != Page::Talk || !self.writes()) && !::projects::searches(self) {
             tx.blur();
         }
@@ -1164,6 +1173,43 @@ impl App {
             .collect()
     }
 
+    /// Says `words` until the person closes them or sends a message. What was said before stays above them.
+    pub fn says(&mut self, words: String) {
+        self.earlier.retain(|earlier| *earlier != words);
+        if let Some(before) = self.problem.replace(words).filter(|before| self.problem.as_ref() != Some(before)) {
+            self.earlier.insert(0, before);
+            self.earlier.truncate(EARLIER);
+        }
+    }
+
+    /// Takes back what was said last. What was said before that is the last again.
+    pub fn unsays(&mut self) {
+        self.problem = if self.earlier.is_empty() { None } else { Some(self.earlier.remove(0)) };
+    }
+
+    /// Keeps of all that is said what is `still` so.
+    fn says_still(&mut self, still: impl Fn(&App, String) -> Option<String>) {
+        let all: Vec<String> = self.problem.take().into_iter().chain(std::mem::take(&mut self.earlier)).collect();
+        let mut left = all.into_iter().filter_map(|said| still(self, said));
+        let (last, earlier) = (left.next(), left.collect());
+        (self.problem, self.earlier) = (last, earlier);
+    }
+
+    /// The person closes the message `at`, where 0 is the last one. The next one moves to where that stood, so a second click
+    /// at once isn't meant for it.
+    pub fn closes(&mut self, at: usize) {
+        let now = self.clock();
+        if self.closed.is_some_and(|closed| now < closed + ::look::motion::TOO_SOON.as_secs_f64()) {
+            return;
+        }
+        self.closed = Some(now);
+        match at.checked_sub(1) {
+            None => self.unsays(),
+            Some(at) if at < self.earlier.len() => _ = self.earlier.remove(at),
+            Some(_) => {}
+        }
+    }
+
     /// Why settings and the like aren't kept, for as long as that is so.
     fn unwritten(&self) -> Option<String> {
         let why = self.kept.failed()?;
@@ -1176,7 +1222,11 @@ impl App {
     fn write_again(&mut self, tx: &mut Tx) -> bool {
         // The text box tries by itself, and what it said about that isn't so any more.
         let works = text_box::unkept(&self.text_box.state).is_none();
-        let over = works && self.problem.take_if(|said| said.starts_with(text_box::UNKEPT)).is_some();
+        let before = self.earlier.len() + self.problem.iter().len();
+        if works {
+            self.says_still(|_, said| Some(said).filter(|said| !said.starts_with(text_box::UNKEPT)));
+        }
+        let over = self.earlier.len() + self.problem.iter().len() < before;
         let before = self.kept.failed().is_some();
         if before {
             let left = self.writes_again - self.clock();
@@ -1385,7 +1435,7 @@ impl Host for App {
         display::follow(self, session, link, in_file, other, tx);
     }
     fn say(&mut self, problem: String) {
-        self.problem = Some(problem);
+        self.says(problem);
         self.said = true;
     }
     fn focused_link(&self) -> Option<(&str, &str)> {

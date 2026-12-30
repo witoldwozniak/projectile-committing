@@ -224,16 +224,17 @@ pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
         Update::Refused { why, .. } => match (writing.step, why) {
             // Maybe there is none yet.
             (Step::Read, _) => {
-                s.problem = None;
+                s.unsays();
                 put(s, writing, "", None);
             }
             // Somebody else changed it meanwhile, so it is read again, with their change.
             (Step::Change, Refusal::Changed(_)) => {
-                s.problem = None;
+                s.unsays();
                 s.write(&writing.home, writing.block, writing.text);
             }
             (Step::Make, Refusal::Changed(_)) => {
-                s.problem = Some(format!("{AGENTS} can't be read, so nothing was written into it."));
+                s.unsays();
+                s.say(format!("{AGENTS} can't be read, so nothing was written into it."));
             }
             // The window says why already.
             _ => {}

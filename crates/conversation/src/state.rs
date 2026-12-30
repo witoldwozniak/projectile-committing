@@ -528,7 +528,9 @@ fn watch<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
 /// Takes the question about files away without an answer. What was refused is said then, so that it isn't lost.
 fn give_up<H: ConversationHost>(s: &mut H, session: &str) {
     if let Some(asks) = s.conversation_mut().room_mut(session).asks.take() {
-        s.say(asks.why);
+        // Elsewhere nobody would know what it is about.
+        let there = s.on_screen(session);
+        s.say(if there { asks.why } else { format!("In #{}: {}", s.name(session), asks.why) });
     }
 }
 

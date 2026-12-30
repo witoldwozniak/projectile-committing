@@ -218,11 +218,14 @@ pub fn troubles(s: &App, words: Vec<String>) -> Vec<El> {
     });
     let nowhere = nowhere.into_iter();
     let mut lines: Vec<El> = nowhere.chain(missing).chain(no_github::view(s)).chain(said(look, words)).collect();
-    if let Some(problem) = &s.problem {
-        let close = ::look::icon_button(look, "close-problem", "Close this message", &icons::CLOSE_SMALL)
-            .on_press(|s: &mut App, _: &mut Tx| s.problem = None);
+    // The newest is the closest to where the person writes.
+    let all: Vec<&String> = s.problem.iter().chain(&s.earlier).collect();
+    for (at, problem) in all.into_iter().enumerate().rev() {
         // It stays the same line when another one comes above it, and whoever is on its button stays there.
-        let line = |line: El| line.key("problem").child(close.clone());
+        let of = if at == 0 { String::new() } else { format!("-{at}") };
+        let close = ::look::icon_button(look, &format!("close-problem{of}"), "Close this message", &icons::CLOSE_SMALL)
+            .on_press(move |s: &mut App, _: &mut Tx| s.closes(at));
+        let line = |line: El| line.key(format!("problem{of}")).child(close.clone());
         lines.extend(said(look, vec![problem.clone()]).into_iter().map(line));
     }
     lines
