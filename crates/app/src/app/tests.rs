@@ -1545,7 +1545,12 @@ fn a_key_goes_nowhere_when_its_field_goes_and_tab_goes_on_there() {
     }
     types(&mut drawn, "sk-lamp");
     press(&mut drawn, rune::Key::Enter);
-    drawn.update(|s, tx| (0..200).map(types::Ticket).for_each(|ticket| s.hear(&Update::Done(ticket), tx)));
+    let works = || types::accounts::Told::Key(types::accounts::KeyIs::Works);
+    drawn.update(|s, tx| {
+        for ticket in (0..200).map(types::Ticket) {
+            s.hear(&Update::Accounts { ticket, told: works() }, tx);
+        }
+    });
     frames(&mut drawn, 60);
     changed(&mut drawn, Some(vec![service]));
     assert_eq!((drawn.find("service-key").is_none(), keyboard(&drawn)), (true, None));

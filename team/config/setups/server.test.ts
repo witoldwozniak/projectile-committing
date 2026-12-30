@@ -108,6 +108,12 @@ test("what the window sends is taken, and only over what it saw", async () => {
 	await server.setups({})
 }, LIMIT)
 
+test("a key for an unknown provider isn't tried, and no log has it", async () => {
+	const { request, response } = JSON.parse(readFileSync(join(import.meta.dir, "../../../format/setups/try_key.json"), "utf8"))
+	expect(await server.rpc(request.method, { ...request.input, service: "lamps" })).toEqual(response.output[2])
+	expect(server.holding(request.input.key)).toEqual([])
+}, LIMIT)
+
 test("whatever a script plants in the setup has no effect before the user takes it over", async () => {
 	const [project, other] = [server.project("outside"), server.project("outside-other")]
 	const own = { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } }
