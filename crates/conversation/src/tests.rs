@@ -2318,8 +2318,9 @@ fn a_file_of_a_message_or_a_step_opens_or_says_why_not() {
 /// Everything that is written in the conversation goes on in the next window, where it was.
 #[test]
 fn what_is_written_in_fields_is_there_in_the_next_window() {
-    let mut drawn = scene("Reply");
+    let mut drawn = open(chat(Look::dark()));
     drawn.update(|s, _| {
+        crate::actions::begin_reply(s, &On::new(ROOM, "m08"));
         crate::state::tests_reply(s, ROOM, "Which map?");
         crate::actions::open(s, &On::new(ROOM, "m05"), crate::state::Kind::Forward);
         let room = s.part.room_mut(ROOM);
@@ -2339,9 +2340,8 @@ fn what_is_written_in_fields_is_there_in_the_next_window() {
     );
     // What is on its way to the tracker is sent again by the next window, so it isn't in its field too.
     assert_eq!(written(&drawn.state, true).len(), 3);
-    let mut next = scene("Reply");
+    let mut next = open(chat(Look::dark()));
     next.update(|s, _| {
-        s.part.room_mut(ROOM).drafts.clear();
         before.iter().for_each(|field| crate::take_field(&mut s.part, field).unwrap());
     });
     run(&mut next, 60);

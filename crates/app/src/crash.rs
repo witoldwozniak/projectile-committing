@@ -212,10 +212,10 @@ pub fn end(s: &mut App, kept: bool) {
     // When the thread is gone, it wrote what it could.
     to.send(Message::End(!kept)).ok();
     thread.join().ok();
-    for said in said.try_iter() {
-        if let Said::Failed(why) = said {
-            crate::app::last_words(&format!("What you typed and wasn't sent or saved may be lost. {why}"));
-        }
+    // One that failed before may have worked after all.
+    let last = said.try_iter().filter(|said| !matches!(said, Said::Written)).last();
+    if let Some(Said::Failed(why)) = last {
+        crate::app::last_words(&format!("What you typed and wasn't sent or saved may be lost. {why}"));
     }
 }
 

@@ -4186,7 +4186,9 @@ fn a_disk_that_takes_nothing_is_said_for_as_long_as_it_is_so() {
     // Nothing can be made below a file.
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("unsaved"), "").unwrap();
-    let says = |app: &App| app.chat_trouble().iter().any(|said| said.contains("isn't saved in a file is lost"));
+    let says = |app: &App| {
+        app.chat_trouble().iter().any(|said| said.contains("What you type isn't kept for the next time now"))
+    };
     within(&mut app, 0.0, says);
     // Whatever else goes wrong meanwhile.
     app.hear(

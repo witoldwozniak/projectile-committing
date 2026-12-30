@@ -959,7 +959,7 @@ fn what_is_written_is_there_in_the_next_window() {
     before.update(start::open);
     change(&mut before, |form| (form.goal, form.kind) = (rune::TextEdit::new("Paint"), rune::TextEdit::new("bug")));
     // Also in one that was closed.
-    before.update(|s, tx| start::close(s, tx));
+    before.update(start::close);
     before.update(|s, _| start::from_suggestion(s, "duel_bell"));
     change(&mut before, |form| form.goal = rune::TextEdit::new("Mine"));
     before.state.part.state.answers.insert("task_1".into(), rune::TextEdit::new("Yes."));
@@ -978,7 +978,7 @@ fn what_is_written_is_there_in_the_next_window() {
         format!("{} | {}", form.goal.text, form.kind.text)
     };
     assert!(texts(&next.state).starts_with("Mine | ") && !words(&mut next).contains("changed"));
-    next.update(|s, tx| start::close(s, tx));
+    next.update(start::close);
     next.update(start::open);
     assert_eq!(texts(&next.state), "Paint | bug");
     // What was written about an older suggestion doesn't come back as if it were about this one.

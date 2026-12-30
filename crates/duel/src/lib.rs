@@ -162,7 +162,7 @@ pub fn take_field(state: &mut State, field: Field) -> Result<(), String> {
     match field.of()[..] {
         ["answer", task] => {
             let edit = state.answers.entry(task.to_owned()).or_insert_with(|| TextEdit::new(""));
-            *edit = TextEdit::new(&field.before(&edit.text));
+            *edit = TextEdit::new(field.before(&edit.text));
         }
         [start::GOAL | start::CHECK | start::KIND, of, _] => {
             let of = of.to_owned();

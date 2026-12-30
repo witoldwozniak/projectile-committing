@@ -399,12 +399,12 @@ pub fn take_field(state: &mut State, field: &Field) -> Result<(), String> {
     match kind {
         "reply" => {
             let edit = room.drafts.entry(on.to_owned()).or_default();
-            *edit = TextEdit::new(&field.before(&edit.text));
+            *edit = TextEdit::new(field.before(&edit.text));
             room.open.insert(thread_fold(on));
         }
         "note" => {
             let edit = room.notes.entry(on.to_owned()).or_default();
-            *edit = TextEdit::new(&field.before(&edit.text));
+            *edit = TextEdit::new(field.before(&edit.text));
         }
         "edit" => {
             let there = room.edits.get(on).map_or_else(String::new, |writing| agent_reads(&writing.edit));
@@ -414,7 +414,7 @@ pub fn take_field(state: &mut State, field: &Field) -> Result<(), String> {
         }
         "wording" => {
             let there = room.wordings.get(on).map_or("", |writing| &writing.edit.text);
-            let edit = TextEdit::new(&field.before(there));
+            let edit = TextEdit::new(field.before(there));
             room.wordings.insert(on.to_owned(), Writing { edit, saving: false });
         }
         _ => return Err(format!("nobody knows the field {:?}", field.of)),
