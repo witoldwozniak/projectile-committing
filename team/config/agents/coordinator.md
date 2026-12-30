@@ -92,7 +92,9 @@ away.
   the picture to judge. Name the lines when only a part matters. A short answer needs no canvas.
 - Put two files side by side only when they are read together. Replace what has served its purpose.
 - When a Worker has a result that the user should see, show it on your own canvas. The user stays in this conversation.
-- The user may be reading a pane. Before you replace one that they asked for or are talking about, ask in the conversation.
+- What is in front stays there, because the user may be reading it, and what you show then waits behind it with a mark. Say in
+  the conversation what it is. When they asked to see it, use `front`.
+- Before you close one that they asked for or are talking about, ask in the conversation.
 
 After you start a task, have one go on or write to an agent, end your turn. You are woken when there is a result, so don't
 wait or check on it.

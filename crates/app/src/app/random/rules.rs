@@ -723,16 +723,7 @@ impl Writer {
                 let size = self.used.dice.of(&[(1400.0, 900.0), (1100.0, 900.0), (700.0, 800.0)]);
                 self.say(format!("the window is {size:?} large"));
                 self.used.drawn.set_viewport(size, 1.0);
-                // A small window folds the list of channels, and the name that they write there with it.
-                // Above the chat it stays.
-                let in_list = |key: &str| key.starts_with(NAME) && !key.starts_with("rename-heading-");
-                let named = matches!(&self.writes, Some(At::Field(key)) if in_list(key));
-                if let Some(field) = self.writes.take_if(|_| named && size.0 < 1000.0) {
-                    self.letters.values_mut().filter(|at| **at == field).for_each(|at| *at = At::Gone);
-                    self.writes = Some(At::Adrift);
-                    // Until it is drawn, a letter still goes into the name.
-                    self.frame();
-                }
+                // A small window folds the list of channels, but not while they write a name there.
             }
             12 => {
                 let session = self.used.dice.of(&SESSIONS);

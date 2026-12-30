@@ -5,6 +5,7 @@ use rune::{KeyEvent, Tx};
 
 use crate::app::App;
 use crate::keyboard::{covered, goes_back};
+use crate::parts::projects;
 
 /// A key that works everywhere, also in a terminal and on a web page. Returns whether it is one and did something: where it can't, it
 /// is taken from nobody.
@@ -29,9 +30,10 @@ fn finds(s: &mut App, pressed: &KeyEvent, tx: &mut Tx) -> bool {
     (!covered(s) || ::projects::is_open(s)) && ::projects::key(s, pressed, tx)
 }
 
-/// A key that nothing took.
+/// A key that nothing took. A tab that isn't on screen is not closed.
 pub fn otherwise(s: &mut App, pressed: &KeyEvent, tx: &mut Tx) -> bool {
-    keys::CLOSE.is(pressed, tx) && !covered(s) && on_display(s, keys::CLOSE, tx)
+    let closes = keys::CLOSE.is(pressed, tx) && !covered(s) && projects::has_display(s);
+    closes && on_display(s, keys::CLOSE, tx)
 }
 
 pub fn on_display(s: &mut App, key: Shortcut, tx: &mut Tx) -> bool {
