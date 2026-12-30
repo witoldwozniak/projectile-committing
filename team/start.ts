@@ -15,7 +15,7 @@ import { author as readAuthor } from "./setup/git.ts"
 import { lacks } from "./setup/rows.ts"
 import { here } from "./setup/run.ts"
 import { inTerminals } from "./terminals.ts"
-import { endFirstStart, intoMenu, isInstalled, lives, places, putInPlace, startsAnew, WATCHED, type Returned } from "./versions.ts"
+import { endFirstStart, finishChange, intoMenu, isInstalled, lives, places, putInPlace, startsAnew, WATCHED, type Returned } from "./versions.ts"
 
 /** Where Proton Pass keeps the GitHub token of the team. The item has the program's old name, because whoever set the
  * team up made it. */
@@ -198,6 +198,10 @@ async function team(request: Request) {
 	const args = request.kind === "open" && request.fresh ? ["--new"] : []
 	try {
 		// One that didn't start isn't tried a second time: it is gone from there.
+		if (installed && !first && finishChange()) {
+			release()
+			return startsAnew(args)
+		}
 		if (!first && (await makesWay(args))) return
 		for (const signal of ENDS) process.on(signal, () => running.stop())
 		if (first) {
@@ -313,9 +317,8 @@ class Team {
 	async #setUp(signal: AbortSignal) {
 		if (!(await lacks(here))) return true
 		this.#settingUp = true
-		const stays = setTimeout(hasStarted, STAYS_MS)
+		// This window says nothing about whether the team starts, so a new version hasn't started yet.
 		const code = await codeOf(["projectile-committing", "--setup"], signal)
-		clearTimeout(stays)
 		this.#settingUp = false
 		// 0: the user closed it. It ends otherwise when they start the team there (`crates/app/src/setting_up.rs`), and also when it
 		// can't open. Then the start says in its own words what is missing.

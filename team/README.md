@@ -90,10 +90,14 @@ the app, so a team that runs never reads the files of two versions. An app from 
 installation, which waits for that. `built.json` in each says which commit it was built from, in which folder, and whether
 that had changes that are in no commit.
 
-At the first start, the process of the version before watches the new one. It has started once a window was open for
-three seconds. When it ends with an error before that, or gives no sign of life for a minute, the version before comes
-back by itself (`app.old`) and says why in its window. A computer that goes off in the middle loses nothing: the next
-start watches the first start again.
+At the first start, the process of the version before watches the new one. It has started once the server ran and a
+window of the team was open for three seconds; the window "Set up", which can come before, doesn't count. When it ends
+with an error before that, or gives no sign of life for a minute, the version before comes back by itself (`app.old`)
+and says why in its window. When you close it before that, the next start is the first one.
+
+A computer that goes off in the middle loses no data, and the next start goes on from there: the two versions change
+places in one step. Only on a disk that can't do that, such as some network folders, there is a moment without an app,
+and after a cut right then the app has to be installed again.
 
 Before that start the databases of the tracker and of OpenCode are copied to `before-first-start`, and stay there until
 the next new version. Without room for them nothing changes. When the version before comes back, it gets back those

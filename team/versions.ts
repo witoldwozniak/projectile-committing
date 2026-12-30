@@ -2,6 +2,7 @@
 // one takes its place only between two starts, so a team never reads the files of two versions. README.md, "A new version
 // takes its place", says how.
 
+import { dlopen, ptr } from "bun:ffi"
 import { Database } from "bun:sqlite"
 import { constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
@@ -26,8 +27,6 @@ export const places = (home = HOME) => ({
 	next: join(home, "app.next"),
 	/** The one before. */
 	old: join(home, "app.old"),
-	/** One that didn't start, until it is removed. */
-	failed: join(home, "app.failed"),
 	/** Stands there from before the new version takes its place until that one has started. */
 	first: join(home, "first-start.json"),
 	/** What the new version writes in its first start. */
@@ -91,6 +90,38 @@ export function intoMenu(app: string, data = menuFolder()) {
 	if (existsSync(from)) cpSync(from, data, { recursive: true })
 }
 
+/** Two folders change places in one step, so there is an app at any moment, also when the computer goes off in the middle. A disk that
+ * can't do that gets three renames instead. */
+export function exchange(one: string, other: string) {
+	const { symbols, close } = dlopen("libc.so.6", { renameat2: { args: ["i32", "ptr", "i32", "ptr", "u32"], returns: "i32" } })
+	const [HERE, EXCHANGE] = [-100, 2]
+	const path = (text: string) => Buffer.from(`${text}\0`)
+	const done = symbols.renameat2(HERE, ptr(path(one)), HERE, ptr(path(other)), EXCHANGE) === 0
+	close()
+	if (done) return
+	const between = `${one}.between`
+	renameSync(one, between)
+	renameSync(other, one)
+	renameSync(between, other)
+}
+
+/** What the file about a first start says. */
+interface First {
+	commit?: string
+	/** The number that the disk has for the folder of the new version, wherever that is by now. */
+	folder: number
+}
+const read = (first: string) => JSON.parse(readFileSync(first, "utf8")) as First
+
+/** Goes on with a change of places that was cut off after its first step. Whether there was one: then the app has to start again,
+ * and that first start is watched. */
+export function finishChange(home = HOME): boolean {
+	const { app, next, old, first } = places(home)
+	if (!existsSync(first) || !existsSync(next) || existsSync(old) || statSync(app).ino !== read(first).folder) return false
+	renameSync(next, old)
+	return true
+}
+
 const watching = (home: string) => `${teamName(join(home, "control.sock"))}-first-start`
 
 /** Puts the version that waits in place of `app`, starts it with `args`, and watches it. When it doesn't start, the one before
@@ -98,7 +129,7 @@ const watching = (home: string) => `${teamName(join(home, "control.sock"))}-firs
  *
  * Returns why nothing was changed, or nothing once one of the two versions has started. */
 export async function putInPlace(args: string[], release: () => void, home = HOME): Promise<string | undefined> {
-	const { app, next, old, failed, first, before, aside, returned } = places(home)
+	const { app, next, old, first, before, aside, returned } = places(home)
 	const watch = await hold(watching(home))
 	if (!watch) return "Another start is putting it in place."
 	try {
@@ -109,11 +140,11 @@ export async function putInPlace(args: string[], release: () => void, home = HOM
 			rmSync(before, { recursive: true, force: true })
 			return `The new version wasn't put in place, because what you have can't be copied first: ${(problem as Error).message}`
 		}
-		for (const path of [returned, aside, failed]) rmSync(path, { recursive: true, force: true })
+		for (const path of [returned, aside]) rmSync(path, { recursive: true, force: true })
 		rmSync(old, { recursive: true, force: true })
-		writeFileSync(first, JSON.stringify({ commit: built(next)?.commit }), { mode: 0o600 })
-		renameSync(app, old)
-		renameSync(next, app)
+		writeFileSync(first, JSON.stringify({ commit: built(next)?.commit, folder: statSync(next).ino } satisfies First), { mode: 0o600 })
+		exchange(app, next)
+		renameSync(next, old)
 		release()
 		await startAndWatch(args, home)
 	} finally {
@@ -148,11 +179,9 @@ async function firstStart(app: string, args: string[], first: string, log: strin
 			return
 		}
 		if (child.exitCode !== null || child.signalCode !== null) {
-			// The user closed it before it said that it runs.
-			if (child.exitCode === 0) {
-				endFirstStart(first)
-				return
-			}
+			// The user closed it before its team ran, such as while something is still to be set up. The next start is the first one
+			// then, and the launcher has it watched.
+			if (child.exitCode === 0) return
 			return words() || `It ended with ${child.exitCode ?? child.signalCode}.`
 		}
 		await Bun.sleep(50)
@@ -177,19 +206,18 @@ export function endFirstStart(first = places().first) {
 
 /** Puts the version before in its place again, and starts it. */
 async function goBack(why: string, home: string, args: string[]) {
-	const { app, old, failed, first, returned } = places(home)
+	const { app, old, first, returned } = places(home)
 	// What the new one started ends with it, and holds this until then.
 	let held: Awaited<ReturnType<typeof hold>>
 	for (const end = Date.now() + END_MS; !(held = await hold(teamName(join(home, "control.sock")))); await Bun.sleep(50))
 		if (Date.now() > end) throw new Error("The new version of Projectile Committing didn't start, and doesn't end either.")
 	try {
-		const { commit } = JSON.parse(readFileSync(first, "utf8")) as { commit?: string }
+		const { commit } = read(first)
 		const restored = restoreDatabases(home)
 		writeFileSync(returned, JSON.stringify({ commit, why, restored } satisfies Returned), { mode: 0o600 })
-		renameSync(app, failed)
-		renameSync(old, app)
+		exchange(old, app)
 		endFirstStart(first)
-		rmSync(failed, { recursive: true, force: true })
+		rmSync(old, { recursive: true, force: true })
 	} finally {
 		held.close()
 	}
@@ -256,7 +284,14 @@ if (import.meta.main) {
 	const args = process.argv.slice(2)
 	const watch = await hold(watching(HOME))
 	if (watch) {
-		await startAndWatch(args, HOME)
+		const { app, old, first } = places()
+		if (statSync(app).ino === read(first).folder) await startAndWatch(args, HOME)
+		else {
+			// The version before was back already, and only the end of that is missing.
+			endFirstStart(first)
+			rmSync(old, { recursive: true, force: true })
+			startsAnew(args)
+		}
 		watch.close()
 	} else await Bun.spawn([join(places().app, "projectile-committing"), ...args], { env: { ...process.env, [WATCHED]: "1" }, stdio: ["inherit", "inherit", "inherit"] }).exited
 	process.exit(0)

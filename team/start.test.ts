@@ -10,7 +10,7 @@ import { send } from "./control.ts"
 import { launcher, menuEntry, START } from "./desktop/files.ts"
 import { shown, waits } from "./terminals.ts"
 import { testPort } from "./test-port.ts"
-import { places } from "./versions.ts"
+import { exchange, places } from "./versions.ts"
 
 setDefaultTimeout(30_000)
 
@@ -1250,6 +1250,7 @@ function version(name: string, where: "app" | "next", does = "") {
 	mkdirSync(join(folder, "bin"))
 	writeFileSync(join(folder, "bin/projectile-committing"), `#!/bin/sh
 	if [ "$1" = --problem ]; then printf '%s\n' "$2" >> "$HOME/problems"; exit; fi
+	if [ "$1" = --setup ]; then echo x >> "$HOME/setups"; . "$HOME/set-up"; fi
 	echo "${name} $(printf %s "$PROJECTILE_COMMITTING_SAYS" | tr '\\n' ' ')" >> "$HOME/versions"
 	echo $PPID > "$HOME/team-of-${name}"
 	${does}
@@ -1378,7 +1379,7 @@ test("a first start that nobody saw the end of is made again, and watched", asyn
 		// As a power cut leaves it.
 		renameSync(kept().app, kept().old)
 		renameSync(kept().next, kept().app)
-		writeFileSync(kept().first, JSON.stringify({ commit: "two" }))
+		writeFileSync(kept().first, JSON.stringify({ commit: "two", folder: statSync(kept().app).ino }))
 		if (bad) writeFileSync(join(kept().app, "team/start.ts"), "a mistake (")
 		openApp()
 		await until("a window", () => versions().length === 1)
@@ -1399,4 +1400,58 @@ test("without room for a copy of the databases nothing changes, and the window s
 	expect(versions()[0]).toStartWith("one The new version wasn't put in place, because what you have can't be copied first")
 	expect([commitOf(kept().app), commitOf(kept().next)]).toEqual(["one", "two"])
 	await close("one")
+})
+
+test("a window that sets something up doesn't make a new version count as started", async () => {
+	version("one", "app")
+	version("two", "next", "exit 101")
+	// Something is missing that the new version needs, and it takes the user longer than a window has to stay.
+	const git = readFileSync(join(home, ".gitconfig"), "utf8")
+	rmSync(join(home, ".gitconfig"))
+	writeFileSync(join(home, "git"), git)
+	writeFileSync(join(home, "set-up"), 'sleep 4; cp "$HOME/git" "$HOME/.gitconfig"; exit 11')
+	openApp()
+	await until("the version before", () => versions().some((line) => line.startsWith("one ")))
+	expect(written("setups")).toBe("x\n")
+	expect(commitOf(kept().app)).toBe("one")
+	await close("one")
+})
+
+test("a new version that is closed while something is still missing has its first start the next time", async () => {
+	version("one", "app")
+	version("two", "next")
+	const git = readFileSync(join(home, ".gitconfig"), "utf8")
+	rmSync(join(home, ".gitconfig"))
+	writeFileSync(join(home, "set-up"), "exit 0")
+	expect(await openApp().exited).toBe(0)
+	expect([commitOf(kept().app), commitOf(kept().old), existsSync(kept().first)]).toEqual(["two", "one", true])
+	writeFileSync(join(home, ".gitconfig"), git)
+	openApp()
+	await until("the start to be over", () => !existsSync(kept().first))
+	expect(versions()).toEqual(["two "])
+	await close("two")
+})
+
+test("a change of places that was cut off after any step goes on at the next start", async () => {
+	for (const cut of ["there", "back"] as const) {
+		for (const folder of Object.values(kept())) rmSync(folder, { recursive: true, force: true })
+		for (const file of ["versions", "close-one", "close-two"]) rmSync(join(home, file), { force: true })
+		version("one", "app")
+		version("two", "next")
+		const folder = statSync(kept().next).ino
+		exchange(kept().app, kept().next)
+		expect([commitOf(kept().app), statSync(kept().app).ino]).toEqual(["two", folder])
+		writeFileSync(kept().first, JSON.stringify({ commit: "two", folder }))
+		if (cut === "back") {
+			// It hadn't started, and the version before was in its place again.
+			renameSync(kept().next, kept().old)
+			exchange(kept().old, kept().app)
+		}
+		openApp()
+		await until("a window", () => versions().length === 1)
+		await until("the start to be over", () => !existsSync(kept().first))
+		const [last, before] = cut === "back" ? ["one", undefined] : ["two", "one"]
+		expect([cut, versions(), commitOf(kept().app), commitOf(kept().old), commitOf(kept().next)]).toEqual([cut, [`${last} `], last, before, undefined])
+		await close(last!)
+	}
 })
