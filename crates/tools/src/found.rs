@@ -44,6 +44,11 @@ struct InstalledFound {
 pub struct Envrc {
     pub state: EnvrcState,
     pub file: Option<String>,
+    /// What stands in one that isn't allowed, and the mark of just that. `None`: it is too long, or no text.
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub mark: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -52,7 +57,7 @@ pub enum EnvrcState {
     /// There is no such file.
     None,
     Loaded,
-    /// The user hasn't allowed it, or not since it was changed.
+    /// The user hasn't allowed it on the page, or not since it was changed.
     Blocked,
     /// `direnv` isn't installed.
     Missing,

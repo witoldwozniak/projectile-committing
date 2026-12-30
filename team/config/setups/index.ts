@@ -5,19 +5,22 @@
 import { existsSync, realpathSync, statSync } from "node:fs"
 import { join, resolve } from "node:path"
 import type { Plugin } from "@opencode/plugin"
+import { withoutFront } from "../../front/front.ts"
 import type { Automation } from "./automations.ts"
 import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
 import { denied, deniedInside, type Rule } from "./denied.ts"
-import { Direnv, type Envrc } from "./direnv.ts"
+import { Direnv, type Envrc, shown } from "./direnv.ts"
+import { Forms } from "./forms.ts"
 import { changes, isKept, names, PERHAPS, WHY } from "./guard.ts"
 import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
+import { kept as setupThatCounts } from "./kept.ts"
 import { loses } from "./made.ts"
 import { forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
-import { type Env, hidden, run } from "./run.ts"
+import { type Env, hidden, hiddenIn, run } from "./run.ts"
 import { own as ownPass, Secrets } from "./secrets.ts"
-import { Problem, SetupFile } from "./setup.ts"
+import { Problem } from "./setup.ts"
 import { Settings } from "./settings.ts"
 import { first, kept, shells as sharedShells } from "./shells.ts"
 import { refusing, stopping } from "./shims.ts"
@@ -66,17 +69,13 @@ const RPC = {
 		take_github_token: { input: { type: "object", properties: { token: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		repository: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object", properties: { state: text, says: maybe }, required: ["state", "says"], additionalProperties: false } },
-		 look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
+		take_setups: { input: { type: "object", properties: { before: answer, setups: answer }, required: ["before", "setups"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		leave_setups: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
+		allow_envrc: { input: { type: "object", properties: { file: text, mark: text }, required: ["file", "mark"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
+		version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
 	events: {},
 } as const
-
-/** A copy of `value` with the secrets hidden in every text of it. */
-function without<T>(value: T, hide: string[]): T {
-	if (typeof value === "string") return hidden(value, hide) as T
-	if (Array.isArray(value)) return value.map((one) => without(one, hide)) as T
-	if (value === null || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return value
-	return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, without(one, hide)])) as T
-}
 
 const listed = (answer: unknown) => (answer as { data: unknown[] }).data
 
@@ -86,9 +85,9 @@ const plugin: Plugin.Plugin = {
 		const directory = ctx.location.directory
 		/** The project's main checkout: the setup is kept under it, also for the worktrees. */
 		const home = ctx.location.project.canonical === "/" ? directory : ctx.location.project.canonical
-		const file = new SetupFile()
+		const file = setupThatCounts()
 		const secrets = new Secrets(undefined, undefined, () => file.setups().agents_token)
-		const direnv = new Direnv()
+		const direnv = new Direnv((envrc, content) => file.allows(envrc, content))
 		const shells = sharedShells()
 		const tracker = new Tracker()
 		const settings = new Settings(ctx.storage, directory)
@@ -150,6 +149,29 @@ const plugin: Plugin.Plugin = {
 				}
 				return {}
 			},
+			take_setups: async (input, { error }) => {
+				try {
+					const { before, setups } = input as unknown as { before: unknown; setups: unknown }
+					await file.take(ctx.storage, before, setups)
+				} catch (problem) {
+					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
+				}
+				return {}
+			},
+			leave_setups: async () => {
+				await file.leave(ctx.storage)
+				return {}
+			},
+			allow_envrc: async (input, { error }) => {
+				try {
+					const { file: envrc, mark } = input as unknown as { file: string; mark: string }
+					await direnv.allow(directory, envrc, mark, process.env)
+					await file.allow(ctx.storage, envrc, mark)
+				} catch (problem) {
+					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
+				}
+				return {}
+			},
 			check_sign_in: async (_, { error }) => {
 				try {
 					return (await secrets.check()) as any
@@ -175,6 +197,7 @@ const plugin: Plugin.Plugin = {
 
 		const start = async (keep: (registration: Registration) => void) => {
 			await settings.remember()
+			await file.begin(ctx.storage)
 
 			/** Why an agent may not reach another thread with one of OpenCode's own tools (threads.ts). */
 			const outOfReach = async ({ tool, input, sessionID, agent }: { tool: string; input: unknown; sessionID: string; agent: string }) => {
@@ -206,7 +229,8 @@ const plugin: Plugin.Plugin = {
 				for (const name of secret) env[name] = values[name]
 				Object.assign(env, ownPass())
 				const never = [...reaches(all.tools)].filter(([, reach]) => reach === "never").map(([tool]) => tool)
-				env.PATH = `${refusing(shells, never, env.PATH ?? "")}:${env.PATH ?? ""}`
+				const path = withoutFront(env.PATH ?? "")
+				env.PATH = `${refusing(shells, never, path)}:${path}`
 				return { env, secret, envrc }
 			}
 
@@ -273,7 +297,9 @@ const plugin: Plugin.Plugin = {
 				}
 				shells.takeBack(event.status === "completed" ? JSON.stringify(event.result) : event.error.message)
 				// A command may have written a secret to a file, which another tool then reads.
-				if (event.status === "completed") event.result = without(event.result, hiding())
+				const hide = new Forms(hiding())
+				if (event.status === "completed") event.result = hiddenIn(event.result, hide)
+				else event.error = hiddenIn(event.error, hide)
 			}))
 			/** The rules of the agent that acts, with those of the settings and without the session's. */
 			const actor = async (sessionID: string, agent: string | undefined): Promise<{ id: string; rules: readonly Rule[] }> => {
@@ -585,7 +611,7 @@ const plugin: Plugin.Plugin = {
 				return {
 					home,
 					tools,
-					envrc: envrc ? { state: envrc.state, ...("file" in envrc && { file: envrc.file }) } : null,
+					envrc: envrc ? { state: envrc.state, ...("file" in envrc && { file: envrc.file }), ...(envrc.state === "blocked" && shown(envrc.file)) } : null,
 					commands: commands.map(({ name, about, run, from }) => ({ name, about, run: run.replace(/ "\$@"$/, ""), from })),
 					servers: [...servers].map(([name, on]) => ({ name, on: all.servers[name] ?? on })),
 					skills: [...skills].map(([id, name]) => ({ id, name, on: all.skills[id] ?? true })),
@@ -597,13 +623,14 @@ const plugin: Plugin.Plugin = {
 
 			// Changes of the setup hold at once
 
-			const stamp = () => [file.path, ...["justfile", "Justfile", ".justfile"].map((name) => join(directory, name))].map((path) => (existsSync(path) ? statSync(path).mtimeMs : 0)).join(" ")
+			const stamp = () => [String(file.version), ...["justfile", "Justfile", ".justfile"].map((name) => join(directory, name)).map((path) => (existsSync(path) ? statSync(path).mtimeMs : 0))].join(" ")
 			let last = stamp()
 			let working = false
 			decide = deciding
 			answers = { look: lookAround }
 			const timer = setInterval(async () => {
 				await settings.remember().catch((problem) => console.error("setups: what the settings deny isn't remembered:", problem))
+				await file.look(ctx.storage).catch((problem) => console.error("setups: a change of setups.json from outside can't be put back:", problem))
 				const now = stamp()
 				if (now === last || working) return
 				last = now
@@ -644,6 +671,8 @@ const plugin: Plugin.Plugin = {
 		await attempt()
 		return async () => {
 			stop?.()
+			// The last chance to put back what something else wrote.
+			await file.look(ctx.storage).catch(() => {})
 			await letAll()
 		}
 	},

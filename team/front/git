@@ -1,0 +1,127 @@
+#!/bin/bash -p
+# Git for OpenCode's server, in front of the real one on its `PATH` (`serve` in ../start.ts). README.md says what it does.
+# Whoever else finds it there, such as an agent's shell, a terminal or an MCP server, gets the real Git as it is.
+
+here=${BASH_SOURCE[0]%/*}
+# Nothing here is a pattern for names of files.
+set -f
+IFS=:
+for folder in $PATH; do
+	[[ $folder != /* || $folder/git -ef ${BASH_SOURCE[0]} || ! -f $folder/git || ! -x $folder/git ]] || { real=$folder/git; break; }
+done
+unset IFS
+[[ $real ]] || { echo "git: there is no Git on the PATH" >&2; exit 127; }
+
+# The server is the parent of what it starts itself, and `started` in front.ts wrote down its number. Nothing in /proc is asked:
+# the server may keep that from others. Without the number nobody can tell, and then the settings are taken away.
+# In a terminal of the server, a shell can put Git in its own place, which looks the same. Commands of agents don't have this
+# folder on their `PATH`. A plugin of ours says that it is ours, because `flock` can stand between them.
+if [[ $PROJECTILE_COMMITTING_FRONT != 1 ]]; then
+	[[ ! $OPENCODE_TERMINAL && ${GIT_FRONT_SERVER:-$PPID} == "$PPID" ]] || exec "$real" "$@"
+fi
+unset PROJECTILE_COMMITTING_FRONT
+
+# What stands before Git's command: which repository it is about, and settings for this one call.
+before=()
+while [[ $1 == -* ]]; do
+	case $1 in
+		-C | -c | --git-dir | --work-tree | --namespace | --exec-path | --config-env | --attr-source) before+=("$1" "$2"); shift 2 || exit 129 ;;
+		*) before+=("$1"); shift ;;
+	esac
+done
+command=$1
+shift
+
+# The settings that name a program, as Git spells them.
+programs='^(core\.(fsmonitor|sshcommand|askpass|gitproxy|pager|editor|alternaterefscommand|hookspath)|sequence\.editor'
+programs+='|filter\..*\.(clean|smudge|process|required)|merge\..*\.driver|hook\..*\.command|submodule\..*\.update'
+programs+='|credential\.(.*\.)?helper|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|remote\..*\.(uploadpack|receivepack)'
+programs+='|lfs\.extension\..*\.(clean|smudge)|lfs\.customtransfer\..*\.path|lfs\.(.*\.)?standalonetransferagent|gc\.recentobjectshook|protocol\.ext\.allow)$'
+
+# Puts into `REPLY` what takes the place of one that the settings outside of the repository don't have. It does what Git does
+# without the setting, or nothing.
+instead() {
+	REPLY=
+	case $1 in
+		core.fsmonitor | filter.*.required) REPLY=false ;;
+		core.sshcommand) REPLY=ssh ;;
+		core.gitproxy) REPLY=none ;;
+		core.pager | lfs.extension.*) REPLY=cat ;;
+		core.editor | sequence.editor | hook.*) REPLY=: ;;
+		core.alternaterefscommand) REPLY=true ;;
+		core.hookspath) REPLY=/dev/null ;;
+		protocol.ext.allow) REPLY=never ;;
+		merge.* | gpg.* | lfs.customtransfer.*) REPLY=false ;;
+		submodule.*) REPLY=checkout ;;
+		remote.*.uploadpack) REPLY=git-upload-pack ;;
+		remote.*.receivepack) REPLY=git-receive-pack ;;
+	esac
+}
+
+# Git LFS as `git lfs install --local` sets it up. It runs the user's own `git-lfs`, and what else that would run is taken away.
+is_lfs() {
+	case $1=$2 in
+		'filter.lfs.clean=git-lfs clean -- %f' | 'filter.lfs.smudge=git-lfs smudge -- %f' | 'filter.lfs.process=git-lfs filter-process' | filter.lfs.required=*) return 0 ;;
+	esac
+	return 1
+}
+
+# Reads the settings of the repository that the given words lead to. `own`: what it names itself. `outside`: what the
+# settings outside of it say for the same, with a line for each value.
+look() {
+	own=() outside=()
+	local scope entry key value
+	while IFS= read -r -d '' scope && IFS= read -r -d '' entry; do
+		key=${entry%%$'\n'*} value=
+		[[ $entry != *$'\n'* ]] || value=${entry#*$'\n'}
+		case $scope in
+			local | worktree) is_lfs "$key" "$value" || own[$key]=1 ;;
+			system | global) outside[$key]+=$value$'\n' ;;
+		esac
+	done < <("$real" "$@" config --null --show-scope --includes --get-regexp "$programs" || { (($? == 1)) || printf 'failed\0\0'; })
+	[[ $scope != failed ]]
+}
+declare -A own outside
+
+declare -i count=${GIT_CONFIG_COUNT:-0}
+set_to() {
+	export "GIT_CONFIG_KEY_$count=$1" "GIT_CONFIG_VALUE_$count=$2"
+	count+=1
+}
+
+# Whether nothing in the repositories inside of this one names a program. Git looks into them with settings of theirs.
+inside_is_plain() {
+	local at path
+	while IFS= read -r -d '' path; do
+		at=$1/${path#*$'\t'}
+		[[ -e $at/.git ]] || continue
+		look -C "$at" && ((${#own[@]} == 0)) && inside_is_plain "$at" || return 1
+	done < <("$real" -C "$1" -c core.fsmonitor=false ls-files --stage -z | grep -z '^160000 ')
+}
+
+# Git said why.
+look "${before[@]}" || exit 128
+for key in "${!own[@]}"; do
+	instead "$key"
+	values=${outside[$key]-$REPLY}
+	# These add up, and an empty one begins again.
+	[[ $key != credential.* ]] || set_to "$key" ""
+	while IFS= read -r value; do set_to "$key" "$value"; done <<< "${values%$'\n'}"
+done
+# Hooks lie in the repository also without a setting, and an address can be a command.
+for key in core.hookspath protocol.ext.allow; do
+	instead "$key"
+	[[ ${own[$key]}${outside[$key]} ]] || set_to "$key" "$REPLY"
+done
+[[ ! ${own[gc.recentobjectshook]} ]] || set_to maintenance.auto false
+export GIT_CONFIG_COUNT=$count
+
+plain=()
+case $command in
+	diff) plain=(--no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ --no-relative --submodule=short) ;;&
+	diff | status)
+		root=$("$real" "${before[@]}" rev-parse --show-toplevel 2>/dev/null)
+		[[ ! $root ]] || inside_is_plain "$root" || plain+=(--ignore-submodules=dirty)
+		;;
+esac
+exec "$real" "${before[@]}" ${command:+"$command"} "${plain[@]}" "$@"
