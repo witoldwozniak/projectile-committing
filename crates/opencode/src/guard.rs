@@ -157,6 +157,8 @@ pub struct Shared {
     pub asked: outdated::Asked,
     /// How many looks at something were begun.
     looks: AtomicU64,
+    /// The folders in which the server found a repository, so that an empty list of changes means that there are none.
+    pub repositories: Mutex<HashSet<String>>,
 }
 
 fn hold<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
