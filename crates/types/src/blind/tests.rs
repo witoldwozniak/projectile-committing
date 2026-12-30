@@ -647,7 +647,8 @@ fn what_went_wrong_with_an_attempt_is_told_without_the_reason_until_the_choice()
     assert_eq!(window.blind.hear(limits("no answer from reed-4")), [limits(&format!("no answer from {SOMEONE}"))]);
     no_name(&window.told);
     window.told.clear();
-    let terminals = vec![crate::agents::Terminal { id: "t".into(), name: "heron 2".into(), runs: true }];
+    let terminals =
+        vec![crate::agents::Terminal { id: "t".into(), name: "heron 2".into(), runs: true, ..Default::default() }];
     window.hear(Update::Terminals { session: session(1), terminals });
     window.hear(Update::MessagesFailed { session: session(1), why: "The Pond is slow".into() });
     let failed = |text: &str| Refusal::Failed(text.into());

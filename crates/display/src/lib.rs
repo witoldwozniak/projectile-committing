@@ -26,11 +26,13 @@ mod held;
 mod kind;
 mod links;
 mod merge;
+mod offers;
 mod scenes;
 mod shared;
 mod shown;
 #[cfg(not(target_arch = "wasm32"))]
 mod term;
+mod terminals;
 #[cfg(not(target_arch = "wasm32"))]
 mod web;
 // The browser and the terminal need the computer. The phone gets a note in their place.
@@ -47,6 +49,7 @@ pub use frame::{layer, name_of, parts, view};
 pub use held::{poll as hold, sent, unfocus};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
+pub use offers::{More, offers};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
 pub use shown::record;
@@ -67,6 +70,7 @@ pub struct State {
     folders: folder::Folders,
     changes: changes::All,
     attached: attached::Attached,
+    looks: terminals::Looks,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
     comments: comment::Comments,
@@ -117,6 +121,8 @@ enum Asked {
     Write(files::Id),
     List(folder::Id),
     Changes(changes::Id),
+    /// What runs in the terminals of this session.
+    Terminals(String),
     /// The user opened a page of their own in this session.
     Mine(String),
 }
@@ -225,9 +231,10 @@ pub trait DisplayHost: Host {
         Vec::new()
     }
 
-    /// Buttons of other parts for what "+" opens in `session`, such as a new document.
-    fn more(&self, _session: &str) -> Vec<El> {
-        Vec::new()
+    /// What other parts let the user open or make in `session`, such as a new document. `roomy`: on the page of an empty
+    /// display, and not above something else.
+    fn more(&self, _session: &str, _roomy: bool) -> More {
+        More::default()
     }
 
     /// What another part has to tell the user on the display of `session`. It stands below what is open.
@@ -381,6 +388,10 @@ pub fn show<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, _
 
 /// `passing`: a page opened it, and not the user.
 fn put_there<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, passing: bool) {
+    if let Item::Changes { since } = &item {
+        let id = changes::Id::Since(s.directory(session).unwrap_or_default(), *since);
+        s.display_mut().changes.opened(&id);
+    }
     let state = s.display_mut();
     if how == Beside::Over {
         state.over = Some((session.to_owned(), item));
@@ -644,6 +655,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             state.folders.gap();
             state.changes.gap();
             state.web.gap();
+            state.looks.gap();
             state.held.iter_mut().for_each(held::Held::gap);
             #[cfg(not(target_arch = "wasm32"))]
             state.terminals.gap();
@@ -696,7 +708,9 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             }
         }
         Update::Changes { ticket, changes } => {
+            let now = s.clock();
             if let Some(Asked::Changes(id)) = s.display_mut().asked.remove(ticket) {
+                s.display_mut().changes.answered(&id, now);
                 s.display_mut().changes.arrived(&id, changes);
             }
         }
@@ -723,20 +737,36 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             state.changes.gap();
             state.folders.gap();
         }
+        // It doesn't name its ticket.
+        Update::Terminals { session, .. } => {
+            let asked = Asked::Terminals(session.clone());
+            s.display_mut().asked.retain(|_, one| *one != asked);
+        }
         Update::Refused { ticket, why } => refused(s, *ticket, why),
         _ => {}
     }
 }
 
+/// Whether `update` says that something didn't work which is said here, so that the window needn't: the changes say it in
+/// their place, and the list of what can be opened leaves out what isn't known.
+pub fn shows_itself(state: &State, update: &Update) -> bool {
+    let Update::Refused { ticket, .. } = update else { return false };
+    matches!(state.asked.get(ticket), Some(Asked::Changes(_) | Asked::Terminals(_)))
+}
+
 fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
+    let now = s.clock();
     let state = s.display_mut();
     state.web.not_brought(ticket, why.words());
     match state.asked.remove(&ticket) {
         Some(Asked::Read(id)) => state.files.unread(&id, why),
         Some(Asked::Write(id)) => state.files.unwritten(&id, why),
         Some(Asked::List(id)) => state.folders.failed(&id, why.words()),
-        Some(Asked::Changes(id)) => state.changes.failed(&id, why.words()),
-        Some(Asked::Mine(_)) | None => {}
+        Some(Asked::Changes(id)) => {
+            state.changes.answered(&id, now);
+            state.changes.failed(&id, why.words());
+        }
+        Some(Asked::Mine(_) | Asked::Terminals(_)) | None => {}
     }
 }
 
@@ -761,6 +791,8 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         Err(left) => tx.wake_after(left),
     }
     keep_reading(s, tx);
+    offers::need(s, tx);
+    terminals::look(s, tx);
     let seen = seen(s);
     let mut unmarked = false;
     for seen in &seen {
@@ -782,13 +814,13 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
             }
             Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
             Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
-            Item::Changes { since } => changes::need(s, &changes::Id::Since(seen.directory.clone(), *since)),
+            Item::Changes { since } => changes::need(s, &changes::Id::Since(seen.directory.clone(), *since), tx),
             Item::Web { .. }
             | Item::Terminal { .. }
             | Item::Chat { .. }
             | Item::Duel { .. }
             | Item::Attached { .. } => {}
-            Item::Asked { request, path } => changes::need(s, &changes::Id::Asked(request.clone(), path.clone())),
+            Item::Asked { request, path } => changes::need(s, &changes::Id::Asked(request.clone(), path.clone()), tx),
         }
     }
     let state = s.display_mut();

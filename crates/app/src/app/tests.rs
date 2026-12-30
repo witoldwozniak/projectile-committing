@@ -4228,6 +4228,38 @@ fn words_of_a_page_that_goes_after_the_move_belong_to_the_file_in_its_new_place(
     assert_eq!(::editors::words::to_keep(&app.display.editors.state)[0]["path"], kept);
 }
 
+/// The page of an empty display asks by itself how much has changed. Nobody asked for that, such as where there is no Git.
+#[test]
+fn what_the_empty_display_asks_for_by_itself_fails_quietly() {
+    let (mut app, asked) = asking();
+    hear(&mut app, Incoming::Opened);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    let canvas = json!({"revision": 1, "next": 1, "sides": [], "front": 0, "ratio": 0.5});
+    event(&mut app, CHANGED, json!({"session": ROOT, "canvas": canvas}));
+    asked.take(&app.agents);
+    app.poll(0.0, &mut Tx::default());
+    let refused = |ticket| Update::Refused { ticket: Ticket(ticket), why: types::Refusal::Failed("no Git".into()) };
+    let quiet: Vec<u64> = (1..200).filter(|ticket| display::shows_itself(&app, &refused(*ticket))).collect();
+    assert!(!quiet.is_empty());
+    app.problem = None;
+    quiet.into_iter().for_each(|ticket| app.hear(&refused(ticket), &mut Tx::default()));
+    assert_eq!(app.problem, None);
+    // What is temporary is looked at once more when the page comes, and not only every ten minutes.
+    let trash = |asked: &Asked, app: &App| asked.take(&app.agents).iter().filter(|one| one.contains("trash")).count();
+    trash(&asked, &app);
+    canvas_event(&mut app, 2, "b.rs");
+    app.poll(1.0, &mut Tx::default());
+    assert_eq!(trash(&asked, &app), 0);
+    event(
+        &mut app,
+        CHANGED,
+        json!({"session": ROOT, "canvas": {"revision": 3, "next": 2, "sides": [], "front": 0, "ratio": 0.5}}),
+    );
+    app.poll(2.0, &mut Tx::default());
+    app.poll(3.0, &mut Tx::default());
+    assert_eq!(trash(&asked, &app), 1);
+}
+
 /// The file is read again after its last save, and "Keep" can move it before that. It isn't lost, so nothing says so.
 #[test]
 fn a_file_that_was_kept_while_it_was_read_isn_t_said_to_be_gone() {

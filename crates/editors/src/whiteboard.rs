@@ -23,6 +23,9 @@ impl Editor for Whiteboard {
     fn name(&self) -> &'static str {
         "whiteboard"
     }
+    fn kind(&self) -> look::Kind {
+        look::Kind::Whiteboard
+    }
     fn endings(&self) -> &'static [&'static str] {
         &[".excalidraw", ".excalidraw.json"]
     }
