@@ -388,6 +388,10 @@ pub fn show<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, _
 
 /// `passing`: a page opened it, and not the user.
 fn put_there<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, passing: bool) {
+    if let Item::Changes { since } = &item {
+        let id = changes::Id::Since(s.directory(session).unwrap_or_default(), *since);
+        s.display_mut().changes.opened(&id);
+    }
     let state = s.display_mut();
     if how == Beside::Over {
         state.over = Some((session.to_owned(), item));
@@ -704,7 +708,9 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             }
         }
         Update::Changes { ticket, changes } => {
+            let now = s.clock();
             if let Some(Asked::Changes(id)) = s.display_mut().asked.remove(ticket) {
+                s.display_mut().changes.answered(&id, now);
                 s.display_mut().changes.arrived(&id, changes);
             }
         }
@@ -749,13 +755,17 @@ pub fn shows_itself(state: &State, update: &Update) -> bool {
 }
 
 fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
+    let now = s.clock();
     let state = s.display_mut();
     state.web.not_brought(ticket, why.words());
     match state.asked.remove(&ticket) {
         Some(Asked::Read(id)) => state.files.unread(&id, why),
         Some(Asked::Write(id)) => state.files.unwritten(&id, why),
         Some(Asked::List(id)) => state.folders.failed(&id, why.words()),
-        Some(Asked::Changes(id)) => state.changes.failed(&id, why.words()),
+        Some(Asked::Changes(id)) => {
+            state.changes.answered(&id, now);
+            state.changes.failed(&id, why.words());
+        }
         Some(Asked::Mine(_) | Asked::Terminals(_)) | None => {}
     }
 }
@@ -781,7 +791,7 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         Err(left) => tx.wake_after(left),
     }
     keep_reading(s, tx);
-    offers::need(s);
+    offers::need(s, tx);
     terminals::look(s, tx);
     let seen = seen(s);
     let mut unmarked = false;
@@ -804,13 +814,13 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
             }
             Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
             Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
-            Item::Changes { since } => changes::need(s, &changes::Id::Since(seen.directory.clone(), *since)),
+            Item::Changes { since } => changes::need(s, &changes::Id::Since(seen.directory.clone(), *since), tx),
             Item::Web { .. }
             | Item::Terminal { .. }
             | Item::Chat { .. }
             | Item::Duel { .. }
             | Item::Attached { .. } => {}
-            Item::Asked { request, path } => changes::need(s, &changes::Id::Asked(request.clone(), path.clone())),
+            Item::Asked { request, path } => changes::need(s, &changes::Id::Asked(request.clone(), path.clone()), tx),
         }
     }
     let state = s.display_mut();

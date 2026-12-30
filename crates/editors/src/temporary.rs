@@ -396,7 +396,7 @@ pub fn trash<H: EditorsHost>(s: &H, session: &str, directory: &str) -> Vec<El> {
     let is_open = temporary.open.as_deref() == Some(session);
     let known = temporary.trash.get(directory);
     let count = known.map(|trash| trash.new.len() + trash.files.len());
-    if !is_open && count.map_or(!temporary.unread.contains(directory), |count| count == 0) {
+    if count.map_or(!is_open && !temporary.unread.contains(directory), |count| count == 0) {
         return Vec::new();
     }
     let title = "Temporary files";

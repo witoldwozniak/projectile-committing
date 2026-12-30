@@ -37,13 +37,13 @@ pub fn offers<H: DisplayHost>(s: &H) -> Option<String> {
 }
 
 /// Asks how much has changed, once the rows are on screen. What runs in terminals is asked for in `terminals.rs`.
-pub fn need<H: DisplayHost>(s: &mut H) {
+pub fn need<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     let Some(session) = offers(s) else { return };
     if s.store().offline.is_some() {
         return;
     }
     if let Some(directory) = s.directory(&session) {
-        changes::need(s, &changes::Id::Since(directory, Since::LastCommit));
+        changes::need(s, &changes::Id::Since(directory, Since::LastCommit), tx);
     }
 }
 

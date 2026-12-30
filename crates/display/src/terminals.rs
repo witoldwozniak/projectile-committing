@@ -26,6 +26,10 @@ impl Looks {
 
 /// Runs before each frame.
 pub fn look<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
+    // The phone's server refuses all about terminals, which are only for the computer.
+    if cfg!(target_arch = "wasm32") {
+        return;
+    }
     let session = s.here().filter(|session| {
         let is_terminal = |canvas: &crate::Canvas| canvas.tabs().any(|tab| matches!(tab.item, Item::Terminal { .. }));
         offers(s).is_some() || s.display().canvases.get(session).is_some_and(is_terminal)
