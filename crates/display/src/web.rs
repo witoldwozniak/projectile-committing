@@ -1244,8 +1244,8 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
     let id = open.id;
     let tab = host.tab(id);
     if let Some(why) = tab.filter(|tab| !stands(tab)).and_then(|tab| tab.refusal.as_ref()) {
-        let words = "Only pages of the web open here, and none with a name and a password in the address.".to_owned();
-        return trouble::view(s, &("This page doesn't open here", words), why, outside(s, page).into_iter().collect());
+        let words = "Only pages of the web open here, and no address with a name or a password in it.".to_owned();
+        return trouble::view(s, &("This page doesn't open here", words), why, Vec::new());
     }
     if let Some(why) = tab.and_then(|tab| tab.load_error.as_ref()) {
         // It went on to an address that it can't reach.
