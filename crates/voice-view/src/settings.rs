@@ -5,7 +5,7 @@ use rune::{ClipboardContent, El, Tx, col, el, row};
 use rune_theme_opencode::icons;
 use voice_wire::{Ask, Choices, Files, LISTENING, Patience, Voice};
 
-use crate::{Setup, VoiceHost};
+use crate::{Setup, VoiceHost, missing};
 
 /// What the settings say, for a search from elsewhere.
 pub fn words<H: VoiceHost>(s: &H) -> String {
@@ -17,10 +17,17 @@ pub fn words<H: VoiceHost>(s: &H) -> String {
 /// The settings, for the settings page and above the bar.
 pub fn settings<H: VoiceHost>(s: &H) -> El {
     let look = s.look();
+    if let Some(missing) = &s.voice().missing {
+        return missing::settings(s, missing);
+    }
     let Some(setup) = &s.voice().setup else {
         let load = look::button(look, "voice-load", "Show the voices");
-        // Any question starts the program, and it says first of all what there is.
-        return row().child(load.on_press(|s: &mut H, _: &mut Tx| s.ask_voice(Ask::Quiet)));
+        return row().child(load.on_press(|s: &mut H, _: &mut Tx| {
+            // Any question starts the program, and it says first of all what there is.
+            if missing::is_there(s, None) {
+                s.ask_voice(Ask::Quiet);
+            }
+        }));
     };
     let mut parts = Vec::new();
     if !setup.listening.installed {

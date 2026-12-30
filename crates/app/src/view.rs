@@ -180,7 +180,9 @@ fn foot(s: &App, session: &str) -> El {
         row().key("waits-beside").role("status").w_full().shrink_by(0.0).px(24.0).py(4.0).child(words)
     });
     let foot = rune::col().key(foot_key(session)).w_full().min_h(0.0).shrink().children(beside);
-    foot.children(go_on).children(notes(s, session, has_bar)).children(request).children(foot_of)
+    // Only a text box has the button that asks for voice.
+    let no_voice = if writes { voice::card(s, session) } else { None };
+    foot.children(go_on).children(notes(s, session, has_bar)).children(request).children(no_voice).children(foot_of)
 }
 
 /// That notes about the thread `session`, such as comments on its changes, wait in the message to another conversation.

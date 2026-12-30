@@ -257,6 +257,17 @@ pub fn poll<H: ToolsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Closes the innermost thing that is open on the page. Returns whether there was one.
+pub fn closes<H: ToolsHost>(s: &mut H) -> bool {
+    let is_accounts = matches!(s.place(), Place::Accounts(_));
+    let state = s.tools_mut();
+    if is_accounts {
+        state.accounts.closes()
+    } else {
+        state.deleting.take().is_some() || state.reading.take().is_some()
+    }
+}
+
 /// A key that nothing with the focus took. Returns whether it did something.
 pub fn key<H: ToolsHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
     false

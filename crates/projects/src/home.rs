@@ -81,7 +81,9 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     }
     all.extend(filled(after));
     // It comes and goes in the first seconds, and moves nothing down here.
-    let unsure = asks::unsure(s).filter(|_| first).map(|words| bits::note(look, words).wrap());
+    // Whoever has no project yet has no task either, and needn't hear that it is looked for.
+    let looks = s.store().records.offline.is_some() || !s.store().projects.order().is_empty();
+    let unsure = asks::unsure(s).filter(|_| first && looks).map(|words| bits::note(look, words).wrap());
     all.extend(unsure.map(|words| Part { key: "unsure".into(), about: 20.0, content: col().child(words) }));
     timeline::watch(s, look::page(look, s.pages(), H::pages, "home", None, None, all))
 }

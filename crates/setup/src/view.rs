@@ -9,19 +9,23 @@ use crate::{Field, Group, Is, Link, Row, SetupHost, act, check};
 /// How high the output of a step gets before it scrolls.
 const OUTPUT: f32 = 180.0;
 
+/// What the app is, for whoever opens it for the first time.
+const WELCOME: &str = "Projectile Committing is a window for a team of AI agents that work in your projects, on your computer. You say what you want done, and look at what they do.";
+
 /// What the page is for, in the words under its title.
 fn intro<H: SetupHost>(s: &H) -> &'static str {
     match (s.starts(), s.setup().is_ready()) {
         (true, false) => "Before the team can start, this computer needs a few things.",
         (true, true) => "The team has all that it needs, and can start.",
-        (false, _) => "What the app needs from this computer, and what is missing.",
+        (false, _) => "What it needs from this computer, and what is missing.",
     }
 }
 
 pub fn view<H: SetupHost>(s: &H) -> El {
     let (look, state) = (s.look(), s.setup());
     let title = rune::text("Set up").role("heading").font(text::TITLE).color(look.text);
-    let head = col().w_full().gap(space::XS).child(title).child(words(intro(s)).color(look.muted).wrap());
+    let head = col().w_full().gap(space::XS).child(title).child(words(WELCOME).color(look.text).wrap());
+    let head = head.child(words(intro(s)).color(look.muted).wrap());
     let broken = state.broken.as_ref().map(|why| {
         words(why).color(look.waits).wrap_anywhere().selectable(true).key("setup-broken").role("alert").w_full()
     });
@@ -48,14 +52,20 @@ pub fn view<H: SetupHost>(s: &H) -> El {
         })
     });
     let lacks = (s.starts() && !state.is_ready() && !state.is_busy() && state.rows.is_some())
-        .then(|| note(s, "It starts once nothing above it is missing.").wrap().shrink().min_w(0.0));
+        .then(|| note(s, "It starts once nothing that it needs is missing.").wrap().shrink().min_w(0.0));
     let foot = row().w_full().flex_wrap().items_center().gap(space::S).children(start).child(again).children(lacks);
     let above = col().w_full().gap(space::L).child(head).children(broken).children(looks);
-    let needed = group(Group::Start, "Needed for the team to start");
-    let needed = col().gap(space::XL).children(needed).child(foot);
     let part = |key: &str, about, content| look::Part { key: key.to_owned(), about, content };
+    let start = group(Group::Start, "Needed for the team to start");
+    let start = part("set-up-start", 500.0, col().gap(space::XL).children(start).child(foot));
+    let needed = group(Group::Needed, "Needed for agents to answer").map(|needed| part("set-up-needed", 250.0, needed));
     let extra = group(Group::Extra, "Good to have").map(|extra| part("set-up-extra", 500.0, extra));
-    let parts = std::iter::once(part("set-up-needed", 500.0, needed)).chain(extra).collect();
+    // Whoever has a team needs somebody who answers next. Before that nobody can connect one.
+    let parts: Vec<look::Part> = if s.has_team() {
+        needed.into_iter().chain([start]).chain(extra).collect()
+    } else {
+        [start].into_iter().chain(needed).chain(extra).collect()
+    };
     look::page(look, s.pages(), H::pages, "set-up", Some(above), None, parts).label("Set up")
 }
 
@@ -68,7 +78,18 @@ fn note<H: SetupHost>(s: &H, what: &str) -> El {
     rune::text(what.replace('`', "")).font(text::SMALL).color(s.look().muted)
 }
 
+/// The row whose button is the next thing to press: the first that is missing and needed.
+pub(crate) fn next<H: SetupHost>(s: &H) -> Option<&str> {
+    let lacks = |of: Group| {
+        let mut rows = s.setup().rows.iter().flatten();
+        rows.find(|row| row.group == of && row.state == Is::Missing && (row.button.is_some() || row.goes.is_some()))
+    };
+    let provider = lacks(Group::Needed).filter(|_| s.has_team());
+    provider.or_else(|| lacks(Group::Start)).map(|row| row.id.as_str())
+}
+
 fn one<H: SetupHost>(s: &H, one: &Row) -> El {
+    let main = if next(s) == Some(one.id.as_str()) { s.look().accent } else { s.look().selected };
     let (look, state) = (s.look(), s.setup());
     let id = &one.id;
     let does = state.does.as_ref() == Some(id);
@@ -76,7 +97,7 @@ fn one<H: SetupHost>(s: &H, one: &Row) -> El {
         _ if does => (Mark::Works, "Working…"),
         Is::There if one.fields.is_empty() && one.button.is_some() => (Mark::Quiet, "There"),
         Is::There => (Mark::Done, "Done"),
-        Is::Missing if one.group == Group::Start => (Mark::Waits, "Missing"),
+        Is::Missing if one.group != Group::Extra => (Mark::Waits, "Missing"),
         Is::Missing => (Mark::Quiet, "Not there"),
         // The page that it leads to says how it is.
         Is::Unknown if one.goes.is_some() => (Mark::Quiet, ""),
@@ -109,12 +130,11 @@ fn one<H: SetupHost>(s: &H, one: &Row) -> El {
     }
     if let Some(goes) = one.goes.as_ref().filter(|_| s.has_team()) {
         let (page, button) = (goes.page, look::button(look, &format!("setup-opens-{id}"), &goes.label));
-        buttons.push(button.fill(look.selected).on_press(move |s: &mut H, tx: &mut Tx| s.open_page(page, tx)));
+        buttons.push(button.fill(main).on_press(move |s: &mut H, tx: &mut Tx| s.open_page(page, tx)));
     }
     if let Some(says) = one.button.as_ref().filter(|_| changes) {
         let failed = state.problems.contains_key(id) && one.fields.is_empty();
-        let button =
-            look::button(look, &format!("setup-do-{id}"), if failed { "Try again" } else { says }).fill(look.selected);
+        let button = look::button(look, &format!("setup-do-{id}"), if failed { "Try again" } else { says }).fill(main);
         let button = button.disabled(state.is_busy()).opacity(if state.is_busy() { 0.5 } else { 1.0 });
         let id = id.clone();
         buttons.push(button.on_press(move |s: &mut H, _: &mut Tx| act(s, &id)));
