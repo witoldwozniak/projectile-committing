@@ -381,6 +381,7 @@ for (const first of ["reason", "deletion"])
 		await page.route("**/prompt", async (route) => {
 			// Somebody deletes it on the computer while the message is on its way, and the phone hears of that first.
 			if (first === "deletion") {
+				await until("the message on its way", async () => (await drawn(page)).includes("sending"))
 				await gone(route.request().url())
 				await until("the news of it", async () => (await drawn(page)).includes("The conversation was deleted before the agent read it."))
 			}
