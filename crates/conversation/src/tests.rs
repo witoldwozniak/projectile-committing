@@ -107,6 +107,63 @@ fn an_answer_shows_while_it_is_written() {
     assert!(words(&mut drawn).contains("at midnight it is dim"));
 }
 
+/// How far down its text the last word of the answer `m03` stands that has begun to appear, and how high the text is.
+fn appeared(drawn: &Runtime<Window>) -> (f32, f32) {
+    let ([_, top, _, high], _) = drawn.presented("text-m03").expect("the answer is drawn");
+    let [_, y, _, line] = drawn.reveal_caret("text-m03").expect("it has words");
+    (y + line - top, high)
+}
+
+/// A model can write several thousand letters a second, and what waits for its turn to appear must not pile up.
+#[test]
+fn a_fast_answer_is_never_far_behind() {
+    // Words in each frame, at 60 frames a second: from slow ones to whole pages.
+    for (words, frames) in [(1, 240), (2, 240), (4, 240), (12, 200), (60, 120), (2000, 4)] {
+        for (begins, line) in [("\n\n", 14), ("\n\n```js\n", 5)] {
+            let mut drawn = scene("conversation/streaming");
+            let say = |drawn: &mut Runtime<Window>, text: String| {
+                let more = Update::Text { session: ROOM.into(), message: "m03".into(), part: 0, text };
+                drawn.update(|s, tx| tell(s, more, tx));
+                drawn.frame(FRAME);
+            };
+            say(&mut drawn, begins.into());
+            let mut said = 0;
+            let mut heights = Vec::new();
+            for _ in 0..frames {
+                let piece = (said..said + words).map(|at| if at % line == line - 1 { "word\n" } else { "word " });
+                say(&mut drawn, piece.collect());
+                said += words;
+                let (down, high) = appeared(&drawn);
+                heights.push(high);
+                // What was there a third of a second ago has begun to appear, up to the last lines.
+                let before = heights.len().checked_sub(21).map_or(0.0, |at| heights[at]);
+                assert!(down > before - 60.0, "{words} a frame, {begins:?}, after {said}: {down} of {before}");
+            }
+            // The answer is complete.
+            let done = drawn.state.store.talk(ROOM).unwrap().messages.last().unwrap().clone();
+            let Message::Reply(mut done) = done else { panic!("not an answer") };
+            done.completed = Some(done.created);
+            let done = Update::Message { session: ROOM.into(), message: Box::new(Message::Reply(done)) };
+            drawn.update(|s, tx| tell(s, done, tx));
+            run(&mut drawn, 2);
+            let (down, high) = appeared(&drawn);
+            assert!(down > high - 40.0, "{words} a frame, {begins:?}: {down} of {high} when it is complete");
+        }
+    }
+}
+
+#[test]
+fn a_slow_answer_appears_softly() {
+    let mut drawn = scene("conversation/streaming");
+    let more = |text: &str| Update::Text { session: ROOM.into(), message: "m03".into(), part: 0, text: text.into() };
+    run(&mut drawn, 60);
+    drawn.update(|s, tx| tell(s, more("one two three four five six"), tx));
+    drawn.frame(FRAME);
+    let first = drawn.reveal_caret("text-m03").unwrap();
+    run(&mut drawn, 20);
+    assert_ne!(first, drawn.reveal_caret("text-m03").unwrap(), "the words come one after the other");
+}
+
 #[test]
 fn an_agent_that_stays_quiet_is_not_shown() {
     let read = || Part::Step(Box::new(step("c", "read", "docs/rooms.md", StepState::Done)));
@@ -927,7 +984,7 @@ fn a_long_address_does_not_push_its_host_out_of_sight() {
         let mut drawn = drawn_as(s, size, draw);
         run(&mut drawn, 60);
         let ([_, y, _, h], _) = drawn.presented(&format!("leads-to-{ROOM}")).unwrap();
-        assert!(y >= 0.0 && h < 400.0, "{size:?}: {y} {h}");
+        assert!(y >= 0.0 && h < 420.0, "{size:?}: {y} {h}");
         let host = top(&drawn, &format!("host-{ROOM}"));
         let opens = top(&drawn, &format!("open-link-{ROOM}"));
         assert!(host > y && host < opens && opens < y + h, "{size:?}: {host} {opens}");
@@ -1365,6 +1422,27 @@ fn a_menu_opened_at_the_edge_stays_in_the_chat() {
     let ([x, y, w, h], _) = drawn.presented(&format!("menu-{ROOM}")).expect("it is open");
     assert!(x >= 0.0 && y >= 0.0 && x + w <= width && y + h <= height, "{x}, {y}, {w}, {h}");
     assert!(w > 200.0 && h > 100.0, "all of it: {w}, {h}");
+}
+
+/// What stands below the chat would hide its last entries, which nobody could press then.
+#[test]
+fn a_menu_with_little_room_scrolls_to_its_last_entry() {
+    let mut drawn = all_of_m08();
+    for height in [340.0, 240.0] {
+        drawn.set_viewport((SIZE.0, height), 1.0);
+        run(&mut drawn, 60);
+        for y in [20.0, height / 2.0, height - 20.0] {
+            drawn.update(move |s, _| crate::actions::open_all(s, &On::new(ROOM, "m08"), Some([200.0, y])));
+            run(&mut drawn, 60);
+            let ([_, top, _, high], _) = drawn.presented(&format!("menu-{ROOM}")).expect("it is open");
+            assert!(top >= 0.0 && top + high <= height, "{height}, {y}: {top}, {high}");
+            assert!(high > 90.0, "{height}, {y}: {high}");
+            drawn.wheel(220.0, top + high / 2.0, -2000.0);
+            run(&mut drawn, 60);
+            let ([_, last, _, h], _) = drawn.presented("do-rewind-m08").expect("the last entry");
+            assert!(last >= top && last + h <= top + high + 1.0, "{height}, {y}: {last} in {top}, {high}");
+        }
+    }
 }
 
 fn touch(drawn: &mut Runtime<Window>, x: f32, y: f32, held: usize) {

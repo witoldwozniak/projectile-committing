@@ -53,7 +53,7 @@ pub fn icon_button(look: &Look, key: &str, says: &str, glyph: &'static Icon) -> 
     pressable(look, key, says)
         .size(look.icon, look.icon)
         .help(says.to_owned())
-        .child(icon(glyph, 16.0).color(look.muted))
+        .child(icon(glyph, size::SIGN).color(look.muted))
 }
 
 /// The one ring that shows what has the keyboard. Nothing else in the app sets one, so that it is always the same and always
@@ -124,7 +124,7 @@ pub fn reaction(look: &Look, emoji: &str, count: usize) -> El {
         .items_center()
         .gap(space::XS)
         .px(space::S)
-        .h(24.0)
+        .h(size::LOW)
         .radius(corner::MENU)
         .fill(look.raised)
         .hover(look.selected)

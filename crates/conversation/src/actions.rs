@@ -24,7 +24,7 @@ const EMOJI: [&str; 24] = [
     "👍", "👎", "❤️", "😄", "🎉", "👀", "🤔", "🙏", "🚀", "✅", "❌", "🔥", "😅", "😢", "😮", "😡", "💡", "🐛", "✨",
     "⏳", "🛑", "➕", "👏", "💯",
 ];
-const MENU: f32 = 280.0;
+const MENU: f32 = 300.0;
 
 /// A message, as the handlers of its buttons name it.
 #[derive(Clone, Debug, PartialEq)]
@@ -438,16 +438,16 @@ pub(crate) fn menu<H: ConversationHost>(s: &H, session: &str, kit: &Arc<Kit>) ->
     };
     let place = col().key(format!("menu-{session}")).role("menu");
     let place = match menu.at {
-        Some([x, y]) => place.anchored_rect([x, y, 0.0, 0.0], Side::Bottom, Align::Start, 0.0),
+        Some([x, y]) => place.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, Align::Start, 0.0),
         None => place
-            .anchored(on.key("bar"), Side::Bottom, Align::End, space::XS)
+            .anchored_fit(on.key("bar"), Side::Bottom, Align::End, space::XS)
             .matched(menu_id(&on, menu.kind))
             .matched_motion(motion::TURN),
     };
     let menu = place
         .anchored_in(crate::view::view_key(session))
         .w(MENU)
-        .max_h(420.0)
+        .max_h(480.0)
         .scroll(rune::ScrollSpec::default())
         .padding(space::XS)
         .radius(corner::MENU)
@@ -489,7 +489,7 @@ fn item<H: ConversationHost>(
         .hover(look.selected)
         .press(look.line)
         .ring(look)
-        .children(glyph.map(|glyph| icon(glyph, 16.0).color(look.muted)))
+        .children(glyph.map(|glyph| icon(glyph, size::SIGN).color(look.muted)))
         .child(rune::text(words.to_owned()).font(text::BODY).color(look.text).truncate().shrink().min_w(0.0))
         .on_press(move |s: &mut H, tx: &mut Tx| {
             close(s);
@@ -504,7 +504,7 @@ fn emoji<H: ConversationHost>(look: &Look, on: &On) -> El {
             .role("button")
             .label(emoji)
             .focusable(true)
-            .size(dense(look, 33.0), dense(look, 33.0))
+            .size(dense(look, 38.0), dense(look, 38.0))
             .center()
             .radius(corner::ROW)
             .hover(look.selected)
