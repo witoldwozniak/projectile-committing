@@ -18,7 +18,7 @@ task of the session that made the commits.
 
 | File | What it holds |
 |---|---|
-| `index.ts` | The tools, the command `/update-now`, and the project's own instructions for agents |
+| `index.ts` | The tools, the command `/report`, and the project's own instructions for agents |
 | `manager.ts` | Everything that is done. One for the whole server, though the plugin runs once in each folder |
 | `modes.ts` | The permission modes, and that no task gets more than who started it |
 | `words.ts` | Everything that agents are told |
@@ -40,7 +40,7 @@ There is no call for the window. It changes the task's record, and the plugin lo
   or changes afterwards takes that back.
 - **Start it again,** also one that failed: save it as `working`, with its `session` left as it is. The same Worker goes on, or
   another one begins when the goal, check, role, model, mode or place was changed.
-- **"Update now":** run the command `update-now`, without text, in any conversation of the project
+- **"Ask for a report":** run the command `report`, without text, in any conversation of the project
   (`POST /api/session/{id}/command`). The Coordinator then saves a new `report`. It is under way until a report of the project is
   there that was made after the click. Without a Coordinator the call fails.
 
