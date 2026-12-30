@@ -291,6 +291,13 @@ fn code(look: Look) -> Window {
     stage
 }
 
+/// A comment on a line that went away.
+fn noted(look: Look) -> Window {
+    let mut stage = one(look, changes());
+    comment::begin_on(&mut stage, ROOT, "src/lamp.rs", (6, 6), true, &mut Tx::default());
+    stage
+}
+
 /// The user typed while an agent changed the same line.
 fn clash(look: Look) -> Window {
     let mut stage = shows(look, &[&[(Item::File { path: "src/lamp.rs".into(), lines: Some((1, 1)) }, true)]]);
@@ -573,6 +580,7 @@ pub fn scenes() -> Vec<Scene> {
             |look| shows(look, &[&[(changes(), true), (a("docs/guide.md"), false)]]),
             draw,
         ),
+        Scene::new("display/changes-comment", "A comment on a changed line", ONE, noted, draw),
         Scene::new("display/changes-unread", "Changes that Git can't look at, and why", ONE, unread, draw),
         Scene::new("display/asked-parts", "The same in two parts, with hidden characters", ONE, asked_in_parts, draw),
         Scene::new("display/asked-move", "A file that would move over another one", ONE, asked_move, draw),

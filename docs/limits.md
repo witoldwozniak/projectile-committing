@@ -5,13 +5,15 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 
 ## Requests and tasks
 
-- In "accept edits", a link inside the project that leads out is asked about like the place it leads to. That is a help and no
+- In "ask first" and "accept edits", a link inside the project that leads out is asked about like the place it leads to. That is a help and no
   wall: somebody can change the link right after the look, a hard link can't be told from the file, and a server without the
   team's plugins goes by the path as it is written ([more](../team/config/links/README.md)).
-- In "accept edits", a search leaves out files such as `.env`, and one in such a file by its name is asked about, like each
-  change to them. A conversation without a mode lets an agent change them, and an edit tells whether the text that it replaces
-  is in them. "Always allow" for another file doesn't free them, except in "ask first". Whoever has secrets in
-  such a file picks "ask first", and no "Always allow" for reading, editing or searching there.
+- In "ask first" and "accept edits", a search leaves out files such as `.env`, and one in such a file by its name is asked about, like
+  each change to them. "Always allow" for another file doesn't free them there. A conversation without a mode lets an agent
+  change them, and an edit tells whether the text that it replaces is in them. Whoever has secrets in such a file picks a mode.
+- Before an agent changes what Git or OpenCode takes programs, settings or skills from, such as `.git/config`, you are asked each time,
+  but not in "full access". Other files that can run something once somebody uses them, such as `package.json` or a `justfile`, and
+  instructions such as `AGENTS.md` count as any other file ([more](../team/config/links/README.md#what-an-always-doesnt-free)).
 - What agents may use is changed only in the window. When a program changes the file while the app is off, the app asks at the next start,
   and the stricter of both counts until then. A program that also changes OpenCode's database while the app is off isn't noticed.
 - An `.envrc` counts only once you allowed it on the project's page, also when you ran `direnv allow` in a terminal before.
@@ -43,6 +45,8 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   is ignored when a link leads to it.
 - The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
   is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
+- A page in the built-in browser can't be told that it has lost the keyboard, so it may go on drawing its cursor. What you type
+  then goes nowhere, and the window says so in yellow above the text box. A click into the page gives it the keyboard.
 - A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
   button over it changes that. With scripts one small way out is still open to it (names that WebRTC looks up), so don't
   type a secret into such a page.
