@@ -23,10 +23,10 @@
 .builds li button:hover { background: #ffffff09; }
 .builds li button[aria-current] { background: var(--selected); }
 .builds form { border-top: 1px solid var(--line); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
-.builds label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
-.builds label input, .builds label textarea { color: var(--text); font-size: 14px; }
+.builds label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 13px; }
+.builds label input, .builds label textarea { color: var(--text); font-size: 15px; }
 .builds fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; gap: 4px; }
-.builds legend { padding: 0 0 4px; color: var(--muted); font-size: 12px; }
+.builds legend { padding: 0 0 4px; color: var(--muted); font-size: 13px; }
 .builds fieldset input { width: 0; flex: 1; padding: 4px 6px; appearance: textfield; }
 .builds fieldset input::-webkit-inner-spin-button { display: none; }
 @media (max-width: 560px) { .builds main { flex-direction: column; } .builds aside { width: auto; max-height: 45%; border: 0;

@@ -82,7 +82,8 @@ fn run() -> Result<(), String> {
     fs::create_dir_all(&folder).map_err(|problem| format!("{} can't be made: {problem}", folder.display()))?;
     let _alone = alone(&folder)?;
     let file = files::settings()?;
-    let settings: Settings = files::read(&file)?.unwrap_or_default();
+    // Whoever watches the file says what is wrong with it, and a mistake there doesn't keep everything else from running.
+    let settings: Settings = files::read(&file).ok().flatten().unwrap_or_default();
 
     let heard = next.clone();
     // At the end nobody listens any more.

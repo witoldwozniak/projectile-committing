@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use host::Place;
-use look::{Look, corner, motion, space, text};
+use look::{Look, corner, motion, size, space, text};
 use rune::{Color, El, Tx, col, el, row, spacer};
 use types::tracker::Content;
 use types::{BankedReset, Command, Limit, Pace, Plan, Refusal, Spent, Ticket, Time, Tokens, Update, UsageOf};
@@ -285,9 +285,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         let open = state.open.as_ref() == Some(home);
         let told = state.told.get(&name_of(&UsageOf::Project(project.id.clone())));
         let folder = home.clone();
-        let head = amount(s, format!("usage-{home}"), &project.name, told, 0.0)
+        let head = amount(s, format!("usage-{home}"), projects.name(home), told, 0.0)
             .expanded(open)
-            .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, 12.0))
+            .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, size::ARROW))
             .on_press(move |s: &mut H, _: &mut Tx| {
                 s.projects_mut().usage.open = (!open).then(|| folder.clone());
                 if !open {
@@ -372,12 +372,12 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
             .role("group")
             .label(format!("{}: {said}{time}. {resets}", limit.name))
             .w_full()
-            .min_h(bits::low(look, 38.0))
+            .min_h(bits::low(look, 44.0))
             .items_center()
             .gap(space::M)
             .child(name)
             .child(el().grow(1.0).min_w(60.0).child(bar(look, value, gone, 6.0)))
-            .child(bits::body(look, number.unwrap_or_default()).nowrap().w(40.0).shrink_by(0.0))
+            .child(bits::body(look, number.unwrap_or_default()).nowrap().w(46.0).shrink_by(0.0))
     });
     let limits: Vec<El> = limits.collect();
     let none = limits.is_empty().then(|| bits::note(look, "The provider doesn't tell its limits."));
@@ -397,7 +397,7 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
 }
 
 /// How wide the name of a limit is, with when it resets below it.
-const NAME: f32 = 190.0;
+const NAME: f32 = 216.0;
 
 /// The banked resets that a provider tells, and until when each can be used.
 fn banked<H: ProjectsHost>(s: &H, resets: &[BankedReset]) -> El {
@@ -410,7 +410,8 @@ fn banked<H: ProjectsHost>(s: &H, resets: &[BankedReset]) -> El {
     };
     let dates = resets.into_iter().map(|reset| {
         let date = rune::text(bits::date(reset.until)).font(text::SMALL).color(look.text).nowrap();
-        let chip = row().h(bits::low(look, 24.0)).items_center().px(space::S).radius(corner::ROW).fill(look.selected);
+        let chip =
+            row().h(bits::low(look, size::LOW)).items_center().px(space::S).radius(corner::ROW).fill(look.selected);
         chip.child(date)
     });
     row().w_full().flex_wrap().items_center().gap(space::S).child(bits::note(look, words)).children(dates)

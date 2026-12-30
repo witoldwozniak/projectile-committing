@@ -1,5 +1,5 @@
-//! The window closes, and something is still on its way to a file or the tracker. It waits, says after a moment what for, and
-//! ends after a while whatever comes of it. What didn't get through is kept for the next window.
+//! The window closes, and something is still on its way to a file, the tracker or an agent. It waits, says after a moment
+//! what for, and ends after a while whatever comes of it. What didn't get through is kept for the next window.
 //!
 //! Before that it asks, when the team ends with the window and something runs in a terminal: that ends too, and nobody could
 //! get it back.
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use look::{Look, size, space, text};
 use rune::{CloseResponse, El, Tx, col, row};
+use text_box::Draft;
 use types::agents::Running;
 use types::{Command, Ticket, Update};
 
@@ -37,7 +38,13 @@ pub enum Leaves {
 /// What the parts are still saving, by the name that the person knows it by.
 fn waits_for(s: &App) -> Vec<String> {
     let tracker = s.tracker_waits().then(|| "changes to tasks, reactions or reminders".to_owned());
-    display::saving(s).into_iter().chain(tracker).collect()
+    display::saving(s).into_iter().chain(tracker).chain(sends(s).then(|| "a message to an agent".to_owned())).collect()
+}
+
+/// Whether a message is on its way, and somebody is there to take it. The first one of a conversation goes out only once the
+/// server has made that, so without the window it wouldn't go at all.
+fn sends(s: &App) -> bool {
+    s.store.offline.is_none() && s.text_box.state.drafts().any(Draft::sending)
 }
 
 /// The person closes the window. A second time means at once.
@@ -139,7 +146,11 @@ pub fn layer(s: &App) -> Option<El> {
         None => {}
     }
     s.closing.filter(|since| since.elapsed() >= SAYS)?;
-    let words = "If you close now, the rest is kept and saved the next time you open the app.";
+    let words = if sends(s) {
+        "If you close now, the rest is kept for the next time you open the app. The message is in its text box then."
+    } else {
+        "If you close now, the rest is kept and saved the next time you open the app."
+    };
     let anyway = |_: &mut App, tx: &mut Tx| tx.close_window();
     Some(dialog(s, "Still saving", waits_for(s), words, anyway))
 }
@@ -188,7 +199,7 @@ fn dialog(s: &App, title: &str, lines: Vec<String>, words: &str, anyway: fn(&mut
         .key("closing")
         .role("alertdialog")
         .label(title.to_owned())
-        .w(420.0)
+        .w(480.0)
         .padding(space::L)
         .gap(space::M)
         .radius(look::corner::MENU)

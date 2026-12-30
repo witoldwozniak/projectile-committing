@@ -4,13 +4,20 @@ use look::{Kind, Look, Ringed, space, text};
 use rune::{El, Icon, Tx, col, icon, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
-use types::agents::Since;
+use types::agents::{Since, Terminal};
 use types::{Command, Item};
 
 use crate::{DisplayHost, changes, terminals, web};
 
 /// The key of the field for the address of a web page.
 pub const ADDRESS: &str = "display-address";
+
+/// Says that what was entered as an address leads to no page.
+pub fn wrong_address(look: &Look) -> El {
+    let words = rune::text("This address can't be opened here. Pages of the web can.".to_owned());
+    let line = row().key("address-wrong").role("alert").w_full().shrink_by(0.0).px(space::M).py(space::XS);
+    line.child(words.font(text::SMALL).color(look.waits).wrap().grow(1.0).min_w(0.0))
+}
 
 /// Above something it leaves room for that, and scrolls when it has more.
 const ABOVE: f32 = 360.0;
@@ -56,6 +63,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, is_empty: bool) -> El {
     };
     let open = [
         vec![changed(s, session, is_empty), files(s, session, is_empty), browser(s, session, is_empty)],
+        s.display().is_wrong.then(|| wrong_address(look)).into_iter().collect(),
         shells(s, session, is_empty),
         more.opens,
     ];
@@ -126,10 +134,17 @@ fn browser<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> El {
         .placeholder("Type an address")
         .plain()
         .width(None)
-        .on_edit(|s: &mut H| &mut s.display_mut().address)
+        .on_edit(|s: &mut H| {
+            s.display_mut().is_wrong = false;
+            &mut s.display_mut().address
+        })
         .on_submit(move |s: &mut H, tx: &mut Tx| {
-            let words = std::mem::take(&mut s.display_mut().address).text.clone();
-            let Some(address) = web::address(&words) else { return };
+            let state = s.display_mut();
+            let Some(address) = web::address(&state.address.text) else {
+                state.is_wrong = !state.address.text.trim().is_empty();
+                return;
+            };
+            state.address = rune::TextEdit::default();
             let page = Item::Web { address, profile: types::Profile::User };
             crate::show(s, &session, page, host::Beside::Tab, tx);
         })
@@ -163,17 +178,16 @@ fn line_icon(look: &Look, glyph: &'static Icon) -> El {
 fn shells<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Vec<El> {
     let look: &Look = s.look();
     let all = s.store().talk(session).map(|talk| talk.terminals.as_slice()).unwrap_or_default();
-    let next = (1..).map(|at| format!("Terminal {at}")).find(|name| all.iter().all(|one| one.name != *name));
-    let (of, name) = (session.to_owned(), next.expect("there is always a next number"));
+    let (of, name) = (session.to_owned(), Terminal::free_name(all));
     let new = look::entry(look, "open-terminal", "New terminal", &icons::TERMINAL, "New terminal", roomy);
     let new = new.on_press(move |s: &mut H, tx: &mut Tx| {
         s.send(Command::StartTerminal { session: of.clone(), name: name.clone(), command: None });
-        crate::show(s, &of, Item::Terminal { name: name.clone() }, host::Beside::Tab, tx);
+        crate::show(s, &of, Item::Terminal { name: name.clone(), id: None }, host::Beside::Tab, tx);
     });
     // What ended, such as a sign-in, stays on its tab.
     let running = terminals::called(s, session).into_iter().filter(|(one, _)| one.runs).map(|(one, name)| {
         let entry = look::quiet_entry(look, &format!("open-terminal-{}", one.id), &format!("Terminal {name}"), &name);
-        opens::<H>(entry, session, Item::Terminal { name: one.name.clone() })
+        opens::<H>(entry, session, Item::Terminal { name: one.name.clone(), id: Some(one.id.clone()) })
     });
     std::iter::once(new).chain(running).collect()
 }

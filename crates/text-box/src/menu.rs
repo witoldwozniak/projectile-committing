@@ -637,7 +637,7 @@ fn list(session: &str, label: &str) -> El {
         .label(label.to_owned())
         .w_full()
         .shrink()
-        .max_h(300.0)
+        .max_h(340.0)
         .scroll(rune::ScrollSpec::default())
         .padding(space::XS)
 }
@@ -723,7 +723,7 @@ fn draw_row<H: TextBoxHost>(
     let says = (!row.says.is_empty())
         .then(|| rune::text(row.says.clone()).font(text::SMALL).color(color).truncate().shrink().min_w(0.0));
     let tag = (!row.tag.is_empty()).then(|| rune::text(row.tag.clone()).font(text::SMALL).color(look.muted).nowrap());
-    let check = row.checked.then(|| icon(&icons::CHECK_SMALL, 16.0).color(look.text));
+    let check = row.checked.then(|| icon(&icons::CHECK_SMALL, size::SIGN).color(look.text));
     let mut line = rune::row()
         .key(row_key(session, &row.key))
         .role("option")
@@ -757,7 +757,7 @@ fn draw_row<H: TextBoxHost>(
             .label(format!("{says}: {}", row.title))
             .help(says)
             .focusable(true)
-            .size(least(look, 24.0), least(look, 24.0))
+            .size(least(look, size::LOW), least(look, size::LOW))
             .shrink_by(0.0)
             .center()
             .radius(corner::ROW)

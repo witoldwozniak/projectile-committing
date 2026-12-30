@@ -1522,7 +1522,7 @@ fn commands_do_what_they_say() {
         ("/fork", Done::Sent(Ask::Fork { session: here(), before: None })),
         ("/clear", Done::Went(Place::New("/work/lighthouse".into()))),
         ("/usage", Done::Went(Place::Usage)),
-        ("/open terminal", Done::Showed(Item::Terminal { name: "terminal".into() }, Beside::Tab)),
+        ("/open terminal", Done::Showed(Item::Terminal { name: "terminal".into(), id: None }, Beside::Tab)),
         ("/open mend", Done::Showed(Item::Chat { session: "ses_stairs".into() }, Beside::Tab)),
         (
             "/open https://example.org/Lamp",
@@ -2014,6 +2014,106 @@ fn files_are_dropped_and_pasted_and_go_out_with_the_message() {
     read(&mut drawn);
     assert!(matches!(last(&drawn), Done::Said(why) if why.contains("missing.txt")));
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// A folder for the files of one test.
+fn folder(name: &str) -> std::path::PathBuf {
+    let folder = std::env::temp_dir().join(format!("text-box-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn paste_files(drawn: &mut Drawn, files: Vec<std::path::PathBuf>) {
+    drawn.paste_content(ClipboardContent::new("").with_files(files));
+    drawn.frame(FRAME);
+}
+
+fn attached(drawn: &Drawn) -> Vec<String> {
+    draft(drawn).files.iter().map(|file| file.name.clone()).collect()
+}
+
+#[test]
+fn files_that_are_added_together_keep_their_order() {
+    let folder = folder("order");
+    let names: Vec<String> = (0..40).map(|at| format!("{at}.txt")).collect();
+    let files: Vec<_> = names.iter().map(|name| folder.join(name)).collect();
+    // The first ones are the largest, so they are read last.
+    files.iter().enumerate().for_each(|(at, file)| std::fs::write(file, "a".repeat((40 - at) * 50_000)).unwrap());
+    let mut drawn = on(window(Look::dark(), SESSION));
+    paste_files(&mut drawn, files);
+    read(&mut drawn);
+    assert_eq!(attached(&drawn), names);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn every_file_that_is_refused_is_named() {
+    let folder = folder("refused");
+    let file = |name: &str| folder.join(name);
+    std::fs::write(file("good.txt"), "good").unwrap();
+    std::fs::File::create(file("large.bin")).unwrap().set_len((20 << 20) + 1).unwrap();
+    std::fs::create_dir_all(file("inside")).unwrap();
+    let mut drawn = on(window(Look::dark(), SESSION));
+    paste_files(&mut drawn, ["large.bin", "gone.txt", "good.txt", "inside"].map(file).to_vec());
+    read(&mut drawn);
+    assert_eq!(attached(&drawn), ["good.txt"]);
+    let Done::Said(why) = last(&drawn) else { panic!("nothing was said") };
+    for part in ["large.bin is larger than 20 MB", "gone.txt can't be read", "inside is a folder"] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    // Not a whole page of them.
+    paste_files(&mut drawn, (0..30).map(|at| file(&format!("gone-{at}.txt"))).collect());
+    read(&mut drawn);
+    assert!(matches!(last(&drawn), Done::Said(why) if why.ends_with("And 25 more weren't added.")));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Nobody writes into the pipe, so reading it would never end.
+#[cfg(unix)]
+#[test]
+fn only_ordinary_files_are_read() {
+    let folder = folder("pipe");
+    let pipe = folder.join("pipe");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let mut drawn = on(window(Look::dark(), SESSION));
+    paste_files(&mut drawn, vec![pipe, "/dev/zero".into()]);
+    read(&mut drawn);
+    let Done::Said(why) = last(&drawn) else { panic!("nothing was said") };
+    assert!(why.contains("pipe is not an ordinary file") && why.contains("zero is not an ordinary file"), "{why}");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_file_that_never_arrives_is_given_up() {
+    let mut drawn = on(with(Look::dark(), SESSION, "See"));
+    drawn.update(|s, _| s.part.reading = crate::files::Reading::stuck(SESSION));
+    poll(&mut drawn);
+    drawn.state.clock += 29.0;
+    poll(&mut drawn);
+    assert_eq!(drawn.state.part.reading.of(SESSION), 1);
+    drawn.state.clock += 2.0;
+    poll(&mut drawn);
+    assert!(matches!(last(&drawn), Done::Said(why) if why.contains("stuck took too long")));
+    // When it comes after all, nobody waits for it any more.
+    drawn.update(|s, _| s.part.reading.ends(picture().into()));
+    poll(&mut drawn);
+    assert_eq!(attached(&drawn), [""; 0]);
+    press(&mut drawn, Key::Enter);
+    assert_eq!(sent(&drawn).0.text, "See");
+}
+
+#[test]
+fn reading_can_be_stopped() {
+    let mut drawn = on(with(Look::dark(), SESSION, "See"));
+    drawn.update(|s, _| {
+        s.part.reading = crate::files::Reading::stuck(SESSION);
+        crate::files::stop_reading(s, SESSION);
+        s.part.reading.ends(picture().into());
+    });
+    poll(&mut drawn);
+    assert_eq!((drawn.state.part.reading.of(SESSION), attached(&drawn).len()), (0, 0));
+    press(&mut drawn, Key::Enter);
+    assert_eq!(sent(&drawn).0.text, "See");
 }
 
 #[test]
@@ -2746,26 +2846,26 @@ fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
     };
     later(&mut drawn, 0.0);
     later(&mut drawn, 1.5);
-    assert!(!words(&mut drawn).contains("no model provider is connected"));
+    assert!(!words(&mut drawn).contains("no AI provider is connected"));
     // Whoever wants to send something is told at once.
     let mut sends = with(Look::dark(), SESSION, "Light the harbor.");
     hear(&mut sends, Vec::new());
     let mut sends = on(sends);
     press(&mut sends, Key::Enter);
-    assert!(words(&mut sends).contains("no model provider is connected") && text(&sends) == "Light the harbor.");
+    assert!(words(&mut sends).contains("no AI provider is connected") && text(&sends) == "Light the harbor.");
     later(&mut sends, 0.0);
-    assert!(words(&mut sends).contains("no model provider is connected"));
+    assert!(words(&mut sends).contains("no AI provider is connected"));
     later(&mut drawn, 1.0);
-    assert!(words(&mut drawn).contains("no model provider is connected"));
+    assert!(words(&mut drawn).contains("no AI provider is connected"));
     // They were there, and are gone for a moment.
     drawn.update(|s, _| hear(s, known.models.clone()));
     later(&mut drawn, 1.0);
     drawn.update(|s, _| hear(s, Vec::new()));
     later(&mut drawn, 1.0);
-    assert!(!words(&mut drawn).contains("no model provider is connected"));
+    assert!(!words(&mut drawn).contains("no AI provider is connected"));
     later(&mut drawn, 2.5);
     let shown = words(&mut drawn);
-    assert!(shown.contains("no model provider is connected"), "{shown}");
+    assert!(shown.contains("no AI provider is connected"), "{shown}");
     press(&mut drawn, Key::Enter);
     assert_eq!(draft(&drawn).edit.text, "Light the harbor.");
     assert!(
@@ -3088,7 +3188,7 @@ fn what_comes_in_for_a_deleted_conversation_goes_to_the_one_in_its_place() {
         s.place = Place::Session("ses_new".into());
     });
     // Whoever reads this file knows only the old name.
-    drawn.update(|s, _| s.part.reading.ends(SESSION, picture().into()));
+    drawn.update(|s, _| s.part.reading.ends(picture().into()));
     hears(&mut drawn, Heard::All("Light it.".into()));
     assert_eq!((text(&drawn).as_str(), draft(&drawn).files.len()), ("About the lamp: Light it.", 1));
     assert!(!draft(&drawn).listens);

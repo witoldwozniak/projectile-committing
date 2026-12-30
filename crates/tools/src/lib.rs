@@ -108,6 +108,9 @@ pub trait ToolsHost: Host {
     /// Takes over what something else wrote.
     fn keep_it(&mut self);
 
+    /// Leaves the page, to where the user was before it.
+    fn back(&mut self, tx: &mut Tx);
+
     /// Opens a terminal on the display with something in it that only the user can do.
     fn terminal(&mut self, run: Run, tx: &mut Tx);
 
@@ -246,6 +249,17 @@ pub fn poll<H: ToolsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Closes the innermost thing that is open on the page. Returns whether there was one.
+pub fn closes<H: ToolsHost>(s: &mut H) -> bool {
+    let is_accounts = matches!(s.place(), Place::Accounts(_));
+    let state = s.tools_mut();
+    if is_accounts {
+        state.accounts.closes()
+    } else {
+        state.deleting.take().is_some() || state.reading.take().is_some()
+    }
+}
+
 /// A key that nothing with the focus took. Returns whether it did something.
 pub fn key<H: ToolsHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
     false
@@ -264,7 +278,7 @@ mod tests {
     use types::tracker::{Change, Content, RuleState};
 
     const HOME: &str = "/work/lighthouse";
-    const SIZE: (f32, f32) = (1100.0, 3000.0);
+    const SIZE: (f32, f32) = (1100.0, 3600.0);
 
     fn page(view: fn(&Window, &mut rune::Cx<Window>) -> rune::El) -> Runtime<Window> {
         draw(stage(Look::dark()), SIZE, view)

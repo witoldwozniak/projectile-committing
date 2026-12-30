@@ -71,9 +71,11 @@ async function install(at: At, programs: Program[], say: (line: string) => void)
 	if (check(at, programs).button === undefined) return
 	// Only the desktop asks, in its own dialog, and never a terminal that the app may have been started from.
 	const { code, errors } = await at.run([PKEXEC, "--disable-internal-agent", DNF, "install", "-y", ...missing(at, programs).packages("fedora")], say, { whole: true })
-	// pkexec's own: the dialog was closed, or nobody may do this or can be asked.
+	// pkexec's own: the dialog was closed. Or the password was wrong, nobody may do this, or nobody can be asked, and only its words tell the
+	// last one apart.
 	if (code === 126) throw new Problem("Nothing was installed, because the password wasn't given.")
-	if (code === 127) throw new Problem(`Nothing was installed. Your desktop didn't allow it, or couldn't ask for your password. ${errors.trim()}`.trim())
+	if (code === 127 && /authentication agent/i.test(errors)) throw new Problem(`Nothing was installed, because your desktop couldn't ask for your password. It said: ${errors.trim()}`)
+	if (code === 127) throw new Problem(`Nothing was installed. The password may have been wrong, or your user may not install programs.${errors.trim() && ` The system said: ${errors.trim()}`}`)
 	if (code !== 0) throw new Problem(noDownload(errors) ? "A download failed, so nothing was installed. Try again when the connection is back." : "`dnf` couldn't install them. What it said is below.")
 	const { gone } = missing(at, programs)
 	if (gone.length > 0) throw new Problem(`\`dnf\` ended well, but ${gone.map(({ is }) => is).join(", ")} still can't be found.`)

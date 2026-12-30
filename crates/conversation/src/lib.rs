@@ -5,8 +5,10 @@
 //! |---|---|
 //! | `page.rs` | What makes one row: turns, reply threads, the red line, and what the tracker knows about a message |
 //! | `view.rs` | The rows, drawn |
+//! | `pace.rs` | How the words of an answer appear while it is written, however fast it comes |
 //! | `steps.rs` | What an agent did on the way to its answer |
 //! | `links.rs` | Finds links that name another address than the one they lead to |
+//! | `bounds.rs` | Keeps what is too long, too deep or too high from being cut off or covering the rest |
 //! | `actions.rs` | The bar over a message, its menus, and what they store and send |
 //! | `state.rs` | What the view keeps for itself, and how it changes with what the harness says |
 
@@ -17,8 +19,10 @@ use types::Item;
 use types::tracker::MessageRef;
 
 mod actions;
+mod bounds;
 mod icons;
 mod links;
+mod pace;
 mod page;
 mod scenes;
 mod state;
@@ -29,7 +33,7 @@ mod view;
 mod when;
 
 pub use scenes::scenes;
-pub use state::{State, hear, hear_tracker, poll, seek, sent, shows_itself};
+pub use state::{State, fields, hear, hear_tracker, poll, seek, sent, shows_itself, take_field};
 pub use view::{view, view_key};
 
 /// The window, as this part sees it.

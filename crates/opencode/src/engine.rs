@@ -1,7 +1,7 @@
 //! Keeps up with an OpenCode server: what it asks, what arrives in any order, what has to be asked again, and what of it
 //! is news for whoever listens.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -17,12 +17,15 @@ use serde_json::{Value, json};
 use types::agents::{
     Agents, Command, PermissionMode, Place, Prompt, Refusal, Start, Ticket, Unanswered, Update, Waiting, Waker, When,
 };
-use types::{Answer, Ask, Author, Context, Ended, Family, Message, Part, ThreadsNote, Time, UserMessage, Waits};
+use types::{
+    Answer, Ask, Author, Checkout, Context, Ended, Family, Message, Part, ThreadsNote, Time, UserMessage, Waits,
+};
 
 use self::halts::Halts;
 use crate::approvals::{self, Rest};
 use crate::calls::{self, Begun, Call, Calls, Heard, Messages, New, Requeue, What};
 use crate::catalog::Reader;
+use crate::checkouts::Found;
 use crate::computer::Computer;
 use crate::display::{self, Question};
 use crate::files;
@@ -243,6 +246,16 @@ pub struct Opencode {
     /// The folders where the server doesn't hold what is forbidden, and those that it was asked about.
     open: HashSet<String>,
     holds_asked: HashSet<String>,
+    /// The folder that the server has for each project.
+    projects: HashMap<String, String>,
+    /// The checkouts that other folders of a project are in, by the project and the folder.
+    checkouts: HashMap<(String, String), Checkout>,
+    /// Those that the server was asked about since it was reached, whether there are new ones, and why it didn't answer.
+    checkouts_asked: HashSet<(String, String)>,
+    checkouts_stale: bool,
+    /// Those for which it gave no answer.
+    checkouts_failed: HashSet<(String, String)>,
+    checkouts_unknown: Option<String>,
     /// What OpenCode's client leaves out of each approval, and the sessions that were asked about theirs.
     rests: HashMap<String, Rest>,
     /// How requests ended that weren't told yet, those that waited when the connection was lost, and the person's last
@@ -384,6 +397,12 @@ impl Opencode {
             nameless_asked: HashMap::new(),
             open: HashSet::new(),
             holds_asked: HashSet::new(),
+            projects: HashMap::new(),
+            checkouts: HashMap::new(),
+            checkouts_asked: HashSet::new(),
+            checkouts_stale: false,
+            checkouts_failed: HashSet::new(),
+            checkouts_unknown: None,
             rests: HashMap::new(),
             ended: HashMap::new(),
             missed: HashSet::new(),
@@ -576,6 +595,17 @@ impl Opencode {
                 self.file(ticket, files::What::Watch { directory, path });
             }
             Command::Changes { directory, since } => self.file(ticket, files::What::Changes { directory, since }),
+            Command::StartGit { directory } => {
+                // OpenCode loads the folder anew then, and drops what waits there.
+                let there =
+                    |session: &str| self.sessions.get(session).is_some_and(|info| *info.directory == *directory);
+                if self.requests.iter().any(|request| there(request.session())) {
+                    let why =
+                        "An agent in this folder waits for an answer, and its question would be lost. Answer it first.";
+                    return self.refuse(ticket, Refusal::Failed(why.into()));
+                }
+                self.file(ticket, files::What::StartGit { directory });
+            }
             Command::Terminals { session } => self.file(ticket, files::What::Terminals { session }),
             Command::StartTerminal { session, name, command } => {
                 let talk = self.talks.get(&session).filter(|_| self.sessions.get(&session).is_none());
@@ -1030,7 +1060,14 @@ impl Opencode {
             Incoming::ActiveFailed(e) => self.not_listed(List::Running, &e),
             Incoming::Projects(projects) => {
                 self.listed(List::Projects);
-                self.news.push(Update::Projects(projects.iter().filter_map(translate::project).collect()));
+                let projects: Vec<_> = projects.iter().filter_map(translate::project).collect();
+                self.projects = projects.iter().map(|one| (one.id.clone(), one.directory.clone())).collect();
+                self.checkouts_stale = true;
+                self.news.push(Update::Projects(projects));
+                // Before that, nobody could say that one works elsewhere.
+                let unknown = self.sessions.iter().filter(|info| self.checkout(info) != Checkout::Own);
+                let unknown: Vec<String> = unknown.map(|info| info.id.to_string()).collect();
+                unknown.iter().for_each(|session| self.tell_session(session));
             }
             Incoming::Sessions { mut sessions, epoch } => {
                 sessions.retain(|info| !info.id.is_empty());
@@ -1072,6 +1109,11 @@ impl Opencode {
                     self.reload(&session, false);
                 }
             }
+            // It was made since the question, or something else came about it. The next answer counts. One that nobody knows may
+            // only have been asked about twice.
+            Incoming::LookupMissing(id) if self.changed_since.contains(&id) && self.sessions.get(&id).is_some() => {
+                self.refreshed(&id);
+            }
             Incoming::LookupMissing(id) => {
                 self.gone(&id);
                 if self.family.unknown(&id) == Some(&id) {
@@ -1082,6 +1124,9 @@ impl Opencode {
             }
             Incoming::Created(info, prompt) => {
                 let session = info.id.to_string();
+                if self.looked_up.contains_key(&session) {
+                    self.changed_since.insert(session.clone());
+                }
                 self.take_info(info);
                 if let Some(id) = prompt {
                     self.sent(session, id);
@@ -1101,6 +1146,8 @@ impl Opencode {
                 self.offline = false;
                 self.offline_said = None;
                 self.holds_asked.clear();
+                self.checkouts_asked.clear();
+                self.checkouts_unknown = None;
                 // It may be another server by now, or the same with other settings. The next conversation tells.
                 self.nameless.clear();
                 self.news.push(Update::Connected);
@@ -1295,6 +1342,24 @@ impl Opencode {
                 } else {
                     self.unreadable.insert(directory, unreadable);
                 }
+            }
+            Heard::Checkouts { project, main, found: Ok(Found { known, left }) } => {
+                for directory in left {
+                    let (project, main) = (project.clone(), main.clone());
+                    self.call(None, What::Checkout { project, main, directory });
+                }
+                let told: Vec<String> = known.iter().map(|(directory, _)| directory.clone()).collect();
+                self.checkouts.extend(known.into_iter().map(|(folder, is)| ((project.clone(), folder), is)));
+                self.tell_those_in(&project, &told);
+            }
+            Heard::Checkouts { project, found: Err(error), .. } => {
+                self.checkouts_unknown = Some(plain(&error));
+                // Its own folder is true in any case, so it stands there, and nothing is out of sight.
+                let open = self.checkouts_asked.iter().filter(|place| place.0 == project);
+                let open: Vec<_> = open.filter(|place| !self.checkouts.contains_key(*place)).cloned().collect();
+                let told: Vec<String> = open.iter().map(|(_, directory)| directory.clone()).collect();
+                self.checkouts_failed.extend(open);
+                self.tell_those_in(&project, &told);
             }
             Heard::Holds { directory, holds } => match holds {
                 Some(true) => _ = self.open.remove(&directory),
@@ -1861,6 +1926,8 @@ impl Opencode {
             told.permissions = self.halts.details.get(session).and_then(|details| details.permissions);
             told.halted = self.halted(info);
             told.parent = self.family.parent(session).map(str::to_owned);
+            told.checkout = self.checkout(info);
+            self.checkouts_stale = true;
             // What the server says is from the run before this one, which never ended.
             if self.left_at(info).is_some() {
                 told.outcome = None;
@@ -1869,12 +1936,59 @@ impl Opencode {
         }
     }
 
+    /// Asks in which checkouts the conversations are that work outside the folder that the server has for their project. A
+    /// thread belongs where its conversation does, so its own folder doesn't matter.
+    fn ask_checkouts(&mut self) {
+        if self.offline || self.link.is_none() || !std::mem::take(&mut self.checkouts_stale) {
+            return;
+        }
+        let mut all: Vec<&SessionInfo> =
+            self.sessions.iter().filter(|info| self.family.parent(&info.id).is_none()).collect();
+        // Somebody wants to go to the newest ones first.
+        all.sort_by_key(|info| (std::cmp::Reverse(info.idle.get().max(Some(info.created))), info.id.clone()));
+        let mut new: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for info in all {
+            let place = (info.project.to_string(), info.directory.to_string());
+            let elsewhere = self.projects.get(&place.0).is_some_and(|main| *main != place.1);
+            if elsewhere && self.checkouts_asked.insert(place.clone()) {
+                new.entry(place.0).or_default().push(place.1);
+            }
+        }
+        for (project, directories) in new {
+            let main = self.projects[&project].clone();
+            self.call(None, What::Checkouts { project, main, directories });
+        }
+    }
+
+    /// The checkout that the conversation `info` works in, as far as the server said it.
+    fn checkout(&self, info: &SessionInfo) -> Checkout {
+        let main = self.projects.get(&*info.project).filter(|_| self.family.parent(&info.id).is_none());
+        if main.is_none_or(|main| *main == *info.directory) {
+            return Checkout::Own;
+        }
+        let place = (info.project.to_string(), info.directory.to_string());
+        match self.checkouts.get(&place) {
+            Some(checkout) => checkout.clone(),
+            None if self.checkouts_failed.contains(&place) => Checkout::In(place.1),
+            None => Checkout::Unknown,
+        }
+    }
+
+    fn tell_those_in(&mut self, project: &str, directories: &[String]) {
+        let there = |info: &&SessionInfo| {
+            *info.project == *project && directories.iter().any(|directory| *directory == *info.directory)
+        };
+        let ids: Vec<String> = self.sessions.iter().filter(there).map(|info| info.id.to_string()).collect();
+        ids.iter().for_each(|session| self.tell_session(session));
+    }
+
     fn touch(&mut self, session: &str) {
         self.touched.insert(session.to_owned(), Touched::All);
     }
 
     /// Adds to the news what changed since the last time, for all that isn't told where it happens.
     fn tell(&mut self) {
+        self.ask_checkouts();
         let queues = self.talks.iter().map(|(session, talk)| (session.clone(), talk.queue(&self.runs)));
         for (session, waiting) in queues.collect::<Vec<_>>() {
             if self.told.queues.get(&session).map_or(&[][..], Vec::as_slice) != waiting {
@@ -1951,6 +2065,11 @@ impl Opencode {
         unlisted.sort_unstable();
         let trouble: Vec<String> =
             self.read_problem.iter().chain(unlisted.into_iter().map(|(_, why)| why)).cloned().collect();
+        let unknown = self.checkouts_unknown.as_ref().map(|why| {
+            format!(
+                "Some conversations stand under the folder that they work in and not under their project. The server didn't say which project that is: {why}"
+            )
+        });
         let unreadable: BTreeSet<&String> = self.unreadable.values().flatten().collect();
         let unreadable = unreadable.into_iter().map(|file| {
             format!("{file} can't be read. What was forbidden before stays forbidden, and nothing gets full access.")
@@ -1967,8 +2086,13 @@ impl Opencode {
             .sessions
             .iter()
             .any(|info| self.open.contains(&*info.directory) && !info.is_archived() && full(&info.id));
-        let trouble: Vec<String> =
-            trouble.into_iter().chain(loading).chain(unreadable).chain(open.then(|| OPEN.to_owned())).collect();
+        let trouble: Vec<String> = trouble
+            .into_iter()
+            .chain(unknown)
+            .chain(loading)
+            .chain(unreadable)
+            .chain(open.then(|| OPEN.to_owned()))
+            .collect();
         if trouble != self.told.trouble {
             self.told.trouble = trouble.clone();
             self.news.push(Update::Trouble(trouble));
