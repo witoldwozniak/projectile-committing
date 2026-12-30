@@ -237,7 +237,7 @@ fn unsaved<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Option<El> {
             crate::show(s, &session, item.clone(), host::Beside::Over, tx);
         })
     });
-    let words = rune::text("Not saved, waits for you").role("heading").font(text::NAME).color(look.waits);
+    let words = rune::text("Not saved, needs you").role("heading").font(text::NAME).color(look.waits);
     let heading = row().px(space::S).py(space::S).child(words);
     let left: Vec<El> = left.collect();
     Some(
