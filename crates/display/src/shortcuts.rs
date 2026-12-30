@@ -44,8 +44,11 @@ pub fn press<H: DisplayHost>(s: &mut H, key: Shortcut, path: Option<&str>, tx: &
             s.bring_forward();
             let state = s.display_mut();
             let front = state.canvases.get(&session).filter(|canvas| !canvas.sides.is_empty()).map(|one| one.front);
-            // Without a tab, the page with the field is there already.
-            front.map(|front| state.plus.insert(session, front));
+            // Without a tab, the page with the field is all that the display has.
+            match front {
+                Some(front) => _ = state.plus.insert(session, front),
+                None => _ = state.asked_for.insert(session),
+            }
             tx.focus_when_shown(offers::ADDRESS, false);
         }
         keys::TERMINAL if path.is_some_and(crate::term::leads_here) => return back(s, &session),

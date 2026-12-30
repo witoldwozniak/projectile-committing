@@ -72,6 +72,51 @@ pub fn offers<H: DisplayHost>(s: &H) -> Option<String> {
     (is_empty || state.plus.contains_key(&session)).then_some(session)
 }
 
+/// What isn't saved in this folder and has no tab.
+fn left<H: DisplayHost>(s: &H, directory: &str) -> Vec<String> {
+    [s.left(directory), s.display().files.stuck_in(directory)].concat()
+}
+
+/// Whether the display of `session` has something for the user, or they opened it. `None` until it is known.
+pub fn is_open<H: DisplayHost>(s: &H, session: &str) -> Option<bool> {
+    let state = s.display();
+    if state.asked_for.contains(session) || state.canvases.shows(session) {
+        return Some(true);
+    }
+    if state.canvases.missing(session).is_some() {
+        // It says why it can't show anything only to whoever looks for something there.
+        return Some(false);
+    }
+    let canvas = state.canvases.get(session)?;
+    let has_left = || s.directory(session).is_some_and(|directory| !left(s, &directory).is_empty());
+    Some(canvas.tabs().next().is_some() || has_left())
+}
+
+/// Whether the user opened the display of `session` and nothing is on it, so that they can close it.
+pub fn can_close<H: DisplayHost>(s: &H, session: &str) -> bool {
+    let state = s.display();
+    let has_tabs = state.canvases.get(session).is_some_and(|canvas| canvas.tabs().next().is_some());
+    state.asked_for.contains(session) && !has_tabs
+}
+
+/// The user opened it for something, which is there now. Without that it closes again.
+pub fn poll(state: &mut crate::State) {
+    let canvases = &state.canvases;
+    let has_tabs = |session: &str| canvases.get(session).is_some_and(|canvas| canvas.tabs().next().is_some());
+    state.asked_for.retain(|session| !has_tabs(session));
+}
+
+/// The user opens the display of `session`, also while nothing is on it.
+pub fn open<H: DisplayHost>(s: &mut H, session: &str) {
+    s.display_mut().asked_for.insert(session.to_owned());
+    s.bring_forward();
+}
+
+/// They leave it again. It stays open while something is on it.
+pub fn leave<H: DisplayHost>(s: &mut H, session: &str) {
+    s.display_mut().asked_for.remove(session);
+}
+
 /// Asks how much has changed, once the rows are on screen. What runs in terminals is asked for in `terminals.rs`.
 pub fn need<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     let Some(session) = offers(s) else { return };
@@ -242,7 +287,7 @@ fn threads<H: DisplayHost>(s: &H, session: &str) -> Vec<El> {
 fn unsaved<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Option<El> {
     let look: &Look = s.look();
     let directory = s.directory(session)?;
-    let left = [s.left(&directory), s.display().files.stuck_in(&directory)].concat();
+    let left = left(s, &directory);
     if left.is_empty() {
         return None;
     }
