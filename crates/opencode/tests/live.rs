@@ -2799,7 +2799,7 @@ fn a_repository_inside_is_looked_into_without_running_what_lies_there() {
     let bell = |changed| vec![("bell/".to_owned(), Repository { changed }, 0)];
     assert_eq!(look(&mut live, changes()), Ok(bell(None)), "without the plugin nobody can say");
     let why = look(&mut live, within("bell/")).unwrap_err();
-    assert!(why.contains("plugin"), "{why}");
+    assert!(why.contains("can't look into it here"), "{why}");
 
     let plugins = home.join(".config/opencode/plugins");
     std::fs::create_dir_all(&plugins).unwrap();

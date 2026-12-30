@@ -214,14 +214,15 @@ async fn read(server: &Server, shared: &Shared, ticket: Ticket, what: What) -> R
             let input = json!({ "path": path, "whole": true });
             let answer = display::ask(display::SETUPS, server, &directory, "within", &input).await;
             let answer = answer.map_err(|error| match display::refusal(&error) {
-                types::agents::DisplayRefusal::NoPlugin => {
-                    Refusal::Failed("Only the app's plugin looks into it, and it isn't there.".into())
-                }
+                types::agents::DisplayRefusal::NoPlugin => Refusal::Failed(
+                    "The app can't look into it here. Start the app again, and if that doesn't help, install it anew."
+                        .into(),
+                ),
                 types::agents::DisplayRefusal::Refused(why) => Refusal::Failed(why),
                 types::agents::DisplayRefusal::Failed(_) => refusal(&error),
             })?;
             let rows = answer["files"].as_array();
-            let rows = rows.ok_or_else(|| Refusal::Failed("The plugin's list of changes isn't one.".into()))?;
+            let rows = rows.ok_or_else(|| Refusal::Failed("What changed in it can't be read.".into()))?;
             let mut changes: Vec<Change> = rows.iter().filter_map(change).collect();
             count_within(server, &directory, &mut changes).await;
             Update::Changes { ticket, changes }
