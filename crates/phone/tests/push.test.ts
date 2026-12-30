@@ -81,7 +81,7 @@ test("a request that waits is told once, and one that was answered isn't", async
 	const note = await decrypted(first.keys, message.body)
 	expect(note).toEqual({
 		about: `request/${request.id}`,
-		title: "lighthouse: waits for you",
+		title: "lighthouse: needs you",
 		text: expect.stringContaining("shell"),
 		opens: `request/${request.id}`,
 	})
@@ -100,7 +100,7 @@ test("a request that waits is told once, and one that was answered isn't", async
 test("agents that write a lot are told of once, and whether a new phone is the user's isn't asked", async () => {
 	const asked = await phone("asked")
 	await asked.subscribe()
-	const talk = { key: "talk between ses_a ses_b", kind: "question", title: "Agents write to each other a lot", text: "They started each other 20 times.", opens: { session: "ses_a" }, choices: [{ id: "go_on", label: "Let them go on" }, { id: "stop", label: "Stop" }] }
+	const talk = { key: "talk between ses_a ses_b", kind: "question", title: "Agents write to each other a lot", text: "They set each other to work 20 times.", opens: { session: "ses_a" }, choices: [{ id: "go_on", label: "Let them continue" }, { id: "stop", label: "Stop" }] }
 	world.delivery.ask({ ...talk, key: "phone 0123", title: "Is this device yours?" })
 	// One that is answered at the computer within four seconds isn't told.
 	world.delivery.ask({ ...talk, key: "talk from ses_c" })

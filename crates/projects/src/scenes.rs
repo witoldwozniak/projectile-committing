@@ -306,11 +306,11 @@ pub(crate) fn question() -> Note {
     Note {
         key: "talk between ses_harbor ses_garden".into(),
         title: "Agents write to each other a lot".into(),
-        words: "\"Harbor\" and \"Garden\" started each other 20 times within an hour, without anything from you."
+        words: "\"Harbor\" and \"Garden\" set each other to work 20 times within an hour, without a word from you."
             .into(),
         mark: look::Mark::Waits,
         opens: Place::Session("ses_harbor".into()),
-        choices: vec![choice("go_on", "Let them go on"), choice("stop", "Stop")],
+        choices: vec![choice("go_on", "Let them continue"), choice("stop", "Stop them")],
     }
 }
 
@@ -528,7 +528,7 @@ fn notes(look: Look) -> Window {
         Note { key, title, words, mark, opens: Place::Session(opens.into()), choices: Vec::new() }
     };
     let asks = "#first-room\nWants to run: git push origin lamp";
-    show_note(&mut stage, note("request", "Waits for you in Lighthouse", asks, look::Mark::Waits, "ses_first_room"));
+    show_note(&mut stage, note("request", "Needs you in Lighthouse", asks, look::Mark::Waits, "ses_first_room"));
     show_note(
         &mut stage,
         note("done", "Finished in Lighthouse", "#player-guide", look::Mark::Done, "ses_player_guide"),

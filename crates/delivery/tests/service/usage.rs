@@ -58,7 +58,7 @@ fn a_limit_that_is_used_up_asks_once_for_all_threads() {
     let shown: Vec<&Did> = did.iter().filter(|did| matches!(did, Did::Shown { .. })).collect();
     let [Did::Shown { title, text, .. }] = &shown[..] else { panic!("{did:?}") };
     assert_eq!(title, "Stand-in Max: the limit \"Week\" is used up");
-    assert_eq!(text, "3 threads wait for you to say how to go on. A banked reset could be used.");
+    assert_eq!(text, "3 threads stopped. Say how to continue. You have a saved reset for it.");
     world.pass(1000);
     assert!(world.done().contains(&Did::Played(Sound::Question)));
     world.agents(vec![Update::Session(Box::new(stopped("ses_d")))]);

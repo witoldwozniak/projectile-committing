@@ -72,7 +72,7 @@ pub(crate) fn words(step: &Step, goes: Goes) -> String {
     let titled = !step.title.trim().is_empty() && step.input.get("command").is_some_and(|it| *it != *step.title);
     let verb = match (goes, verb(&step.tool)) {
         (Goes::Failed, _) => return format!("Failed: {named}"),
-        (Goes::BrokeOff, _) => return format!("Broke off: {named}"),
+        (Goes::BrokeOff, _) => return format!("Cut off: {named}"),
         (Goes::Stopped, _) => return format!("Stopped: {named}"),
         _ if titled => return about,
         (_, None) => step.tool.replace('_', " "),

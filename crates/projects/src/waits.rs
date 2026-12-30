@@ -128,18 +128,18 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
         // The question itself is asked in the threads, by the part "Approvals and questions".
         Waiting::UsedUp(by) => {
             let first = &by.sessions[0].id;
-            let threads = count(by.sessions.len(), "thread waits", "threads wait");
+            let threads = count(by.sessions.len(), "thread", "threads");
             let limit = by.used_up.limit.as_deref();
             let named = limit.map(|limit| format!(" \"{limit}\"")).unwrap_or_default();
-            let renews = by.used_up.renews.map(|at| format!(" It renews {}.", bits::when(s.now(), at)));
+            let renews = by.used_up.renews.map(|at| format!(" It resets {}.", bits::when(s.now(), at)));
             let provider = &by.used_up.provider;
             let words =
-                format!("The limit{named} of {provider} is used up, and {threads}.{}", renews.unwrap_or_default());
+                format!("{provider}: the limit{named} is used up. {threads} stopped.{}", renews.unwrap_or_default());
             let key = format!("limit-{provider}-{}", limit.unwrap_or_default());
             line(s, &key, of(first), words, None, Place::Session(first.clone()))
         }
         Waiting::Restart(info) => {
-            let words = "Stands still after a restart".to_owned();
+            let words = "Stopped by a restart. Open it to continue.".to_owned();
             line(s, &info.id, of(&info.id), words, None, Place::Session(info.id.clone()))
         }
         Waiting::Note(shown) => notes::home_row(s, shown),
@@ -158,7 +158,7 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
             let goal = task_of(s, &duel.task).map_or("A duel", |task| &task.goal).to_owned();
             let asks = match letter {
                 Some(letter) => format!("Attempt {letter} needs you"),
-                None => "All attempts are through. Choose the best one".to_owned(),
+                None => "All attempts have finished. Choose the best one".to_owned(),
             };
             let key = letter.map_or_else(|| record.id.clone(), |letter| format!("{}-{letter}", record.id));
             let id = record.id.clone();

@@ -108,7 +108,8 @@ mod tests {
         app.store.apply(Update::Messages { session: HERE.into(), messages, older: false });
         app.writing_mut().edit = TextEdit::new("Light the harbor.");
         asked.take(&app.agents);
-        let size = (1200.0, 800.0);
+        // The text box has room in one line, so what flies out of it starts at the height of its buttons.
+        let size = (1280.0, 800.0);
         let spec = AppSpec {
             fonts: rune_theme_opencode::FONTS,
             families: rune_theme_opencode::FAMILIES,

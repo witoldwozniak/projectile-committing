@@ -546,7 +546,7 @@ fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
         let effort = now.model.and_then(|model| model.effort).unwrap_or_else(|| "default effort".into());
         picks(Kind::Effort, "effort", effort, format!("Effort ({})", keyboard::EFFORT.shown()))
     });
-    let mode = now.permissions.map_or("Default permissions", choice::mode_name).to_owned();
+    let mode = now.permissions.map_or("Permissions", choice::mode_name).to_owned();
     let help = format!("Permissions: what the agent may do without asking ({})", keyboard::PERMISSIONS.shown());
     let mode = picks(Kind::Permissions, "permissions", mode, help);
     group(look, format!("picked-{session}"))

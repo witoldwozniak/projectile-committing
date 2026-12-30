@@ -200,7 +200,7 @@ fn the_question_with_its_buttons_is_in_every_window_whatever_the_settings_are() 
         for (did, who) in [(&did, 1), (&did, 2), (&later, 3)] {
             assert_eq!(asks(did, who), ["go_on", "stop"], "window {who}, once");
         }
-        let text = "\"Title of ses_a\" and \"Title of ses_b\" started each other 20 times within an hour, without anything \
+        let text = "\"Title of ses_a\" and \"Title of ses_b\" set each other to work 20 times within an hour, without a word \
                     from you.";
         assert!(did.contains(&Did::Told(1, Told::Problems(vec![text.into()]))));
         // An answer in one of them takes it from all.

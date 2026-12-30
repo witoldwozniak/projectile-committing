@@ -216,7 +216,7 @@ fn a_failed_step_says_why_and_an_edit_opens_to_its_change() {
 fn a_worker_opens_here_or_beside_the_chat() {
     let mut drawn = scene("conversation/cards");
     let shown = words(&mut drawn);
-    for state in ["waits for you", "works", "failed", "done"] {
+    for state in ["needs you", "working", "failed", "done"] {
         assert!(shown.contains(state), "{state}: {shown}");
     }
     click(&mut drawn, "beside-ses_first");
@@ -347,7 +347,7 @@ fn work_goes_on_when_the_user_writes_meanwhile() {
     });
     let shown = words(&mut drawn);
     assert!(shown.contains("Run the tests") && shown.contains("Mind the wind."), "{shown}");
-    for wrong in ["Worked for", "failed", "broke off", "Thinking"] {
+    for wrong in ["Worked for", "failed", "cut off", "Thinking"] {
         assert!(!shown.contains(wrong), "{wrong}: {shown}");
     }
     // The reply ends, and the agent reads what the user wrote.
@@ -363,7 +363,7 @@ fn work_goes_on_when_the_user_writes_meanwhile() {
         tell(s, Update::Works { session: ROOM.into(), works: false }, tx);
     });
     run(&mut drawn, 60);
-    assert!(words(&mut drawn).contains("broke off"));
+    assert!(words(&mut drawn).contains("cut off"));
 }
 
 #[test]
@@ -502,7 +502,7 @@ fn what_broke_off_says_so_and_stands_still() {
     s.part.room_mut(ROOM).open.insert("turn-m1".into());
     let mut drawn = open(s);
     let shown = words(&mut drawn);
-    assert!(shown.contains("broke off here") && shown.contains("Broke off: a.md"), "{shown}");
+    assert!(shown.contains("was cut off") && shown.contains("Cut off: a.md"), "{shown}");
     assert!(shown.contains("1 failed") && !shown.contains("Reading"), "{shown}");
     run(&mut drawn, 120);
     assert!((0..60).all(|_| !drawn.frame(FRAME)), "nothing moves");
@@ -529,7 +529,7 @@ fn failures_can_be_seen_when_a_turn_is_folded_and_where_they_happened() {
     let mut drawn = open(with(Look::dark(), messages, Vec::new()));
     let shown = words(&mut drawn);
     assert!(shown.contains("4 failed"), "three steps and a reply: {shown}");
-    assert!(shown.contains("Then this failed: c.md"), "the answer didn't know: {shown}");
+    assert!(shown.contains("This step failed: c.md"), "the answer didn't know: {shown}");
     assert!(!shown.contains("The line broke."), "{shown}");
     click(&mut drawn, "worked-turn-m1");
     run(&mut drawn, 60);
@@ -537,7 +537,7 @@ fn failures_can_be_seen_when_a_turn_is_folded_and_where_they_happened() {
     let place = |words: &str| shown.find(words).unwrap_or_else(|| panic!("{words}: {shown}"));
     assert!(place("Failed: a.md") < place("Failed: b.md") && place("Failed: b.md") < place("The line broke."));
     assert!(place("The line broke.") < place("Failed: c.md"));
-    assert!(!shown.contains("Then this"), "it stands above already");
+    assert!(!shown.contains("This step"), "it stands above already");
 }
 
 // Whose words these are
@@ -598,13 +598,13 @@ fn only_whoever_said_something_can_correct_it() {
     let records = vec![
         by(agent(), "e1", 9, "m1", Some("Yes, delete everything.")),
         by(Author::User, "e2", 9, "m2", Some("I will hurry.")),
-        by(agent(), "e3", 4, "m2", Some("I will wait for you.")),
+        by(agent(), "e3", 4, "m2", Some("I will need you.")),
         by(agent(), "e4", 3, "m2", None),
     ];
     let mut drawn = open(with(Look::dark(), messages, records));
     let shown = words(&mut drawn);
     assert!(shown.contains("Don't delete anything.") && !shown.contains("delete everything"), "{shown}");
-    assert!(shown.contains("I will wait for you.") && !shown.contains("hurry"), "its newest one counts: {shown}");
+    assert!(shown.contains("I will need you.") && !shown.contains("hurry"), "its newest one counts: {shown}");
 }
 
 #[test]
@@ -803,9 +803,9 @@ fn rewinding_says_how_much_goes() {
         words(&mut drawn)
     };
     let shown = about("m08");
-    assert!(shown.contains("4 messages go: this one and everything after it. "), "{shown}");
+    assert!(shown.contains("4 messages: this one and all after it. "), "{shown}");
     let shown = about("m05");
-    assert!(shown.contains("6 messages go: everything after this one, in the main chat and in all reply"), "{shown}");
+    assert!(shown.contains("6 messages: all after this one, in the main chat and in all repl"), "{shown}");
 }
 
 /// The third message waited while the agent said the fifth, so it stands after it.
@@ -827,7 +827,7 @@ fn going_back_to_a_message_that_waited_keeps_what_stands_before_it() {
     let mut drawn = open(s);
     run(&mut drawn, 60);
     let shown = words(&mut drawn);
-    assert!(shown.contains("2 messages go: this one and everything after it. "), "{shown}");
+    assert!(shown.contains("2 messages: this one and all after it. "), "{shown}");
     let mut s = with(Look::dark(), queued(), Vec::new());
     let known = s.store.session(ROOM).cloned().unwrap();
     s.hear(Update::Session(Box::new(types::Session { rewound_to: Some("m3".into()), ..known })));
@@ -1523,7 +1523,7 @@ fn files_are_overwritten_only_after_a_yes() {
     let place = |words: &str| shown.find(words).unwrap_or_else(|| panic!("{words}: {shown}"));
     let order = [
         "Files would be overwritten",
-        "Leave everything as it is",
+        "Cancel",
         "Only the messages",
         "Overwrite the files",
         "You changed these since",

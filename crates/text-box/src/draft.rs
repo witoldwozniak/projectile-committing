@@ -855,7 +855,7 @@ impl Draft {
         let pick = self.picked_for.remove(id).unwrap_or_default();
         if unsure {
             // It may run with what went out with it.
-            let why = format!("The server didn't confirm it ({words}). {LOOK}");
+            let why = format!("It isn't known whether this was sent ({words}). {LOOK}");
             self.list_with(back, why, Some(id.to_owned()), pick);
         } else {
             self.unconfirmed = Picked::default();
@@ -998,8 +998,9 @@ impl Draft {
 
     /// What to keep for the next window, or `None` when there is nothing.
     pub(crate) fn to_save(&self) -> Option<Saved> {
-        let going =
-            |id: &str| (format!("The window closed before the server confirmed it. {LOOK}"), Some(id.to_owned()));
+        let going = |id: &str| {
+            (format!("The window closed before it was known whether this was sent. {LOOK}"), Some(id.to_owned()))
+        };
         let saved = self.saved(going, "It was queued, and the window closed before the agent was done.");
         let nothing = saved.written.is_empty() && saved.unsent.is_empty() && saved.pick == Picked::default();
         (!nothing).then_some(saved)
@@ -1218,7 +1219,7 @@ mod tests {
         draft.give_back("one", "one", &[], &Refusal::Unsure("no answer".into()));
         // It would go out twice with the next Enter if it were in the text box.
         assert!(draft.box_is_empty() && draft.unsent());
-        assert!(draft.listed()[0].why.contains("didn't confirm"));
+        assert!(draft.listed()[0].why.contains("isn't known whether"));
         draft.give_back("two", "two", &[], &refused());
         assert_eq!((&*draft.edit.text, texts(&draft)), ("two", vec!["one".to_owned()]));
         // Then it turns out that the harness has it.

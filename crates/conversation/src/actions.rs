@@ -318,7 +318,7 @@ pub(crate) fn accept_rule<H: ConversationHost>(s: &mut H, session: &str, id: &st
     let Some((revision, rule)) = rule(s, session, id) else { return };
     let project = project_of(s.store(), &rule).map(|(project, _)| project.to_owned());
     if project.is_none() && !all {
-        return s.say("The tracker doesn't know this project yet, so the rule can't be kept for it alone.".into());
+        return s.say("The app is still adding this project, so the rule can't be kept for it alone yet.".into());
     }
     let rule = Rule { project: project.filter(|_| !all), state: RuleState::On, ..rule };
     save_rule(s, session, id, rule, revision);
@@ -551,15 +551,15 @@ fn reminds<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
         let to = on.clone();
         item(s.look(), format!("remind-{at}"), None, words, move |s: &mut H, _| remind(s, &to, time))
     });
-    // One that is there can be taken back.
+    // One that is there can be removed.
     let there = marks(s, on).reminders.into_iter().map(|(by, id, at)| {
-        let whose = if by == Author::User { "yours" } else { "an agent's" };
-        let words = format!("Take back {whose}: {} {}", when::day(at, s.now(), offset), when::clock(at, offset));
+        let whose = if by == Author::User { "your reminder" } else { "an agent's reminder" };
+        let words = format!("Remove {whose}: {} {}", when::day(at, s.now(), offset), when::clock(at, offset));
         item(s.look(), format!("remind-not-{id}"), None, &words, move |s: &mut H, _| {
             remove(s, &id);
         })
     });
-    let title = el().padding(space::S).child(title(s.look(), "Bring this message back"));
+    let title = el().padding(space::S).child(title(s.look(), "Remind me of this message"));
     std::iter::once(title).chain(times).chain(there).collect()
 }
 
@@ -569,21 +569,23 @@ fn rewinds<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
     let talk = s.store().talk(&on.0.session).expect("the message is in it");
     let from = place(talk, &to);
     let goes = match count(&talk.messages[from..]) {
-        1 => "1 message goes".to_owned(),
-        many => format!("{many} messages go"),
+        1 => "Removes 1 message".to_owned(),
+        many => format!("Removes {many} messages"),
     };
     // A thread is only a way to show the one conversation, so more goes than what stands in it.
-    let everywhere = if thread_around(s, on).is_some() { ", in the main chat and in all reply threads" } else { "" };
-    let about = if to == on.0.message { "this one and everything after it" } else { "everything after this one" };
+    let everywhere = if thread_around(s, on).is_some() { ", in the main chat and in all replies" } else { "" };
+    let about = if to == on.0.message { "this one and all after it" } else { "all after this one" };
     let back = if mine.is_some() { " Its words come back into the text box." } else { "" };
-    let about = format!("{goes}: {about}{everywhere}. The agent carries on as if it never happened.{back}");
+    let about = format!("{goes}: {about}{everywhere}. The agent forgets what was said there.{back}");
     let (keep, back) = (on.clone(), on.clone());
     vec![
         row().padding(space::S).child(title(look, &about)),
-        item(look, "rewind-keep".into(), None, "Leave the files as they are", move |s: &mut H, _| {
+        item(look, "rewind-keep".into(), None, "Keep the files as they are", move |s: &mut H, _| {
             rewind(s, &keep, false);
         }),
-        item(look, "rewind-files".into(), None, "Take the files back too", move |s: &mut H, _| rewind(s, &back, true)),
+        item(look, "rewind-files".into(), None, "Also undo its file changes", move |s: &mut H, _| {
+            rewind(s, &back, true)
+        }),
     ]
 }
 
@@ -626,13 +628,13 @@ fn passes_on<H: ConversationHost>(s: &H, on: &On, kit: &Arc<Kit>) -> Vec<El> {
         })
         .collect();
     if rows.is_empty() {
-        rows.push(row().padding(space::S).child(title(look, "There is no other conversation to pass it on to.")));
+        rows.push(row().padding(space::S).child(title(look, "There is no other conversation to forward it to.")));
         return rows;
     }
     let nothing = TextEdit::default();
     let field = on.0.clone();
     let note = TextArea::new(s.conversation().room(&on.0.session).notes.get(&on.0.message).unwrap_or(&nothing))
-        .label("What you add")
+        .label("Add a note")
         .placeholder("Add a note")
         .auto_grow(1, 4)
         .width(None)
@@ -641,7 +643,7 @@ fn passes_on<H: ConversationHost>(s: &H, on: &On, kit: &Arc<Kit>) -> Vec<El> {
         .min_h(look.row)
         .key("forward-note");
     let mut items =
-        vec![row().padding(space::S).child(title(look, "Pass it on to")), el().w_full().padding(space::XS).child(note)];
+        vec![row().padding(space::S).child(title(look, "Forward to")), el().w_full().padding(space::XS).child(note)];
     items.append(&mut rows);
     items
 }

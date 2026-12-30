@@ -451,7 +451,7 @@ impl App {
             }
             self.questions.open.push(id.clone());
             let choice = |id: &str, label: &str| projects::Choice { id: id.into(), label: label.into() };
-            let choices = vec![choice(GO_ON, "Let them go on"), choice(STOP, "Stop")];
+            let choices = vec![choice(GO_ON, "Let them continue"), choice(STOP, "Stop them")];
             let opens = Place::Session(session);
             projects::ask_on_home(
                 self,

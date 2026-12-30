@@ -524,7 +524,7 @@ fn a_message_that_may_have_arrived_is_not_sent_twice_by_accident() {
         let tree = drawn.accessibility_tree();
         let mut nodes = tree.nodes.iter().map(|(_, node)| node);
         let why = nodes.find(|node| {
-            node.value().or(node.label()).is_some_and(|words| words.starts_with("The server didn't confirm it"))
+            node.value().or(node.label()).is_some_and(|words| words.starts_with("It isn't known whether this was sent"))
         });
         let bounds = why.expect("the reason is drawn").bounds().unwrap();
         assert!(bounds.x1 - bounds.x0 > width as f64 * 0.7 && bounds.x1 <= width as f64, "{bounds:?}");

@@ -43,7 +43,7 @@ test("a phone is paired, sees what waits and answers it", async () => {
 	await page.getByText("Say on the computer that this device is yours").waitFor()
 	await world.keep()
 	await world.opened(page)
-	await says(page, "Home, 1 waits for you")
+	await says(page, "Home, 1 needs you")
 	await touch(page, "button", /made-by-agent/)
 	await says(page, "wants to run")
 	// What was touched before the card stood still isn't meant for it.
@@ -414,27 +414,27 @@ test("an answer is followed while it is written, and the agent is stopped", asyn
 test("what was answered on the computer goes away on the phone", async () => {
 	const { page, context } = await world.paired()
 	const session = await world.say("run")
-	await says(page, "Home, 1 waits for you")
+	await says(page, "Home, 1 needs you")
 	const [request] = await requests(session)
 	await world.opencode("POST", `/api/session/${session}/permission/${request!.id}/reply`, { decision: "once" })
-	await until("nothing to wait", async () => !(await words(page)).includes("1 waits for you"))
+	await until("nothing to wait", async () => !(await words(page)).includes("1 needs you"))
 	await context.close()
 })
 
 test("agents that write to each other a lot go on once the user says so on the phone, and the window can answer too", async () => {
 	const { page, context } = await world.paired()
 	const session = await world.say("Hello")
-	const question = (key: string, text: string) => ({ key, kind: "question", title: "Agents write to each other a lot", text, opens: { session }, choices: [{ id: "go_on", label: "Let them go on" }, { id: "stop", label: "Stop" }] })
-	const [one, two] = [question("talk between ses_a ses_b", "Harbor and Lighthouse started each other 20 times."), question("talk from ses_c", "Harbor started other agents 60 times.")]
+	const question = (key: string, text: string) => ({ key, kind: "question", title: "Agents write to each other a lot", text, opens: { session }, choices: [{ id: "go_on", label: "Let them continue" }, { id: "stop", label: "Stop" }] })
+	const [one, two] = [question("talk between ses_a ses_b", "Harbor and Lighthouse set each other to work 20 times."), question("talk from ses_c", "Harbor started other agents 60 times.")]
 	world.delivery.ask({ ...question("phone 0123", "It waits."), title: "Is this device yours?", choices: [{ id: "remove", label: "Remove it" }, { id: "keep", label: "It's mine" }] })
 	world.delivery.ask(one)
-	await says(page, "Home, 1 waits for you", 20_000)
+	await says(page, "Home, 1 needs you", 20_000)
 	await says(page, one.text)
 	expect(await words(page)).not.toContain("Is this device yours?")
-	expect(await page.locator("[data-rune-a11y]").getByRole("button", { name: "Let them go on" }).count()).toBe(1)
+	expect(await page.locator("[data-rune-a11y]").getByRole("button", { name: "Let them continue" }).count()).toBe(1)
 	if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-asks.png` })
 	await Bun.sleep(600)
-	await touch(page, "button", "Let them go on")
+	await touch(page, "button", "Let them continue")
 	await until("the answer", () => world.delivery.chose.length > 0)
 	expect(world.delivery.chose).toEqual([{ key: one.key, choice: "go_on" }])
 	await until("nothing to wait", async () => !(await words(page)).includes(one.text))
@@ -463,7 +463,7 @@ test("the number on Home is how much stands there, and the app's icon has the sa
 	const worker = await world.say("Hello")
 	await until("the worker's rest", async () => !(await works()).includes(worker))
 	await world.record("task_held", "task", { ...task, goal: "Turn the lens", session: worker, permissions: "accept_edits" })
-	const event = { project: "project_lighthouse", task: "task_held", who: { agent: worker }, what: "asked", text: "Go on like that? Turn the lens", why: "It gives edits without asking now.", asks: "go_on", at: Date.now() }
+	const event = { project: "project_lighthouse", task: "task_held", who: { agent: worker }, what: "asked", text: "Continue anyway? Turn the lens", why: "It gives edits without asking now.", asks: "go_on", at: Date.now() }
 	await world.agentRecord(worker, "event_held", "event", event)
 	await says(page, "It gives edits without asking now.")
 	await counted(3)
@@ -473,9 +473,9 @@ test("the number on Home is how much stands there, and the app's icon has the sa
 	await counted(2)
 	// A held back worker goes on with a touch, and the event says that the user agreed.
 	await Bun.sleep(600)
-	await scroll(page, "Go on like that: Turn the lens")
+	await scroll(page, "Continue: Turn the lens")
 	await Bun.sleep(600)
-	await touch(page, "button", "Go on like that: Turn the lens")
+	await touch(page, "button", "Continue: Turn the lens")
 	await counted(1)
 	const agreed = (await world.records("event")).filter(({ made, fields }) => made.by === "user" && fields.task === "task_held")
 	expect(agreed.map(({ fields }) => fields.what)).toEqual(["started"])
@@ -493,20 +493,20 @@ test("a notification leads to what waits, and goes once that was answered elsewh
 	const session = await world.say("run")
 	const [request] = await until("the request", async () => ((await requests(session)).length > 0 ? requests(session) : undefined))
 	// The computer sends one only after four seconds, and then an open app has heard of it.
-	await says(page, "Home, 1 waits for you")
+	await says(page, "Home, 1 needs you")
 	await until("the worker", () => page.evaluate(() => navigator.serviceWorker.controller !== null))
 	const browser = await context.newCDPSession(page)
 	const worker = new Promise<string>((found) => browser.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => registrations[0] && found(registrations[0].registrationId)))
 	await browser.send("ServiceWorker.enable")
 	const about = `request/${request!.id}`
-	const data = JSON.stringify({ about, title: "lighthouse: waits for you", text: "Wants to run a command", opens: about })
+	const data = JSON.stringify({ about, title: "lighthouse: needs you", text: "Wants to run a command", opens: about })
 	// Chromium forgets a notification when it is asked for the list while it shows it. The app asks when a request comes,
 	// and the computer sends seconds later.
 	await Bun.sleep(1000)
 	await browser.send("ServiceWorker.deliverPushMessage", { origin: new URL(world.url).origin, registrationId: await worker, data })
 	await Bun.sleep(1000)
 	const notes = () => page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((note) => note.title))
-	await until("the notification", async () => (await notes()).includes("lighthouse: waits for you"))
+	await until("the notification", async () => (await notes()).includes("lighthouse: needs you"))
 
 	// What the worker tells the page when it is touched.
 	await page.evaluate((opens) => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { opens } })), about)

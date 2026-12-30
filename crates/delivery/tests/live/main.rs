@@ -578,7 +578,7 @@ fn the_user_is_told_once_by_the_desktop_or_the_window_and_it_is_taken_back() {
                 let [desktop::Got::Shown { title, text, .. }] = &by_desktop[..] else {
                     panic!("{place}: {by_desktop:?}")
                 };
-                assert_eq!(title, "Waits for you in project");
+                assert_eq!(title, "Needs you in project");
                 assert!(text.contains("shell: echo lit"), "{text}");
                 assert_eq!(notes, [], "{place}");
             }

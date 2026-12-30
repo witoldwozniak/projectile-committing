@@ -182,14 +182,14 @@ pub fn waiting_unsure<H: ProjectsHost>(s: &H) -> bool {
     waits::unsure(s)
 }
 
-/// Both in words, such as "2 or more wait for you". `None`: nothing waits, and that is sure.
+/// Both in words, such as "2 or more need you". `None`: nothing waits, and that is sure.
 pub fn waiting_words<H: ProjectsHost>(s: &H) -> Option<String> {
     match (waiting(s), waiting_unsure(s)) {
         (0, false) => None,
-        (0, true) => Some("something may wait for you".to_owned()),
-        (1, false) => Some("1 waits for you".to_owned()),
-        (n, false) => Some(format!("{n} wait for you")),
-        (n, true) => Some(format!("{n} or more wait for you")),
+        (0, true) => Some("something may need you".to_owned()),
+        (1, false) => Some("1 needs you".to_owned()),
+        (n, false) => Some(format!("{n} need you")),
+        (n, true) => Some(format!("{n} or more need you")),
     }
 }
 

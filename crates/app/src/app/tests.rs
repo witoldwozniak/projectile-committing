@@ -1894,7 +1894,7 @@ fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_te
         app.go(Place::Session(THREAD.into()), &mut Tx::default());
         let mut drawn = in_window(app, size);
         (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
-        assert_eq!(host::words(&mut drawn).matches("Go on like that? ").count(), 1, "{case}");
+        assert_eq!(host::words(&mut drawn).matches("Continue anyway? ").count(), 1, "{case}");
         let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there: {case}")).0;
         let whole = |key: &str, high: f32| {
             let [_, y, _, h] = place(key);
@@ -1998,7 +1998,7 @@ fn the_card_of_a_worker_stands_in_its_chat_on_the_display_too() {
         let mut drawn = in_window(app, (1300.0, 900.0));
         (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
         assert_eq!(drawn.state.chats(), [ROOT, THREAD]);
-        assert_eq!(host::words(&mut drawn).matches("Go on like that? ").count(), 1, "{waits}");
+        assert_eq!(host::words(&mut drawn).matches("Continue anyway? ").count(), 1, "{waits}");
         let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there: {waits}")).0;
         let ([left, _, width, _], [card, ..]) = (place("chat"), place("waits-task_lamp"));
         assert!(card >= left + width, "it stands on the display: {card} {left} {width}");
@@ -2260,7 +2260,7 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "Dark red.");
     host::click(&mut drawn, &format!("discard-{THREAD}-own"));
     settle(&mut drawn);
-    assert!(drawn.state.writing().box_is_empty() && host::words(&mut drawn).contains("Thrown away"));
+    assert!(drawn.state.writing().box_is_empty() && host::words(&mut drawn).contains("Discarded"));
     host::click(&mut drawn, &format!("undo-{THREAD}-0"));
     settle(&mut drawn);
     let kept = |drawn: &rune::Runtime<App>| drawn.state.writing().unarrived_text().contains("Dark red.");
@@ -2283,7 +2283,7 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
 #[test]
 fn agents_that_were_held_back_stand_above_the_page_only_without_their_note() {
     let mut app = app();
-    let words = "Two agents started each other 20 times within an hour.";
+    let words = "Two agents set each other to work 20 times within an hour.";
     app.projects.delivery.has(&[(delivery::windows::About::Held, words)]);
     assert_eq!(app.trouble().len(), 1);
     let stop = ::projects::Choice { id: "stop".into(), label: "Stop".into() };
@@ -3343,8 +3343,7 @@ fn the_question_about_terminals_names_what_runs_and_both_answers_do_what_they_sa
         app.hear(&Update::Running { ticket, programs: many }, &mut Tx::default());
         let mut drawn = host::draw(app, (900.0, 700.0), crate::view::view);
         let words = host::words(&mut drawn);
-        for says in
-            ["This still runs in a terminal", "bun, in Terminal 1 of #", "and 2 more", "ends when the app closes"]
+        for says in ["This still runs in a terminal", "bun, Terminal 1 in #", "and 2 more", "ends when the app closes"]
         {
             assert!(words.contains(says), "{says}: {words}");
         }

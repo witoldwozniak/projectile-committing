@@ -15,9 +15,9 @@
       "key": "talk between ses_harbor ses_lighthouse",
       "kind": "question",
       "title": "Agents write to each other a lot",
-      "text": "\"Harbor\" and \"Lighthouse\" started each other 20 times within an hour, without anything from you.",
+      "text": "\"Harbor\" and \"Lighthouse\" set each other to work 20 times within an hour, without a word from you.",
       "opens": { "session": "ses_harbor" },
-      "choices": [{ "id": "go_on", "label": "Let them go on" }, { "id": "stop", "label": "Stop" }]
+      "choices": [{ "id": "go_on", "label": "Let them continue" }, { "id": "stop", "label": "Stop them" }]
     }
   },
   { "note_gone": "request per_1" },

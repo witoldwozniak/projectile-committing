@@ -80,7 +80,7 @@ fn all_of_it(world: &mut World) -> Vec<Vec<Did>> {
 }
 
 const TITLES: [&str; 6] = [
-    "Waits for you in lighthouse",
+    "Needs you in lighthouse",
     "Title of ses_f failed in lighthouse",
     "Merged in Lighthouse",
     "Title of ses_t finished in lighthouse",
@@ -169,7 +169,7 @@ fn what_is_told_is_not_told_again_after_a_restart_and_what_came_meanwhile_is() {
     ]);
     world.pass(2000);
     ["ses_a", "ses_f", "ses_g"].iter().for_each(|session| world.messages(session, vec![]));
-    assert_eq!(world.shown(), ["Waits for you in lighthouse", "Title of ses_g failed in lighthouse"]);
+    assert_eq!(world.shown(), ["Needs you in lighthouse", "Title of ses_g failed in lighthouse"]);
 }
 
 #[test]
@@ -374,7 +374,7 @@ fn a_session_that_stands_still_after_a_restart_waits_for_the_user() {
     let mut world = World::new(Settings::default());
     world.agents(vec![Update::Session(Box::new(halted(None)))]);
     world.pass(5000);
-    assert_eq!(world.shown(), ["Stands still after a restart in lighthouse"]);
+    assert_eq!(world.shown(), ["Stopped by a restart in lighthouse"]);
     world.agents(vec![Update::Session(Box::new(session("ses_h")))]);
     assert!(world.done().contains(&Did::Closed("halted ses_h".into())));
     world.agents(vec![Update::Session(Box::new(halted(Some(START + 1_000_000))))]);
@@ -492,7 +492,7 @@ fn behind_a_locked_screen_nobody_looks_at_a_window_and_no_words_are_shown() {
         });
         shown.collect()
     };
-    let title = || "Waits for you in lighthouse".to_owned();
+    let title = || "Needs you in lighthouse".to_owned();
     for (words_when_locked, text) in [(false, "Title of ses_a"), (true, "Title of ses_a\nWants to run: ls")] {
         let mut world = World::new(Settings { words_when_locked, ..everything() });
         // The approval's own thread is on screen.
@@ -523,7 +523,7 @@ fn a_question_in_a_window_that_closes_without_an_answer_is_told_then() {
         assert_eq!(world.shown(), [] as [&str; 0]);
         world.hear(Heard::Windows(windows::News::Left(1)));
         world.pass(5000);
-        assert_eq!(world.shown(), ["Waits for you in lighthouse"], "one of them still waits");
+        assert_eq!(world.shown(), ["Needs you in lighthouse"], "one of them still waits");
     }
 }
 
