@@ -139,12 +139,69 @@ test("a formatted text counts as an input", () => {
   expect(value(stored().fill(formatted("new", N)), "main", 0, 1)).toBe(N)
 })
 
-test("ten thousand of them take a moment", () => {
-  const many = (value: (at: number) => unknown): Book => {
-    const rows = Array.from({ length: 10_000 }, (_, at) => [at, { 0: { v: at }, 1: { f: `=FX(A${at + 1})`, v: value(at) }, 2: { f: "=FX(A:A)", v: value(-1) } }])
-    return { sheets: { m: { name: "M", cellData: Object.fromEntries(rows) } } }
+test("in any sheet, exactly what depends on a changed number is lost", () => {
+  const [rows, columns] = [14, 4]
+  for (let seed = 1; seed <= 1500; seed++) {
+    let state = seed
+    const random = (below: number) => (state = (Math.imul(state, 48271) >>> 0) % 2147483647) % below
+    const all = Array.from({ length: rows * columns }, (_, at) => at)
+    // A formula needs only cells that come before it in this order, wherever they stand, so there is no ring.
+    const order = [...all].sort((a, b) => ((a * 7919 + seed * 104729) % 1009) - ((b * 7919 + seed * 104729) % 1009))
+    const place = (at: number) => `${"ABCD"[at % columns]}${Math.floor(at / columns) + 1}`
+    const needs = new Map<number, number[]>()
+    const formulas = new Map<number, string>()
+    order.forEach((cell, turn) => {
+      if (turn < 3 || random(5) === 0) return
+      const before = new Set(order.slice(0, turn))
+      const one = order[random(turn)]!
+      // As much of the column around it as comes before.
+      const range = [one]
+      while (before.has(range.at(-1)! + columns) && random(6)) range.push(range.at(-1)! + columns)
+      const other = order[random(turn)]!
+      needs.set(cell, [...range, other])
+      formulas.set(cell, `=FX(${cell},${place(one)}:${place(range.at(-1)!)},${place(other)})`)
+    })
+    const book = (changed: number | undefined, isLost: boolean): Book => {
+      const cellData: Record<number, Record<number, Cell>> = {}
+      for (const cell of all) {
+        const f = formulas.get(cell)
+        const v = f ? (isLost ? N : cell + 1000) : cell === changed ? -1 : cell
+        ;(cellData[Math.floor(cell / columns)] ??= {})[cell % columns] = f ? { f, v } : { v }
+      }
+      return { sheets: { m: { name: "M", cellData } } }
+    }
+    const changed = order[0]!
+    const depends = new Set([changed])
+    for (const cell of order) if (needs.get(cell)?.some((one) => depends.has(one))) depends.add(cell)
+    const filled = new Stored(book(undefined, false)).fill(book(changed, true))
+    const wrong = [...formulas.keys()].filter(
+      (cell) => value(filled, "m", Math.floor(cell / columns), cell % columns) !== (depends.has(cell) ? N : cell + 1000),
+    )
+    expect(wrong.map(place), `seed ${seed}`).toEqual([])
   }
-  const [stored, began] = [new Stored(many((at) => at + 1)), performance.now()]
-  expect(value(stored.fill(many(() => N)), "m", 9_999, 1)).toBe(10_000)
-  expect(performance.now() - began).toBeLessThan(5_000)
 })
+
+/** 10,000 rows, each with what `cells` says. */
+const long = (cells: (row: number) => Record<number, Cell>): Book => ({
+  sheets: { m: { name: "M", cellData: Object.fromEntries(Array.from({ length: 10_000 }, (_, at) => [at, cells(at + 1)])) } },
+})
+for (const [what, cells, wanted] of [
+  ["formulas with a number and with a column", (row, v) => ({ 0: { v: row }, 1: { f: `=FX(A${row})`, v: v(row) }, 2: { f: "=FX(A:A)", v: v(-1) } }), 10_000],
+  ["running totals", (row, v) => ({ 0: { v: row }, 1: { f: `=FX(A$1:A${row})`, v: v(row) } }), 10_000],
+  ["balances, each from the one before", (row, v) => ({ 0: { v: row }, 1: { f: row > 1 ? `=B${row - 1}+A${row}` : "=FX(A1)", v: v(row) } }), 10_000],
+  ["balances from the last to the first", (row, v) => ({ 0: { v: row }, 1: { f: row < 10_000 ? `=B${row + 1}+A${row}` : "=FX(A1)", v: v(row) } }), 10_000],
+  ["totals of all totals above", (row, v) => ({ 0: { v: row }, 1: { f: row > 1 ? `=FX(B$1:B${row - 1})` : "=FX(A1)", v: v(row) } }), 10_000],
+  ["totals of all totals below", (row, v) => ({ 0: { v: row }, 1: { f: row < 10_000 ? `=FX(B${row + 1}:B$10000)` : "=FX(A1)", v: v(row) } }), 10_000],
+  ["sums of the two before, from an unknown one", (row, v) => ({ 1: { f: row > 2 ? `=B${row - 1}+B${row - 2}` : "=FX(ROW())", v: v(row) } }), N],
+  ["a ring", (row, v) => ({ 1: { f: `=B${(row % 10_000) + 1}+B${((row + 1) % 10_000) + 1}`, v: v(row) } }), N],
+] as [string, (row: number, v: (row: number) => unknown) => Record<number, Cell>, unknown][])
+  test(`10,000 rows take a moment: ${what}`, () => {
+    const file = (v: (row: number) => unknown) => long((row) => cells(row, v))
+    const began = performance.now()
+    // Nothing is lost, somebody else writes it again, and then all are.
+    const stored = new Stored(file((row) => row), new Stored(file((row) => row)))
+    stored.fill(file((row) => row))
+    const known = performance.now() - began
+    expect(value(stored.fill(file(() => N)), "m", 9_999, 1)).toBe(wanted)
+    expect([known < 1_000, performance.now() - began < 5_000], `${known} and ${performance.now() - began}`).toEqual([true, true])
+  })

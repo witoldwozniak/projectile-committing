@@ -59,6 +59,10 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 - A pane of code starts at its first line again after you looked at another conversation.
 - When the connection breaks while an editor saves, and somebody else changes the same file before it is back, a line can
   end up with an older text if the lines next to it say the same. It is rare, and nothing says so.
+- In a sheet, a formula over several sheets such as `=SUM(Q1:Q4!B2)` is never calculated again: it keeps the result that the file
+  has, also after a cell in it has changed. With the names in quotes, `=SUM('Q1:Q4'!B2)`, it is calculated.
+- A sheet shows an error where it can't calculate a formula, such as one that only another program knows. The file keeps the
+  result that it has for as long as everything that the formula names is the same.
 
 ## The server
 
