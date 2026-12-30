@@ -62,33 +62,89 @@ fn is_half_a_flag(letter: char) -> bool {
 }
 
 fn shallow(source: &str) -> Cow<'_, str> {
-    if !source.lines().any(|line| quotes(line).0 > DEEPEST) {
+    if !source.lines().any(|line| quotes(line, usize::MAX).0 > DEEPEST) {
         return Cow::Borrowed(source);
     }
     // In code these signs are what somebody wrote, such as the marks of a merge.
-    let mut code: Option<&str> = None;
+    let mut code: Option<Fence> = None;
     let line = |line| {
-        let (depth, said) = quotes(line);
-        let fence = ["```", "~~~"].into_iter().find(|fence| said.trim_start().starts_with(fence));
-        let was = code;
-        code = match (code, fence) {
-            (None, fence) => fence,
-            (Some(open), Some(fence)) if open == fence => None,
-            (open, _) => open,
-        };
-        if was.is_some() && code.is_some() || depth <= DEEPEST {
-            return Cow::Borrowed(line);
+        if let Some(fence) = &code {
+            let (depth, said) = quotes(line, fence.depth);
+            // Code also ends with the quote that it stands in.
+            if depth == fence.depth {
+                if fence.ends(said) {
+                    code = None;
+                }
+                return bounded(line, depth, said);
+            }
         }
-        Cow::Owned("> ".repeat(DEEPEST) + said)
+        let (depth, said) = quotes(line, usize::MAX);
+        code = Fence::begins(depth, said);
+        bounded(line, depth, said)
     };
-    Cow::Owned(source.split_inclusive('\n').map(line).collect())
+    let drawn: String = source.split_inclusive('\n').map(line).collect();
+    // Markdown has more rules than these. Better lines without room than code that nobody wrote.
+    if codes(source) == codes(&drawn) { Cow::Owned(drawn) } else { Cow::Borrowed(source) }
 }
 
-/// How many quotes `line` stands in, and what it says there.
-fn quotes(line: &str) -> (usize, &str) {
+/// All code in `source`, as the parser reads it.
+fn codes(source: &str) -> Vec<String> {
+    fn find(blocks: &[Block], found: &mut Vec<String>) {
+        for block in blocks {
+            match block {
+                Block::Code(code) | Block::Diff(code) => found.push(code.clone()),
+                Block::Mermaid(_) => found.push(format!("{block:?}")),
+                Block::List { items, .. } => items.iter().for_each(|item| find(item, found)),
+                Block::Quote(blocks) => find(blocks, found),
+                Block::Para(_) | Block::Heading(..) | Block::Rule | Block::Table(_) | Block::Image { .. } => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    find(&parse_cached(source), &mut found);
+    found
+}
+
+/// `line`, which says `said` in `depth` quotes, with no more of them than there is room for.
+fn bounded<'a>(line: &'a str, depth: usize, said: &str) -> Cow<'a, str> {
+    if depth <= DEEPEST { Cow::Borrowed(line) } else { Cow::Owned("> ".repeat(DEEPEST) + said) }
+}
+
+/// The line that code begins with.
+struct Fence {
+    /// How many quotes it stands in.
+    depth: usize,
+    sign: char,
+    count: usize,
+}
+
+impl Fence {
+    fn begins(depth: usize, said: &str) -> Option<Fence> {
+        // It can be the first line of an item of a list.
+        let marker = |one: char| one.is_ascii_digit() || " -*+.)".contains(one);
+        let said = said.trim_start_matches(marker);
+        let sign = said.chars().next().filter(|sign| "`~".contains(*sign))?;
+        let about = said.trim_start_matches(sign);
+        let count = said.len() - about.len();
+        // With such a sign behind them, they are code within a line.
+        (count >= 3 && !(sign == '`' && about.contains('`'))).then_some(Fence { depth, sign, count })
+    }
+
+    /// Whether code that begins with this ends with `said`: at least as many signs, and nothing behind them.
+    fn ends(&self, said: &str) -> bool {
+        let said = said.trim();
+        said.len() >= self.count && said.chars().all(|sign| sign == self.sign)
+    }
+}
+
+/// How many quotes `line` stands in, up to `most`, and what it says there.
+fn quotes(line: &str, most: usize) -> (usize, &str) {
     let (mut depth, mut said) = (0, line);
     // Four spaces would begin code.
-    while let Some(inner) = said.trim_start_matches(' ').strip_prefix('>').filter(|_| !said.starts_with("    ")) {
+    while depth < most
+        && !said.starts_with("    ")
+        && let Some(inner) = said.trim_start_matches(' ').strip_prefix('>')
+    {
         (depth, said) = (depth + 1, inner.strip_prefix(' ').unwrap_or(inner));
     }
     (depth, said)
@@ -138,6 +194,51 @@ mod tests {
             format!("```\n{merge}\n```\n{}theirs", "> ".repeat(DEEPEST))
         );
     }
+    #[test]
+    fn code_reads_as_it_was_written() {
+        let merge = ">>>>>>>>> theirs";
+        for text in [
+            format!("````md\n```\n{merge}\n```\n{merge}\n````"),
+            format!("```\na\n``` not an end\n{merge}\n```"),
+            format!("- ```\n  {merge}\n  ```"),
+            format!("> ```\n> > ```\n> {merge}\n> ```"),
+        ] {
+            assert_eq!(within(&text), text);
+        }
+        let parts = [
+            "```",
+            "````",
+            "~~~",
+            "``` rs",
+            "``` a ```",
+            "```diff",
+            "```mermaid",
+            "> ",
+            ">",
+            ">>>>>>>>> ",
+            "- ",
+            "1. ",
+            "  ",
+            "    ",
+            "words",
+            "",
+        ];
+        let mut seed = 7_u64;
+        let mut any = |most: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % most
+        };
+        let mut bounded = 0;
+        for _ in 0..20_000 {
+            let lines = (0..2 + any(7)).map(|_| (0..1 + any(3)).map(|_| parts[any(parts.len())]).collect::<String>());
+            let text = lines.collect::<Vec<_>>().join("\n");
+            let drawn = within(&text);
+            assert_eq!(codes(&drawn), codes(&text), "{text}\n\nis drawn as\n\n{drawn}");
+            bounded += usize::from(drawn != text);
+        }
+        assert!(bounded > 1000, "only {bounded} were too deep");
+    }
+
     #[test]
     fn endless_joined_emoji_get_gaps_between_them_and_nothing_else_does() {
         for one in ["👩‍👩‍👧‍👦", "🇵🇱", "👦🏽", "❤\u{fe0f}‍🔥", "👩‍👩‍👧‍👦🏽🇵🇱😂"]

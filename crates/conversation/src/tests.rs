@@ -1510,6 +1510,17 @@ fn a_step_that_returned_only_a_picture_names_it() {
 }
 
 #[test]
+fn what_a_step_said_covers_nothing_else() {
+    let piled = format!("Z{}algo", "\u{301}".repeat(180));
+    let said = types::Step { output: piled, ..step("a", "light_lamp", "", StepState::Done) };
+    let messages = vec![user("m1", 1, "Read."), reply("m2", 1, 1, vec![Part::Step(Box::new(said))])];
+    let mut s = with(Look::dark(), messages, Vec::new());
+    s.part.room_mut(ROOM).open.extend(["turn-m1".to_owned(), format!("step-{ROOM}-a")]);
+    let shown = words(&mut open(s));
+    assert!(shown.contains("algo") && !shown.contains(&"\u{301}".repeat(5)), "{shown}");
+}
+
+#[test]
 fn a_closed_thread_shows_that_something_new_is_in_it() {
     let mut s = chat(Look::dark());
     s.part.room_mut(ROOM).news = None;
