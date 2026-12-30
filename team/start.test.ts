@@ -1673,6 +1673,20 @@ test("a note that a power cut left half written keeps nobody from starting", asy
 	}
 })
 
+test("whoever changes the rules and ends the server at once gets none that reads them", async () => {
+	version("one", "app")
+	openApp()
+	await until("the window", () => versions().length === 1)
+	const server = Number(running("opencode", `--port\0${port}\0`)[0])
+	appendFileSync(join(kept().app, "team/config/opencode.json"), " ")
+	process.kill(server, "SIGKILL")
+	await until("the reason", () => written("problems") !== "")
+	expect(written("problems")).toContain("team/config/opencode.json changed or went away while it ran")
+	await Bun.sleep(2000)
+	expect(running("opencode", `--port\0${port}\0`)).toEqual([])
+	expect(readFileSync(join(home, ".local/share/projectile-committing/server.log"), "utf8").match(/listening/g)?.length).toBe(1)
+})
+
 test("when the rules of the agents go away under a team, its server is gone before it can do without them", async () => {
 	version("one", "app")
 	openApp()
