@@ -15,6 +15,7 @@ use types::{
 };
 
 use crate::actions::{self, On};
+use crate::bounds;
 use crate::links::{self, Leads};
 use crate::page::{Goes, Page, Row, Turn, What, is_quiet, said, when};
 use crate::state::{Asks, Kind, Older, Room, Step, Way, Writing};
@@ -603,7 +604,9 @@ fn words<H: ConversationHost>(s: &H, d: &Drawing, id: &str, original: &str, live
 
 fn markdown<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str, live: bool) -> El {
     let view = said_in::<H>(d, id, words).streaming(live);
-    drawn(d, s.conversation().room(&d.session).pace.fade(id, live, s.clock()).into_iter().fold(view, Markdown::reveal))
+    let Some(fade) = s.conversation().room(&d.session).pace.fade(id, live, s.clock()) else { return drawn(d, view) };
+    // A table opens downward, and that too would fall behind.
+    drawn(d, view.reveal(fade).streaming_motion(fade > 0.0))
 }
 
 /// Each text would be a selection of its own. Without that, one goes on across messages.
@@ -628,13 +631,15 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
     let careful: Vec<String> = links::disguised(words).into_iter().map(|(_, leads)| leads).collect();
     let key = format!("text-{id}");
     let link = d.link.as_ref().filter(|(path, _)| path.split('/').any(|part| part == key));
-    look::ringed_link(Markdown::new(words.trim()), &d.look, link.map(|(_, to)| &**to))
+    let words = &*bounds::within(words.trim());
+    look::ringed_link(Markdown::new(words), &d.look, link.map(|(_, to)| &**to))
         .key(key)
         .selectable(true)
         .hard_breaks(true)
         .html_as_text(true)
         .wrap_anywhere(true)
         .scroll_wide(true)
+        .windowed(bounds::is_cut(words))
         // For a pointer that rests on it, and for a screen reader.
         .link_help(|address| Some(format!("Leads to {address}")))
         .on_link_tx(move |s: &mut H, link, tx| {
@@ -1280,7 +1285,8 @@ fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, labe
             s.conversation_mut().room_mut(&session).toggle(&toggled, now);
         });
     let inside = room.draws(key).then(|| {
-        let words = rune::text(words.trim().to_owned()).font(text::SMALL).color(look.muted).selectable(true);
+        let words =
+            rune::text(look::unpiled(words.trim()).into_owned()).font(text::SMALL).color(look.muted).selectable(true);
         row()
             .w_full()
             .pl(space::XS + size::SMALL_SIGN + space::S)
