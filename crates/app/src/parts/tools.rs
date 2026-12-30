@@ -119,6 +119,10 @@ impl ToolsHost for App {
         let before = self.tools.file.setups().clone();
         save(self, &before, outside);
     }
+    fn back(&mut self, tx: &mut Tx) {
+        let place = self.info().map_or(host::Place::Home, |session| host::Place::Session(session.id.clone()));
+        self.go(place, tx);
+    }
     /// It opens beside a conversation of the page's project, because a terminal belongs to one: the open one, or the latest.
     /// Without any it is a new one, which the server takes once something is written there.
     fn terminal(&mut self, run: Run, _: &mut Tx) {

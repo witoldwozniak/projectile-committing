@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use look::space;
-use projects::{Offered, Places, ProjectsHost, Wanted};
+use projects::{Offered, Places, ProjectsHost, Provider, Wanted};
 use rune::{El, KeyEvent, Tx, Waker, col};
 use text_box::commands::{self, Own, What};
 use types::agents::When;
@@ -12,6 +12,7 @@ use types::{Agents as _, Command, Prompt, State, Update, tracker};
 
 pub mod delivery;
 mod icons;
+mod pictures;
 mod records;
 
 use host::Host as _;
@@ -19,6 +20,7 @@ use host::Host as _;
 use crate::app::{App, Page};
 use crate::view::troubles;
 
+pub use ::projects::{bring_back, decided};
 #[cfg(test)]
 pub use ::projects::{going_on, working};
 pub use ::projects::{is_ours, page as start_page, shows_itself, turn_to};
@@ -29,6 +31,7 @@ pub struct Part {
     /// Whether a window too narrow for both shows the display instead of the chat.
     pub canvas_first: bool,
     icons: icons::Files,
+    pictures: pictures::Pictures,
     pub delivery: delivery::Link,
     records: records::Records,
     /// The projects whose catalogs were asked for since the server was reached.
@@ -125,6 +128,12 @@ impl ProjectsHost for App {
         }
         commands::run(self, session, &one.what, tx);
     }
+    fn arrange(&mut self) {
+        App::arrange(self);
+    }
+    fn take_picture(&mut self, home: &str, file: Option<&std::path::Path>) {
+        pictures::take(self, home, file);
+    }
     fn sums_up(&self) -> Option<bool> {
         Some(super::overview::by_itself(self))
     }
@@ -183,6 +192,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     for (home, bytes) in s.projects.icons.found() {
         projects::found_icon(s, &home, bytes);
     }
+    pictures::poll(s);
     records::poll(s);
     if std::mem::take(&mut s.projects.look_for_tasks) {
         for directory in projects::need_catalogs(s) {
@@ -246,9 +256,19 @@ pub fn taskbar(s: &App) -> El {
     ::projects::side(s)
 }
 
+fn provider(s: &App) -> Provider {
+    let known = s.directory_of(s.here()).and_then(|directory| s.store.catalog(directory)?.as_ref().ok());
+    match known {
+        Some(catalog) if !catalog.models.is_empty() => Provider::Connected,
+        // The first list of a server that is starting can be empty.
+        _ if ::text_box::without_provider(s, s.here()).is_some() => Provider::Missing,
+        _ => Provider::Unknown,
+    }
+}
+
 /// Home, or the page for usage or settings, under what went wrong.
 pub fn home(s: &App, places: Places) -> El {
-    let places = Places { provider: ::text_box::without_provider(s, s.here()), ..places };
+    let places = Places { provider: provider(s), ..places };
     let page = ::projects::view_page(s, places).grow(1.0).min_h(0.0);
     // Below the page: what goes wrong is said in the first seconds too, and would push away what the user is about to click.
     col().key("start").child(page).children(troubles(s, s.trouble()))

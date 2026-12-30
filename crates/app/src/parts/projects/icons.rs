@@ -129,7 +129,7 @@ fn place(file: &File, path: &Path) -> Option<PathBuf> {
 }
 
 /// Whether this is an SVG, whatever its name says: its first element is the picture.
-fn svg(text: &[u8]) -> bool {
+pub(super) fn svg(text: &[u8]) -> bool {
     let Ok(mut rest) = std::str::from_utf8(text) else { return false };
     // What may stand before it.
     loop {
