@@ -103,6 +103,11 @@ fn find<H: DisplayHost>(s: &H, session: &str, name: &str) -> Option<(String, boo
     Some((found.id.clone(), found.runs))
 }
 
+/// What the shell of the terminal `id` calls itself, when the window is attached to it.
+pub fn title<H: DisplayHost>(s: &H, id: &str) -> Option<String> {
+    s.display().terminals.open.get(id).map(|open| open.session.snapshot().title.clone())
+}
+
 /// Breaks the connection to the terminal `id`.
 #[cfg(test)]
 pub fn break_off<H: DisplayHost>(s: &mut H, id: &str) {

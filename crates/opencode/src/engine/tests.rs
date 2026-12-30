@@ -1919,7 +1919,8 @@ fn ran_with(metadata: Value) -> Value {
 fn an_old_list_shows_neither_a_terminal_nor_a_message_again() {
     let (mut code, mut window) = (new(), Window::default());
     exists(&mut code);
-    let terminal = |id: &str| types::agents::Terminal { id: id.into(), name: "sh".into(), runs: true };
+    let terminal =
+        |id: &str| types::agents::Terminal { id: id.into(), name: "sh".into(), runs: true, ..Default::default() };
     let list = |look, ids: &[&str]| {
         let terminals = ids.iter().map(|id| terminal(id)).collect();
         Heard::Terminals { session: ROOT.into(), look, terminals }

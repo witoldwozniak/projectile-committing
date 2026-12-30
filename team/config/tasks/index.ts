@@ -291,10 +291,10 @@ const plugin: Plugin.Plugin = {
 		})
 		await ctx.tool.hook("execute.after", ({ sessionID, id }) => manager.duels.runs(sessionID, id, false))
 
-		// A button of the window, or typed: `/update-now`.
+		// A button of the window, or typed: `/report`.
 		await ctx.command.transform((editor) =>
 			editor.add({
-				name: "update-now",
+				name: "report",
 				description: "Has the Coordinator say how the project stands, on the home screen",
 				execute: () => manager.askForReport(home, true),
 			}),
