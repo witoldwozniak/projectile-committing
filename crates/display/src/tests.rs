@@ -1873,6 +1873,33 @@ fn typed_text_stays_when_its_file_stops_being_text() {
 }
 
 #[test]
+fn a_save_that_goes_on_failing_is_said_once_and_ends_when_there_is_room() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    files::typed(&mut stage, &id("src/lamp.rs"), "my words");
+    stage.now += 2_000;
+    let why = |ticket| Update::Refused { ticket, why: Refusal::Failed("There is no room.".into()) };
+    let is_write = |done: &Done| matches!(done, Done::Sent(Command::Write { .. }));
+    let mut writes = 0;
+    let mut quiet = Vec::new();
+    for _ in 0..3 {
+        poll(&mut stage, &mut Tx::default());
+        let write = Ticket(stage.done.iter().rposition(is_write).expect("it is saved") as u64 + 1);
+        assert_eq!(stage.done.iter().filter(|done| is_write(done)).count(), writes + 1);
+        writes += 1;
+        quiet.push(shows_itself(&stage.part, &why(write)));
+        hear(&mut stage, &why(write), &mut Tx::default());
+        // It is read again, and is as it was.
+        poll(&mut stage, &mut Tx::default());
+        arrives(&mut stage, "src/lamp.rs", LAMP.as_bytes(), "1");
+        poll(&mut stage, &mut Tx::default());
+        assert_eq!(stage.done.iter().filter(|done| is_write(done)).count(), writes, "not at once again");
+        assert_eq!(stage.part.files.stuck(&id("src/lamp.rs")), Some("There is no room."));
+        stage.now += 15_000;
+    }
+    assert_eq!(quiet, [false, true, true]);
+}
+
+#[test]
 fn a_tab_that_closes_with_unsaved_text_says_so_and_the_next_window_offers_it_again() {
     let mut stage = clash(Look::dark());
     hear(&mut stage, &Update::Connected, &mut Tx::default());
