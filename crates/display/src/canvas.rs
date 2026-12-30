@@ -111,6 +111,12 @@ pub enum Ask {
     Resize {
         ratio: f32,
     },
+    /// Puts the tab on the side `side`, before another one or at the end.
+    Move {
+        tab: String,
+        side: usize,
+        before: Option<String>,
+    },
     /// The user types in this file: agents wait until then.
     Typing {
         path: String,
@@ -146,6 +152,10 @@ impl Question {
             Ask::Close { tab } => ("close", json!({"session": session, "tab": tab})),
             Ask::Resize { ratio } => ("resize", json!({"session": session, "ratio": ratio})),
             Ask::Typing { path, until } => ("typing", json!({"session": session, "path": path, "until": until})),
+            Ask::Move { tab, side, before: Some(before) } => {
+                ("move", json!({"session": session, "tab": tab, "side": side, "before": before}))
+            }
+            Ask::Move { tab, side, before: None } => ("move", json!({"session": session, "tab": tab, "side": side})),
             Ask::Terminal { tab, id } => ("terminal", json!({"session": session, "tab": tab, "id": id})),
             Ask::TypingIn { tab, until } => ("typing", json!({"session": session, "tab": tab, "until": until})),
         };
@@ -419,6 +429,7 @@ mod tests {
             ("close", Ask::Close { tab: "3".into() }, vec!["1"]),
             ("show-terminal", show(Item::Terminal { name: "Terminal 1".into(), id: None }, false), vec!["4"]),
             ("terminal", Ask::Terminal { tab: "4".into(), id: "pty_lamps".into() }, vec!["4"]),
+            ("move", Ask::Move { tab: "4".into(), side: 0, before: Some("1".into()) }, vec!["4"]),
         ];
         for (name, ask, front) in asks {
             let path = format!("{}/../../format/display/{name}.json", env!("CARGO_MANIFEST_DIR"));

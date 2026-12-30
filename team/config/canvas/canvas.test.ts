@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { inside } from "./files.ts"
-import { type Canvas, type Change, close, current, describe as describeCanvas, EMPTY, type Item, open, Refusal, resize, show, tabs } from "./layout.ts"
+import { type Canvas, type Change, close, current, describe as describeCanvas, EMPTY, type Item, move, open, Refusal, resize, show, tabs } from "./layout.ts"
 import { Store } from "./store.ts"
 import { targets, Typing } from "./typing.ts"
 
@@ -69,6 +69,23 @@ describe("layout", () => {
 		expect(seen(show(typed, file("c"), false, asked()))).toEqual(["a b C"])
 	})
 
+	test("the user drags tabs in their row and to the other side", () => {
+		const canvas = after("a", "b", "c")
+		expect(seen(move(canvas, "3", 0, "1"))).toEqual(["C a b"])
+		expect(seen(move(canvas, "1", 0, "3"))).toEqual(["b A c"])
+		expect(seen(move(canvas, "1", 0))).toEqual(["b c A"])
+		expect(seen(move(canvas, "2", 0, "2"))).toEqual(["a B c"])
+		// The second side comes with the first tab there, and goes with the last.
+		const split = move(canvas, "1", 1)
+		expect([seen(split), split.front]).toEqual([["b C", "A"], 1])
+		const both = move(split, "3", 1, "1")
+		expect([seen(both), both.front]).toEqual([["B", "C a"], 1])
+		const back = move(both, "2", 1)
+		expect([seen(back), back.front]).toEqual([["c a B"], 0])
+		expect(() => move(after("a"), "1", 1)).toThrow("There is no side 1")
+		expect(() => move(canvas, "9", 0)).toThrow("There is no tab 9")
+	})
+
 	test("what an agent shows waits behind what the user may look at", () => {
 		expect(seen(show(EMPTY, file("a"), false, agent()))).toEqual(["A"])
 		const canvas = show(after("a", "b"), file("c"), false, agent())
@@ -127,11 +144,12 @@ describe("layout", () => {
 			const typed = canvas.sides[canvas.front]?.open
 			const who = pick([user, agent(), agent(...(typed ? [typed] : []))])
 			try {
-				const what = pick([0, 1, 2, 3, 4, 5])
+				const what = pick([0, 1, 2, 3, 4, 5, 6])
 				if (what === 0) canvas = close(canvas, pick([undefined, ...ids, ...ids]), who)
 				else if (what === 1) canvas = open(canvas, pick(ids))
+				else if (what === 6) canvas = move(canvas, pick(ids), pick([0, 1]), pick([undefined, ...ids]))
 				else canvas = show(canvas, file(pick(["a", "b", "c", "d", "e", "f"])), pick([true, false]), who)
-				if (what !== 1 && who.by === "agent" && who.typed.size > 0) expect(canvas.sides[canvas.front]!.open).toBe(typed!)
+				if (what !== 1 && what !== 6 && who.by === "agent" && who.typed.size > 0) expect(canvas.sides[canvas.front]!.open).toBe(typed!)
 			} catch (problem) {
 				if (!(problem instanceof Refusal)) throw problem
 				refused++

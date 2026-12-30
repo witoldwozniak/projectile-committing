@@ -84,6 +84,7 @@ pub struct State {
     before: shortcuts::Before,
     /// What the user closed, by its session, the last one at the end.
     closed: Vec<(String, Item)>,
+    dragged: tabs::Dragged,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
     comments: comment::Comments,

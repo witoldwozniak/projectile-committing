@@ -10,7 +10,7 @@ import { FOLDER } from "../setups/made.ts"
 import { beside } from "./beside.ts"
 import { inside } from "./files.ts"
 import kinds from "./kinds.json"
-import { type Canvas, close, describe, found, type Item, open, Refusal, resize, show, tabs } from "./layout.ts"
+import { type Canvas, close, describe, found, type Item, move, open, Refusal, resize, show, tabs } from "./layout.ts"
 import { Store } from "./store.ts"
 import { Trash } from "./trash.ts"
 import { Typing } from "./typing.ts"
@@ -36,6 +36,7 @@ const RPC = {
 			errors: refused,
 		},
 		beside: { input: object({ path: text }), output: object({ data: { type: "string" } }), errors: refused },
+		move: { input: { ...object({ session: text, tab: text, side: { type: "integer", minimum: 0, maximum: 1 } }), properties: { session: text, tab: text, side: { type: "integer", minimum: 0, maximum: 1 }, before: text } }, output: layout, errors: refused },
 		terminal: { input: object({ session: text, tab: text, id: text }), output: layout, errors: refused },
 		typing: { input: { ...object({ session: text, until: { type: "integer" } }), properties: { session: text, until: { type: "integer" }, path: text, tab: text } }, output: layout, errors: refused },
 		keep: { input: object({ session: text, path: text }), output: object({ path: text }), errors: refused },
@@ -137,6 +138,10 @@ const plugin: Plugin.Plugin = {
 			resize: (input, failures) => {
 				const { session, ratio } = input as { session: string; ratio: number }
 				return told(store.change(session, (canvas) => resize(canvas, ratio)), failures)
+			},
+			move: (input, failures) => {
+				const { session, tab, side, before } = input as { session: string; tab: string; side: number; before?: string }
+				return told(store.change(session, (canvas) => move(canvas, tab, side, before)), failures)
 			},
 			terminal: (input, failures) => {
 				const { session, tab, id } = input as { session: string; tab: string; id: string }

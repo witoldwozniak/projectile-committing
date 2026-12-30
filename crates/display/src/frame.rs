@@ -20,9 +20,14 @@ pub fn key(session: &str) -> String {
     format!("display-{session}")
 }
 
+/// Whether two sides have room beside each other.
+pub fn has_room(state: &State, session: &str) -> bool {
+    state.rooms.get(&key(session)).is_some_and(|[width, _]| *width >= BOTH)
+}
+
 /// The tabs that are on screen: the one in front of each side, or without room only where something was opened last.
 pub fn fronts<'a>(state: &State, canvas: &'a Canvas, session: &str) -> Vec<&'a Tab> {
-    if state.rooms.get(&key(session)).is_some_and(|[width, _]| *width >= BOTH) {
+    if has_room(state, session) {
         return canvas.sides.iter().map(Side::front).collect();
     }
     canvas.sides.get(canvas.front).map(Side::front).into_iter().collect()
@@ -50,7 +55,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str) -> El {
 fn sides<H: DisplayHost>(s: &H, session: &str, canvas: &Canvas) -> El {
     let look: &Look = s.look();
     // In the same place as with another beside it, so that nothing fades when that one comes or goes.
-    let alone = |side: El| col().w_full().h_full().child(side.key("side-0"));
+    let alone = |side: El| col().w_full().h_full().child(side.key("side-0")).children(tabs::half(s, session));
     let (Some(first), second) = (canvas.sides.first(), canvas.sides.get(1)) else {
         return alone(side(s, session, 0, &[], None, false));
     };
@@ -215,7 +220,7 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .children(beyond)
         .children(list)
         .child(row().key("plus").shrink_by(0.0).px(space::XS).child(plus))
-        .child(rune::spacer())
+        .child(tabs::end(s, session, at))
         .children(over.map(|over| row().key("beside").shrink_by(0.0).pr(space::XS).child(over)));
     let empty = tabs.is_empty();
     let is_offering = empty || s.display().plus.get(session) == Some(&at);

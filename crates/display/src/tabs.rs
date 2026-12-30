@@ -1,13 +1,112 @@
 //! The tabs of a side: what each does, their menu, and the list of all when the row has no room for them.
 
 use host::keys;
-use look::{Look, motion, space, text};
-use rune::{El, PopupItem, PopupMenu, Tx, col, el, row};
+use look::{Look, motion, size, space, text};
+use rune::{DragPayload, El, PayloadHoverPhase, PopupItem, PopupMenu, Tx, col, el, row};
 use rune_theme_opencode::icons;
 use types::Item;
 
-use crate::canvas::Tab;
+use crate::canvas::{Ask, Tab};
 use crate::{DisplayHost, frame, shortcuts, web};
+
+/// A tab on its way to another place.
+#[derive(Clone, Debug, PartialEq)]
+struct Carried {
+    session: String,
+    tab: String,
+}
+
+/// What the user drags, and what is under it.
+#[derive(Default)]
+pub struct Dragged {
+    is: bool,
+    over: Option<Place>,
+}
+
+/// Where a tab can be dropped.
+#[derive(Clone, Debug, PartialEq)]
+enum Place {
+    /// On this tab: it goes to its place, and that one makes room.
+    Tab(String),
+    /// At the end of this side.
+    End(usize),
+    /// On a side of its own.
+    Beside,
+}
+
+/// Has `on` take a tab of `session` that is dropped there.
+fn takes<H: DisplayHost>(on: El, session: &str, place: Place) -> El {
+    let (of, here, over) = (session.to_owned(), session.to_owned(), place.clone());
+    on.accepts_payload(move |_: &H, payload| {
+        payload.downcast_ref::<Carried>().is_some_and(|carried| carried.session == of)
+    })
+    .on_payload_hover(move |s: &mut H, hover, _: &mut Tx| {
+        let now = &mut s.display_mut().dragged.over;
+        if hover.phase() != PayloadHoverPhase::Leave {
+            *now = Some(over.clone());
+        } else if now.as_ref() == Some(&over) {
+            *now = None;
+        }
+    })
+    .on_payload_drop_as(move |s: &mut H, carried: &Carried, _, _: &mut Tx| drops(s, &here, &carried.tab, &place))
+}
+
+/// The user drops the tab `tab` at `place`.
+fn drops<H: DisplayHost>(s: &mut H, session: &str, tab: &str, place: &Place) {
+    let Some(canvas) = s.display().canvases.get(session) else { return };
+    let at = |id: &str| {
+        let sides = canvas.sides.iter().enumerate();
+        sides
+            .flat_map(|(side, tabs)| tabs.tabs.iter().enumerate().map(move |(at, tab)| (side, at, tab)))
+            .find(|(.., tab)| tab.id == id)
+            .map(|(side, at, _)| (side, at))
+    };
+    let Some(from) = at(tab) else { return };
+    let (side, before) = match place {
+        Place::Tab(on) if on == tab => return,
+        Place::Tab(on) => {
+            let Some((side, to)) = at(on) else { return };
+            // From the left it goes behind that one, or it would never get to the end.
+            let passes = from.0 == side && from.1 < to;
+            let next = canvas.sides[side].tabs.get(to + 1).map(|tab| tab.id.clone());
+            (side, if passes { next } else { Some(on.clone()) })
+        }
+        // A row for both sides ends with the last one.
+        Place::End(_) if !frame::has_room(s.display(), session) => (canvas.sides.len() - 1, None),
+        Place::End(side) => (*side, None),
+        Place::Beside => (canvas.sides.len(), None),
+    };
+    crate::ask(s, session, Ask::Move { tab: tab.to_owned(), side, before });
+}
+
+/// The free room behind the tabs of the side `at`, where one can be dropped too.
+pub fn end<H: DisplayHost>(s: &H, session: &str, at: usize) -> El {
+    let is_over = s.display().dragged.over == Some(Place::End(at));
+    let room = el().key(format!("end-of-tabs-{at}")).h_full().grow(1.0).min_w(0.0);
+    let room = if is_over { room.fill(s.look().selected) } else { room };
+    takes::<H>(room, session, Place::End(at))
+}
+
+/// While a tab is dragged, the right half of the only side takes it, and becomes a side of its own.
+pub fn half<H: DisplayHost>(s: &H, session: &str) -> Option<El> {
+    let state = s.display();
+    let has_more =
+        state.canvases.get(session).is_some_and(|canvas| canvas.sides.len() == 1 && canvas.tabs().count() > 1);
+    let is_offered = state.dragged.is && has_more && frame::has_room(state, session);
+    is_offered.then(|| {
+        let look: &Look = s.look();
+        let is_over = state.dragged.over == Some(Place::Beside);
+        let half = el().key("half").grow(1.0).min_w(0.0).h_full();
+        let half = if is_over { half.fill(look.accent.alpha(0.18)) } else { half };
+        let half = takes::<H>(half, session, Place::Beside);
+        row().w_full().h_full().child(rune::spacer()).child(half).pin(
+            Some(0.0),
+            Some(size::HEADING),
+            Some(0.0),
+            Some(0.0),
+        )
+    })
+}
 
 /// The menu of the other mouse button on the tab `id`.
 fn menu<H: DisplayHost>(s: &mut H, session: &str, id: &str, at: (f32, f32), tx: &mut Tx) {
@@ -135,8 +234,12 @@ pub fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         )
         .child(close);
     let (session, id, item) = (session.to_owned(), tab.id.clone(), tab.item.clone());
+    let place = Place::Tab(id.clone());
+    let ground = if s.display().dragged.over.as_ref() == Some(&place) { look.hover } else { ground };
+    let carried = Carried { session: session.clone(), tab: id.clone() };
+    let of = session.clone();
     let (closes, asks) = ((session.clone(), id.clone(), item.clone()), (session.clone(), id.clone()));
-    row()
+    let tab = row()
         .key(format!("tab-{}", tab.id))
         .role("tab")
         .label(if is_new { format!("{name}, new") } else { name })
@@ -158,4 +261,8 @@ pub fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .on_press(move |s: &mut H, _: &mut Tx| shortcuts::open(s, &session, &id, &item))
         .on_middle_press(move |s: &mut H, _: &mut Tx| shortcuts::close(s, &closes.0, &closes.1, &closes.2))
         .on_secondary_press(move |s: &mut H, at, tx: &mut Tx| menu(s, &asks.0, &asks.1, (at.x, at.y), tx))
+        .on_drag_payload(move |_: &H| Some(DragPayload::new(carried.clone())))
+        .on_payload_drag_start(|s: &mut H, _, _: &mut Tx| s.display_mut().dragged.is = true)
+        .on_payload_drag_end(|s: &mut H, _, _: &mut Tx| s.display_mut().dragged = Dragged::default());
+    takes::<H>(tab, &of, place)
 }

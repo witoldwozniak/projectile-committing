@@ -115,6 +115,25 @@ export function open(canvas: Canvas, id: string): Canvas {
 	return { ...canvas, revision: canvas.revision + 1, sides, front }
 }
 
+/** The user drags the tab `id` to the side `side`, before the tab `before` or to the end. A second side comes with the first tab
+ * that is dragged there. */
+export function move(canvas: Canvas, id: string, side: number, before?: string): Canvas {
+	const from = sideOf(canvas, id)
+	const tab = canvas.sides[from]!.tabs.find((one) => one.id === id)!
+	const alone = canvas.sides[from]!.tabs.length === 1
+	if (side > 1 || side > canvas.sides.length || (side === canvas.sides.length && alone)) throw new Refusal(`There is no side ${side} for tab ${id}.`)
+	const sides = canvas.sides.map((side) => ({ ...side, tabs: [...side.tabs] }))
+	if (before !== id) {
+		remove(sides[from]!, id)
+		const to = (sides[side] ??= { open: id, tabs: [] })
+		const at = to.tabs.findIndex((one) => one.id === before)
+		to.tabs.splice(at < 0 ? to.tabs.length : at, 0, tab)
+	}
+	sides[before === id ? from : side]!.open = id
+	const moved = tidy({ ...canvas, revision: canvas.revision + 1, sides })
+	return { ...moved, front: sideOf(moved, id) }
+}
+
 /** Takes a tab away, or all of them. One that the user is in stays, and the agent is done with it. */
 export function close(canvas: Canvas, id: string | undefined, change: Change): Canvas {
 	const typed = change.by === "agent" ? change.typed : new Set<string>()

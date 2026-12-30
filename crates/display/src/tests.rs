@@ -3259,6 +3259,56 @@ fn a_tab_has_a_menu_and_closes_with_the_middle_button() {
     assert!(asked(&drawn.state).iter().all(|(method, _)| method != "open"));
 }
 
+/// Presses the tab `tab`, and lets it go over `to`.
+fn drags(drawn: &mut Runtime<Window>, tab: &str, to: &str) -> Option<Value> {
+    drawn.state.done.clear();
+    let (x, y) = drawn.find(tab).expect("the tab is there");
+    drawn.pointer_move(x, y);
+    drawn.pointer_down(x, y);
+    for step in 1..6 {
+        drawn.pointer_move(x + 4.0 * step as f32, y);
+        drawn.frame(1.0 / 60.0);
+    }
+    let (x, y) = drawn.find(to).unwrap_or_else(|| panic!("nothing is dropped on {to}"));
+    drawn.pointer_move(x, y);
+    drawn.frame(1.0 / 60.0);
+    drawn.pointer_up(x, y);
+    (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    assert!(drawn.find("half").is_none(), "it is offered only while something is dragged");
+    let asked = asked(&drawn.state);
+    assert!(asked.iter().all(|(method, _)| method == "move"), "a drag is no click: {asked:?}");
+    asked.into_iter().next().map(|(_, input)| input)
+}
+
+#[test]
+fn tabs_are_dragged_to_another_place_and_to_the_other_side() {
+    let files = &[&[(a("docs/guide.md"), true), (a("src/lamp.rs"), false), (changes(), false)][..]];
+    let mut row = drawn(shows(Look::dark(), files), (1400.0, 800.0));
+    let id = |drawn: &Runtime<Window>, side: usize, at: usize| {
+        drawn.state.part.canvases.get(ROOT).unwrap().sides[side].tabs[at].id.clone()
+    };
+    let (first, second, third) = (id(&row, 0, 0), id(&row, 0, 1), id(&row, 0, 2));
+    let tab = |id: &str| format!("tab-{id}");
+    let moves = |tab: &str, side: usize, before: Option<&str>| {
+        let mut moves = json!({"session": ROOT, "tab": tab, "side": side});
+        before.into_iter().for_each(|before| moves["before"] = before.into());
+        Some(moves)
+    };
+    // To the left it takes the place of that one, and to the right too.
+    assert_eq!(drags(&mut row, &tab(&third), &tab(&first)), moves(&third, 0, Some(&first)));
+    assert_eq!(drags(&mut row, &tab(&first), &tab(&second)), moves(&first, 0, Some(&third)));
+    assert_eq!(drags(&mut row, &tab(&first), &tab(&third)), moves(&first, 0, None));
+    assert_eq!(drags(&mut row, &tab(&first), "end-of-tabs-0"), moves(&first, 0, None));
+    assert_eq!(drags(&mut row, &tab(&second), "half"), moves(&second, 1, None));
+    assert_eq!(drags(&mut row, &tab(&second), &tab(&second)), None);
+    // Between two sides.
+    let sides = &[&[(a("docs/guide.md"), true), (a("docs/rooms.csv"), false)][..], &[(a("src/lamp.rs"), true)]];
+    let mut both = drawn(shows(Look::dark(), sides), (1400.0, 800.0));
+    let (guide, lamp) = (id(&both, 0, 0), id(&both, 1, 0));
+    assert_eq!(drags(&mut both, &tab(&guide), &tab(&lamp)), moves(&guide, 1, Some(&lamp)));
+    assert_eq!(drags(&mut both, &tab(&guide), "end-of-tabs-1"), moves(&guide, 1, None));
+}
+
 /// The last one first, and none that is open by now.
 #[test]
 fn closed_tabs_open_again() {
