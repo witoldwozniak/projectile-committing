@@ -166,9 +166,9 @@ impl Web {
                     let _ = beside.reply.send(Content::Base64(data.to_owned()));
                     return true;
                 }
-                None => "The plugin's answer has no content.",
+                None => "It arrived without content.",
             },
-            Err(DisplayRefusal::NoPlugin) => "This OpenCode server doesn't have the display's plugin.",
+            Err(DisplayRefusal::NoPlugin) => "It gets such files when you open the app from its icon.",
             Err(DisplayRefusal::Refused(why) | DisplayRefusal::Failed(why)) => why,
         };
         self.not_brought(ticket, words)
@@ -686,6 +686,23 @@ fn addresses<H: DisplayHost>(s: &mut H) {
 }
 
 /// A page of the web on a tab.
+/// What the page on the tab `tab` calls itself.
+pub fn title<H: DisplayHost>(s: &H, session: &str, tab: &str) -> Option<String> {
+    let shown = s.display().web.tab(&Page::Tab(session.to_owned(), tab.to_owned()))?;
+    // A page can call itself anything, at any length.
+    let title: String = shown.title.trim().chars().take(TITLE).collect();
+    (!title.is_empty()).then(|| look::unseen::spelled(&title))
+}
+
+/// The address of the page on the tab `tab`, wherever it went.
+pub fn address_of<H: DisplayHost>(s: &H, session: &str, tab: &str) -> Option<String> {
+    let shown = s.display().web.tab(&Page::Tab(session.to_owned(), tab.to_owned()))?;
+    (!shown.url.is_empty()).then(|| shown.url.clone())
+}
+
+/// So many letters of a page's title are on its tab.
+const TITLE: usize = 80;
+
 pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, profile: Profile) -> El {
     let look: &Look = s.look();
     let web = &s.display().web;

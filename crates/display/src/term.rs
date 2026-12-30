@@ -218,7 +218,8 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
                 s.send(Command::StartTerminal { session: session.clone(), name: name.clone(), command: None });
                 crate::show(s, &session, Item::Terminal { name: name.clone(), id: None }, host::Beside::Tab, tx);
             });
-            return frame::note(look, &words, "").child(button);
+            return frame::note(look, &words, "A terminal ends with its shell, and all of them when the app closes.")
+                .child(button);
         }
         Err(many) => {
             return frame::note(

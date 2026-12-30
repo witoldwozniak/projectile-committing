@@ -108,9 +108,12 @@ fn decoded(path: &str) -> Option<String> {
 pub fn follow<H: DisplayHost>(s: &mut H, session: &str, link: &str, in_file: Option<&str>, other: bool, tx: &mut Tx) {
     let directory = s.directory(session).unwrap_or_default();
     let (web, file) = (s.settings().web_links, s.settings().file_links);
+    // Out of a file on the display it opens there too. The setting is about links in messages, where a dialog leaves the display
+    // as it is.
+    let on_display = in_file.is_some() && !s.display().has_dialog();
     let how = match file {
-        FileLinks::Dialog => Beside::Over,
-        FileLinks::Display => Beside::Tab,
+        FileLinks::Dialog if !on_display => Beside::Over,
+        FileLinks::Dialog | FileLinks::Display => Beside::Tab,
     };
     match leads(link, in_file, &directory) {
         // The user clicked, so the page gets the user's own sign-ins.
