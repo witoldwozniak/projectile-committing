@@ -78,7 +78,8 @@ async function main() {
 
 	const [entries, icons] = [join(menuFolder(), "applications"), join(menuFolder(), "icons/hicolor/scalable/apps")]
 	const doubt = there(HOME) ? doubts(HOME, home, ["app", "app.next", "app.old", ...parts[0]!.marks]) : undefined
-	const versions = [app, next, old, `${app}.new`, `${app}.between`, first, log, before, returned]
+	// The updater's folder has only what it fetched and built, and takes the most room.
+	const versions = [app, next, old, `${app}.new`, `${app}.between`, first, log, before, returned, join(HOME, "update")]
 	const goes = [...IDS.flatMap((id) => [join(entries, `${id}.desktop`), join(icons, `${id}.svg`)]), ...(doubt === undefined ? versions : [])].filter(there)
 	const kept = doubt === undefined ? [] : versions.filter((path) => existsSync(path))
 	if (kept.length > 0) console.log(`This command leaves the app itself alone, because ${doubt}. Remove it yourself if it is yours:\n${list(kept)}\n`)

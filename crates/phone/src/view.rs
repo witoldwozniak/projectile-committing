@@ -189,8 +189,14 @@ fn chat(s: &App) -> El {
     let directory = s.directory(session);
     let foot = match approvals::view(s, session, &directory) {
         Some(request) => request,
-        None if s.writes(session) => text_box::view(s, session),
-        None => projects::thread_foot(s, session),
+        None => {
+            let foot = if s.writes(session) { text_box::view(s, session) } else { projects::thread_foot(s, session) };
+            approvals::after(s, session, foot, |s, session, tx| {
+                if s.writes(session) {
+                    text_box::focus(session, tx);
+                }
+            })
+        }
     };
     let trouble = s.chat_trouble(session).into_iter().enumerate();
     col()
@@ -199,6 +205,7 @@ fn chat(s: &App) -> El {
         .fill(look.chat)
         .child(heading(s, session))
         .child(look::line_across(look))
+        .children(projects::head(s, session))
         .child(conversation::view(s, session))
         .children(trouble.map(|(at, words)| alert(s, &format!("chat-trouble-{at}"), words)))
         .children(approvals::threads(s, session, &directory))
@@ -211,7 +218,8 @@ fn heading(s: &App, session: &str) -> El {
     let project = s.store().home(session).map(|home| s.store().projects.name(home).to_owned());
     let name = rune::text(s.name(session)).role("heading").font(text::HEADING).color(look.text).truncate();
     let project = project.map(|project| rune::text(project).font(text::SMALL).color(look.muted).truncate());
-    let stop = s.store().works(session).then(|| {
+    // The one at the task ends its agent's run too.
+    let stop = (s.store().works(session) && !projects::head_stops(s, session)).then(|| {
         let session = session.to_owned();
         look::button(look, "stop", "Stop").on_press(move |s: &mut App, _: &mut Tx| {
             s.send(Command::Stop { session: session.clone() });

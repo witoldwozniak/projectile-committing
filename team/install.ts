@@ -33,10 +33,12 @@ const LAST = 20_000
 
 /** Runs it, shows what it writes, and ends everything when it fails. */
 async function run(command: string[], cwd: string, before = "") {
-	// Cargo shows how far it is only in a terminal, so it is told that there is one behind this program.
+	// Cargo shows how far it is only in a terminal, so it is told that there is one behind this program, or the updater.
 	const { isTTY, columns } = process.stderr
-	const progress = isTTY ? { CARGO_TERM_COLOR: "always", CARGO_TERM_PROGRESS_WHEN: "always", CARGO_TERM_PROGRESS_WIDTH: String(columns || 80) } : {}
-	const child = Bun.spawn(command, { cwd, env: { ...process.env, ...progress }, stdio: ["ignore", "inherit", "pipe"] })
+	const progress = isTTY || waits ? { CARGO_TERM_COLOR: "always", CARGO_TERM_PROGRESS_WHEN: "always", CARGO_TERM_PROGRESS_WIDTH: String(columns || 80) } : {}
+	// What the updater starts ends with it, also when that is killed.
+	const bound = waits ? ["setpriv", "--pdeathsig", "TERM", ...command] : command
+	const child = Bun.spawn(bound, { cwd, env: { ...process.env, ...progress }, stdio: ["ignore", "inherit", "pipe"] })
 	const decoder = new TextDecoder()
 	let last = ""
 	for await (const part of child.stderr) {

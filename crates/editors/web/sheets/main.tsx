@@ -3,7 +3,7 @@ import "@univerjs/preset-sheets-core/lib/index.css"
 import english from "@univerjs/preset-sheets-core/locales/en-US"
 import { CommandType, LocaleType, createUniver } from "@univerjs/presets"
 import type { ICellData, IWorkbookData } from "@univerjs/presets"
-import { connect, redoWithBoth, stay } from "../frame"
+import { connect, redoWithBoth, stay, tell } from "../frame"
 import { type Book, type Move, Stored } from "./stored"
 import "./style.css"
 
@@ -103,6 +103,27 @@ api.addEvent(api.Event.SheetEditChanging, ({ worksheet, row, column, value }) =>
 
 // A cell opens and ends without a change of the file. Whether it is open can only be asked a moment later.
 for (const event of [api.Event.SheetEditStarted, api.Event.SheetEditEnded]) api.addEvent(event, () => void setTimeout(changed))
+
+// Univer has no pictures here, and would leave one out without a word.
+window.addEventListener(
+  "paste",
+  (event) => {
+    const { clipboardData, target } = event
+    const [text, html] = ["text/plain", "text/html"].map((kind) => clipboardData?.getData(kind) ?? "")
+    if (html && !/<table/i.test(html) && /\n./.test(text)) {
+      // Univer puts paragraphs of other programs into one cell, one right behind the other. As lines, each gets its own.
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      const lines = new DataTransfer()
+      lines.setData("text/plain", text)
+      target?.dispatchEvent(new ClipboardEvent("paste", { clipboardData: lines, bubbles: true, cancelable: true }))
+      return
+    }
+    const isPicture = [...(clipboardData?.files ?? [])].some(({ type }) => type.startsWith("image/"))
+    if (isPicture && !text) void tell({ say: "A sheet can't hold pictures here, so nothing was pasted." })
+  },
+  true,
+)
 
 // A click on the cells, or on the gray picture that Univer shows until they are drawn, takes the keyboard from the hidden
 // field that Univer types in. After the cells it comes back a moment later, after the gray picture never. A key that is

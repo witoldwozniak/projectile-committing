@@ -1834,7 +1834,7 @@ fn a_chosen_picture_is_copied_and_there_in_the_next_window() {
     std::fs::remove_dir_all(&folder).unwrap();
     app.problem = None;
     // As in the next window: it has only what was kept.
-    app.projects = Default::default();
+    *app.projects = Default::default();
     ::projects::poll(&mut app, &mut Tx::default());
     crate::parts::projects::poll(&mut app, &mut Tx::default());
     assert_eq!((::projects::chosen_pictures(&app).len(), &app.problem), (1, &None));
@@ -4016,6 +4016,18 @@ fn a_window_asks_before_unsaved_changes_in_web_pages_are_lost() {
         host::click(&mut drawn, key);
         assert!(drawn.state.closing.is_none(), "{key}");
         assert_eq!(matches!(drawn.state.leaves, Some(closing::Leaves::Asked(..))), goes_on, "{key}");
+    }
+    // The same before the app starts anew for an update.
+    for (key, goes_on) in [("closing-stay", false), ("closing-anyway", true)] {
+        let mut app = app();
+        app.restarting = true;
+        asks(&mut app, Duration::from_secs(1));
+        let mut drawn = host::draw(app, (900.0, 700.0), crate::view::view);
+        let words = host::words(&mut drawn);
+        assert!(words.contains("Order a lamp") && words.contains("lost when the app restarts"), "{words}");
+        host::click(&mut drawn, key);
+        let asked = matches!(drawn.state.leaves, Some(closing::Leaves::Asked(..)));
+        assert_eq!((asked, drawn.state.restarting), (goes_on, goes_on), "{key}");
     }
     // "×" once more is no answer, however long the question stands: it may be the second half of a double click.
     let (mut app, tx) = (closes_with_the_team().0, &mut Tx::default());
