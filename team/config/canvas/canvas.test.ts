@@ -3,13 +3,15 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { inside } from "./files.ts"
-import { type Canvas, close, current, describe as describeCanvas, EMPTY, type Item, open, Refusal, resize, show, tabs } from "./layout.ts"
+import { type Canvas, type Change, close, current, describe as describeCanvas, EMPTY, type Item, open, Refusal, resize, show, tabs } from "./layout.ts"
 import { Store } from "./store.ts"
 import { targets, Typing } from "./typing.ts"
 
 const LIMIT = 4
 const user = { by: "user" } as const
 const agent = (...typed: string[]) => ({ by: "agent", typed: new Set(typed), limit: LIMIT }) as const
+/** The same, when the user asked to see it. */
+const asked = (...typed: string[]): Change => ({ ...agent(...typed), front: true })
 const file = (path: string): Item => ({ kind: "file", path })
 /** What each side shows, the tab in front in capitals. */
 const seen = (canvas: Canvas) =>
@@ -49,11 +51,11 @@ describe("layout", () => {
 
 	test("the tab that the user is in stays in front, also when an agent closes it", () => {
 		const typed = after("a", "b")
-		const canvas = show(typed, file("c"), false, agent("2"))
+		const canvas = show(typed, file("c"), false, asked("2"))
 		expect(seen(canvas)).toEqual(["a B c"])
-		expect(seen(show(canvas, file("a"), false, agent("2")))).toEqual(["a B c"])
+		expect(seen(show(canvas, file("a"), false, asked("2")))).toEqual(["a B c"])
 		// A narrow window shows only the side in front.
-		const beside = show(typed, file("c"), true, agent("2"))
+		const beside = show(typed, file("c"), true, asked("2"))
 		expect([seen(beside), beside.front]).toEqual([["a B", "C"], 0])
 		const closed = close(canvas, "2", agent("2"))
 		expect(seen(closed)).toEqual(["a B c"])
@@ -64,7 +66,25 @@ describe("layout", () => {
 		expect(seen(close(canvas, undefined, agent("2")))).toEqual(["B"])
 		expect(seen(close(closed, "2", user))).toEqual(["a C"])
 		expect(seen(close(canvas, "2", user))).toEqual(["a C"])
-		expect(seen(show(typed, file("c"), false, agent()))).toEqual(["a b C"])
+		expect(seen(show(typed, file("c"), false, asked()))).toEqual(["a b C"])
+	})
+
+	test("what an agent shows waits behind what the user may look at", () => {
+		expect(seen(show(EMPTY, file("a"), false, agent()))).toEqual(["A"])
+		const canvas = show(after("a", "b"), file("c"), false, agent())
+		expect(seen(canvas)).toEqual(["a B c"])
+		// It is there already, behind or in front, and its lines change.
+		const lines = { kind: "file", path: "b", lines: [3, 5] } as Item
+		expect(seen(show(canvas, file("a"), false, agent()))).toEqual(["a B c"])
+		expect(tabs(show(canvas, lines, false, agent()))[1]).toMatchObject({ item: lines, shown: 4 })
+		// Beside it is room as long as nothing is there. A narrow window goes on showing the first.
+		const beside = show(canvas, file("d"), true, agent())
+		expect([seen(beside), beside.front]).toEqual([["a B c", "D"], 0])
+		expect(seen(show(beside, file("e"), true, agent()))).toEqual(["a B c", "D e"])
+		expect(seen(show(canvas, file("b"), true, agent()))).toEqual(["a B c"])
+		// They asked for it.
+		expect(seen(show(canvas, file("c"), false, asked()))).toEqual(["a b C"])
+		expect([seen(show(beside, file("e"), true, asked())), show(beside, file("e"), true, asked()).front]).toEqual([["a B c", "d E"], 1])
 	})
 
 	test("what isn't there is refused, with what is", () => {

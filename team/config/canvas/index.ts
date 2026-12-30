@@ -80,6 +80,7 @@ interface ShowInput {
 	terminal?: string
 	thread?: string
 	beside?: boolean
+	front?: boolean
 }
 
 /** The items by the name of the field that asks for them. */
@@ -307,7 +308,7 @@ const plugin: Plugin.Plugin = {
 			tools.add({
 				name: "canvas_show",
 				description:
-					"Shows the person something on your canvas, the space beside this conversation in their window. Name one thing: a file of the project (a document, code, a picture, a table or a web page), a folder, the changes in the code, a web page on the internet, a terminal, or the chat of another thread, where the person can talk to it. It opens as a tab, and comes forward when it's already there. The canvas follows files, so changes to them appear by themselves. The tab that the person is in stays in front, so what you show then waits behind it with a mark. You can't change a file that they type in until they're done. " +
+					"Shows the person something on your canvas, the space beside this conversation in their window. Name one thing: a file of the project (a document, code, a picture, a table or a web page), a folder, the changes in the code, a web page on the internet, a terminal, or the chat of another thread, where the person can talk to it. It opens as a tab. On an empty canvas they see it at once. Otherwise what is in front stays there, because they may be looking at it, and yours waits behind it with a mark until they click it, so say in a few words what it is. With `beside` it opens on the other side, when nothing is there yet. When they asked in this message to see it, set `front`. The canvas follows files, so changes to them appear by themselves. You can't change a file that they type in until they're done. " +
 					`The person can also change these files there, and you with your tools for files: ${kinds.map(({ name, endings }) => `${name} (${endings.join(", ")})`).join(", ")}. ` +
 					"Before you write one that isn't a document, have `canvas_look` say how with its `kind`.",
 				options: { codemode: false },
@@ -323,13 +324,14 @@ const plugin: Plugin.Plugin = {
 						terminal: { ...text, description: 'Name of a terminal that the person started, such as "Terminal 1"' },
 						thread: { ...text, description: "ID of another session, such as that of a subagent" },
 						beside: { type: "boolean", description: "Puts it beside what is in front, in a window with room for both" },
+						front: { type: "boolean", description: "Puts it in front of what they look at. Only when they asked to see it now" },
 					},
 					additionalProperties: false,
 				},
 				execute: async (input, context) => {
 					const item = await checked(asked(input as ShowInput))
-					const beside = (input as ShowInput).beside ?? false
-					return { content: await change(context.sessionID, (canvas, agent) => show(canvas, item, beside, agent), item) }
+					const { beside = false, front = false } = input as ShowInput
+					return { content: await change(context.sessionID, (canvas, agent) => show(canvas, item, beside, { ...agent, front }), item) }
 				},
 			})
 			tools.add({

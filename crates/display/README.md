@@ -116,7 +116,7 @@ minute after the last letter, or at once when nothing was typed or the message i
 An empty display has no tab to hold. While the user is in its field for an address, that stays above what an agent shows, as
 if they had opened it with "+".
 
-What an agent shows behind another tab has a dot until it was on screen once (`Canvases::is_unseen`). When the row is too
+What an agent shows doesn't push away what is in front (`layout.ts`): it waits behind it, unless the user asked to see it. It has a dot until it was on screen once (`Canvases::is_unseen`). When the row is too
 short for it, a button beside the row counts those that are out of sight, and leads to the first.
 
 ## A change that waits for an answer
