@@ -31,6 +31,8 @@ struct Unread {
     /// The server has it no more: it was taken back, or read while nobody listened. When another window changes it, it
     /// comes back.
     out: bool,
+    /// The first of these is known.
+    taken_back: bool,
 }
 
 /// The person changes what waits. For that the adapter takes messages out of the server's queue and puts them back, so a
@@ -74,6 +76,8 @@ pub struct Talk {
     accepted: HashMap<String, u64>,
     /// Those of them that the last page didn't name, and the number that it was asked for with.
     unnamed: (u64, Vec<String>),
+    /// The number of the last page that goes back to what was known before it, so that nothing between them is missing.
+    reaches: u64,
     /// Where the server cut the conversation, each with the number of the last page that was asked for before that.
     cuts: Vec<(String, u64)>,
     /// Messages that a resting agent got. It reads them at once, so they never wait.
@@ -126,6 +130,7 @@ impl Talk {
             delivered: HashSet::new(),
             accepted: HashMap::new(),
             unnamed: (0, Vec::new()),
+            reaches: 0,
             cuts: Vec::new(),
             direct: HashSet::new(),
             asked: 0,
@@ -162,10 +167,13 @@ impl Talk {
     }
 
     /// The server listed what runs, asked for at the moment `asked`.
-    pub fn runs_listed(&mut self, asked: u64) {
-        if self.outbox.is_empty() && self.expected.is_some_and(|since| since <= asked) {
+    /// Returns whether a run was expected that no event told of.
+    pub fn runs_listed(&mut self, asked: u64) -> bool {
+        let is_over = self.outbox.is_empty() && self.expected.is_some_and(|since| since <= asked);
+        if is_over {
             self.expected = None;
         }
+        is_over
     }
 
     /// The connection dropped or is back: what's being written now may miss a piece.
@@ -224,6 +232,9 @@ impl Talk {
         let known = |message: &Message| self.talk.contains_id(message.id());
         let sent = |message: &Message| self.outbox.contains_key(message.id());
         let had_some = self.talk.messages.iter().any(|message| !sent(message));
+        if older.is_none() || messages.iter().any(known) {
+            self.reaches = asked;
+        }
         if older.is_some() && had_some && !messages.iter().any(known) {
             // So many are new that some between them and the known ones are missing. They can be asked for again.
             let kept = self.talk.messages.iter().filter(|message| sent(message)).cloned().collect();
@@ -403,10 +414,11 @@ impl Talk {
         }
     }
 
-    /// The server's list of the messages that wait arrived, asked for with the number `asked`.
-    pub fn waits(&mut self, mut waiting: Vec<Waiting>, asked: u64) {
+    /// The server's list of the messages that wait arrived, asked for with the number `asked`. Returns those of this window
+    /// that the server took and lost.
+    pub fn waits(&mut self, mut waiting: Vec<Waiting>, asked: u64) -> Vec<UserMessage> {
         if asked < self.answered {
-            return;
+            return Vec::new();
         }
         self.answered = asked;
         if self.changing.as_ref().is_some_and(|changing| changing.settled.is_some_and(|settled| settled <= asked)) {
@@ -416,6 +428,19 @@ impl Talk {
         waiting.retain(|waiting| !self.gone.contains_key(&waiting.message.id));
         let listed = |posted: &Posted| waiting.iter().any(|known| known.message.id == posted.waiting.message.id);
         self.posted.retain(|posted| !listed(posted) && posted.taken.is_none_or(|taken| asked <= taken));
+        let mut lost = Vec::new();
+        if self.reaches == asked && self.changing.is_none() {
+            // The page was asked for right after this list, and what it has isn't unread any more.
+            let is_lost = |unread: &mut Unread| {
+                !unread.is_shortcut
+                    && !unread.taken_back
+                    && unread.taken.is_some_and(|taken| taken < asked)
+                    && !self.delivered.contains(&unread.message.id)
+                    && !waiting.iter().any(|waiting| waiting.message.id == unread.message.id)
+            };
+            lost = self.unread.extract_if(.., is_lost).map(|unread| unread.message).collect();
+            lost.iter().for_each(|message| self.taken_back(&message.id));
+        }
         if self.unnamed.0 == asked {
             // Asked for right after this list. A message that the server took before both and that neither names was taken
             // back while nobody listened.
@@ -437,12 +462,14 @@ impl Talk {
             let listed = waiting.iter().find(may_be);
             let is_known = self.changing.is_none() && unread.taken.is_some_and(|taken| taken < asked);
             unread.out = listed.is_none() && (unread.out || is_known);
+            unread.taken_back &= listed.is_none();
             if let Some(listed) = listed.filter(|_| self.changing.is_none() && !unread.is_shortcut) {
                 // Somebody may have changed it since.
                 unread.message.text.clone_from(&listed.message.text);
             }
         }
         self.waiting = waiting;
+        lost
     }
 
     /// The messages that the agent hasn't read yet, the next one first.
@@ -643,7 +670,7 @@ impl Talk {
     }
 
     fn goes_out(&mut self, message: UserMessage, is_shortcut: bool) {
-        self.unread.push(Unread { message: message.clone(), is_shortcut, taken: None, out: false });
+        self.unread.push(Unread { message: message.clone(), is_shortcut, taken: None, out: false, taken_back: false });
         self.outbox.insert(message.id.clone(), message);
     }
 
@@ -702,7 +729,10 @@ impl Talk {
     fn taken_back(&mut self, id: &str) {
         self.remove(id);
         self.waiting.retain(|waiting| waiting.message.id != id);
-        self.unread.iter_mut().filter(|unread| unread.message.id == id).for_each(|unread| unread.out = true);
+        self.unread
+            .iter_mut()
+            .filter(|unread| unread.message.id == id)
+            .for_each(|unread| (unread.out, unread.taken_back) = (true, true));
         self.gone.insert(id.to_owned(), self.asked);
     }
 

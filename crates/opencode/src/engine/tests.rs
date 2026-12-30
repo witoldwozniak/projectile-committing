@@ -1438,6 +1438,52 @@ fn a_page_puts_messages_right_that_stand_in_another_order() {
     assert_eq!(talk.talk.messages.iter().map(|message| message.id()).collect::<Vec<_>>(), ["b", "a", "c", "d"]);
 }
 
+/// When the server's disk is full, a run ends without an event, and a message that the server took is nowhere.
+#[test]
+fn what_a_server_loses_without_a_word_comes_back() {
+    let (mut code, asked) = asking();
+    code.hear_lists(vec![session(ROOT, None, "/work", 1)]);
+    exists(&mut code);
+    let ids = [When::Now, When::Queued].map(|when| {
+        let id = code.message_id();
+        send(&mut code, Prompt { id: id.clone(), text: "Paint it".into(), ..Prompt::default() }, when);
+        code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+        event(&mut code, "session.inbox.enqueued", json!({"inboxID": id}));
+        event(&mut code, "session.execution.started", json!({}));
+        id
+    });
+    code.poll();
+    asked.take(&code);
+    code.alarm_rings();
+    assert!(!asked.take(&code).iter().any(|asked| asked.starts_with("running")), "it was asked just now");
+    code.runs_asked -= STILL_RUNS;
+    code.alarm_rings();
+    assert!(asked.take(&code).iter().any(|asked| asked.starts_with("running")));
+    let epoch = code.runs.now();
+    code.hear(Incoming::Active { ids: Vec::new(), epoch });
+    assert!(!code.runs.on(ROOT));
+
+    let mut lists = |code: &mut Opencode, page: Vec<theirs::Message>, older: Option<&str>| {
+        let asked = code.talks.get_mut(ROOT).unwrap().ask_page();
+        let messages = page_of(page, older.map(str::to_owned));
+        code.hear_call(Heard::Page { session: ROOT.into(), asked, messages });
+        code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(Vec::new()) });
+        let lost = code.poll().into_iter().filter_map(|news| match news {
+            Update::NotSent { message, text, why: Refusal::Failed(_), .. } => Some((message, text)),
+            _ => None,
+        });
+        lost.collect::<Vec<_>>()
+    };
+    let user = |id: &str| theirs::Message::User { id: id.into(), text: "x".into() };
+    // Between such a page and what was known there may be more, and with it the messages.
+    code.talks.get_mut(ROOT).unwrap().talk.merge(vec![user("msg_old")]);
+    assert_eq!(lists(&mut code, vec![user("msg_far")], Some("more")), []);
+    // The first one is in the conversation.
+    let lost = lists(&mut code, vec![user(&ids[0])], None);
+    assert_eq!(lost, [(ids[1].clone(), "Paint it".to_owned())]);
+    assert_eq!(lists(&mut code, vec![user(&ids[0])], None), [], "it comes back once");
+}
+
 /// Another window can delete it at any time, and only this one knows what was written here.
 #[test]
 fn what_nobody_read_comes_back_before_its_conversation_goes() {
