@@ -505,6 +505,148 @@ fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
     assert!(!is_opening(&stage));
 }
 
+/// A stage with the files of the project in front, wide enough for a file beside them.
+fn with_files() -> Runtime<Window> {
+    let mut stage = one(Look::dark(), Item::Folder { path: String::new() });
+    stage.part.browse.looks(ROOT, "");
+    let mut drawn = drawn(stage, (900.0, 600.0));
+    drawn.frame(1.0 / 60.0);
+    drawn
+}
+
+/// What the plugin does when the user shows something: a tab with it is in front.
+fn shows_it(drawn: &mut Runtime<Window>, item: Item) {
+    let revision = drawn.state.done.len() + 2;
+    let tabs = [Item::Folder { path: String::new() }, item];
+    let tabs = tabs.iter().enumerate();
+    let tabs = tabs.map(|(at, item)| json!({"id": at.to_string(), "item": item, "by": "user", "shown": 1}));
+    let side = json!({"open": "1", "tabs": tabs.collect::<Vec<_>>()});
+    let canvas = json!({"revision": revision, "next": 2, "front": 0, "sides": [side], "ratio": 0.5});
+    drawn.update(|s, tx| hear(s, &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) }, tx));
+    for _ in 0..5 {
+        drawn.update(|s, tx| _ = poll(s, tx));
+        drawn.frame(1.0 / 60.0);
+    }
+}
+
+fn opened(s: &Window) -> Vec<String> {
+    let show = |done: &Done| match done {
+        Done::Sent(Command::Display { method, input, .. }) if method == "show" => {
+            input["item"]["path"].as_str().map(str::to_owned)
+        }
+        _ => None,
+    };
+    s.done.iter().filter_map(show).collect()
+}
+
+#[test]
+fn whoever_opens_a_file_from_the_tree_goes_on_there_with_the_arrow_keys() {
+    let key = |drawn: &mut Runtime<Window>, key| {
+        drawn.key(KeyEvent { key, mods: rune::Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+    };
+    let mut drawn = with_files();
+    click(&mut drawn, "Cargo.toml");
+    assert_eq!(opened(&drawn.state), ["Cargo.toml"]);
+    shows_it(&mut drawn, a("Cargo.toml"));
+    let says = words(&mut drawn);
+    assert!(says.contains("README.md") && says.contains("Find a file"), "the tree is still there: {says}");
+    key(&mut drawn, rune::Key::Down);
+    key(&mut drawn, rune::Key::Enter);
+    assert_eq!(opened(&drawn.state), ["Cargo.toml", "README.md"]);
+
+    // An agent's run ends, and the folder is read again.
+    drawn.update(|s, tx| {
+        s.part.folders.gap();
+        poll(s, tx);
+    });
+    let list = drawn.state.done.iter().rposition(|done| matches!(done, Done::Sent(Command::List { .. }))).unwrap();
+    let entry = |path: &str| types::agents::Entry { path: path.into(), folder: false };
+    let entries = ["Cargo.toml", "NEW.md", "README.md", "ZZ.md"].map(entry).to_vec();
+    drawn.update(|s, tx| hear(s, &Update::Listed { ticket: Ticket(list as u64 + 1), entries }, tx));
+    drawn.frame(1.0 / 60.0);
+    key(&mut drawn, rune::Key::Down);
+    key(&mut drawn, rune::Key::Enter);
+    assert_eq!(opened(&drawn.state).last().map(String::as_str), Some("ZZ.md"));
+}
+
+#[test]
+fn the_files_stand_beside_a_file_only_where_there_is_room_and_until_they_are_folded() {
+    let there = |drawn: &mut Runtime<Window>| words(drawn).contains("Find a file");
+    let mut drawn = with_files();
+    shows_it(&mut drawn, a("README.md"));
+    assert!(there(&mut drawn));
+    let width = |drawn: &mut Runtime<Window>| drawn.find(&browse::key(ROOT, 0)).map(|(middle, _)| 2.0 * middle);
+    let before = width(&mut drawn).expect("the column");
+    drawn.pointer_down(before + 0.5, 300.0);
+    drawn.frame(1.0 / 60.0);
+    drawn.pointer_move(before + 80.5, 300.0);
+    drawn.frame(1.0 / 60.0);
+    drawn.pointer_up(before + 80.5, 300.0);
+    drawn.frame(1.0 / 60.0);
+    drawn.frame(1.0 / 60.0);
+    let after = width(&mut drawn).expect("the column");
+    assert!(before == 220.0 && (after - 300.0).abs() < 0.5, "{before} {after}");
+    drawn.set_viewport((420.0, 600.0), 1.0);
+    drawn.frame(1.0 / 60.0);
+    drawn.frame(1.0 / 60.0);
+    assert!(!there(&mut drawn), "the file needs the room");
+    drawn.set_viewport((900.0, 600.0), 1.0);
+    drawn.frame(1.0 / 60.0);
+    drawn.frame(1.0 / 60.0);
+    assert!(there(&mut drawn));
+    click(&mut drawn, "files-beside-0");
+    drawn.frame(1.0 / 60.0);
+    assert!(!there(&mut drawn));
+    click(&mut drawn, "files-beside-0");
+    drawn.frame(1.0 / 60.0);
+    assert!(there(&mut drawn));
+    // Whoever never looked at the files has only the file.
+    assert!(!there(&mut self::drawn(one(Look::dark(), a("README.md")), (900.0, 600.0))));
+}
+
+#[test]
+fn a_file_is_found_by_its_name() {
+    let mut drawn = with_files();
+    click(&mut drawn, "find-file-0");
+    let finds = |s: &Window| {
+        let all = s.done.iter().enumerate().filter_map(|(at, done)| match done {
+            Done::Sent(Command::Find { words, .. }) => Some((Ticket(at as u64 + 1), words.clone())),
+            _ => None,
+        });
+        all.collect::<Vec<_>>()
+    };
+    for letter in ["l", "a"] {
+        drawn.key(KeyEvent { key: rune::Key::Text(letter.into()), mods: rune::Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+        drawn.update(|s, tx| _ = poll(s, tx));
+    }
+    let asked = finds(&drawn.state);
+    assert_eq!(asked.iter().map(|(_, words)| &**words).collect::<Vec<_>>(), ["l", "la"]);
+    let answers = |drawn: &mut Runtime<Window>, ticket, paths: &[&str]| {
+        let paths = paths.iter().map(|path| (*path).to_owned()).collect();
+        drawn.update(|s, tx| hear(s, &Update::Found { ticket, paths }, tx));
+        drawn.frame(1.0 / 60.0);
+    };
+    answers(&mut drawn, asked[1].0, &["src/lamp.rs"]);
+    // The answer for fewer letters comes later.
+    answers(&mut drawn, asked[0].0, &["docs/old.md"]);
+    let says = words(&mut drawn);
+    assert!(says.contains("lamp.rs") && !says.contains("old.md") && !says.contains("README.md"), "{says}");
+    drawn.key(KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE });
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(opened(&drawn.state), ["src/lamp.rs"]);
+    drawn.key(KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+    drawn.frame(1.0 / 60.0);
+    assert!(words(&mut drawn).contains("README.md"), "Escape shows all files again");
+    click(&mut drawn, "find-file-0");
+    for key in [rune::Key::Down, rune::Key::End, rune::Key::Enter] {
+        drawn.key(KeyEvent { key, mods: rune::Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+    }
+    assert_eq!(opened(&drawn.state), ["src/lamp.rs", "README.md"], "the arrow leads from the field into the tree");
+}
+
 /// The words are those of `format/display/discard.json` and `back.json`.
 #[test]
 fn a_file_is_taken_back_only_after_a_second_click_and_undo_brings_it_again() {

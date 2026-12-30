@@ -18,6 +18,8 @@ const WIDTH: f32 = 220.0;
 const LEAST: f32 = 140.0;
 /// The file beside it has at least this. In less room there is no column.
 const FILE: f32 = 320.0;
+/// The key of the tree with what was found.
+const FOUND: &str = "found-files";
 
 pub struct Browse {
     /// Whether the column stands beside files. It does once the user looked at the files, until they fold it.
@@ -34,7 +36,6 @@ pub struct Browse {
 
 struct Found {
     directory: String,
-    words: String,
     tree: Result<TreeModel<FileNode<()>>, String>,
 }
 
@@ -67,11 +68,11 @@ impl Browse {
             return;
         }
         let tree = paths.map_err(str::to_owned).map(|paths| {
-            let mut tree = FileTree::new().key("found").build(paths.iter().map(|path| (path.clone(), ())));
+            let mut tree = FileTree::new().key(FOUND).build(paths.iter().map(|path| (path.clone(), ())));
             tree.expand_all();
             tree
         });
-        self.found = Some(Found { directory, words, tree });
+        self.found = Some(Found { directory, tree });
     }
 
     pub fn gap(&mut self) {
@@ -198,19 +199,21 @@ fn column<H: DisplayHost>(s: &H, session: &str, at: usize, id: &Id) -> El {
         },
         _ => frame::note(look, "Looking…", ""),
     };
-    let tree = if words.is_empty() { folder::tree_key(id) } else { "found-tree".to_owned() };
+    let tree = if words.is_empty() { folder::tree_key(&id.1) } else { FOUND.to_owned() };
     let field = col().w_full().shrink_by(0.0).px(space::S).pt(space::S).child(field);
-    let field = field.on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| match ev.key {
-        Key::Down => {
+    let field = field.on_key_preview(move |_: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+        let is_down = ev.key == Key::Down;
+        if is_down {
             tx.focus(tree.clone(), true);
-            true
         }
-        Key::Escape if !s.display().browse.words.text.is_empty() => {
-            s.display_mut().browse.words = TextEdit::default();
-            true
-        }
-        _ => false,
+        is_down
     });
+    // Without words Escape is for whoever stands around it, such as the row that opens things.
+    let field = if words.is_empty() {
+        field
+    } else {
+        field.on_escape(|s: &mut H, _: &mut Tx| s.display_mut().browse.words = TextEdit::default())
+    };
     col().w_full().h_full().child(field).child(col().w_full().h(0.0).grow(1.0).min_h(0.0).child(below))
 }
 
@@ -233,8 +236,7 @@ fn found<H: DisplayHost>(s: &H, session: &str, words: &str) -> El {
     .row(move |node, row| TreeItem::file(node, row).highlight(words.clone()))
     .open_on_click(true)
     .on_open(move |s: &mut H, path, tx: &mut Tx| open(s, &session, path, tx))
-    .build(s, &s.look().kit())
-    .key("found-tree");
+    .build(s, &s.look().kit());
     col().w_full().h_full().padding(space::S).child(tree.w_full().h_full())
 }
 

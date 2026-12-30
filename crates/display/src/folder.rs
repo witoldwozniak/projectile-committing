@@ -97,7 +97,7 @@ impl Folder {
             // Hidden ones come last: hardly anybody looks for `.git`.
             (path.matches('/').count(), above, name.starts_with('.'), !folder, name)
         });
-        let mut tree = TreeModel::new().key(format!("tree-{root}"));
+        let mut tree = TreeModel::new().key(tree_key(root));
         for (id, folder) in all {
             let (above, name) = id.rsplit_once('/').map_or(("", &*id), |(above, name)| (above, name));
             let node = FileNode { name: name.to_owned(), path: id.clone(), dir: folder, data: (!folder).then_some(()) };
@@ -142,8 +142,8 @@ pub fn need<H: DisplayHost>(s: &mut H, id: &Id) {
 }
 
 /// The key of the element that has the keyboard while somebody goes through the tree.
-pub fn tree_key((directory, root): &Id) -> String {
-    format!("tree-{directory}-{root}")
+pub fn tree_key(root: &str) -> String {
+    format!("tree-{root}")
 }
 
 pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
@@ -175,8 +175,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
             folder.listed.entry(path.to_owned()).or_insert(Listed::Old);
         }
     })
-    .build(s, &look.kit())
-    .key(tree_key(id));
+    .build(s, &look.kit());
     col().w_full().h_full().padding(look::space::S).child(tree.w_full().h_full())
 }
 
