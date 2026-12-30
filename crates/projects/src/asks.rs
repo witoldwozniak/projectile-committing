@@ -1033,7 +1033,7 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
     let missed = missed.map(|words| bits::note(look, words).color(look.waits).wrap_anywhere());
     let goes_on = goes_on(s, record, task);
     let asks = if goes_on { "Go on like that?" } else { "Start it like that?" };
-    let title = rune::text(asks).font(text::NAME).color(look.text).wrap().max_w_full().key("asks");
+    let title = rune::text(asks).font(text::NAME).color(look.text).nowrap().shrink_by(0.0).key("asks");
     // On a phone the buttons have no room beside it, and it must be read before they are touched.
     let group = || row().flex_wrap().max_w_full().items_center().gap(space::S);
     let badge = (!in_thread).then(|| look::badge(look, home::project_of(s, record)));

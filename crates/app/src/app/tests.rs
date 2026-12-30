@@ -377,6 +377,29 @@ fn a_comment_that_is_being_written_moves_with_the_words_of_a_deleted_conversatio
     }
 }
 
+/// The server never heard of a new conversation before its first message, which doesn't mean that it was deleted.
+#[test]
+fn a_comment_in_a_new_conversation_stays_there_and_is_not_lost_when_somebody_leaves_it() {
+    let mut app = app();
+    arrive(&mut app, vec![session("ses_other", None, "/work", 1)]);
+    let new = app.open.clone();
+    let comment = json!({"session": new, "directory": "/work", "path": "src/lamp.rs", "lines": [16, 16], "text": "B"});
+    ::display::copies::take_over(&mut app, json!({ "comments": [comment] })).unwrap();
+    app.poll(0.0, &mut Tx::default());
+    assert!(!app.looked_up.contains(&new), "nobody asks for what is only here");
+    assert_eq!(app.open, new);
+    assert_eq!(::display::commented(&app).len(), 1, "it is still being written");
+
+    // Nothing would lead back to it.
+    app.open("ses_other", &mut Tx::default());
+    app.poll(0.0, &mut Tx::default());
+    hear(&mut app, Incoming::LookupMissing(new));
+    let drafts = app.drafts_in("/work");
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].unarrived_text(), "src/lamp.rs:16-16: B");
+    assert_eq!(drafts[0].summary().was_in, None, "nothing was deleted");
+}
+
 /// The server makes a conversation for the first message, refuses that, and takes the conversation away again.
 #[test]
 fn why_a_first_message_was_refused_is_told_and_not_that_a_conversation_was_deleted() {
@@ -4227,6 +4250,38 @@ fn words_of_a_page_that_goes_after_the_move_belong_to_the_file_in_its_new_place(
     assert_eq!(::editors::words::to_keep(&app.display.editors.state)[0]["path"], kept);
 }
 
+/// The page of an empty display asks by itself how much has changed. Nobody asked for that, such as where there is no Git.
+#[test]
+fn what_the_empty_display_asks_for_by_itself_fails_quietly() {
+    let (mut app, asked) = asking();
+    hear(&mut app, Incoming::Opened);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    let canvas = json!({"revision": 1, "next": 1, "sides": [], "front": 0, "ratio": 0.5});
+    event(&mut app, CHANGED, json!({"session": ROOT, "canvas": canvas}));
+    asked.take(&app.agents);
+    app.poll(0.0, &mut Tx::default());
+    let refused = |ticket| Update::Refused { ticket: Ticket(ticket), why: types::Refusal::Failed("no Git".into()) };
+    let quiet: Vec<u64> = (1..200).filter(|ticket| display::shows_itself(&app, &refused(*ticket))).collect();
+    assert!(!quiet.is_empty());
+    app.problem = None;
+    quiet.into_iter().for_each(|ticket| app.hear(&refused(ticket), &mut Tx::default()));
+    assert_eq!(app.problem, None);
+    // What is temporary is looked at once more when the page comes, and not only every ten minutes.
+    let trash = |asked: &Asked, app: &App| asked.take(&app.agents).iter().filter(|one| one.contains("trash")).count();
+    trash(&asked, &app);
+    canvas_event(&mut app, 2, "b.rs");
+    app.poll(1.0, &mut Tx::default());
+    assert_eq!(trash(&asked, &app), 0);
+    event(
+        &mut app,
+        CHANGED,
+        json!({"session": ROOT, "canvas": {"revision": 3, "next": 2, "sides": [], "front": 0, "ratio": 0.5}}),
+    );
+    app.poll(2.0, &mut Tx::default());
+    app.poll(3.0, &mut Tx::default());
+    assert_eq!(trash(&asked, &app), 1);
+}
+
 /// The file is read again after its last save, and "Keep" can move it before that. It isn't lost, so nothing says so.
 #[test]
 fn a_file_that_was_kept_while_it_was_read_isn_t_said_to_be_gone() {
@@ -4284,4 +4339,125 @@ fn what_was_typed_is_there_after_a_kill() {
     window.wait().unwrap();
     let mut next = next_window(&folder);
     assert_eq!(edited(&mut next, "a.md").text(), "one\nbefore the kill\n");
+}
+
+/// The first message can be on its way for a while, and the server knows of no conversation yet.
+#[test]
+fn only_the_first_conversation_of_a_project_begins_as_general() {
+    let mut app = app();
+    assert_eq!(app.name(app.here()), "New conversation", "until the server lists them, there may be others");
+    arrive(&mut app, vec![]);
+    let begun_as = |app: &App| match &app.asked.last().unwrap().1 {
+        Command::Start(start) => start.title.clone(),
+        other => panic!("{other:?}"),
+    };
+    let first = app.here().to_owned();
+    assert_eq!(app.name(&first), "general");
+    say(&mut app, "Light the harbor.");
+    assert_eq!((begun_as(&app).as_deref(), &*app.name(&first)), (Some("general"), "general"));
+    app.open_new("/work".into(), &mut Tx::default());
+    let next = app.here().to_owned();
+    assert_ne!(first, next);
+    assert_eq!(app.name(&next), "New conversation");
+    say(&mut app, "And the pier.");
+    assert_eq!(begun_as(&app), None);
+    app.open_new("/elsewhere".into(), &mut Tx::default());
+    say(&mut app, "Something else.");
+    assert_eq!(begun_as(&app).as_deref(), Some("general"));
+}
+
+#[test]
+fn a_new_name_is_written_in_its_field_and_nowhere_else() {
+    let mut app = app();
+    // One that was quiet for a day is out of sight.
+    let now = app.now();
+    arrive(&mut app, vec![session(ROOT, None, "/work", now), session("ses_other", None, "/work", now - 1)]);
+    app.open("ses_other", &mut Tx::default());
+    app.writing_mut().edit = TextEdit::new("the other one");
+    app.open(ROOT, &mut Tx::default());
+    app.writing_mut().edit = TextEdit::new("half a thought");
+    let mut drawn = in_window(app, (1300.0, 900.0));
+    drawn.on_key = Some(crate::on_key);
+    drawn.poll = Some(App::poll);
+    let frames = |drawn: &mut rune::Runtime<App>, count: usize| (0..count).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let press = |drawn: &mut rune::Runtime<App>, key: rune::Key| {
+        drawn.key(rune::KeyEvent { key: key.clone(), mods: rune::Mods::NONE });
+        drawn.key_up(rune::KeyEvent { key, mods: rune::Mods::NONE });
+        frames(drawn, 6);
+    };
+    let texts = |drawn: &rune::Runtime<App>| {
+        [ROOT, "ses_other"].map(|chat| drawn.state.text_box.state.draft(chat).unwrap().edit.text.clone())
+    };
+    let renamed = |drawn: &rune::Runtime<App>| {
+        let of = |(_, command): &(Ticket, Command)| match command {
+            Command::Rename { session, title } => Some((session.clone(), title.clone())),
+            _ => None,
+        };
+        drawn.state.asked.iter().filter_map(of).collect::<Vec<_>>()
+    };
+    let has = |drawn: &rune::Runtime<App>, key: &str| {
+        let on = drawn.elements().into_iter().find(|element| element.focused && !element.exiting);
+        on.is_some_and(|on| on.path.split('/').any(|part| part == key))
+    };
+    frames(&mut drawn, 60);
+    // The open one, and another one, which the first click opens.
+    for chat in [ROOT, "ses_other"] {
+        drawn.state.asked.clear();
+        for _ in 0..2 {
+            host::click(&mut drawn, &format!("channel-{chat}"));
+            frames(&mut drawn, 1);
+        }
+        assert_eq!(drawn.state.here(), chat);
+        frames(&mut drawn, 6);
+        let field = format!("rename-{chat}");
+        assert!(has(&drawn, &field), "{chat}");
+        press(&mut drawn, rune::Key::Text("N".into()));
+        // A request wants an answer, the server has news, and the row changes.
+        let request = format!("per_{chat}");
+        let mut asks = approval(chat);
+        asks["id"] = request.clone().into();
+        drawn.state.agents.hear_event("permission.asked", &asks);
+        press(&mut drawn, rune::Key::Text("e".into()));
+        drawn.state.agents.hear_event("permission.replied", &json!({"sessionID": chat, "requestID": request}));
+        press(&mut drawn, rune::Key::Text("w".into()));
+        assert!(has(&drawn, &field), "{chat}");
+        assert_eq!(texts(&drawn), ["half a thought", "the other one"], "{chat}");
+        press(&mut drawn, rune::Key::Enter);
+        // Whoever hits it twice sends nothing.
+        press(&mut drawn, rune::Key::Enter);
+        assert_eq!(renamed(&drawn), [(chat.to_owned(), "New".to_owned())]);
+        assert!(!drawn.state.asked.iter().any(|(_, command)| matches!(command, Command::Send { .. })), "{chat}");
+        assert_eq!(texts(&drawn), ["half a thought", "the other one"], "{chat}");
+        assert!(has(&drawn, &format!("text-box-{chat}")), "they write on in the chat");
+    }
+    // However fast the second click comes, also before the window was drawn again.
+    for between in [0, 1, 20] {
+        for chat in [ROOT, "ses_other"] {
+            drawn.state.asked.clear();
+            host::click(&mut drawn, &format!("channel-{chat}"));
+            frames(&mut drawn, between);
+            host::click(&mut drawn, &format!("channel-{chat}"));
+            frames(&mut drawn, 6);
+            assert!(has(&drawn, &format!("rename-{chat}")), "{chat} {between}");
+            press(&mut drawn, rune::Key::Text("X".into()));
+            press(&mut drawn, rune::Key::Escape);
+            press(&mut drawn, rune::Key::Escape);
+            assert!(has(&drawn, &format!("text-box-{chat}")) && renamed(&drawn).is_empty(), "{chat} {between}");
+            // So that the next click is a first one again.
+            frames(&mut drawn, 60);
+        }
+    }
+    assert_eq!(texts(&drawn), ["half a thought", "the other one"]);
+    // It is deleted under whoever writes. What they type next is in the message.
+    host::click(&mut drawn, "channel-ses_other");
+    frames(&mut drawn, 1);
+    host::click(&mut drawn, "channel-ses_other");
+    frames(&mut drawn, 6);
+    press(&mut drawn, rune::Key::Text("Z".into()));
+    drawn.state.agents.hear_event("session.deleted", &json!({"sessionID": "ses_other"}));
+    frames(&mut drawn, 6);
+    press(&mut drawn, rune::Key::Text("q".into()));
+    let here = drawn.state.writing().edit.text.clone();
+    assert!(here.starts_with("the other one") && here.ends_with('q') && !here.contains('Z'), "{here}");
+    assert!(!drawn.state.problem.as_ref().is_some_and(|problem| problem.contains("rename")));
 }

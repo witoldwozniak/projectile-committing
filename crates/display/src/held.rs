@@ -7,7 +7,7 @@ use rune::Tx;
 use types::{Item, Time};
 
 use crate::canvas::Ask;
-use crate::{DisplayHost, frame};
+use crate::{DisplayHost, frame, offers};
 
 /// So long after the last letter agents leave the tab alone.
 const QUIET: Time = 30_000;
@@ -105,14 +105,14 @@ fn keep_sheet<H: DisplayHost>(s: &mut H, path: Option<&str>) {
     if state.canvases.get(&session).is_none_or(|canvas| canvas.tabs().next().is_some()) {
         return;
     }
-    let writes = path.is_some_and(|path| path.contains(frame::ADDRESS));
+    let writes = path.is_some_and(|path| path.contains(offers::ADDRESS));
     _ = if writes { state.plus.insert(session, 0) } else { state.plus.remove(&session) };
 }
 
 /// The field for an address takes the keyboard from nobody when it is drawn again, unless Rune's path `path` leads into it.
 pub fn unfocus<H: DisplayHost>(s: &mut H, path: &str) {
     let address = &mut s.display_mut().address;
-    address.focused &= path.contains(frame::ADDRESS);
+    address.focused &= path.contains(offers::ADDRESS);
 }
 
 fn tell<H: DisplayHost>(s: &mut H, held: &Held, until: Time) {
