@@ -2,7 +2,8 @@
 
 Each folder here is the page of one editor. The app serves it on this computer only (`../src/server.rs`), and the display
 or the user's own browser shows it. `frame.ts` is what all pages have in common: it fetches the file, sends what the user
-changed, and shows what somebody else did.
+changed, and shows what somebody else did. Each open file has a server of its own, at its own port: a browser has six
+connections for one address, and every page keeps two of them to hear what is new.
 
 | File | What it holds |
 |---|---|

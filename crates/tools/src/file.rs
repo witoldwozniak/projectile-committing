@@ -1,10 +1,10 @@
-//! `setups.json`, which only the window writes. Agents are kept from it (`team/config/setups/guard.ts`), but a program that
-//! hides what it does gets around that. So a copy of what the window wrote last stands beside it, and when the two differ,
-//! the user is told and can put it back.
+//! `setups.json`, as the window reads it. Only the plugin for OpenCode writes it, once the window told it what the user set
+//! (`team/config/setups/kept.ts`), and what the plugin has in memory is what counts. When something else changed the file, the
+//! plugin puts it back, and what stood there stands beside it until the user decides.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File, Metadata};
-use std::io::{ErrorKind, Write as _};
+use std::fs::{self, Metadata};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -14,38 +14,45 @@ use types::{Reach, Setups};
 use crate::page::REACHES;
 
 const NAME: &str = "setups.json";
-/// What the window wrote last.
-const WROTE: &str = "setups.last.json";
-/// As many changed lines are named.
+/// What the user set last.
+const LAST: &str = "setups.last.json";
+/// What something else wrote, while it waits for an answer.
+const OUTSIDE: &str = "setups.outside.json";
+/// As many changed lines are named in the line above every page, and on the page.
 const NAMED: usize = 8;
+const LISTED: usize = 60;
 
 /// What is wrong with the file, for the page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Differs {
     /// Sentences for the user.
     pub says: String,
-    /// Whether what is there now can be kept. A file that can't be read can't.
+    /// The changed lines, one by one.
+    pub lines: Vec<String>,
+    /// Whether what something else wrote can be taken over. What can't be read can't.
     pub can_stay: bool,
 }
 
 pub struct SetupsFile {
     folder: PathBuf,
     setups: Setups,
+    outside: Option<Setups>,
     differs: Option<Differs>,
-    /// The state of the two files when they were read.
+    /// The state of the files when they were read.
     stamp: Stamp,
 }
 
-type Stamp = [Option<(SystemTime, u64)>; 2];
+type Stamp = [Option<(SystemTime, u64)>; 3];
 
 impl SetupsFile {
-    /// Reads what is in the window's folder. A file with a mistake in it is said, and never overwritten without the user.
     pub fn read(folder: PathBuf) -> SetupsFile {
-        let mut file = SetupsFile { folder, setups: Setups::default(), differs: None, stamp: [None, None] };
+        let stamp = [None, None, None];
+        let mut file = SetupsFile { folder, setups: Setups::default(), outside: None, differs: None, stamp };
         file.again();
         file
     }
 
+    /// What counts for agents.
     pub fn setups(&self) -> &Setups {
         &self.setups
     }
@@ -54,7 +61,12 @@ impl SetupsFile {
         self.differs.as_ref()
     }
 
-    /// Reads the file again when it changed, such as by another window. Returns whether it did.
+    /// What something else wrote, as [`SetupsFile::differs`] says it.
+    pub fn outside(&self) -> Option<&Setups> {
+        self.outside.as_ref()
+    }
+
+    /// Reads the files again when they changed. Returns whether they did.
     pub fn look(&mut self) -> bool {
         let changed = self.stamp != self.stamps();
         if changed {
@@ -63,68 +75,51 @@ impl SetupsFile {
         changed
     }
 
-    /// Stores `setups`. It is refused while something else has changed the file, so that nobody's change is lost.
-    pub fn change(&mut self, setups: Setups) -> Result<(), String> {
-        if self.look() {
-            return Err("What agents have to work with was changed elsewhere in the meantime. It shows here now, and your last change wasn't made.".into());
-        }
-        if let Some(differs) = &self.differs {
-            return Err(format!(
-                "{} Decide about that first, on the page \"What agents have to work with\".",
-                differs.says
-            ));
-        }
-        self.store(&setups)
-    }
-
-    /// Writes again what the window wrote last.
-    pub fn put_back(&mut self) -> Result<(), String> {
-        let last: Setups = parsed(&self.folder.join(WROTE))?.unwrap_or_default();
-        self.store(&last)
-    }
-
-    /// Takes what is in the file for the window's own.
-    pub fn keep(&mut self) -> Result<(), String> {
-        self.look();
-        let now = parsed(&self.folder.join(NAME))?.unwrap_or_default();
-        self.store(&now)
-    }
-
-    /// The copy first: when the window ends in between, the user is asked, and nothing is lost.
-    fn store(&mut self, setups: &Setups) -> Result<(), String> {
-        let written = write(&self.folder, WROTE, setups).and_then(|()| write(&self.folder, NAME, setups));
-        self.again();
-        written
-    }
-
     fn again(&mut self) {
         self.stamp = self.stamps();
-        let (file, copy) = (self.folder.join(NAME), self.folder.join(WROTE));
-        let now = parsed(&file);
-        let last = parsed(&copy).ok().flatten();
-        self.differs = match (&now, &last) {
+        let [now, last, outside] = [NAME, LAST, OUTSIDE].map(|name| parsed(&self.folder.join(name)));
+        let last = last.ok().flatten();
+        let taken = "Something outside the app changed what agents have to work with, and nothing was taken over";
+        self.differs = match (&now, &outside) {
             (Err(problem), _) => Some(Differs {
                 says: format!("{problem}. Until it is put right, agents can't run commands."),
+                lines: Vec::new(),
                 can_stay: false,
             }),
-            (Ok(None), Some(last)) if *last != Setups::default() => Some(Differs {
-                says: format!("{} is gone, and with it every limit that you set there.", file.display()),
-                can_stay: true,
-            }),
-            (Ok(Some(now)), Some(last)) if now != last => Some(Differs {
-                says: format!("Something other than this app changed {}: {}.", file.display(), changed(last, now)),
-                can_stay: true,
-            }),
-            _ => None,
+            (Ok(_), Err(problem)) => {
+                Some(Differs { says: format!("{taken}: {problem}."), lines: Vec::new(), can_stay: false })
+            }
+            (Ok(now), Ok(Some(outside))) => {
+                let (mine, now) = (last.unwrap_or_default(), now.clone().unwrap_or_default());
+                let lines = changed(&mine, outside);
+                let until = if mine == now { "" } else { " Until you decide, the stricter of both counts." };
+                Some(Differs { says: format!("{taken}: {}.{until}", some(&lines, NAMED)), lines, can_stay: true })
+            }
+            (Ok(_), Ok(None)) => None,
         };
-        // Until the user decides, the page shows what holds for agents, which is what is in the file.
+        self.outside = outside.ok().flatten();
         self.setups = now.ok().flatten().unwrap_or_default();
     }
 
     fn stamps(&self) -> Stamp {
         let stamp = |found: Metadata| (found.modified().unwrap_or(SystemTime::UNIX_EPOCH), found.len());
-        [NAME, WROTE].map(|name| fs::metadata(self.folder.join(name)).ok().map(stamp))
+        [NAME, LAST, OUTSIDE].map(|name| fs::metadata(self.folder.join(name)).ok().map(stamp))
     }
+}
+
+impl Differs {
+    /// The lines for the page.
+    pub fn listed(&self) -> Vec<String> {
+        let more = self.lines.len().saturating_sub(LISTED);
+        let more = (more > 0).then(|| format!("{more} more"));
+        self.lines.iter().take(LISTED).cloned().chain(more).collect()
+    }
+}
+
+fn some(lines: &[String], most: usize) -> String {
+    let more = lines.len().saturating_sub(most);
+    let more = (more > 0).then(|| format!("{more} more"));
+    lines.iter().take(most).cloned().chain(more).collect::<Vec<_>>().join(", ")
 }
 
 /// `None`: there is no such file.
@@ -142,16 +137,11 @@ fn parsed(file: &Path) -> Result<Option<Setups>, String> {
 
 /// Names the lines that aren't the same. For a tool it says how far agents may go, before and now. What other lines hold
 /// isn't said, because somebody may have put a secret there.
-fn changed(before: &Setups, after: &Setups) -> String {
+fn changed(before: &Setups, after: &Setups) -> Vec<String> {
     let value = |setups: &Setups| serde_json::to_value(setups).expect("all keys are text");
     let mut found = BTreeSet::new();
     lines(&value(before), &value(after), &[], &mut found);
-    let more = found.len().saturating_sub(NAMED);
-    let mut said: Vec<String> = found.into_iter().take(NAMED).collect();
-    if more > 0 {
-        said.push(format!("{more} more"));
-    }
-    said.join(", ")
+    found.into_iter().collect()
 }
 
 fn lines(before: &Value, after: &Value, path: &[&str], found: &mut BTreeSet<String>) {
@@ -172,6 +162,8 @@ fn lines(before: &Value, after: &Value, path: &[&str], found: &mut BTreeSet<Stri
             [_, "tools", _] => format!(" (was {}, now {})", level(before), level(after)),
             _ => String::new(),
         };
+        // Something else wrote these names, so nothing in them may look like another line.
+        let path: Vec<String> = path.iter().map(|name| name.escape_debug().to_string()).collect();
         found.insert(path.join(" > ") + &levels);
     }
 }
@@ -182,21 +174,6 @@ fn level(value: &Value) -> String {
     REACHES.iter().find(|(one, ..)| Some(*one) == reach).map_or("not set".into(), |(.., name)| format!("\"{name}\""))
 }
 
-/// Writes beside the old file first, so that a crash leaves either the old one or the new one. Only the user can read it.
-fn write(folder: &Path, name: &str, setups: &Setups) -> Result<(), String> {
-    let (file, new) = (folder.join(name), folder.join(format!("{name}.{}.new", std::process::id())));
-    let text = serde_json::to_string_pretty(setups).expect("all keys are text") + "\n";
-    let mut options = File::options();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let written = fs::create_dir_all(folder)
-        .and_then(|()| options.open(&new))
-        .and_then(|mut to| to.write_all(text.as_bytes()).and_then(|()| to.sync_all()))
-        .and_then(|()| fs::rename(&new, &file));
-    written.map_err(|problem| format!("{} can't be written: {problem}", file.display()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,21 +182,21 @@ mod tests {
     struct Folder(PathBuf);
 
     impl Folder {
-        fn new() -> Folder {
+        /// The files as the plugin leaves them.
+        fn new(files: &[(&str, &str)]) -> Folder {
             static COUNT: AtomicU32 = AtomicU32::new(0);
-            let name = format!(
-                "projectile-committing-setups-{}-{}",
-                std::process::id(),
-                COUNT.fetch_add(1, Ordering::Relaxed)
-            );
-            Folder(std::env::temp_dir().join(name))
+            let count = COUNT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("projectile-committing-setups-{}-{count}", std::process::id());
+            let folder = Folder(std::env::temp_dir().join(name));
+            fs::create_dir_all(&folder.0).unwrap();
+            files.iter().for_each(|(name, text)| folder.put(name, text));
+            folder
         }
         fn read(&self) -> SetupsFile {
             SetupsFile::read(self.0.clone())
         }
-        fn put(&self, text: &str) {
-            fs::create_dir_all(&self.0).unwrap();
-            fs::write(self.0.join(NAME), text).unwrap();
+        fn put(&self, name: &str, text: &str) {
+            fs::write(self.0.join(name), text).unwrap();
         }
     }
 
@@ -235,52 +212,51 @@ mod tests {
         setups
     }
 
+    const NEVER: &str = r#"{"general": {"tools": {"gh": "never"}}}"#;
+    const FREE: &str = r#"{"general": {"tools": {"gh": "freely"}}}"#;
+
     #[test]
-    fn what_is_stored_is_there_in_the_next_window_and_for_nobody_else() {
-        let folder = Folder::new();
+    fn what_counts_is_shown_and_read_again_when_it_changes() {
+        let folder = Folder::new(&[]);
         let mut file = folder.read();
         assert_eq!((file.setups(), file.differs()), (&Setups::default(), None));
-        file.change(with("gh", Reach::Never)).unwrap();
-        let next = folder.read();
-        assert_eq!((next.setups(), next.differs()), (&with("gh", Reach::Never), None));
-        #[cfg(unix)]
-        for name in [NAME, WROTE] {
-            use std::os::unix::fs::PermissionsExt as _;
-            assert_eq!(fs::metadata(folder.0.join(name)).unwrap().permissions().mode() & 0o777, 0o600);
-        }
+        folder.put(NAME, NEVER);
+        folder.put(LAST, NEVER);
+        assert!(file.look() && !file.look());
+        assert_eq!((file.setups(), file.differs()), (&with("gh", Reach::Never), None));
     }
 
     #[test]
-    fn a_change_that_the_window_did_not_make_is_said_and_can_be_put_back_or_kept() {
-        let folder = Folder::new();
+    fn what_something_else_wrote_is_said_and_does_not_show_as_what_counts() {
+        let folder = Folder::new(&[(NAME, NEVER), (LAST, NEVER)]);
         let mut file = folder.read();
-        file.change(with("gh", Reach::Never)).unwrap();
-        let free = serde_json::to_string(&with("gh", Reach::Freely)).unwrap();
-        folder.put(&free);
-        assert!(file.look() && !file.look());
-        let says = file.differs().unwrap().says.clone();
-        assert!(says.contains(r#"general > tools > gh (was "Not at all", now "Freely")"#), "{says}");
-        // What holds for agents is what shows, and nothing is changed over it.
-        assert_eq!(file.setups(), &with("gh", Reach::Freely));
-        assert!(file.change(with("cf", Reach::Never)).unwrap_err().contains("Decide about that first"));
-        // The next window says it too.
-        let mut next = folder.read();
-        assert!(next.differs().is_some());
-        next.put_back().unwrap();
-        assert_eq!((next.setups(), next.differs()), (&with("gh", Reach::Never), None));
-        folder.put(&free);
-        file.look();
-        file.keep().unwrap();
-        assert_eq!((file.setups(), file.differs()), (&with("gh", Reach::Freely), None));
+        folder.put(OUTSIDE, FREE);
+        assert!(file.look());
+        let differs = file.differs().unwrap();
+        for wanted in ["nothing was taken over", r#"general > tools > gh (was "Not at all", now "Freely")"#] {
+            assert!(differs.says.contains(wanted), "{}", differs.says);
+        }
+        assert!(differs.can_stay && !differs.says.contains("the stricter of both"));
+        assert_eq!((file.setups(), file.outside()), (&with("gh", Reach::Never), Some(&with("gh", Reach::Freely))));
+        fs::remove_file(folder.0.join(OUTSIDE)).unwrap();
+        assert!(file.look());
+        assert_eq!((file.differs(), file.outside()), (None, None));
+    }
+
+    #[test]
+    fn after_a_start_it_is_said_that_the_stricter_of_both_counts() {
+        let folder = Folder::new(&[(NAME, NEVER), (LAST, FREE), (OUTSIDE, NEVER)]);
+        let says = folder.read().differs().unwrap().says.clone();
+        assert!(says.contains(r#"(was "Freely", now "Not at all")"#), "{says}");
+        assert!(says.ends_with("Until you decide, the stricter of both counts."), "{says}");
     }
 
     #[test]
     fn the_levels_of_tools_are_said_and_no_other_value() {
-        let folder = Folder::new();
-        folder.read().change(with("gh", Reach::Never)).unwrap();
         let project = r#"{"tools": {"cf": "look_only"}, "variables": {"LAMP": "hunter2"}, "secrets": {"KEY": "pass://hunter3/x/y"}}"#;
-        folder.put(&format!(r#"{{"projects": {{"/garden": {project}}}}}"#));
-        let says = folder.read().differs().unwrap().says.clone();
+        let outside = format!(r#"{{"projects": {{"/garden": {project}}}}}"#);
+        let says =
+            Folder::new(&[(NAME, NEVER), (LAST, NEVER), (OUTSIDE, &outside)]).read().differs().unwrap().says.clone();
         for line in [
             r#"general > tools > gh (was "Not at all", now not set)"#,
             r#"/garden > tools > cf (was not set, now "Look only")"#,
@@ -293,41 +269,27 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_is_gone_or_broken_is_said_without_what_is_in_it() {
-        let folder = Folder::new();
-        let mut file = folder.read();
-        file.change(with("gh", Reach::Never)).unwrap();
-        fs::remove_file(folder.0.join(NAME)).unwrap();
-        file.look();
-        assert!(file.differs().unwrap().says.contains("is gone, and with it every limit"));
-        folder.put(r#"{"general": {"secrets": {"A": "hunter2"}}}"#);
-        file.look();
-        let differs = file.differs().unwrap().clone();
-        assert!(!differs.can_stay && differs.says.contains("has a mistake in it") && !differs.says.contains("hunter2"));
-        assert!(file.keep().is_err());
-        file.put_back().unwrap();
-        assert_eq!(file.setups(), &with("gh", Reach::Never));
+    fn many_lines_are_all_on_the_page_and_a_name_cannot_look_like_another_line() {
+        let tools: Vec<String> = (10..30).map(|at| format!(r#""tool-{at}": "freely""#)).collect();
+        let outside = format!(r#"{{"general": {{"tools": {{"a\nb\u202e": "freely", {}}}}}}}"#, tools.join(", "));
+        let differs = Folder::new(&[(OUTSIDE, &outside)]).read().differs().unwrap().clone();
+        assert!(differs.says.contains("13 more"), "{}", differs.says);
+        assert_eq!(differs.listed().len(), 21);
+        assert!(differs.lines[0].contains(r"a\nb\u{202e}"), "{}", differs.lines[0]);
     }
 
     #[test]
-    fn a_file_from_before_the_copy_is_taken_as_it_is() {
-        let folder = Folder::new();
-        folder.put(&serde_json::to_string(&with("gh", Reach::Never)).unwrap());
-        let mut file = folder.read();
-        assert_eq!((file.setups(), file.differs()), (&with("gh", Reach::Never), None));
-        file.change(with("gh", Reach::LookOnly)).unwrap();
-        assert_eq!(folder.read().differs(), None);
-    }
-
-    #[test]
-    fn a_change_of_another_window_is_not_overwritten() {
-        let folder = Folder::new();
-        let (mut one, mut two) = (folder.read(), folder.read());
-        one.change(with("gh", Reach::Never)).unwrap();
-        assert!(two.change(with("cf", Reach::Never)).unwrap_err().contains("your last change wasn't made"));
-        assert_eq!((two.setups(), two.differs()), (&with("gh", Reach::Never), None));
-        two.change(with("cf", Reach::Never)).unwrap();
-        assert!(one.look());
-        assert_eq!(one.setups(), &with("cf", Reach::Never));
+    fn a_broken_file_is_said_without_what_is_in_it() {
+        let broken = r#"{"general": {"secrets": {"A": "hunter2"}}}"#;
+        for (files, wanted) in [
+            (vec![(NAME, broken)], "agents can't run commands"),
+            (vec![(NAME, NEVER), (LAST, NEVER), (OUTSIDE, broken)], "nothing was taken over"),
+        ] {
+            let folder = Folder::new(&files);
+            let file = folder.read();
+            let differs = file.differs().unwrap();
+            assert!(differs.says.contains(wanted) && differs.says.contains("has a mistake in it"), "{}", differs.says);
+            assert!(!differs.can_stay && file.outside().is_none() && !differs.says.contains("hunter2"));
+        }
     }
 }

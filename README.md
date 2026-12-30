@@ -71,7 +71,9 @@ You can also leave the team out and only talk with one agent.
 
 - **What an agent runs, runs as you.** A command that you allow can read what you can read, also the password of the app's own
   server while it runs, and with that do what you can do in the app. The rules and questions keep an agent from the ordinary ways
-  to do that. They don't stop a program that hides what it does. Only a computer, a user account or a container of its own
+  to do that. They don't look into a script, so one that an agent writes and runs can read and
+  change all that you can, also this app's own files with its sign-ins. Its limits for agents stay as they are then: they change only in the
+  window, and it asks you when something else changed their file. Only a computer, a user account or a container of its own
   does.
 - **An agent can't set up this computer in the app:** the page "Set up" is no tool, and the server of the agents doesn't know of it.
   But a command of an agent runs as you, so it could start the same installers itself. What stands in between is your answer
@@ -79,6 +81,9 @@ You can also leave the team out and only talk with one agent.
 - **"Always allow" allows more than the command you see,** for every agent in the project, and can't be taken back in the app. The card shows
   the rule. It doesn't offer it when it isn't known what the rule covers or what will run. For one file it covers all files,
   except those with secrets such as `.env`: those are asked about each time, but not in "ask first".
+- **A secret that you give a project is in the hands of its agents.** Where a command prints it, the app hides it, also as hex, Base64 and
+  other forms that programs print by themselves. That is against accidents: an agent that wants to can print it changed or in pieces.
+  Only leaving the secret out, or a sandbox, prevents that.
 - **What you write goes to the provider of the model** that you picked, as in any other program for agents. Who that is stands in the list
   of models.
 - **A page from the web** in the built-in browser can send requests to programs on this computer. Those of this app give away nothing
