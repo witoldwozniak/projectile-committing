@@ -205,17 +205,13 @@ async function run() {
 		})
 		await window.see({ key: "strip" })
 	})
-	await step("A folder becomes a project", async () => {
-		// No desktop is there to ask with a window of its own, so the app asks for the path.
+	await step("A conversation with the Coordinator", async () => {
+		answers("What is this project", { text: "A harbor with one lamp." })
+		// A project is on the list once somebody opened it.
 		await window.click({ key: "first-folder" })
 		await window.see({ key: "finder-field" })
 		await window.type(project)
 		await window.press("Return")
-		await window.see({ key: `project-${project}` })
-	})
-	await step("A conversation with the Coordinator", async () => {
-		answers("What is this project", { text: "A harbor with one lamp." })
-		await window.click({ key: `project-${project}` })
 		await window.click({ key: "prompt" })
 		await window.type("What is this project?")
 		await window.press("Return")

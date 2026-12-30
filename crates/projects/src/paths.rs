@@ -6,6 +6,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use rune::Waker;
 
+use crate::settings::plainly;
+
 /// So many entries of a folder are looked at, and so many folders are offered.
 const READS: usize = 5000;
 const OFFERS: usize = 30;
@@ -83,7 +85,7 @@ pub fn short(path: &str, home: Option<&Path>) -> String {
 pub fn fits(written: &str, home: Option<&Path>, beside: &[PathBuf]) -> Vec<String> {
     // What comes after the last slash is the beginning of a name.
     let (above, name) = written.rsplit_once('/').map_or(("", written), |(above, name)| (above, name));
-    let lower = name.to_lowercase();
+    let lower = plainly(name);
     let mut found: Vec<PathBuf> = match written.contains('/') || written == "~" {
         true if written == "~" => home.into_iter().map(Path::to_owned).collect(),
         true => {
@@ -95,7 +97,7 @@ pub fn fits(written: &str, home: Option<&Path>, beside: &[PathBuf]) -> Vec<Strin
         false => beside.iter().flat_map(|above| inside(above, |one| one.contains(&lower), &lower)).collect(),
     };
     found.sort_by_key(|path| {
-        let one = path.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let one = path.file_name().map(|name| plainly(&name.to_string_lossy())).unwrap_or_default();
         (one != lower, !one.starts_with(&lower), one, path.clone())
     });
     found.dedup();
@@ -108,7 +110,7 @@ fn inside(above: &Path, fits: impl Fn(&str) -> bool, written: &str) -> Vec<PathB
     // A folder that can't be read offers nothing. Whoever opens it hears why.
     let Ok(entries) = std::fs::read_dir(above) else { return Vec::new() };
     let entries = entries.take(READS).filter_map(Result::ok).filter(|entry| {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
+        let name = plainly(&entry.file_name().to_string_lossy());
         (written.starts_with('.') || !name.starts_with('.')) && fits(&name)
     });
     entries.map(|entry| entry.path()).filter(|path| path.is_dir()).collect()
@@ -122,7 +124,7 @@ mod tests {
     fn a_name_or_the_beginning_of_a_path_finds_the_folder() {
         let home = std::env::temp_dir().join(format!("projectile-paths-{}", std::process::id()));
         std::fs::remove_dir_all(&home).ok();
-        for folder in ["harbor/pier", "Harvest", "code/harbor", "code/the-harbor", ".hidden"] {
+        for folder in ["harbor/pier", "Harvest", "code/harbor", "code/the-harbor", ".hidden", "Żagle"] {
             std::fs::create_dir_all(home.join(folder)).unwrap();
         }
         std::fs::write(home.join("harbor.txt"), "").unwrap();
@@ -137,6 +139,7 @@ mod tests {
         assert_eq!(fits("harbor/p"), ["~/harbor/pier"]);
         assert_eq!(fits(&format!("{}/code/h", home.display())), ["~/code/harbor"]);
         assert_eq!(fits("~/."), ["~/.hidden"]);
+        assert_eq!((fits("zagle"), fits("~/Ża")), (vec!["~/Żagle".into()], vec!["~/Żagle".into()]));
         assert_eq!(fits("~"), ["~"]);
         assert_eq!(fits("~/nowhere/a"), [""; 0]);
         assert_eq!((whole("harbor", Some(&home)), whole("~me", Some(&home))), (None, None));
