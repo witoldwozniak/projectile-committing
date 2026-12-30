@@ -5,6 +5,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { type Automation, Automations, forAutomations, type Held, MESSAGE, type Standing } from "./automations.ts"
 import type { Rule } from "./denied.ts"
+import { isFloor } from "./floor.ts"
 import type { Tracker } from "./tracker.ts"
 
 /** What this needs of the plugin for tasks (../tasks/manager.ts, `Manager.of`). */
@@ -53,6 +54,8 @@ export async function holding(ctx: Plugin.Context, home: string, tracker: Tracke
 			const { data } = (await ctx.agent.list()) as unknown as { data: { id: string; permissions: Rule[] }[] }
 			const agent = found.agent === undefined ? data[0] : data.find(({ id }) => id === found.agent)
 			if (!agent) throw new Error(`the agent ${found.agent} isn't known`)
+			// While OpenCode loads its plugins, they aren't the agent's rights yet.
+			if (agent.permissions.some(isFloor)) throw new Error("the rules of the agents aren't loaded yet")
 			return [agent.permissions, found.permissions ?? []]
 		},
 		home,

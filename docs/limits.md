@@ -18,6 +18,12 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   and the stricter of both counts until then. A program that also changes OpenCode's database while the app is off isn't noticed.
 - A command from your own settings can name an agent. In a project's main channel the Coordinator gets the conversation back at
   once, but the command's first step may still be done by the agent that it names.
+- The rules of the agents stand in the app's own folder. When they change or go away while the app runs, the team is stopped within about a
+  second, and in that moment agents may do nothing. The exception is a conversation with "full access" and one of OpenCode's own
+  agents, such as "build": it can still run a command then.
+- The window knows the password of the app's own server. Where the system lets the programs of one user look into each other's memory, whatever
+  runs with your rights could read it there. On Linux `sysctl kernel.yama.ptrace_scope` says that: 0 allows it. The app's other
+  programs that know the password close their memory to all others.
 - An `.envrc` counts only once you allowed it on the project's page, also when you ran `direnv allow` in a terminal before.
 - A secret is hidden in what commands and tools print as it is, reversed, as hex, with percent or JSON escapes, and as Base64 or
   Base32. In any other form it shows, also in pieces with something between them. Of one that a hex dump breaks into lines, a piece of up to five letters at the beginning

@@ -11,6 +11,7 @@ import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
 import { denied, deniedInside, type Rule } from "./denied.ts"
 import { Direnv, type Envrc, shown } from "./direnv.ts"
+import { lift } from "./floor.ts"
 import { Forms } from "./forms.ts"
 import { changes, isKept, names, PERHAPS, WHY, writesGuarded } from "./guard.ts"
 import { holding } from "./holding.ts"
@@ -118,6 +119,8 @@ const plugin: Plugin.Plugin = {
 			event.effect = "deny"
 			event.message = `What agents may do in this folder can't be told, so nothing is allowed: ${why}. Tell the user. The next call tries again by itself.`
 		})
+		// From here on this decides, and the rule that denies everything can go. Until it has, that one holds.
+		void lift(ctx).catch((problem) => console.error("setups: agents may do nothing in this folder:", problem))
 		let prepare: Parameters<typeof ctx.shell.hook<"create.before">>[1] | undefined
 		await ctx.shell.hook("create.before", (event) => {
 			for (const name of serverOnly()) delete event.env[name]
