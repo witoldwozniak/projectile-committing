@@ -467,6 +467,20 @@ fn area<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
         (Some(_), _) => "Edit the queued message".to_owned(),
         _ => format!("Message #{}", s.name(session)),
     };
+    // What the keys do while an agent works stands in the empty box, so that no line comes and goes and moves it. Once
+    // something is written, the buttons say it.
+    let hint = if draft.changing().is_none() && !listens { keys_do(s, session) } else { None };
+    // A placeholder would go on in a second line where the box is narrow.
+    let hint = hint.filter(|_| draft.edit.text.is_empty() && !draft.edit.is_composing()).map(|keys| {
+        let words = rune::text(format!("{placeholder} ({keys})")).font(text::BODY).color(look.muted).truncate();
+        row()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .px(space::S)
+            .items_center()
+            .child(words.shrink().min_w(0.0))
+            .a11y_hidden()
+            .inert()
+    });
     // In the letters of the chat, so that a message keeps its size when it goes out.
     let mut kit = Arc::unwrap_or_clone(look.kit());
     kit.metrics.text_area = Some(TextAreaMetrics { style: text::BODY, padding: space::S });
@@ -477,7 +491,7 @@ fn area<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
         .scroll_bar(true)
         .width(None)
         .label(placeholder.clone())
-        .placeholder(placeholder)
+        .placeholder(if hint.is_some() { String::new() } else { placeholder })
         .read_only(listens)
         .spans(drawn.spans)
         .conceal(drawn.hidden)
@@ -490,7 +504,19 @@ fn area<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
         .build(&kit);
     // F6 leads here. The text area can't be marked itself, but a group of only it can.
     let area = area.key(PROMPT).focus_group().landmark_entry();
-    area.min_h(line(look)).justify_center().grow(1.0).shrink().min_w(0.0)
+    area.min_h(line(look)).justify_center().grow(1.0).shrink().min_w(0.0).children(hint)
+}
+
+/// What Enter and Ctrl+Enter do while the agent works. On the phone there are only the buttons.
+fn keys_do<H: TextBoxHost>(s: &H, session: &str) -> Option<String> {
+    if for_touch(s.look()) || !s.store().works(session) {
+        return None;
+    }
+    let [enter, ctrl] = [false, true].map(|other| match submit::when(s, session, other) {
+        When::Now => "send now",
+        When::Queued => "send when it's done",
+    });
+    Some(format!("Enter: {enter}, Ctrl+Enter: {ctrl}"))
 }
 
 /// How many lines the text box grows to: a third of the window, and never so few that nobody can read what they write.
@@ -730,6 +756,11 @@ fn send_button<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
         };
         let send = glyph_button(look, &format!("send-{session}"), says, &icons::ARROW_UP, look.on_fill);
         let send = send.fill(look.accent).hover(look.accent);
+        let send = match submit::when(s, &session, false) {
+            _ if draft.changing().is_some() || !s.store().works(&session) => send,
+            When::Now => send.help("The agent reads it while it works (Enter)"),
+            When::Queued => send.help("Send it when the agent is done (Enter)"),
+        };
         return send.on_press(move |s: &mut H, tx: &mut Tx| submit::submit(s, &session, false, tx));
     }
     if s.store().works(&session) {
@@ -743,7 +774,7 @@ fn send_button<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
 }
 
 /// What there is to say under the text box: what the microphone does, why what is written came back, what became of a
-/// command, or what Enter does.
+/// command, or that a choice has to wait.
 fn below<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     let look = s.look();
     let came_back = draft.problem.as_ref().filter(|_| !draft.written().is_empty() && draft.changing().is_none());
@@ -756,24 +787,14 @@ fn below<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     } else if draft.changing().is_some() {
         let (enter, escape) = if for_touch(look) { ("The arrow", "Cancel") } else { ("Enter", "Escape") };
         (format!("{enter}: save. {escape}: leave the message as it was."), false)
-    } else if s.store().works(&draft.session) {
-        let does = |when| match when {
-            When::Now => "send now",
-            When::Queued => "send when it's done",
+    } else if submit::waits_for_the_end(s, &draft.session, &choice::to_send(s, &draft.session)) {
+        let keeps = match (for_touch(look), submit::when(s, &draft.session, false)) {
+            (false, When::Queued) => "Enter",
+            (false, When::Now) => "Ctrl+Enter",
+            (true, When::Queued) => "The arrow",
+            (true, When::Now) => "Queue",
         };
-        let [enter, ctrl] = [false, true].map(|other| does(submit::when(s, &draft.session, other)));
-        // On the phone there are only the buttons.
-        let (first, second) = match (for_touch(look), submit::when(s, &draft.session, true)) {
-            (false, _) => ("Enter", "Ctrl+Enter"),
-            (true, When::Queued) => ("The arrow", "Queue"),
-            (true, When::Now) => ("The arrow", "Send now"),
-        };
-        if submit::waits_for_the_end(s, &draft.session, &choice::to_send(s, &draft.session)) {
-            let keeps = if submit::when(s, &draft.session, false) == When::Queued { first } else { second };
-            (format!("Your choice starts with the next answer. {keeps}: send then."), false)
-        } else {
-            (format!("{first}: {enter}. {second}: {ctrl}."), false)
-        }
+        (format!("Your choice starts with the next answer. {keeps}: send then."), false)
     } else {
         return None;
     };

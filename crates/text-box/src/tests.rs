@@ -676,11 +676,21 @@ fn enter_does_what_the_setting_says_and_ctrl_and_enter_the_other() {
     {
         let mut stage = with(Look::dark(), HARBOR, "And paint it red.");
         stage.settings.enter = enter;
-        let mut drawn = on(stage);
-        let said = words(&mut drawn);
+        let mut empty = with(Look::dark(), HARBOR, "");
+        empty.settings.enter = enter;
+        let shown = |drawn: &Drawn, words: &str| {
+            drawn.elements().iter().any(|element| element.text.as_deref().is_some_and(|text| text.contains(words)))
+        };
+        let mut empty = on(empty);
         let (steers, queues) = ("send now", "send when it's done");
         let (first, second) = if enter == Now { (steers, queues) } else { (queues, steers) };
-        assert!(said.contains(&format!("Enter: {first}. Ctrl+Enter: {second}.")), "{said}");
+        assert!(shown(&empty, &format!("Message #The harbor (Enter: {first}, Ctrl+Enter: {second})")));
+        assert!(!words(&mut empty).contains("Enter: "), "the name of the box stays short");
+        click(&mut empty, "text-box-ses_harbor/prompt");
+        type_in(&mut empty, "H");
+        assert_eq!(text(&empty), "H", "the words in the empty box take no click");
+        let mut drawn = on(stage);
+        assert!(!shown(&drawn, "Enter: "), "the buttons say it now");
         press_with(&mut drawn, Key::Enter, mods);
         assert_eq!(sent(&drawn).1, wanted, "Enter is set to {enter:?}, held: {mods:?}");
     }
@@ -3281,7 +3291,7 @@ fn a_finger_finds_everything() {
     }
     assert!(seen > 30, "only {seen} were looked at");
     let said = words(&mut drawn);
-    assert!(said.contains("Queue: send when it's done") && !said.contains("Ctrl+Enter"), "{said}");
+    assert!(!said.contains("Enter:"), "{said}");
 }
 
 #[test]
@@ -3770,6 +3780,30 @@ fn the_text_box_has_the_same_two_lines_whatever_is_in_it() {
         assert_eq!(pickers(&drawn), before, "{width}");
         let ends = before.iter().chain([&place(&drawn, "send")]).all(|[x, _, wide, _]| x + wide <= width);
         assert!(ends && place(&drawn, "other")[1] < before[0][1], "{width}: {before:?}");
+    }
+}
+
+/// The answer above would jump with it.
+#[test]
+fn the_text_box_stays_where_it_is_when_an_agent_begins_and_ends() {
+    for (width, look) in
+        [(340.0, Look::dark()), (545.0, Look::dark()), (760.0, Look::dark()), (390.0, Look::dark().for_touch())]
+    {
+        for written in ["", "And paint it red."] {
+            let mut stage = with(look, HARBOR, written);
+            stage.hear(Update::Works { session: HARBOR.into(), works: false });
+            let mut drawn = draw(stage, (width, 700.0), crate::scenes::draw);
+            let mut stood = Vec::new();
+            for works in [false, true, false] {
+                drawn.update(|s, _| s.hear(Update::Works { session: HARBOR.into(), works }));
+                rest(&mut drawn);
+                let place = |key: &str| drawn.presented(key).expect("it is drawn").0;
+                let ([_, y, _, high], [_, add, ..]) =
+                    (place(&format!("text-box-{HARBOR}/prompt")), place(&format!("add-{HARBOR}")));
+                stood.push((y, high, add));
+            }
+            assert!(stood[0] == stood[1] && stood[1] == stood[2], "{width}, {written:?}: {stood:?}");
+        }
     }
 }
 
