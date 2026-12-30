@@ -30,11 +30,27 @@ impl TextBoxHost for Window {
         let mut entries = self.kept.get(part).cloned().unwrap_or_else(|| Value::Object(Map::new()));
         let taken = change(entries.as_object_mut().ok_or("It has no names.")?);
         #[cfg(test)]
-        self.part.keeping.written.push(entries.clone());
+        {
+            self.part.keeping.written.push(entries.clone());
+            if std::mem::take(&mut self.part.keeping.loses_files) {
+                self.part.keeping.files.iter_mut().for_each(std::collections::BTreeMap::clear);
+            }
+        }
         if !entries.as_object().is_some_and(Map::is_empty) {
             self.kept.insert(part.to_owned(), entries);
         }
         Ok(taken)
+    }
+    #[cfg(test)]
+    fn keep_file(&mut self, known: Option<&str>, content: &str) -> Option<Result<String, String>> {
+        let files = self.part.keeping.files.as_mut()?;
+        let name = known.map_or_else(|| format!("draft-{}", content.len()), str::to_owned);
+        files.insert(name.clone(), content.to_owned());
+        Some(Ok(name))
+    }
+    #[cfg(test)]
+    fn kept_file(&self, name: &str) -> Result<Option<String>, String> {
+        Ok(self.part.keeping.files.as_ref().and_then(|files| files.get(name).cloned()))
     }
     fn only_answers(&self, session: &str) -> bool {
         self.place == Place::Session(session.to_owned()) && self.store.family.parent(session).is_some()

@@ -179,8 +179,8 @@ pub struct App {
     pub asks: Cell<Option<(&'static str, Instant)>>,
     /// The menu of the other mouse button on text: `right_click.rs`.
     pub right_click: Option<rune::PopupMenuRequest>,
-    /// Changes to messages that wait. For each, the adapter takes messages out of the queue and puts them back.
-    pub requeues: HashSet<Ticket>,
+    /// Changes to messages that wait, each with its session. For each, the adapter takes messages out of the queue and puts them back.
+    pub requeues: HashMap<Ticket, String>,
     /// What was asked of the harness, for a test that answers it.
     #[cfg(test)]
     asked: Vec<(Ticket, Command)>,
@@ -275,7 +275,7 @@ impl App {
             right_click: None,
             #[cfg(test)]
             asked: Vec::new(),
-            requeues: HashSet::new(),
+            requeues: HashMap::new(),
         };
         let home = std::env::home_dir().filter(|_| app.agents.is_here());
         app.store.projects.at_home_in(home.and_then(|home| home.into_os_string().into_string().ok()));
@@ -378,6 +378,9 @@ impl App {
         self.kept.put_right().unwrap_or_else(|problem| last_words(&problem));
         // First, because it waits for nobody. Whatever comes of it, the changes for the tracker have their turn.
         let before = self.problem.take();
+        for session in self.requeues.values().cloned().collect::<HashSet<_>>() {
+            text_box::keep_queue(self, &session);
+        }
         text_box::save(self);
         if let Some(problem) = std::mem::replace(&mut self.problem, before) {
             last_words(&format!("What you wrote and didn't send may be lost. {problem}"));
@@ -1406,8 +1409,8 @@ impl App {
         #[cfg(test)]
         let asked = command.clone();
         let ticket = self.agents.send(command.clone());
-        if matches!(command, Command::Rewrite { .. } | Command::Order { .. }) {
-            self.requeues.insert(ticket);
+        if let Command::Rewrite { session, .. } | Command::Order { session, .. } = &command {
+            self.requeues.insert(ticket, session.clone());
         }
         let more = self.blind.asked(ticket, &command);
         let more: Vec<Ticket> = more.into_iter().map(|command| self.agents.send(command)).collect();

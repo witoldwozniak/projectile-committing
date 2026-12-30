@@ -270,6 +270,12 @@ pub(crate) struct Keeping {
     /// All that was ever written, in the tests.
     #[cfg(test)]
     pub written: Vec<Value>,
+    /// The files of their own, in a test that has a place for them, and whether another window removes them with the next
+    /// change.
+    #[cfg(test)]
+    pub files: Option<BTreeMap<String, String>>,
+    #[cfg(test)]
+    pub loses_files: bool,
 }
 
 impl Default for Keeping {
@@ -287,6 +293,10 @@ impl Default for Keeping {
             again: None,
             #[cfg(test)]
             written: Vec::new(),
+            #[cfg(test)]
+            files: None,
+            #[cfg(test)]
+            loses_files: false,
         }
     }
 }
