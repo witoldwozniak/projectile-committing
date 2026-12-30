@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use look::{Look, Mark, Ringed, corner, size, space, text};
-use rune::{El, ScrollSpec, Tx, col, el, row, spacer};
+use rune::{El, Tx, col, el, row, spacer};
 use rune_kit::{Switch, TextInput};
 use serde_json::json;
 use types::{AGENTS_TOKEN, ProjectCommand, Reach, Secret, Setup};
@@ -12,13 +12,15 @@ use crate::found::{EnvrcState, Found, Kind, PassState, Source, Trouble};
 use crate::write::{self, Block};
 use crate::{Run, State, ToolsHost, change, change_all, decide, known, rules, secretish};
 
-pub(crate) const WIDTH: f32 = 960.0;
 pub const REACHES: [(Reach, &str, &str); 4] = [
     (Reach::Freely, "freely", "Allow"),
     (Reach::LookOnly, "look", "Read-only"),
     (Reach::AlwaysAsk, "ask", "Ask"),
     (Reach::Never, "never", "Block"),
 ];
+
+/// The least room of what a tool is called and how it is, beside how far agents may go with it.
+const NAMED: f32 = 280.0;
 
 /// What the limits are worth, in plain words. The judge in `team/config/setups/judge.ts` is what they describe.
 const LIMITS: &[&str] = &[
@@ -55,40 +57,34 @@ pub fn view<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
     let page = page(s, home);
     let about = "Tools, secrets, variables, commands and rules for agents.";
     let whose = if home.is_none() { " They are for all projects, and each project can have its own." } else { "" };
+    let about = words(format!("{about}{whose}"), text::BODY, look.muted).w_full().wrap();
+    let above = [about].into_iter().chain(page.differs()).chain(page.troubles());
+    let above = Some(col().w_full().gap(space::L).children(above));
     let sections = [
-        Some(words(format!("{about}{whose}"), text::BODY, look.muted).w_full().wrap()),
-        page.differs(),
-        page.troubles(),
-        page.held(),
-        Some(page.tools()),
-        Some(page.variables()),
-        Some(page.secrets()),
-        Some(page.commands()),
-        Some(page.worktrees()),
-        page.switches(),
-        Some(rules::section_of(s, home)),
-        Some(page.share()),
-        Some(page.limits()),
+        ("held", 300.0, page.held()),
+        ("tools", 700.0, Some(page.tools())),
+        ("variables", 260.0, Some(page.variables())),
+        ("secrets", 320.0, Some(page.secrets())),
+        ("commands", 320.0, Some(page.commands())),
+        ("worktrees", 260.0, Some(page.worktrees())),
+        ("switches", 260.0, page.switches()),
+        ("rules", 320.0, Some(rules::section_of(s, home))),
+        ("share", 200.0, Some(page.share())),
+        ("limits", 320.0, Some(page.limits())),
     ];
-    let inside =
-        col().w_full().max_w(WIDTH).px(space::XL).pb(space::XL).gap(space::XL).children(sections.into_iter().flatten());
+    let parts = sections
+        .into_iter()
+        .filter_map(|(key, about, content)| Some(look::Part { key: format!("setup-{key}"), about, content: content? }));
+    let parts = parts.collect();
+    let scrolls = look::page(look, s.pages(), H::pages, "setup-scroll", above, None, parts);
     col()
         .key("setup-page")
-        .role("main")
         .w_full()
         .h_full()
         .fill(look.chat)
         .child(page.heading())
         .child(look::line_across(look))
-        .child(
-            col()
-                .key("setup-scroll")
-                .grow(1.0)
-                .min_h(0.0)
-                .w_full()
-                .scroll(ScrollSpec::default())
-                .child(inside.pt(space::L)),
-        )
+        .child(scrolls.min_h(0.0))
 }
 
 fn setup_of<H: ToolsHost>(s: &H, home: Option<&str>) -> Setup {
@@ -304,14 +300,19 @@ impl<H: ToolsHost> Page<'_, H> {
         }
         let from = self.from(|own| own.tools.contains_key(name));
         let about = known.map_or("Added by you", |known| known.about.as_str());
-        let first = row()
-            .w_full()
+        let what = row()
+            .grow(1.0)
+            .flex_basis(NAMED)
+            .min_w(0.0)
             .items_center()
             .gap(space::S)
             .child(words(name.to_owned(), text::CODE, look.text).nowrap())
             .child(words(about.to_owned(), text::SMALL, look.muted).truncate().shrink())
-            .child(state)
-            .child(spacer())
+            .child(state);
+        let reaches = row()
+            .max_w_full()
+            .items_center()
+            .gap(space::S)
             .children(self.origin(from, &format!("tool-{name}"), {
                 let name = name.to_owned();
                 move |setup: &mut Setup| {
@@ -319,6 +320,9 @@ impl<H: ToolsHost> Page<'_, H> {
                 }
             }))
             .child(self.reaches(name, reach));
+        // In a narrow column how far agents may go stands below the name.
+        let first = row().w_full().flex_wrap().items_center().gaps(space::XS, space::S).child(what);
+        let first = first.child(spacer()).child(reaches);
         let more = match (reach, known) {
             (Reach::LookOnly, Some(known)) => Some(format!("Reads without asking: {}", known.looks())),
             (Reach::LookOnly, None) => {
@@ -425,7 +429,7 @@ impl<H: ToolsHost> Page<'_, H> {
         let line = self
             .line("envrc")
             .child(words(file.rsplit('/').next().unwrap_or_default().to_owned(), text::CODE, look.text).nowrap())
-            .child(look::mark(look, mark, says))
+            .child(look::mark(look, mark, says).wrap().shrink().min_w(0.0))
             .child(spacer());
         if envrc.state != EnvrcState::Blocked {
             return Some(line);

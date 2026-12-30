@@ -6,6 +6,7 @@
 mod elements;
 mod entries;
 pub mod motion;
+pub mod page;
 mod piled;
 pub mod small;
 pub mod unseen;
@@ -19,6 +20,7 @@ pub use elements::{
     Mark, Ringed, badge, button, icon_button, line_across, line_down, mark, picture, project, reaction, ring_over,
     ringed_link, rings, wrapping_button,
 };
+pub use page::{Pages, Part, page};
 
 pub use entries::{
     CHANGES, DUEL, Kind, TEMPORARY, detail, entries_heading, entry, entry_height, quiet_entry, seldom_entry, tile,

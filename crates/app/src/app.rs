@@ -107,6 +107,7 @@ pub struct App {
     /// Copies of what no file has, for when the window crashes.
     pub crash: crash::Copies,
     pub voice: voice::Part,
+    pub pages: look::Pages,
     /// The window's clock at the last frame, and when that was. Without a change nothing is drawn, and it stands still.
     pub frame: (f64, Instant),
     tracker_there: Tracked,
@@ -208,6 +209,7 @@ impl App {
             pointing: pointing::Part::default(),
             crash: crash::Copies::default(),
             voice: voice::Part::default(),
+            pages: look::Pages::default(),
             frame: (0.0, Instant::now()),
             tracker_there: Tracked::There,
             missing: crate::missing::Part::default(),
@@ -422,7 +424,15 @@ impl App {
                 || text_box_part::key(self, ev, tx)
                 || conversation::key(self, ev, tx)
                 || display::key(self, ev, tx));
-        taken || projects::key(self, ev, tx) || back::key(self, ev, tx) || crate::keys::otherwise(self, ev, tx)
+        if taken || projects::key(self, ev, tx) || back::key(self, ev, tx) || crate::keys::otherwise(self, ev, tx) {
+            return true;
+        }
+        let is_lost = talks && approvals::types_words(ev);
+        if is_lost {
+            self.keyboard.loses_letter();
+        }
+        // The window is drawn again only for a key that did something, and now it says that.
+        is_lost
     }
 
     // What is heard
@@ -1255,6 +1265,9 @@ impl App {
 impl Host for App {
     fn look(&self) -> &Look {
         &self.look
+    }
+    fn pages(&self) -> &look::Pages {
+        &self.pages
     }
     fn may_begin(&mut self, session: &str, tx: &mut Tx) -> bool {
         ::projects::may_begin(self, session, tx)
