@@ -269,6 +269,16 @@ impl Canvases {
             // Unless it moved again in the meantime.
             self.moved.take_if(|moved| moved.sent && moved.session == session);
         }
+        // It is about a file of any folder, and says nothing about the display that it was asked for.
+        if let Ask::Typing { path, .. } = &ask {
+            let why = match answer.as_ref().err()? {
+                DisplayRefusal::NoPlugin => {
+                    "Agents may change it while you type. Open the app from its icon, then they wait."
+                }
+                DisplayRefusal::Refused(why) | DisplayRefusal::Failed(why) => why,
+            };
+            return Some(format!("{path}: {why}"));
+        }
         let words = match answer.as_ref().map(Canvas::parse) {
             Ok(Ok(canvas)) => {
                 self.arrived(&session, canvas);
@@ -276,7 +286,7 @@ impl Canvases {
             }
             Err(DisplayRefusal::NoPlugin) => {
                 self.missing.insert(session, Missing::NoPlugin);
-                let words = "The canvas didn't change: this OpenCode server doesn't have its plugin.";
+                let words = "The display didn't change. It works when you open the app from its icon.";
                 return (!matches!(ask, Ask::Read | Ask::Terminal { .. })).then(|| words.to_owned());
             }
             Err(DisplayRefusal::Refused(words) | DisplayRefusal::Failed(words)) => words.clone(),
@@ -558,6 +568,25 @@ mod tests {
         let failed = Err(DisplayRefusal::Refused("The canvas can't be read.".into()));
         assert_eq!(canvases.answered(read, &failed), None);
         assert_eq!(canvases.missing(ID), Some(&Missing::Failed("The canvas can't be read.".into())));
+    }
+
+    /// The user can still have something unsaved in a file of another project, whose folder can be gone.
+    #[test]
+    fn a_file_of_another_folder_says_nothing_about_the_display_that_is_open() {
+        for refusal in [
+            DisplayRefusal::NoPlugin,
+            DisplayRefusal::Refused("The folder /gone isn't there any more.".into()),
+            DisplayRefusal::Failed("It broke.".into()),
+        ] {
+            let mut canvases = Canvases::default();
+            event(&mut canvases, canvas(1, sides(0.5, &["a.md"])));
+            let typing = canvases.ask(ID, "/gone", Ask::Typing { path: "notes.md".into(), until: 9 });
+            let typing = put(&mut canvases, typing);
+            let said = canvases.answered(typing, &Err(refusal)).expect("nothing that fails is kept from the user");
+            assert!(said.starts_with("notes.md: "), "{said}");
+            assert_eq!(canvases.missing(ID), None);
+            assert_eq!(files(&canvases), ["a.md"]);
+        }
     }
 
     #[test]

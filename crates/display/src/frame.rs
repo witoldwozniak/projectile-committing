@@ -41,8 +41,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str) -> El {
         (_, Some(Missing::NoPlugin)) => note(
             look,
             "Nothing can show here",
-            "The chat works, but this OpenCode server runs without the app's plugin, which the app brings along when you \
-             open it from its icon.",
+            "The chat works. For files, pages and terminals beside it, close the app and open it from its icon.",
         ),
         (None, Some(Missing::Failed(why))) => note(look, "The display didn't load. It tries again by itself.", why),
         (None, None) => col(),

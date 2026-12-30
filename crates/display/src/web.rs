@@ -166,9 +166,9 @@ impl Web {
                     let _ = beside.reply.send(Content::Base64(data.to_owned()));
                     return true;
                 }
-                None => "The plugin's answer has no content.",
+                None => "It arrived without content.",
             },
-            Err(DisplayRefusal::NoPlugin) => "This OpenCode server doesn't have the display's plugin.",
+            Err(DisplayRefusal::NoPlugin) => "It gets such files when you open the app from its icon.",
             Err(DisplayRefusal::Refused(why) | DisplayRefusal::Failed(why)) => why,
         };
         self.not_brought(ticket, words)
