@@ -54,6 +54,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let page = match s.page {
         Page::Start => {
             let places = ::projects::Places {
+                update: updates::card(s),
                 overview: overview::view(s),
                 overview_action: overview::action(s),
                 duels: ::duel::list(s),

@@ -518,10 +518,10 @@ pub fn view<H: ToolsHost>(s: &H) -> El {
     });
     let failed = |why: String| words(why, text::BODY, look.failed).role("alert").w_full().wrap();
     // It has a key, so what stands below keeps its place when this comes or goes.
-    let outdated = state.outdated.as_ref().map(|why| {
-        failed(format!("This page may be out of date, because it couldn't be read again: {why}"))
-            .key("accounts-outdated")
-    });
+    let outdated = state
+        .outdated
+        .as_ref()
+        .map(|why| failed(format!("This page may be out of date. {why}")).key("accounts-outdated"));
     let body = match &state.services {
         None => vec![("asking", words("Looking for AI providers…".into(), text::BODY, look.muted))],
         Some(Err(why)) => {
@@ -1127,7 +1127,7 @@ fn connected(look: Look) -> Window {
 fn outdated(look: Look) -> Window {
     let mut stage = typing(look);
     stage.tools_mut().accounts.outdated =
-        Some("The part of the app that runs the agents didn't answer in time.".into());
+        Some("There was no answer in time from the part of the app that runs the agents.".into());
     stage
 }
 

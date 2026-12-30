@@ -16,11 +16,12 @@ a change elsewhere asks the coordinator.
 | `crates/projects/`, `crates/app/src/parts/projects/` | Projects, channels and home |
 | `crates/display/`, `crates/app/src/parts/display/`, `team/config/canvas/`, `format/display/` | Display |
 | `crates/tracker/`, `tracker/` (the program in Blood), `format/tracker/` | Tracker |
-| `crates/delivery/` | Delivery to agents |
+| `crates/delivery/`, `crates/sockets/` | Delivery to agents |
 | `team/`, apart from `team/config/canvas/` | Tasks and messages between agents |
 | `crates/phone/` (the entry for the browser), `crates/phone-server/` (the program that serves it) | Phone |
 | `crates/tools/` | Tools and project setups |
 | `crates/setup/`, `crates/app/src/setting_up.rs`, `team/setup/` apart from `accounts.ts` | Setting up |
+| `crates/updates/`, `crates/app/src/updating.rs`, `team/update/` | Putting it together |
 | `crates/duel/`, `crates/app/src/parts/duel.rs`, `crates/types/src/blind.rs`, `team/config/tasks/duel*.ts`, `team/config/tasks/alone.ts`, `team/config/tasks/names.ts` | Duel |
 | `crates/voice/` (a program of its own), `crates/voice-view/` | Voice |
 | `crates/pdf/` | PDFs |
