@@ -12,7 +12,7 @@ team can start, as a window of its own, and later as a page of the window (the s
 
 - The rows about accounts are in [accounts.ts](../../team/setup/accounts.ts): the user's sign-in at Proton Pass and in Claude
   Code, and the team's token for GitHub. [agents.ts](../../team/setup/agents.ts) has the sign-in of agents for the secrets of
-  projects. The user's own sign-in is used only at a click. A secret goes to other programs only over their input or in a
+  projects, and [claude.ts](../../team/setup/claude.ts) a newer Claude Code. The user's own sign-in is used only at a click. A secret goes to other programs only over their input or in a
   variable of their own.
 
 A new row is an entry in `team/setup/rows.ts`. The window needs no change for it.

@@ -2,7 +2,7 @@
 // of JSON each way (../../format/README.md, "Setting up"). It listens nowhere, so no agent has a tool or an address for it.
 // It ends when its input does.
 
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
@@ -30,6 +30,7 @@ export const here: At = {
 	home: HOME,
 	computer,
 	read: (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined),
+	real: (path) => realpathSync(path),
 	write: (path, text) => writeFileSync(path, text, { mode: 0o600 }),
 	setups: () => new SetupFile().setups(),
 	fetch: (address, init) => fetch(address, init),

@@ -90,6 +90,7 @@ fn one<H: SetupHost>(s: &H, one: &Row) -> El {
     let does = state.does.as_ref() == Some(id);
     let (mark, says) = match one.state {
         _ if does => (Mark::Works, "Working…"),
+        Is::There if one.fields.is_empty() && one.button.is_some() => (Mark::Quiet, "There"),
         Is::There => (Mark::Done, "Done"),
         Is::Missing if one.group == Group::Start => (Mark::Waits, "Missing"),
         Is::Missing => (Mark::Quiet, "Not there"),
@@ -104,14 +105,16 @@ fn one<H: SetupHost>(s: &H, one: &Row) -> El {
 
     // What is there needs no fields and no button, unless somebody wants to change it.
     let there = one.state == Is::There;
-    let changes = !there || state.changes.contains(id);
-    let mut more = Vec::new();
+    // One with a button and no fields can still do more, such as get a newer version.
+    let more = there && one.fields.is_empty() && one.button.is_some();
+    let changes = !there || more || state.changes.contains(id);
+    let mut parts = Vec::new();
     if changes {
-        more.extend((!one.steps.is_empty()).then(|| steps(s, one)));
-        more.extend(one.link.as_ref().map(|link| row().child(opens(s, &format!("setup-link-{id}"), link))));
-        more.extend(one.fields.iter().map(|field| input(s, one, field, does)));
-        more.extend(one.shows.as_ref().map(|shows| note(s, shows).wrap_anywhere().selectable(true).w_full()));
-        more.extend(one.copy.as_ref().map(|command| copies(s, id, command)));
+        parts.extend((!one.steps.is_empty()).then(|| steps(s, one)));
+        parts.extend(one.link.as_ref().map(|link| row().child(opens(s, &format!("setup-link-{id}"), link))));
+        parts.extend(one.fields.iter().map(|field| input(s, one, field, does)));
+        parts.extend(one.shows.as_ref().map(|shows| note(s, shows).wrap_anywhere().selectable(true).w_full()));
+        parts.extend(one.copy.as_ref().map(|command| copies(s, id, command)));
     }
     let mut buttons = Vec::new();
     if let Some(link) = state.links.get(id).filter(|_| does) {
@@ -178,7 +181,7 @@ fn one<H: SetupHost>(s: &H, one: &Row) -> El {
         .child(top)
         .child(why)
         .children(is)
-        .children(more)
+        .children(parts)
         .children(problem)
         .children(last)
         .children(buttons)

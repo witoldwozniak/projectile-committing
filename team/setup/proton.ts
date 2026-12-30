@@ -95,19 +95,23 @@ export async function reread(at: At, token: string, { vault, item, field }: Plac
 }
 
 /** Asks the team's server. */
-export async function server<T>(at: At, path: string, input?: object, limit = ANSWER_MS): Promise<T> {
+export async function request<T>(at: At, method: string, path: string, body?: object, limit = ANSWER_MS): Promise<T> {
 	const { url, password } = at.server!
 	const query = new URLSearchParams({ "location[directory]": join(at.home, "project") })
 	const response = await at.fetch(`${url}/api/${path}?${query}`, {
-		method: input ? "POST" : "GET",
+		method,
 		redirect: "error",
 		signal: AbortSignal.timeout(limit),
-		headers: { authorization: `Basic ${btoa(`opencode:${password}`)}`, ...(input && { "content-type": "application/json" }) },
-		body: input && JSON.stringify({ input }),
+		headers: { authorization: `Basic ${btoa(`opencode:${password}`)}`, ...(body && { "content-type": "application/json" }) },
+		body: body && JSON.stringify(body),
 	})
 	// What it answers can repeat what it was asked.
 	if (!response.ok) throw new Problem(`The team's server answered ${response.status}.`)
-	return (await response.json()) as T
+	return (response.status === 204 ? undefined : await response.json()) as T
 }
+
+/** The same, for a list, or with `input` for a call of a plugin. */
+export const server = <T>(at: At, path: string, input?: object, limit?: number) => request<T>(at, input ? "POST" : "GET", path, input && { input }, limit)
+
 /** The calls of the plugin for setups. */
 export const RPC = "rpc/projectile-committing.setups"
