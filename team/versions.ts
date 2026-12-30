@@ -4,7 +4,7 @@
 
 import { dlopen, ptr } from "bun:ffi"
 import { Database } from "bun:sqlite"
-import { constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { closeSync, constants, copyFileSync, cpSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, utimesSync, writeSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
 import { hold, teamName } from "./control.ts"
@@ -70,10 +70,7 @@ const DATABASES = [
 /** SQLite's own files beside each. */
 const BESIDE = ["", "-wal", "-shm"]
 
-export function built(folder: string): Built | undefined {
-	const file = join(folder, "built.json")
-	return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Built) : undefined
-}
+export const built = (folder: string) => readNote<Built>(join(folder, "built.json"))
 
 /** Whether `team` is the folder of the installed app, and not of a clone. */
 export const isInstalled = (team: string, home = HOME) => team === join(places(home).app, "team")
@@ -93,10 +90,11 @@ export function intoMenu(app: string, data = menuFolder()) {
 /** Two folders change places in one step, so there is an app at any moment, also when the computer goes off in the middle. A disk that
  * can't do that gets three renames instead. */
 export function exchange(one: string, other: string) {
+	// This is the C library of Fedora, Debian and their like. Bun for another one doesn't come this far.
 	const { symbols, close } = dlopen("libc.so.6", { renameat2: { args: ["i32", "ptr", "i32", "ptr", "u32"], returns: "i32" } })
 	const [HERE, EXCHANGE] = [-100, 2]
-	const path = (text: string) => Buffer.from(`${text}\0`)
-	const done = symbols.renameat2(HERE, ptr(path(one)), HERE, ptr(path(other)), EXCHANGE) === 0
+	const [first, second] = [Buffer.from(`${one}\0`), Buffer.from(`${other}\0`)]
+	const done = symbols.renameat2(HERE, ptr(first), HERE, ptr(second), EXCHANGE) === 0
 	close()
 	if (done) return
 	const between = `${one}.between`
@@ -111,13 +109,36 @@ interface First {
 	/** The number that the disk has for the folder of the new version, wherever that is by now. */
 	folder: number
 }
-const read = (first: string) => JSON.parse(readFileSync(first, "utf8")) as First
+const readFirst = (first: string) => readNote<First>(first)
+
+/** Writes a note that is there whole or not at all, also when the computer goes off right then. */
+export function writeNote(path: string, what: object) {
+	const partial = `${path}.new`
+	const file = openSync(partial, "w", 0o600)
+	try {
+		writeSync(file, JSON.stringify(what))
+		fsyncSync(file)
+	} finally {
+		closeSync(file)
+	}
+	renameSync(partial, path)
+}
+
+/** Nothing when it isn't there, or can't be read. No start may fail for a note: what it was about is found out again. */
+export function readNote<T>(path: string): T | undefined {
+	if (!existsSync(path)) return
+	try {
+		return JSON.parse(readFileSync(path, "utf8")) as T
+	} catch (problem) {
+		console.error(`${path} can't be read, so it counts as not there: ${(problem as Error).message}`)
+	}
+}
 
 /** Goes on with a change of places that was cut off after its first step. Whether there was one: then the app has to start again,
  * and that first start is watched. */
 export function finishChange(home = HOME): boolean {
 	const { app, next, old, first } = places(home)
-	if (!existsSync(first) || !existsSync(next) || existsSync(old) || statSync(app).ino !== read(first).folder) return false
+	if (!existsSync(first) || !existsSync(next) || existsSync(old) || statSync(app).ino !== readFirst(first)?.folder) return false
 	renameSync(next, old)
 	return true
 }
@@ -142,7 +163,7 @@ export async function putInPlace(args: string[], release: () => void, home = HOM
 		}
 		for (const path of [returned, aside]) rmSync(path, { recursive: true, force: true })
 		rmSync(old, { recursive: true, force: true })
-		writeFileSync(first, JSON.stringify({ commit: built(next)?.commit, folder: statSync(next).ino } satisfies First), { mode: 0o600 })
+		writeNote(first, { commit: built(next)?.commit, folder: statSync(next).ino } satisfies First)
 		exchange(app, next)
 		renameSync(next, old)
 		release()
@@ -212,9 +233,9 @@ async function goBack(why: string, home: string, args: string[]) {
 	for (const end = Date.now() + END_MS; !(held = await hold(teamName(join(home, "control.sock")))); await Bun.sleep(50))
 		if (Date.now() > end) throw new Error("The new version of Projectile Committing didn't start, and doesn't end either.")
 	try {
-		const { commit } = read(first)
+		const commit = readFirst(first)?.commit
 		const restored = restoreDatabases(home)
-		writeFileSync(returned, JSON.stringify({ commit, why, restored } satisfies Returned), { mode: 0o600 })
+		writeNote(returned, { commit, why, restored } satisfies Returned)
 		exchange(old, app)
 		endFirstStart(first)
 		rmSync(old, { recursive: true, force: true })
@@ -285,7 +306,9 @@ if (import.meta.main) {
 	const watch = await hold(watching(HOME))
 	if (watch) {
 		const { app, old, first } = places()
-		if (statSync(app).ino === read(first).folder) await startAndWatch(args, HOME)
+		const note = readFirst(first)
+		// Without a note that can be read, the one in its place is watched: it may be the new one.
+		if (note === undefined || statSync(app).ino === note.folder) await startAndWatch(args, HOME)
 		else {
 			// The version before was back already, and only the end of that is missing.
 			endFirstStart(first)

@@ -9,7 +9,7 @@ import { launcher, menuEntry, START } from "./desktop/files.ts"
 import { HOME, moveOldHome } from "./home.ts"
 import { BLOOD, blood, computer, installer, INSTALLER, missing, noDownload, plan } from "./needs.ts"
 import { Problem } from "./problem.ts"
-import { intoMenu, menuFolder, places, endFirstStart, exchange, type Built } from "./versions.ts"
+import { intoMenu, menuFolder, places, endFirstStart, exchange, writeNote, type Built } from "./versions.ts"
 
 /** The window calls itself this (`APP_ID` in ../crates/app/src/main.rs), and the desktop finds its icon by it. */
 const ID = "dev.witoldwozniak.projectile-committing"
@@ -191,7 +191,10 @@ const applications = "applications"
 for (const folder of [icons, applications]) mkdirSync(join(fresh, "desktop", folder), { recursive: true })
 cpSync(join(import.meta.dir, "desktop/icon.svg"), join(fresh, "desktop", icons, `${ID}.svg`))
 writeFileSync(join(fresh, "desktop", applications, `${ID}.desktop`), menuEntry(ID, program))
-writeFileSync(join(fresh, "built.json"), JSON.stringify(source))
+writeNote(join(fresh, "built.json"), source)
+// The names of folders change at once, and what is in the new files comes to the disk some time later. When the computer goes off in
+// between, a new version with empty files would have the place of one that works.
+if (Bun.spawnSync(["sync", "--file-system", fresh]).exitCode !== 0) fails("The new version can't be brought safely to the disk.")
 
 /** Nobody starts the team as long as this is held. */
 let held = await hold(teamHolds)

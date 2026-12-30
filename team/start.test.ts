@@ -1455,3 +1455,27 @@ test("a change of places that was cut off after any step goes on at the next sta
 		await close(last!)
 	}
 })
+
+test("a note that a power cut left half written keeps nobody from starting", async () => {
+	for (const half of ["", '{"commit":"tw']) {
+		for (const folder of Object.values(kept())) rmSync(folder, { recursive: true, force: true })
+		for (const file of ["versions", "close-two", "problems"]) rmSync(join(home, file), { force: true })
+		version("one", "app")
+		version("two", "next")
+		writeFileSync(kept().first, half)
+		writeFileSync(kept().returned, half)
+		openApp()
+		await until("a window or a problem", () => versions().length === 1 || written("problems") !== "")
+		expect([half, written("problems"), versions()]).toEqual([half, "", ["two "]])
+		await until("the start to be over", () => !existsSync(kept().first))
+		expect([commitOf(kept().app), commitOf(kept().old)]).toEqual(["two", "one"])
+		await close("two")
+		// The one about a version that came back, when no other waits.
+		writeFileSync(kept().returned, half)
+		for (const file of ["versions", "close-two"]) rmSync(join(home, file), { force: true })
+		openApp()
+		await until("the window again", () => versions().length === 1 || written("problems") !== "")
+		expect([written("problems"), versions()]).toEqual(["", ["two "]])
+		await close("two")
+	}
+})

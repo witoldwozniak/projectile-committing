@@ -15,7 +15,7 @@ import { author as readAuthor } from "./setup/git.ts"
 import { lacks } from "./setup/rows.ts"
 import { here } from "./setup/run.ts"
 import { inTerminals } from "./terminals.ts"
-import { endFirstStart, finishChange, intoMenu, isInstalled, lives, places, putInPlace, startsAnew, WATCHED, type Returned } from "./versions.ts"
+import { endFirstStart, finishChange, intoMenu, isInstalled, lives, places, putInPlace, readNote, startsAnew, WATCHED, writeNote, type Returned } from "./versions.ts"
 
 /** Where Proton Pass keeps the GitHub token of the team. The item has the program's old name, because whoever set the
  * team up made it. */
@@ -237,10 +237,9 @@ function hasStarted() {
 /** Why the version before this one is back, to be said once. */
 function returned() {
 	const file = places().returned
-	if (!installed || !existsSync(file)) return
-	const found = JSON.parse(readFileSync(file, "utf8")) as Returned
-	if (found.said) return
-	writeFileSync(file, JSON.stringify({ ...found, said: true } satisfies Returned), { mode: 0o600 })
+	const found = installed ? readNote<Returned>(file) : undefined
+	if (!found || found.said) return
+	writeNote(file, { ...found, said: true } satisfies Returned)
 	return `The new version of the app didn't start, so the one before is back. ${found.restored ? "The new one had changed how your data is kept, so that is as it was before, and what agents did in between is gone from their conversations. " : ""}What it said: ${found.why}`
 }
 
