@@ -1630,6 +1630,34 @@ fn a_refused_first_message_says_why_although_its_conversation_goes() {
     }
 }
 
+/// Another window can delete a new conversation before its details are here.
+#[test]
+fn a_first_message_comes_back_although_its_conversation_goes_before_anything_is_known_of_it() {
+    let mut code = new();
+    let id = say(&mut code, "Look at this");
+    event(&mut code, "session.created", json!({}));
+    code.poll();
+    event(&mut code, "session.deleted", json!({}));
+    let news = code.poll();
+    let back = |update: &Update| matches!(update, Update::NotSent { message, .. } if *message == id);
+    assert!(news.iter().any(back), "{news:?}");
+}
+
+/// The server may only have been asked about it before it was made.
+#[test]
+fn a_first_message_stays_on_its_way_when_a_question_finds_no_conversation() {
+    let mut code = new();
+    let id = say(&mut code, "Look at this");
+    code.poll();
+    code.hear(Incoming::LookupMissing(ROOT.into()));
+    let news = code.poll();
+    assert!(!news.iter().any(|news| matches!(news, Update::NotSent { .. })), "{news:?}");
+    exists(&mut code);
+    code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+    let sent = |update: &Update| matches!(update, Update::Sent { message, .. } if *message == id);
+    assert!(code.poll().iter().any(sent));
+}
+
 #[test]
 fn a_message_that_waits_can_not_bring_another_model_and_comes_back() {
     let (mut code, asked) = asking();

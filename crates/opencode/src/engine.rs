@@ -1182,7 +1182,9 @@ impl Opencode {
                 self.refreshed(&id);
             }
             Incoming::LookupMissing(id) => {
-                self.gone(&id);
+                // It may have been asked about before it was made.
+                let was_there = self.sessions.get(&id).is_some();
+                self.gone(&id, was_there);
                 if self.family.unknown(&id) == Some(&id) {
                     self.family.learn(&id, None);
                 }
@@ -1815,7 +1817,8 @@ impl Opencode {
             | "session.agent.selected"
             | "session.model.selected" => self.refresh(session),
             "session.deleted" => {
-                self.gone(session);
+                // Its details can still be on their way.
+                self.gone(session, self.sessions.get(session).is_some() || self.talks.contains_key(session));
                 if self.looked_up.contains_key(session) {
                     self.changed_since.insert(session.to_owned());
                 }
@@ -1860,13 +1863,12 @@ impl Opencode {
         self.touched.remove(session);
     }
 
-    /// The server has no `session` any more, or never had.
-    fn gone(&mut self, session: &str) {
-        let known = self.sessions.get(session).is_some();
+    /// The server has no `session` any more, or never had: `was_there` says which.
+    fn gone(&mut self, session: &str, was_there: bool) {
         self.sessions.left(session);
         self.guards.unheard.remove(session);
         self.find_places_under(&HashSet::from([session.to_owned()]));
-        if known {
+        if was_there {
             if self.requests.iter().any(|r| r.session() == session) {
                 self.read_requests(session.to_owned(), String::new());
             }
