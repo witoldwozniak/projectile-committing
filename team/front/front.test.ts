@@ -122,6 +122,10 @@ test("a look into a repository inside of the project starts none of them", async
 	expect(await look(false)).toEqual({ changed })
 	expect(changed).toBe(files.length)
 	expect(sprung()).toEqual([])
+	// What the traps are for: the user's own Git steps into them.
+	git(join(project, "inner"), "diff", "--", "a.text")
+	expect(sprung()).toContain("external")
+	rmSync(marks(), { recursive: true })
 }, LIMIT)
 
 test("an agent's turn, its changes and a step back start none of them, and its own commands have the real Git", async () => {

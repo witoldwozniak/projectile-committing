@@ -103,6 +103,21 @@ test("nothing that the repository names starts, whatever Git is on the PATH", as
 	expect(readdirSync(home).filter((name) => name.startsWith("sprung"))).toEqual([])
 })
 
+test("without the app's own Git nobody looks", async () => {
+	committed("lonely", { "a.md": "one\n" })
+	const [whole, copy] = [join(import.meta.dir, "../.."), join(home, "team")]
+	mkdirSync(join(copy, "front"), { recursive: true })
+	symlinkSync(join(whole, "config"), join(copy, "config"))
+	// As in an installation that lost it. The import comes from there, too.
+	const script = `
+		import { within } from ${JSON.stringify(join(copy, "within.ts"))}
+		console.log(await within(${JSON.stringify(project)}, "lonely/", true, process.env).then(() => "looked", (problem) => problem.code))`
+	writeFileSync(join(copy, "within.ts"), readFileSync(join(import.meta.dir, "within.ts"), "utf8").replaceAll('"../../front/', '"./front/').replaceAll('"../canvas/', '"./config/canvas/').replaceAll('"./run.ts"', '"./config/setups/run.ts"'))
+	writeFileSync(join(copy, "front/front.ts"), readFileSync(join(whole, "front/front.ts"), "utf8"))
+	const ran = Bun.spawnSync([process.execPath, "-e", script], { cwd: home, env: env() })
+	expect(`${ran.stdout}${ran.stderr}`).toBe("ENOENT\n")
+})
+
 test("the example in format/ is what comes back", async () => {
 	const inner = committed("bell", { "ring.md": "Ding\n" })
 	writeFileSync(join(inner, "ring.md"), "Dong\n")
