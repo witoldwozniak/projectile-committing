@@ -400,9 +400,15 @@ pub fn ask_for_a_report<H: ProjectsHost>(s: &H, home: &str) -> El {
         None => None,
     };
     let home = home.to_owned();
-    let button = small(look, &format!("update-{home}"), "Ask for a report")
-        .help("Asks the project's coordinator for a report")
-        .on_press(move |s: &mut H, _: &mut Tx| ask(s, &home));
+    let key = format!("update-{home}");
+    let pressed = key.clone();
+    let button = small(look, &key, "Ask for a report").help("Asks the project's coordinator for a report").on_press(
+        move |s: &mut H, _: &mut Tx| {
+            if settled::settled(s, &pressed) { ask(s, &home) } else { settled::miss(s, &pressed) }
+        },
+    );
+    let button = settled::follow::<H>(button, key.clone());
+    let words = words.or_else(|| settled::missed(s, &key).map(str::to_owned));
     row()
         .items_center()
         .gap(space::S)
@@ -582,6 +588,26 @@ pub fn stops<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<Sto
 
 pub fn stopping<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     stops(s, record, task) == Some(Stops::Soon)
+}
+
+/// What came out of a task that is done, as its Worker said it.
+pub fn result<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
+    let events = s.store().records.iter().filter_map(|other| match &other.content {
+        Content::Event(event) if event.task.as_ref() == Some(&record.id) => Some(event),
+        _ => None,
+    });
+    let last = events.filter(|event| event.what == Happened::Finished).last()?;
+    Some(without_goal(&last.text, &task.goal))
+}
+
+/// `text` without the goal of its task at its beginning, where the plugin for tasks writes it, cut when it is long.
+fn without_goal(text: &str, goal: &str) -> String {
+    let (text, goal) = (bits::flat(text), bits::flat(goal));
+    let rest = text.strip_prefix(&goal).or_else(|| {
+        let (before, rest) = text.split_once('…')?;
+        goal.starts_with(before).then_some(rest)
+    });
+    rest.and_then(|rest| rest.strip_prefix(": ")).map_or(text.clone(), str::to_owned)
 }
 
 /// Where the task worked, and that nothing there is taken away when it ends.

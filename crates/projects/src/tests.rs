@@ -689,6 +689,7 @@ fn home_leads_to_what_waits_and_marks_a_reminder_done() {
     let few = sample::night().into_iter().filter(|record| !matches!(record.content, tracker::Content::Event(_)));
     stage.hear_tracker(tracker::Update::All(few.collect()));
     let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
     let said = words(&mut drawn);
     for title in ["Waits for you", "Projects", "Tasks", "Reports", "Bookmarks", "Reminders"] {
         assert!(said.contains(title), "{title} is missing from:\n{said}");
@@ -2452,6 +2453,123 @@ fn a_task_can_be_stopped_while_agents_change_tasks() {
     assert_eq!(after("task_next_1", &commits), 2, "another one");
     assert_eq!(after("task_next_3", &|task| task.state = TaskState::Done), 2, "one below it went");
     assert_eq!(after("task_next_1", &|task| task.state = TaskState::NeedsUser), 0, "one came above it");
+}
+
+/// The tasks 2 and 3 of the scene, which are worked on, and what becomes of the first one.
+fn two_at_work() -> Runtime<Window> {
+    let mut stage = crate::scenes::work(Look::dark());
+    for id in ["task_next_2", "task_next_3"] {
+        becomes(&mut stage, id, tracker::TaskState::Working);
+    }
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    drawn
+}
+
+fn becomes(s: &mut Window, id: &str, state: tracker::TaskState) {
+    let mut record = s.store.records.get(id).unwrap().clone();
+    let tracker::Content::Task(task) = &mut record.content else { panic!("it is a task") };
+    (task.state, task.session) = (state, Some("ses_first_room".into()));
+    s.hear_tracker(tracker::Update::Record(Box::new(tracker::Record { revision: record.revision + 1, ..record })));
+}
+
+/// Somebody is about to stop a task when it ends by itself. The one below it doesn't come up into its place.
+#[test]
+fn a_task_that_ends_under_the_pointer_leaves_no_other_one_there() {
+    use tracker::{Content, Event, Happened, TaskState};
+    let place = |drawn: &Runtime<Window>, id: &str| drawn.presented(id).map(|(place, _)| place);
+    for (state, stands) in [(TaskState::Done, "finished"), (TaskState::Failed, "failed")] {
+        let mut drawn = two_at_work();
+        let (x, y) = drawn.find("stop-task_next_2").unwrap();
+        let below = place(&drawn, "stop-task_next_3");
+        drawn.pointer_move(x, y);
+        drawn.frame(1.0 / 60.0);
+        let Content::Task(task) = &drawn.state.store.records.get("task_next_2").unwrap().content else { panic!() };
+        let event = Content::Event(Event {
+            project: task.project.clone(),
+            task: Some("task_next_2".into()),
+            who: tracker::Author::Agent("ses_first_room".into()),
+            what: Happened::Finished,
+            text: format!("{}: The bell rings\nat noon.", task.goal),
+            why: None,
+            asks: None,
+            leads_to: None,
+            at: drawn.state.now,
+        });
+        drawn.update(|s, _| {
+            let author = tracker::Author::Agent("ses_first_room".into());
+            let event = tracker::sample("event_ends", author, s.now, event.clone());
+            s.hear_tracker(tracker::Update::Record(Box::new(event)));
+            becomes(s, "task_next_2", state);
+        });
+        // Long after a click counts again.
+        settle(&mut drawn);
+        assert_eq!(place(&drawn, "stop-task_next_3"), below, "{stands}");
+        let said = words(&mut drawn);
+        assert!(said.contains(&format!(", {stands}")), "{said}");
+        assert_eq!(said.contains(", finished: The bell rings at noon.\n"), state == TaskState::Done, "{said}");
+
+        // It stays for as long as somebody is there, and then for no longer than it takes to read it.
+        (0..5).for_each(|_| settle(&mut drawn));
+        let row = "task-task_next_2";
+        assert!(drawn.find(row).is_some());
+        drawn.pointer_move(1.0, 1.0);
+        settle(&mut drawn);
+        assert_eq!(drawn.find(row).is_some(), state == TaskState::Failed);
+        assert_eq!(drawn.find("start-task_next_2").is_some(), state == TaskState::Failed);
+
+        // Whoever clicks there meanwhile gets to the task that they meant.
+        let mut drawn = two_at_work();
+        drawn.pointer_move(x, y);
+        drawn.update(|s, _| becomes(s, "task_next_2", state));
+        settle(&mut drawn);
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(1.0 / 60.0);
+        assert!(drawn.state.done.iter().all(|done| !matches!(done, Done::Saved(_))), "{:?}", drawn.state.done);
+        assert_eq!(drawn.state.place, Place::Session("ses_first_room".into()));
+    }
+}
+
+/// Without a pointer, such as on a phone, it stays for some seconds.
+#[test]
+fn the_result_of_a_task_can_be_read_before_its_row_goes() {
+    let mut drawn = two_at_work();
+    drawn.update(|s, _| becomes(s, "task_next_2", tracker::TaskState::Done));
+    settle(&mut drawn);
+    settle(&mut drawn);
+    let there = |drawn: &Runtime<Window>| {
+        ["task-task_next_2", "task-task_next_3"].map(|key| drawn.presented(key).map(|(place, _)| place[1]))
+    };
+    let [ended, below] = there(&drawn);
+    assert!(ended < below && ended.is_some());
+    settle(&mut drawn);
+    let [gone, up] = there(&drawn);
+    assert_eq!((gone, up), (None, ended), "nothing asks for this frame but the list itself");
+}
+
+/// Without this the second of two clicks removed the next one.
+#[test]
+fn a_double_click_removes_one_bookmark() {
+    let mut stage = start(Look::dark());
+    let one = stage.store.records.iter().find(|record| matches!(record.content, tracker::Content::Bookmark(_)));
+    let one = one.unwrap().clone();
+    stage.hear_tracker(tracker::Update::Record(Box::new(tracker::Record { id: "bookmark_new".into(), ..one })));
+    let mut drawn = drawn_in(stage, (1300.0, 5000.0));
+    settle(&mut drawn);
+    let (x, y) = drawn.find("unmark-bookmark_new").unwrap();
+    let press = |drawn: &mut Runtime<Window>| {
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(1.0 / 60.0);
+    };
+    press(&mut drawn);
+    assert_eq!(drawn.state.done.len(), 1);
+    drawn.update(|s, _| s.hear_tracker(tracker::Update::Removed { id: "bookmark_new".into(), revision: 99 }));
+    drawn.frame(1.0 / 60.0);
+    press(&mut drawn);
+    assert_eq!(drawn.state.done.len(), 1, "{:?}", drawn.state.done);
+    assert!(words(&mut drawn).contains("it had just changed, click again"));
 }
 
 #[test]

@@ -11,7 +11,7 @@ use types::{Message, State as Doing, Waits};
 use crate::asks::Stops;
 use crate::bits;
 use crate::doing::{Goings, Sum, goings, pressing, sums, words};
-use crate::{Places, ProjectsHost, asks, finder, first, icons, settled, timeline, waits, work};
+use crate::{Places, ProjectsHost, asks, finder, first, icons, settled, steady, timeline, waits, work};
 
 /// The narrowest that a project's card gets before they stand in fewer columns, and the most columns that the page has.
 const CARD: f32 = 260.0;
@@ -243,25 +243,45 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
 
 fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
-    let listed = listed(s);
-    if listed.is_empty() {
+    let mut found = listed(s);
+    let now: Vec<(&str, &'static str)> = found.iter().map(|listed| (&*listed.record.id, listed.words)).collect();
+    let done = |id: &str| s.store().records.get(id).and_then(done_task);
+    let order = steady::order(s, &now, |id| done(id).is_some());
+    if order.is_empty() {
         return None;
     }
-    let goes_on = listed.iter().filter(|listed| listed.order <= WORKS).count();
-    let left = if s.projects().asks.all { 0 } else { listed.len().saturating_sub(goes_on.clamp(RESTING, TASKS)) };
+    let ended = |id: &str| {
+        let (record, task) = s.store().records.get(id).and_then(|record| Some((record, done_task(record)?)))?;
+        let (words, color) = ("finished", look.done);
+        Some(Listed { record, task, words, color, order: WORKS, place: 0.0, stops: false, starts: false })
+    };
+    let take = |(id, stands): (String, Option<&'static str>)| match stands {
+        Some(_) => found.iter().position(|listed| listed.record.id == id).map(|at| found.swap_remove(at)),
+        None => ended(&id),
+    };
+    let listed: Vec<Listed> = order.into_iter().filter_map(take).collect();
+    // While the rows keep their places, one that goes on can stand below others.
+    let goes_on = listed.iter().rposition(|listed| listed.order <= WORKS).map_or(0, |last| last + 1);
+    let shown = steady::shown(s, goes_on.clamp(RESTING, TASKS));
+    let left = if s.projects().asks.all { 0 } else { listed.len().saturating_sub(shown) };
     let shown = listed.len() - left;
     let rows = listed.into_iter().take(shown).map(|Listed { record, task, words, color, stops, starts, .. }| {
+        // What the user did themselves is answered at once.
+        let starts = starts && !(words == "failed" && steady::is_new(s, &record.id));
+        let result = (task.state == TaskState::Done).then(|| asks::result(s, record, task)).flatten();
         // Rights that somebody raised while it runs are a reason to stop it.
         let changed = (starts || stops).then(|| asks::changed_since(s, record, task)).flatten();
         let leaves = asks::leaves(s, task).filter(|_| words == "stopped");
         let missed = settled::missed(s, &record.id);
-        let row = bits::pressable(look, format!("task-{}", record.id), format!("{}, {words}", task.goal))
+        let came = result.as_ref().map(|result| format!(": {result}")).unwrap_or_default();
+        let row = bits::pressable(look, format!("task-{}", record.id), format!("{}, {words}{came}", task.goal))
             .w_full()
             .h(look.row)
             .gap(space::S)
             .px(space::S)
             .child(rune::text(task.goal.clone()).font(text::BODY).color(look.text).truncate().shrink())
             .child(look::badge(look, project_of(s, record)))
+            .children(result.map(|words| bits::note(look, words).truncate().shrink_by(2.0).min_w(0.0)))
             .child(spacer())
             .child(rune::text(words).font(text::SMALL).color(color).nowrap())
             .children(stops.then(|| asks::stop(s, record, task)))
@@ -285,7 +305,14 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
         look::button(look, "all-tasks", &format!("Show {left} more"))
             .on_press(|s: &mut H, _: &mut Tx| s.projects_mut().asks.all = true)
     });
-    Some(card(look).padding(space::XS).children(rows).children(more))
+    Some(steady::watch::<H>(card(look).key("task-list")).padding(space::XS).children(rows).children(more))
+}
+
+fn done_task(record: &Record) -> Option<&Task> {
+    match &record.content {
+        Content::Task(task) if task.state == TaskState::Done => Some(task),
+        _ => None,
+    }
 }
 
 /// The newest report of each project.
@@ -381,6 +408,7 @@ fn marked<H: ProjectsHost>(
     button: El,
 ) -> El {
     let look = s.look();
+    let missed = settled::missed(s, id);
     let quote = quote(s, edits, on);
     let title = if note.is_empty() { quote.clone().unwrap_or_else(|| "A message".into()) } else { note.to_owned() };
     let from = format!("#{}", s.name(&on.session));
@@ -392,15 +420,30 @@ fn marked<H: ProjectsHost>(
         .min_w(0.0)
         .child(bits::body(look, title.clone()).truncate())
         .child(bits::note(look, below).truncate());
-    bits::pressable(look, format!("marked-{id}"), title)
+    let label = missed.map_or(title.clone(), |missed| format!("{title}, {missed}"));
+    let missed = missed.map(|words| bits::note(look, words).color(look.waits).nowrap());
+    bits::pressable(look, format!("marked-{id}"), label)
         .w_full()
         .gap(space::M)
         .px(space::S)
         .py(space::XS)
         .child(words)
-        .children(aside)
+        .children(missed.or(aside))
         .child(button)
         .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Message(on.clone()), tx))
+}
+
+/// The `button` of the row `of`, with which the row goes away. Then the next one comes under the pointer, and the second
+/// of two clicks isn't meant for that.
+fn goes_away<H: ProjectsHost>(button: El, key: String, of: &str, change: Change) -> El {
+    let (pressed, of) = (key.clone(), of.to_owned());
+    let button =
+        button.on_press(
+            move |s: &mut H, _: &mut Tx| {
+                if settled::settled(s, &pressed) { _ = s.save(change.clone()) } else { settled::miss(s, &of) }
+            },
+        );
+    settled::follow::<H>(button, key)
 }
 
 fn bookmarks<H: ProjectsHost>(s: &H) -> Option<El> {
@@ -411,11 +454,8 @@ fn bookmarks<H: ProjectsHost>(s: &H) -> Option<El> {
     for record in s.store().records.iter() {
         let Content::Bookmark(mark) = &record.content else { continue };
         let (id, revision) = (record.id.clone(), record.revision);
-        let remove = look::icon_button(look, &format!("unmark-{id}"), "Remove the bookmark", &bits::CLOSE).on_press(
-            move |s: &mut H, _: &mut Tx| {
-                s.save(Change::Remove { id: id.clone(), revision });
-            },
-        );
+        let remove = look::icon_button(look, &format!("unmark-{id}"), "Remove the bookmark", &bits::CLOSE);
+        let remove = goes_away::<H>(remove, format!("unmark-{id}"), &record.id, Change::Remove { id, revision });
         rows.insert(0, marked(s, &edits, &record.id, &mark.on, &mark.note, None, remove));
     }
     (!rows.is_empty()).then(|| card(look).padding(space::XS).children(rows))
@@ -440,11 +480,8 @@ fn reminders<H: ProjectsHost>(s: &H) -> Option<El> {
             content: Content::Reminder(Reminder { done: true, ..(*reminder).clone() }),
             revision: record.revision,
         };
-        let done = look::icon_button(look, &format!("done-{}", record.id), "Done", &bits::PUT_AWAY).on_press(
-            move |s: &mut H, _: &mut Tx| {
-                s.save(done.clone());
-            },
-        );
+        let button = look::icon_button(look, &format!("done-{}", record.id), "Done", &bits::PUT_AWAY);
+        let done = goes_away::<H>(button, format!("done-{}", record.id), &record.id, done);
         let due = reminder.at <= s.now();
         let words = bits::when(s.now(), reminder.at);
         let at = rune::text(words).font(text::SMALL).color(if due { look.waits } else { look.muted }).nowrap();
