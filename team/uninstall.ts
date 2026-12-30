@@ -1,8 +1,8 @@
 // Removes the installed app. It says first what goes and what stays, and does nothing without a yes. What the user made with it
 // stays, unless they say of each part that it may go too. No folder goes that isn't provably the app's.
 
-import { existsSync, lstatSync, readdirSync, rmSync } from "node:fs"
-import { dirname, isAbsolute, join, normalize } from "node:path"
+import { existsSync, lstatSync, readdirSync, readlinkSync, rmSync } from "node:fs"
+import { dirname, isAbsolute, join, normalize, resolve } from "node:path"
 import { ended, hold, send, teamName, works, type Work } from "./control.ts"
 import { HOME, OLD_HOME } from "./home.ts"
 import { Problem } from "./problem.ts"
@@ -18,6 +18,9 @@ const LOSES: Record<Work, string> = {
 }
 
 const there = (path: string) => lstatSync(path, { throwIfNoEntry: false })
+
+/** The app's old name for its data is a link to the new one. Another link there is somebody else's. */
+const oldName = () => there(OLD_HOME)?.isSymbolicLink() && resolve(dirname(OLD_HOME), readlinkSync(OLD_HOME)) === HOME
 
 /** The user's own folder, as the system names it. Nothing is looked for in one that is empty, `/`, or not theirs. */
 function userFolder() {
@@ -72,7 +75,7 @@ async function main() {
 	if (kept.length > 0) console.log(`This command leaves the app itself alone, because ${doubt}. Remove it yourself if it is yours:\n${list(kept)}\n`)
 
 	console.log(goes.length > 0 ? `This goes:\n${list(goes)}` : "The app isn't installed.")
-	if (parts.length > 0) console.log(`\nThis stays, unless you say afterwards that it may go too:\n${list(parts.map(({ path }) => path))}`)
+	if (parts.length > 0) console.log(`\nThis stays, unless you say afterwards that it may go too:\n${list(parts.map(({ path }) => (path === HOME && oldName() ? `${path}, and ${OLD_HOME}, the link of its old name` : path)))}`)
 	console.log(`
 This command can't remove what lies elsewhere:
   the tokens that you made for the agents, at https://github.com/settings/tokens and in Proton Pass
@@ -110,9 +113,9 @@ This command can't remove what lies elsewhere:
 			stays.push(path)
 			continue
 		}
+		const link = path === HOME && oldName()
 		rmSync(path, { recursive: true, force: true })
-		// The old name was a link to it.
-		if (path === HOME && there(OLD_HOME)?.isSymbolicLink() && !existsSync(OLD_HOME)) rmSync(OLD_HOME)
+		if (link) rmSync(OLD_HOME)
 	}
 	if (stays.length > 0) console.log(`\nThese stay:\n${list(stays)}`)
 }

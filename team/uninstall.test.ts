@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { claim } from "./control.ts"
@@ -66,6 +66,20 @@ test("each part is asked for on its own", async () => {
 	symlinkSync("projectile-committing", join(home, ".local/share/command-center-team"))
 	await uninstall("y\ny\n")
 	expect([left(MADE), left(OTHERS), readdirSync(join(home, ".local/share")).sort()]).toEqual([[], OTHERS, ["applications", "icons"]])
+})
+
+test("the link of the old name goes only when it leads to the app's data, and is named before", async () => {
+	const link = join(home, ".local/share/command-center-team")
+	// Whether its place is there or not says nothing about whose it is.
+	symlinkSync("/nonexistent/elsewhere", link)
+	const other = await uninstall("y\ny\nn\nn\n")
+	expect([lstatSync(link).isSymbolicLink(), other.out.includes(link)]).toEqual([true, false])
+	rmSync(link)
+	file(MADE[0]!)
+	symlinkSync("projectile-committing", link)
+	const { out } = await uninstall("y\nn\nn\n")
+	expect(out).toContain(`and ${link}, the link of its old name`)
+	expect(out.indexOf(link)).toBeLessThan(out.indexOf("Delete it for good?"))
 })
 
 test("no link is followed, whatever the user answers", async () => {
