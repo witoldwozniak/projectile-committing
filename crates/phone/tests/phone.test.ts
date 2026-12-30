@@ -372,8 +372,11 @@ for (const first of ["reason", "deletion"])
 		let deleted = 0
 		const gone = async (url: string) => (deleted = (await world.opencode("DELETE", /\/api\/session\/[^/?]+/.exec(url)![0])).status)
 		await page.route("**/prompt", async (route) => {
-			// Somebody deletes it on the computer while the message is on its way.
-			if (first === "deletion") await gone(route.request().url()), await Bun.sleep(1000)
+			// Somebody deletes it on the computer while the message is on its way, and the phone hears of that first.
+			if (first === "deletion") {
+				await gone(route.request().url())
+				await until("the news of it", async () => (await drawn(page)).includes("The conversation was deleted before the agent read it."))
+			}
 			await route.fulfill({ status: 400, json: { _tag: "InvalidRequestError", message: "No room for a window." } })
 		})
 		// The phone's server refuses to delete it, so a window on the computer does.
