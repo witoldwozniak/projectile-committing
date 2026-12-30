@@ -11,6 +11,7 @@ mod keyboard;
 mod keys;
 mod larger;
 mod launch;
+mod memory;
 mod missing;
 mod no_github;
 mod notice;
@@ -45,6 +46,7 @@ fn main() -> ExitCode {
     if pdf::is_reader() {
         return pdf::read_for_the_window();
     }
+    memory::goes_back();
     let args = rune::extra_args();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{}", launch::USAGE);
