@@ -11,7 +11,7 @@ use types::tracker::{Author, Content, Event, Happened, LeadsTo, Task};
 
 use crate::bits::{self, count, matches};
 use crate::kept::Looked;
-use crate::{ProjectsHost, keep, waits};
+use crate::{ProjectsHost, keep};
 
 /// How many entries come at once.
 const STEP: usize = 30;
@@ -154,7 +154,7 @@ pub fn summary<H: ProjectsHost>(s: &H, entries: &[Entry], line: Time) -> String 
     let how = |wanted: &str| {
         entries.iter().filter(|entry| entry.at() > line && entry.ends().map(word) == Some(wanted)).count()
     };
-    let waits = waits::all(s).len();
+    let waits = crate::waiting(s);
     let said = [
         (how("merged"), "merged"),
         (how("finished"), "finished"),
@@ -521,7 +521,7 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
     let told = entry.task.is_some().then_some(last.text.as_str());
     let why = last.why.as_ref().map(|why| format!("Why: {why}"));
     let told: Vec<String> = told.map(str::to_owned).into_iter().chain(why).collect();
-    let told = bits::note(look, told.join(" ")).truncate().shrink();
+    let told = bits::note(look, bits::flat(&told.join(" "))).truncate().shrink();
     let state = rune::text(word(how)).font(text::SMALL).color(color(s, how)).nowrap();
     let below = row().w_full().items_center().gap(space::S).child(state).child(person).child(told).children(steps);
     let mark = el().size(8.0, 8.0).radius(4.0).mt(6.0).shrink_by(0.0).fill(color(s, how));

@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 
 use host::{Host, Insert, Place, Scene};
-use look::{Look, corner, size, space, text};
+use look::{Look, Ringed, corner, size, space, text};
 use rune::{ClipboardContent, Color, El, Icon, KeyEvent, Mark, MarkRange, Tx, Waker, col, el, icon, row};
 use rune_kit::TextArea;
 use rune_theme_opencode::icons;
@@ -45,10 +45,11 @@ mod window;
 mod written;
 
 pub use choice::now as choice;
-pub use draft::{Draft, Picked, Unsent};
+pub use draft::{Draft, Known, Picked, Unsent};
 pub use keep::{Broken, restore, save};
-pub use menu::{Kind, open};
-pub use provider::Connects;
+pub use menu::{Kind, is_open, open};
+pub use provider::view as without_provider;
+pub use queue::left;
 pub use scenes::scenes;
 pub use submit::{goes_with, send};
 pub use written::{Attached, Chip, Written};
@@ -83,8 +84,8 @@ pub struct State {
     deaf: Option<(String, String)>,
     /// A copy of a conversation that is ready, while the user looks at another one.
     copy: Option<String>,
-    /// When the command that connects a provider was copied, on the window's clock.
-    copied: Option<f64>,
+    /// The folders whose list of models is empty.
+    lacks: HashMap<String, provider::Lack>,
     keeping: keep::Keeping,
 }
 
@@ -115,9 +116,16 @@ impl State {
             listening: None,
             deaf: None,
             copy: None,
-            copied: None,
+            lacks: HashMap::new(),
             keeping: keep::Keeping::default(),
         }
+    }
+
+    /// The name of this window, which no other one ever has, and how to find out whether another is open. A program that
+    /// runs on Linux finds both out by itself.
+    pub fn in_window(mut self, name: String, is_open: fn(&str) -> bool) -> State {
+        (self.keeping.window, self.keeping.is_open) = (name, is_open);
+        self
     }
 
     /// Every conversation that was opened has one, most of them empty.
@@ -194,6 +202,11 @@ pub trait TextBoxHost: Host {
     fn text_box(&self) -> &State;
     fn text_box_mut(&mut self) -> &mut State;
 
+    /// How the model did in duels, in a few words, for its row in the list of models.
+    fn duels(&self, _model: &types::ModelChoice) -> Option<String> {
+        None
+    }
+
     /// Wakes the window from any thread, so that [`poll`] runs.
     fn waker(&self) -> Waker;
 
@@ -216,12 +229,18 @@ pub trait TextBoxHost: Host {
         None
     }
 
-    /// What connects a model provider to the harness of this window.
-    fn connects(&self) -> Connects;
-
     /// The message `message` of `session` went out. `from_field`: it left the text box just now, whose key is `text-box-` and
     /// the session. Others waited above it, and can go out by themselves, also in a conversation that isn't on screen.
     fn sent(&mut self, _session: &str, _message: &str, _from_field: bool, _tx: &mut Tx) {}
+
+    /// The session whose chat gets the keys that nothing with the focus takes. With a second chat on the display, that is the
+    /// one with the keyboard.
+    fn chat_with_keyboard(&self) -> Option<String> {
+        match self.place() {
+            Place::Session(session) => Some(session),
+            _ => None,
+        }
+    }
 
     /// Another button of the window's for the text box of `session`. It stands beside the microphone.
     fn beside_microphone(&self, _session: &str) -> Option<El> {
@@ -237,6 +256,15 @@ pub trait TextBoxHost: Host {
     fn before_dictation(&self) -> Option<dictation::First> {
         None
     }
+}
+
+/// Whether another conversation in the project of `session` is being begun: its first message is on its way.
+pub fn begins_another<H: TextBoxHost>(s: &H, session: &str) -> bool {
+    let (store, drafts) = (s.store(), &s.text_box().drafts);
+    let Some(here) = drafts.get(session).map(|draft| store.projects.around(&draft.directory)) else { return false };
+    let others = drafts.values().filter(|draft| draft.session != session && store.session(&draft.session).is_none());
+    let mut sending = others.filter(|draft| draft.sending());
+    sending.any(|draft| store.projects.around(&draft.directory) == here)
 }
 
 /// Whether `session` still has a text box. A click or a key can be on its way when its conversation is deleted, and acts on
@@ -316,22 +344,50 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .child(area(s, draft))
         .child(picked(s, draft))
         .child(buttons(s, draft));
+    let above: Vec<El> = copy(s, session)
+        .into_iter()
+        .chain(queue::unsent(s, session))
+        .chain(queue::view(s, session))
+        .chain(provider::view(s, session))
+        .chain(s.answers_to(session))
+        .chain(was_in(s, draft))
+        .collect();
+    // In a low window it scrolls, and what is written stays in sight. What stands nearest to it is seen first.
+    let above = (!above.is_empty()).then(|| {
+        let list = col().key(format!("above-{session}")).w_full().gap(space::XS).shrink().min_h(0.0);
+        list.scroll(rune::ScrollSpec::stick_bottom()).children(above.into_iter().map(|part| part.shrink_by(0.0)))
+    });
     col()
         .key(format!("writing-{session}"))
         .w_full()
+        .shrink()
+        .min_h(0.0)
         .padding(space::S)
         .gap(space::XS)
         .fill(look.chat)
         .on_escape(|s: &mut H, tx: &mut Tx| submit::escape(s, tx))
         .escape_band(LAST)
-        .children(copy(s, session))
-        .children(queue::unsent(s, session))
-        .children(queue::view(s, session))
-        .children(provider::view(s, session))
-        .children(s.answers_to(session))
+        .children(above)
         .children(menu)
-        .child(field)
-        .children(below(s, draft))
+        .child(field.shrink_by(0.0))
+        .children(below(s, draft).map(|below| below.shrink_by(0.0)))
+}
+
+/// Where the words come from, when their conversation was deleted.
+fn was_in<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
+    let (look, session) = (s.look(), draft.session.clone());
+    let words = rune::text(draft.was_in.as_ref()?.says()).font(text::SMALL).color(look.waits).wrap_anywhere();
+    let line =
+        row().key(format!("was-in-{session}")).role("status").w_full().items_center().px(space::S).gap(space::XS);
+    let close =
+        glyph_button(look, &format!("was-in-close-{session}"), "Close this note", &icons::CLOSE_SMALL, look.muted)
+            .on_press(move |s: &mut H, _: &mut Tx| {
+                if let Some(draft) = s.text_box_mut().draft_mut(&session) {
+                    draft.was_in = None;
+                    draft.touched = true;
+                }
+            });
+    Some(line.child(words.shrink().min_w(0.0)).child(rune::spacer()).child(close))
 }
 
 /// The copy that the user asked for before they went elsewhere.
@@ -535,7 +591,7 @@ fn pressable(look: &Look, key: &str) -> El {
         .radius(corner::ROW)
         .hover(look.selected)
         .press_scale(look::motion::PRESSED)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
 }
 
 /// How many tokens the conversation has, and how many the model of the next message can hold.
@@ -685,7 +741,17 @@ fn below<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
 
 /// Puts something behind what is in the text box of `session`.
 pub fn insert<H: TextBoxHost>(s: &mut H, session: &str, insert: Insert, _: &mut Tx) {
-    commands::insert(s, session, insert);
+    commands::insert(s, session, insert, None);
+}
+
+/// The same for something about the thread `about`, which has no text box itself. It begins with the thread's name.
+pub fn insert_about<H: TextBoxHost>(s: &mut H, session: &str, about: &str, insert: Insert, _: &mut Tx) {
+    commands::insert(s, session, insert, Some(about));
+}
+
+/// How often what is written in `session` and hasn't gone out names the thread `about`.
+pub fn notes_about<H: TextBoxHost>(s: &H, session: &str, about: &str) -> usize {
+    s.text_box().draft(session).map_or(0, |draft| draft.names(&Chip::Thread(about.to_owned())))
 }
 
 /// Takes in what the store doesn't keep, such as a message that comes back.
@@ -876,16 +942,24 @@ pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
         | keep::poll(s, tx)
         | submit::send_what_waited(s, tx)
         | tick(s, tx)
-        | provider::poll(s)
+        | provider::poll(s, tx)
+        | forget_deleted(s)
+}
+
+/// Nothing has to say any more where words came from that are gone from here. Returns whether there was one like that.
+fn forget_deleted<H: TextBoxHost>(s: &mut H) -> bool {
+    let drafts = s.text_box_mut().drafts.values_mut();
+    drafts.map(Draft::forget_deleted).filter(|forgot| *forgot).count() > 0
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.
 pub fn key<H: TextBoxHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Place::Session(session) = s.place() else { return false };
-    if s.text_box().draft(&session).is_none() {
+    let Some(session) = s.chat_with_keyboard() else { return false };
+    let session = &*session;
+    if s.text_box().draft(session).is_none() {
         return false;
     }
     // Escape comes here only when no text box is drawn, such as when a narrow window shows the display.
     let plain = !(ev.mods.cmd || ev.mods.alt || ev.mods.shift || ev.mods.ctrl);
-    submit::shortcut(s, &session, ev, tx) || (ev.key == rune::Key::Escape && plain && submit::stop(s, &session))
+    submit::shortcut(s, session, ev, tx) || (ev.key == rune::Key::Escape && plain && submit::stop(s, session))
 }

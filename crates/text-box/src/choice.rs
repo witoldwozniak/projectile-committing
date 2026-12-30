@@ -2,11 +2,14 @@
 //! asking.
 
 use types::agents::PermissionMode;
-use types::{Model, ModelChoice};
+use types::{COORDINATOR, Model, ModelChoice};
 
 use crate::draft::Picked;
 use crate::menu::{Does, Kind, Row};
 use crate::{TextBoxHost, commands, has_begun};
+
+/// The role of a conversation beside the Coordinator. OpenCode always has it, and it may start no tasks.
+const BESIDE: &str = "build";
 
 /// What the next message of `session` goes out with: what was picked, otherwise what the session runs with, otherwise
 /// what new ones start with.
@@ -15,7 +18,7 @@ pub fn now<H: TextBoxHost>(s: &H, session: &str) -> Picked {
     let runs = s.store().session(session);
     let start = || commands::catalog(s, session).and_then(|catalog| catalog.default_model.clone());
     Picked {
-        agent: pick.agent.or_else(|| runs?.agent.clone()),
+        agent: pick.agent.or_else(|| runs?.agent.clone()).or_else(|| role(s, session)),
         model: pick.model.or_else(|| runs?.model.clone()).or_else(|| default(s, session)).or_else(start),
         permissions: pick.permissions.or_else(|| runs?.permissions),
     }
@@ -57,8 +60,25 @@ pub(crate) fn to_send<H: TextBoxHost>(s: &H, session: &str) -> Picked {
     let mut pick = s.text_box().draft(session).map(|draft| draft.pick.clone()).unwrap_or_default();
     if !has_begun(s, session) {
         pick.model = pick.model.or_else(|| default(s, session));
+        pick.agent = pick.agent.or_else(|| role(s, session));
     }
     pick
+}
+
+/// Who answers in a new conversation unless the user picks somebody. `None`: whoever the harness takes. One that only takes
+/// the place of a deleted one leaves the project its Coordinator.
+fn role<H: TextBoxHost>(s: &H, session: &str) -> Option<String> {
+    if has_begun(s, session) {
+        return None;
+    }
+    let draft = s.text_box().draft(session).filter(|draft| draft.replaces())?;
+    let store = s.store();
+    store.coordinator(store.projects.around(&draft.directory))?;
+    // The settings can switch it off. Then somebody else answers, and never another Coordinator.
+    let agents = commands::catalog(s, session).map_or(&[][..], |catalog| &catalog.agents);
+    let mut others = agents.iter().filter(|agent| agent.for_people && agent.id != COORDINATOR).map(|agent| &*agent.id);
+    let first = others.clone().next();
+    Some(others.find(|id| *id == BESIDE).or(first).unwrap_or(BESIDE).to_owned())
 }
 
 fn default<H: TextBoxHost>(s: &H, session: &str) -> Option<ModelChoice> {
@@ -110,6 +130,9 @@ pub(crate) fn models<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<R
             (None, Some(holds)) => tokens(holds),
             (None, None) => String::new(),
         };
+        let duels = if small.is_some() { None } else { s.duels(&choice) };
+        let says = [Some(says), duels].into_iter().flatten().filter(|words| !words.is_empty());
+        let says = says.collect::<Vec<_>>().join(" · ");
         let key = format!("{group}:{}/{}", model.provider, model.id);
         Row {
             warns: small.is_some(),
@@ -153,11 +176,10 @@ pub(crate) fn models<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<R
         head: Some(format!("{} · signed out", provider.name)),
         ..Row::note(format!("out:{}", provider.id), "", "")
     }));
-    let connect = Does::Copy(s.connects().command);
     // Never the only thing that Enter could pick after words that fit nothing.
     rows.extend(leads_on.then(|| Row {
         head: Some("More providers".into()),
-        ..Row::new("connect", "Connect one", "Copies the command for a terminal", connect)
+        ..Row::new("connect", "Connect one", "With a key or a sign-in", Does::Connect)
     }));
     rows
 }
@@ -182,7 +204,10 @@ pub(crate) fn permissions<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
     let now = now(s, session).permissions;
     let all = [
         (PermissionMode::AskFirst, "Asks before commands and changes"),
-        (PermissionMode::AcceptEdits, "Changes files by itself, and asks before other things"),
+        (
+            PermissionMode::AcceptEdits,
+            "Changes files by itself, except secrets such as .env, and asks before other things",
+        ),
         (PermissionMode::FullAccess, "Runs commands and changes files without asking"),
     ];
     let row = |(mode, says): (PermissionMode, &str)| Row {

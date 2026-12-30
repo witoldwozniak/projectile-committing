@@ -115,6 +115,8 @@ pub enum Command {
         /// What runs in it first, such as the command for a sign-in. The terminal stays when that ends.
         command: Option<String>,
     },
+    /// Asks what runs in the terminals of all conversations and threads ([`Update::Running`]).
+    Running,
     /// Ends what runs in it, and forgets it.
     EndTerminal {
         terminal: String,
@@ -261,6 +263,10 @@ pub enum Command {
     /// Looks for new versions ([`Update::Versions`]).
     Versions,
 
+    /// Something about the accounts at the services with models ([`crate::accounts`]). Answered by [`Update::Accounts`], or
+    /// by [`Update::Done`] when there is nothing to tell. No agent, plugin or phone can send it.
+    Accounts(crate::accounts::Ask),
+
     /// Asks the display's own plugin, which keeps what each session shows. The adapter passes `input` and the answer on
     /// without looking inside: their format is in format/README.md. Answered by [`Update::Display`].
     Display {
@@ -285,6 +291,9 @@ pub struct Start {
     /// The session that it reports to. `None` starts a conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// What it is called. `None`: the harness names it after what it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// `None` keeps to what the harness's own settings say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<PermissionMode>,
@@ -410,6 +419,11 @@ pub enum Update {
     Offline(String),
     /// What may be out of date or missing, and why, until the next one of these. Empty when all is well.
     Trouble(Vec<String>),
+    /// It isn't known who answers in a new conversation in `directory`, or nobody can. `None` when that is over.
+    Unanswered {
+        directory: String,
+        unanswered: Option<Unanswered>,
+    },
     /// Something went wrong that no other update says.
     Problem(String),
     /// A command that has no update of its own was carried out.
@@ -552,6 +566,14 @@ pub enum Update {
         spent: Vec<Spent>,
     },
 
+    /// The answer to a [`Command::Accounts`].
+    Accounts {
+        ticket: Ticket,
+        told: crate::accounts::Told,
+    },
+    /// Somebody signed in or out, maybe in another window.
+    AccountsChanged,
+
     // Answers to questions
     Catalog {
         directory: String,
@@ -593,6 +615,12 @@ pub enum Update {
         ticket: Ticket,
         changes: Vec<Change>,
     },
+    /// What runs in terminals. A shell that waits for a command isn't among them, and neither is what a shell runs in the
+    /// background.
+    Running {
+        ticket: Ticket,
+        programs: Vec<Running>,
+    },
     /// A file that is watched changed.
     FileChanged {
         directory: String,
@@ -624,12 +652,40 @@ pub struct Entry {
 }
 
 /// A terminal on the server. It runs on when nobody looks.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Terminal {
     pub id: String,
+    /// What it was called when it was started. It stays, whatever the shell calls itself.
     pub name: String,
+    /// Where it was started. Empty when nobody knows.
+    #[serde(default)]
+    pub folder: String,
+    /// What runs in it besides its shell.
+    #[serde(default)]
+    pub program: Option<String>,
     /// Whether the program in it still runs.
     pub runs: bool,
+}
+
+/// Why it isn't known who answers in the conversations of a folder that have no agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unanswered {
+    pub why: Vec<String>,
+    /// Whether that is only about conversations that began already.
+    pub begun: bool,
+    /// Conversations where the person picked who answers, and that have no agent all the same: the harness doesn't keep it
+    /// when that agent answered there last.
+    pub except: Vec<String>,
+}
+
+/// Something that runs in a terminal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Running {
+    pub session: String,
+    /// The [`Terminal::name`].
+    pub terminal: String,
+    /// The name of the program, without what it was given. `None` when the harness can't tell whether something runs.
+    pub program: Option<String>,
 }
 
 /// Why a plugin of ours did nothing: the display's, or the one for tools and project setups.

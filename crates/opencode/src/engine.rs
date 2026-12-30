@@ -11,12 +11,11 @@ use opencode_kit::async_task::block_on_fast;
 use opencode_kit::async_task::{AsyncQueue, spawn_boxed_after};
 use opencode_kit::client::{self, Incoming, Request as Read, Server};
 use opencode_kit::model::{self as theirs, Delivery, Pending, SessionInfo, StepError, parse_form, parse_permission};
-use opencode_kit::plain_error::plain_error;
 use opencode_kit::wire_error::WireError;
 use rune_core::time::{Instant, UNIX_EPOCH, system_now};
 use serde_json::{Value, json};
 use types::agents::{
-    Agents, Command, PermissionMode, Place, Prompt, Refusal, Start, Ticket, Update, Waiting, Waker, When,
+    Agents, Command, PermissionMode, Place, Prompt, Refusal, Start, Ticket, Unanswered, Update, Waiting, Waker, When,
 };
 use types::{Answer, Ask, Author, Context, Ended, Family, Message, Part, ThreadsNote, Time, UserMessage, Waits};
 
@@ -28,8 +27,9 @@ use crate::computer::Computer;
 use crate::display::{self, Question};
 use crate::files;
 use crate::flights::Flights;
-use crate::guard::{self, Looked, Stopped};
+use crate::guard::{Answers, Looked, Stopped};
 use crate::permissions;
+use crate::reasons::{self, plain};
 use crate::requests::{GLOBAL, Requests};
 use crate::runs::Runs;
 use crate::server::address;
@@ -41,6 +41,8 @@ use crate::translate;
 
 /// How long to wait before asking the server again for something it didn't answer.
 const ASK_AGAIN: Duration = Duration::from_secs(3);
+/// How often the server is asked whether it is known by now who answers in a folder. Longer than one such question takes.
+const NAMELESS_AGAIN: Duration = Duration::from_secs(5);
 /// How long a question about a session can be on its way. The client gives up on one sooner, but doesn't say so.
 pub(crate) const LOOKUP: Duration = Duration::from_secs(20);
 /// How many messages are read at once.
@@ -48,13 +50,39 @@ pub(crate) const PAGE: usize = 80;
 /// The server forgets a file that it watches after a day.
 const WATCH_AGAIN: Duration = Duration::from_secs(12 * 60 * 60);
 
-pub(crate) fn plain(error: &WireError) -> String {
-    plain_error(&error.to_string())
-}
-
 pub(crate) fn now() -> Time {
     let since = system_now().duration_since(UNIX_EPOCH);
     since.expect("the clock is before 1970").as_millis() as Time
+}
+
+/// What the person reads in the conversations in `directory` that have no agent.
+fn unanswered(directory: &str, why: &Answers) -> Vec<String> {
+    let unreadable = |file: &String| {
+        format!(
+            "{file} can't be read, so it isn't known who answers in {directory}. Mend it and begin a new conversation, or \
+             pick an agent."
+        )
+    };
+    match why {
+        Answers::Unreadable(files) => files.iter().map(unreadable).collect(),
+        Answers::Unfit => vec![format!(
+            "The settings name an agent for {directory} that isn't there, is switched off or only helps others, so another \
+             one answers. Pick an agent, or mend the settings and begin a new conversation."
+        )],
+        Answers::Nobody(files) => {
+            let files = if files.is_empty() { String::new() } else { format!(" ({})", files.join(" and ")) };
+            vec![format!(
+                "No agent can answer in {directory}: all of them are switched off in the settings{files}. Switch one on and \
+                 begin a new conversation."
+            )]
+        }
+        Answers::Unknown => vec![
+            "It isn't known who answers in this conversation: OpenCode didn't say in time. Pick an agent, or begin a new \
+             one."
+            .into(),
+        ],
+        Answers::Agent(_) | Answers::NoFolder => Vec::new(),
+    }
 }
 
 /// The queues of OpenCode's client: reads go out, everything else comes back through `inbox`.
@@ -91,6 +119,7 @@ enum Touched {
 #[derive(Default)]
 struct Told {
     trouble: Vec<String>,
+    unanswered: HashMap<String, Unanswered>,
     waits: Waits,
     works: HashSet<String>,
     requests: Vec<String>,
@@ -199,6 +228,18 @@ pub struct Opencode {
     loading: HashMap<String, usize>,
     /// Files of the settings that can't be read, by the folder where they count.
     unreadable: HashMap<String, Vec<String>>,
+    /// Why the last new conversation got no agent, by folder.
+    nameless: HashMap<String, Answers>,
+    /// Messages that came back because their conversation was deleted. What else is said about them comes too late.
+    returned: HashSet<String>,
+    /// Conversations where the person picked an agent for a message that went out.
+    picked: BTreeSet<String>,
+    /// Conversations that were just opened. When one has no agent, the reason may be known in another window only.
+    opened: HashSet<String>,
+    /// Folders where the server is asked for such a reason.
+    looked_into: HashSet<String>,
+    /// When the server was asked last whether that is over.
+    nameless_asked: HashMap<String, Instant>,
     /// The folders where the server doesn't hold what is forbidden, and those that it was asked about.
     open: HashSet<String>,
     holds_asked: HashSet<String>,
@@ -335,6 +376,12 @@ impl Opencode {
             loading: HashMap::new(),
             guards: Guards::default(),
             unreadable: HashMap::new(),
+            nameless: HashMap::new(),
+            returned: HashSet::new(),
+            picked: BTreeSet::new(),
+            opened: HashSet::new(),
+            looked_into: HashSet::new(),
+            nameless_asked: HashMap::new(),
             open: HashSet::new(),
             holds_asked: HashSet::new(),
             rests: HashMap::new(),
@@ -446,7 +493,10 @@ impl Opencode {
             Command::Rewrite { session, message, text } => {
                 self.requeue(ticket, session, Requeue::Text { message, text });
             }
-            Command::Withdraw { session, message } => self.call(Some(ticket), What::Withdraw { session, message }),
+            Command::Withdraw { session, message } => {
+                self.is_out(&session, &message);
+                self.call(Some(ticket), What::Withdraw { session, message })
+            }
             Command::Stop { session } => {
                 let is_known = self.halts.details.contains_key(&session);
                 self.forget_later(&session);
@@ -507,6 +557,7 @@ impl Opencode {
             Command::RanWith { session, at } => self.call(Some(ticket), What::RanWith { session, at }),
             Command::Limits => self.call(Some(ticket), What::Limits),
             Command::Versions => self.call(Some(ticket), What::Versions),
+            Command::Accounts(ask) => self.call(Some(ticket), What::Accounts(ask)),
             Command::Find { directory, words } => self.file(ticket, files::What::Find { directory, words }),
             Command::List { directory, path } => self.file(ticket, files::What::List { directory, path }),
             Command::AskedChange { request, path } => match self.requests.get(&request) {
@@ -527,7 +578,15 @@ impl Opencode {
             Command::Changes { directory, since } => self.file(ticket, files::What::Changes { directory, since }),
             Command::Terminals { session } => self.file(ticket, files::What::Terminals { session }),
             Command::StartTerminal { session, name, command } => {
-                self.file(ticket, files::What::StartTerminal { session, name, command });
+                let talk = self.talks.get(&session).filter(|_| self.sessions.get(&session).is_none());
+                let folder = talk.map(|talk| talk.directory.clone());
+                self.file(ticket, files::What::StartTerminal { session, folder, name, command });
+            }
+            Command::Running => {
+                // Also conversations that nothing was sent in yet. The server doesn't list the terminals of all of them.
+                let listed = self.sessions.iter().map(|session| session.id.to_string());
+                let sessions: BTreeSet<String> = listed.chain(self.talks.keys().cloned()).collect();
+                self.file(ticket, files::What::Running { sessions: sessions.into_iter().collect() });
             }
             Command::EndTerminal { terminal } => {
                 let runs_in = self.terminals.iter().find(|(_, terminals)| terminals.contains(&terminal));
@@ -546,6 +605,10 @@ impl Opencode {
     }
 
     fn requeue(&mut self, ticket: Ticket, session: String, change: Requeue) {
+        if let Some(talk) = self.talks.get_mut(&session) {
+            talk.change(&change, &self.runs);
+            self.touch(&session);
+        }
         let runs = self.runs.on(&session);
         self.call(Some(ticket), What::Requeue { session, change, runs });
     }
@@ -565,6 +628,7 @@ impl Opencode {
     }
 
     fn open(&mut self, session: String, directory: String) {
+        self.opened.insert(session.clone());
         let exists = self.sessions.get(&session).is_some();
         let connected = self.link.is_some();
         if !self.talks.contains_key(&session) {
@@ -605,7 +669,7 @@ impl Opencode {
     }
 
     fn start(&mut self, start: Start) {
-        let Start { session, place, parent, permissions, prompt } = start;
+        let Start { session, place, parent, title, permissions, prompt } = start;
         let directory = match &place {
             Place::Folder(directory) => directory.clone(),
             // Until the server has made it.
@@ -615,17 +679,17 @@ impl Opencode {
             self.talks.insert(session.clone(), Talk::new(session.clone(), directory.clone(), false));
         }
         let prompt = Prompt { permissions: permissions.or(prompt.permissions), ..prompt };
-        self.post(session, directory, prompt, When::Now, Some((place, parent)));
+        self.post(session, directory, prompt, When::Now, Some((place, parent, title)));
     }
 
-    /// `starts` is where a new session works, and who started it.
+    /// `starts` is where a new session works, who started it, and what it is called.
     fn post(
         &mut self,
         session: String,
         directory: String,
         prompt: Prompt,
         when: When,
-        starts: Option<(Place, Option<String>)>,
+        starts: Option<(Place, Option<String>, Option<String>)>,
     ) {
         let info = self.sessions.get(&session);
         let talk = self.talks.get(&session).expect("whoever calls this opened it");
@@ -667,10 +731,21 @@ impl Opencode {
         self.touch(&session);
         let what = match first.filter(|_| !waits) {
             // The first message creates the conversation. One typed right after it waits its turn behind it.
-            Some((place, parent)) => What::Start(Box::new(New { session, place, parent, permissions, prompt: theirs })),
-            None => What::Send { session, permissions, prompt: Box::new(theirs) },
+            Some((place, parent, title)) => {
+                What::Start(Box::new(New { session, place, parent, title, permissions, prompt: theirs }))
+            }
+            None => {
+                let unnamed = self.is_unnamed(&session);
+                What::Send { session, permissions, prompt: Box::new(theirs), unnamed }
+            }
         };
         self.call(None, what);
+    }
+
+    /// Whether `session` may be a conversation of the person without an agent, that rests.
+    fn is_unnamed(&self, session: &str) -> bool {
+        let info = self.sessions.get(session);
+        info.is_none_or(|info| info.agent.is_empty() && info.parent.is_none()) && !self.runs.on(session)
     }
 
     fn answer(&mut self, ticket: Ticket, id: &str, answer: Answer) {
@@ -773,6 +848,7 @@ impl Opencode {
                 || !self.looked_up.is_empty()
                 || !self.threads_asked.is_empty()
                 || self.halts.suspected.is_some()
+                || !self.nameless.is_empty()
                 || self.talks.values().any(|talk| talk.load_problem.is_some() || talk.wonders(&self.runs)))
     }
 
@@ -800,6 +876,13 @@ impl Opencode {
         let roots: Vec<String> = self.threads_asked.extract_if(|_, asked| late(asked)).map(|(id, _)| id).collect();
         self.threads_late.extend(roots.iter().cloned());
         roots.into_iter().for_each(|root| self.read_threads(root));
+        self.nameless_asked.retain(|directory, _| self.nameless.contains_key(directory));
+        let is_due = |asked: Option<&Instant>| asked.is_none_or(|asked| asked.elapsed() >= NAMELESS_AGAIN);
+        let due = self.nameless.keys().filter(|directory| is_due(self.nameless_asked.get(*directory)));
+        for directory in due.cloned().collect::<Vec<_>>() {
+            self.nameless_asked.insert(directory.clone(), Instant::now());
+            self.call(None, What::WhoAnswers { directory });
+        }
     }
 
     fn set_alarm(&mut self) {
@@ -1018,6 +1101,8 @@ impl Opencode {
                 self.offline = false;
                 self.offline_said = None;
                 self.holds_asked.clear();
+                // It may be another server by now, or the same with other settings. The next conversation tells.
+                self.nameless.clear();
                 self.news.push(Update::Connected);
                 self.catch_up();
             }
@@ -1028,9 +1113,10 @@ impl Opencode {
                 let place = address(&self.server);
                 let why = match e.status() {
                     Some(401) => format!("Not connected to {place}, because it was started with another password."),
-                    _ => format!("Not connected to {place}: {}", plain(&e)),
+                    _ => format!("Not connected to {place}: {}", reasons::words(&e)),
                 };
                 if self.offline_said.as_ref() != Some(&why) {
+                    reasons::note(&e.to_string());
                     self.offline_said = Some(why.clone());
                     self.news.push(Update::Offline(why));
                 }
@@ -1152,13 +1238,15 @@ impl Opencode {
                     self.loading.remove(&directory);
                 }
             }
-            Heard::TakenBack { session, message: UserMessage { id, text, files, .. } } => {
+            Heard::TakenBack { session, message, why } => {
                 if let Some(talk) = self.talks.get_mut(&session) {
-                    talk.forget(&id);
+                    talk.forget(&message.id);
                     self.touch(&session);
                 }
-                let why = Refusal::Failed(guard::STOPPED.into());
-                self.news.push(Update::NotSent { session, message: id, text, files, why });
+                if !self.returned.contains(&message.id) {
+                    let UserMessage { id, text, files, .. } = message;
+                    self.news.push(Update::NotSent { session, message: id, text, files, why });
+                }
             }
             Heard::Answered { request, taken: Some(true) } => self.answered_from_here(&request, Ended::Here),
             // Somebody else was faster, or the connection broke while it was on its way.
@@ -1172,6 +1260,30 @@ impl Opencode {
                     // It may have been answered elsewhere in the meantime.
                     let (session, directory) = place(&request);
                     self.read_requests(session, directory);
+                }
+            }
+            Heard::Answers { directory, answers: Answers::Agent(_) | Answers::NoFolder } => {
+                self.looked_into.remove(&directory);
+                self.nameless.remove(&directory);
+            }
+            Heard::Answers { directory, answers } => {
+                self.nameless.insert(directory.clone(), answers);
+                self.nameless_asked.insert(directory, Instant::now());
+            }
+            Heard::Picked { session } => _ = self.picked.insert(session),
+            Heard::AnswersNow { directory, answers } => {
+                let is_looked_into = self.looked_into.remove(&directory);
+                let is_over = match (self.nameless.get(&directory), &answers) {
+                    (None, Answers::Unreadable(_) | Answers::Unfit | Answers::Nobody(_)) if is_looked_into => false,
+                    (None, _) | (_, Answers::NoFolder) => true,
+                    // The last conversation still has no agent, and nobody else says so.
+                    (Some(Answers::Unknown), _) | (_, Answers::Unknown) => return,
+                    (_, answers) => matches!(answers, Answers::Agent(_)),
+                };
+                if is_over {
+                    self.nameless.remove(&directory);
+                } else {
+                    self.nameless.insert(directory, answers);
                 }
             }
             Heard::Settings(Looked { directory, unreadable, full }) => {
@@ -1216,6 +1328,9 @@ impl Opencode {
                     again = talk.messages(list, older, asked);
                     self.touch(&session);
                 }
+                if self.opened.remove(&session) {
+                    self.look_who_answers(&session);
+                }
                 self.page_landed(&session);
                 if again {
                     self.reload(&session, false);
@@ -1225,6 +1340,12 @@ impl Opencode {
                 Ok(messages) => self.take_older(session, messages),
                 Err(error) => self.refuse(ticket, calls::refusal(&error)),
             },
+            Heard::Requeued { session, touched } => {
+                if let Some(talk) = self.talks.get_mut(&session) {
+                    talk.changed(touched);
+                    self.read_queue(&session);
+                }
+            }
             Heard::Queue { session, asked, waiting } => match (self.talks.get_mut(&session), waiting) {
                 (Some(talk), Ok(waiting)) => talk.waits(waiting, asked),
                 // One that is gone or closed has none, and a lost connection asks again.
@@ -1254,6 +1375,7 @@ impl Opencode {
                     self.rests.insert(id, rest);
                 }
             }
+            Heard::Unread { left } => self.learn_unread(left),
             Heard::Failure { session, provider, failure } => self.learn_failure(&session, provider, failure),
             Heard::Resumed { session } => self.resumed(&session),
             Heard::WentOn { session, id, failed, asked_for } => self.went_on(&session, &id, failed, asked_for),
@@ -1369,6 +1491,18 @@ impl Opencode {
         }
     }
 
+    /// Asks who would answer in the folder of `session`, when it is a conversation of the person that has no agent.
+    fn look_who_answers(&mut self, session: &str) {
+        let Some(info) = self.sessions.get(session) else { return };
+        let is_under = self.halts.details.get(session).is_some_and(|details| details.under.is_some());
+        let directory = info.directory.to_string();
+        let is_nameless = info.agent.is_empty() && info.parent.is_none() && !is_under;
+        if is_nameless && !self.nameless.contains_key(&directory) {
+            self.looked_into.insert(directory.clone());
+            self.call(None, What::WhoAnswers { directory });
+        }
+    }
+
     fn page_landed(&mut self, session: &str) {
         if self.pages.land(&session.to_owned()) {
             self.reload(session, false);
@@ -1450,8 +1584,12 @@ impl Opencode {
                 if matches!(ty, "agent.updated" | "config.updated") && self.link.is_some() {
                     self.guard_all(data["eventLocation"]["directory"].as_str());
                 }
+                if ty == "integration.updated" {
+                    self.news.push(Update::AccountsChanged);
+                }
                 self.readers.iter().for_each(|(directory, reader)| reader.request(&self.server, directory));
             }
+            "credential.updated" | "credential.switched" => self.news.push(Update::AccountsChanged),
             "project.updated" => self.read_list(List::Projects),
             display::CHANGED => {
                 let session = data["session"].as_str().unwrap_or_default().to_owned();
@@ -1473,8 +1611,16 @@ impl Opencode {
     }
 
     fn take_session_event(&mut self, session: &str, ty: &str, data: &Value) {
+        if let ("session.inbox.cancelled" | "session.inbox.delivered", Some(message)) = (ty, data["inboxID"].as_str()) {
+            self.is_out(session, message);
+        }
         match ty {
             "session.inbox.enqueued" | "session.inbox.cancelled" | "session.inbox.delivery.changed" => {
+                if let (Some(talk), Some(id), "session.inbox.enqueued") =
+                    (self.talks.get_mut(session), data["inboxID"].as_str(), ty)
+                {
+                    talk.arrived(id, &mut self.runs);
+                }
                 self.read_queue(session);
             }
             // A message reached the session. It may have been written in another app.
@@ -1547,6 +1693,7 @@ impl Opencode {
     }
 
     fn forget_talk(&mut self, session: &str) {
+        self.opened.remove(session);
         self.talks.remove(session);
         self.told.talks.remove(session);
         self.told.failed.remove(session);
@@ -1564,6 +1711,17 @@ impl Opencode {
         if known {
             if self.requests.iter().any(|r| r.session() == session) {
                 self.read_requests(session.to_owned(), String::new());
+            }
+            // Before the news that it is gone, because nobody has a place for them after that.
+            for (message, is_sure) in self.talks.get_mut(session).map(Talk::never_read).unwrap_or_default() {
+                let UserMessage { id, text, files, .. } = message;
+                self.returned.insert(id.clone());
+                let why = if is_sure {
+                    Refusal::Failed("The conversation was deleted before the agent read it.".into())
+                } else {
+                    Refusal::Unsure("the conversation was deleted, and the agent may have read it before".into())
+                };
+                self.news.push(Update::NotSent { session: session.to_owned(), message: id, text, files, why });
             }
             self.forget_talk(session);
         }
@@ -1771,6 +1929,23 @@ impl Opencode {
         let new = threads.iter().filter(|(root, note)| self.told.threads.get(*root) != Some(note));
         self.news.extend(new.map(|(root, note)| Update::Threads { session: root.clone(), note: Some(*note) }));
         self.told.threads = threads;
+
+        let known: BTreeSet<&String> = self.nameless.keys().chain(self.told.unanswered.keys()).collect();
+        let now = |directory: &String| {
+            let why = self.nameless.get(directory)?;
+            let except = self.picked.iter().cloned().collect();
+            Some(Unanswered { why: unanswered(directory, why), begun: *why == Answers::Unknown, except })
+        };
+        let now: Vec<_> = known.into_iter().map(|directory| (directory.clone(), now(directory))).collect();
+        for (directory, unanswered) in now {
+            if self.told.unanswered.get(&directory) != unanswered.as_ref() {
+                match unanswered.clone() {
+                    Some(now) => _ = self.told.unanswered.insert(directory.clone(), now),
+                    None => _ = self.told.unanswered.remove(&directory),
+                }
+                self.news.push(Update::Unanswered { directory, unanswered });
+            }
+        }
 
         let mut unlisted: Vec<_> = self.unlisted.iter().collect();
         unlisted.sort_unstable();

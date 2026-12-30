@@ -547,7 +547,14 @@ mod tests {
         let new = "ses_new";
         let made = |look| {
             let mut s = window(look);
-            s.drafts = vec![Draft { session: new.into(), directory: "/work".into(), words: None, unsent: false }];
+            s.drafts = vec![Draft {
+                session: new.into(),
+                directory: "/work".into(),
+                words: None,
+                unsent: false,
+                was_in: None,
+                replaces: false,
+            }];
             tell(&mut s, setup(true));
             switch(&mut s, new, &mut Tx::default());
             for text in ["First.", "Second.", "Third."] {
@@ -585,7 +592,14 @@ mod tests {
     #[test]
     fn what_was_said_in_one_new_conversation_never_goes_to_another() {
         let mut s = window(Look::dark());
-        let draft = |new: &str| Draft { session: new.into(), directory: "/work".into(), words: None, unsent: false };
+        let draft = |new: &str| Draft {
+            session: new.into(),
+            directory: "/work".into(),
+            words: None,
+            unsent: false,
+            was_in: None,
+            replaces: false,
+        };
         s.drafts = vec![draft("ses_a"), draft("ses_b")];
         tell(&mut s, setup(true));
         for (new, words) in [("ses_a", ["A one.", "A two."]), ("ses_b", ["B one.", "B two."])] {
@@ -830,6 +844,35 @@ mod tests {
     }
 
     #[test]
+    fn a_message_that_is_being_changed_was_not_read_though_it_does_not_wait() {
+        let mut s = on(Look::dark());
+        let (here, id) = (session(&s), first(&mut s));
+        // The adapter shows it in the conversation whenever it isn't in the list.
+        let stands = |s: &mut Window, text: &str| {
+            let message = types::UserMessage { id: id.clone(), text: text.into(), ..Default::default() };
+            s.hear(Update::Message { session: here.clone(), message: Box::new(Message::User(message)) });
+        };
+        waits(&mut s, &here, &[(&id, "Do not delete the branch.")]);
+        crate::hear(&mut s, &Update::Sent { session: here.clone(), message: id.clone() }, &mut Tx::default());
+        says(&mut s, HALF, true);
+        says(&mut s, "Thanks.", true);
+        waits(&mut s, &here, &[]);
+        stands(&mut s, "Do not delete the branch.");
+        answers(&mut s, &here, None);
+        poll(&mut s);
+        assert_eq!((sent(&s), changes(&s).len()), (vec![], 1), "it comes back with the new text");
+        waits(&mut s, &here, &[(&id, WHOLE)]);
+        poll(&mut s);
+        assert_eq!((sent(&s), changes(&s)[1..].to_vec()), (vec![], vec![&*format!("{WHOLE} Thanks.")]));
+        // Once it is there with the new text, the agent has read it.
+        answers(&mut s, &here, None);
+        waits(&mut s, &here, &[]);
+        stands(&mut s, &format!("{WHOLE} Thanks."));
+        says(&mut s, "Really.", true);
+        assert_eq!(sent(&s), [(&*here, "Really.")]);
+    }
+
+    #[test]
     fn a_key_that_is_stuck_opens_nothing_until_it_was_let_go() {
         let mut drawn = drawn(holding(Look::dark()));
         let holds = |drawn: &Runtime<Window>| {
@@ -843,6 +886,11 @@ mod tests {
         // It repeats itself, also after the user was in another window.
         (0..5).for_each(|_| down(&mut drawn));
         drawn.update(|s, _| crate::focus(s, false));
+        down(&mut drawn);
+        assert_eq!(holds(&drawn), 1);
+        // Something may lie on that key. Typing a space elsewhere lets nothing go.
+        let space = || KeyEvent { key: rune::Key::Text(" ".into()), mods: rune::Mods::default() };
+        drawn.update(move |s, tx| assert!(!crate::key_up(s, &space(), tx)));
         down(&mut drawn);
         assert_eq!(holds(&drawn), 1);
         drawn.update(move |s, tx| _ = crate::key_up(s, &f9(), tx));

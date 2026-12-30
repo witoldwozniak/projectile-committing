@@ -23,7 +23,7 @@ more. A display that isn't loaded may still have it, so until it is, nothing of 
 to one outside of the project isn't opened. Lines that an agent names are marked in a document until the user writes. A
 `.json` file is text first, and a button above it opens a list of objects as a table.
 
-**A new file** comes from a button behind "+". It goes to `.projectile/new/` in the folder of the conversation, because the
+**A new file** comes from a tile under "Make something new", on an empty display or behind "+". It goes to `.projectile/new/` in the folder of the conversation, because the
 server and the display hand out nothing from outside of it. A `.gitignore` in there holds `*`, so Git sees neither the
 folder nor itself: in every clone and worktree, in a folder that becomes a repository later, and without a change to
 anything of the user's. Each worktree is a folder of its own and has its own. When the folder is on this computer, the system
@@ -77,8 +77,22 @@ files that are read whole.
 
 **When it crashes or is killed**, the next window has the same from copies, which are at most about a second old
 (`copies` in `src/lib.rs`, `crates/app/src/crash.rs`). When two windows left something in one file, the second one waits for
-the window after the next. What is still open in a page, such as a cell or a text that somebody types, is known only to the
-page, and a crash takes it. Data and 3D Builds write each finished change into the file at once.
+the window after the next. Data and 3D Builds write each finished change into the file at once.
+
+What is still open in a page, such as a cell, a text or a comment that somebody types, is in no change yet. The page sends it
+to the window half a second after it changed (`web/words.ts`), which has a copy of it too. When the page or the window is
+gone before it was taken in, it stands above the file with "Copy", and "+" lists the file (`src/words.rs`). The
+window first counts how often the words are in the file, and says nothing when that is once more than while they were typed:
+the crash came right after they were taken in then. Nobody puts it back by itself. When
+a new file is kept, what is left of it goes along to its new name, because its tab stays the same one. The
+window keeps which new file is on which tab, so that holds for a file that was kept while no window was open too. A
+whiteboard has a text in the file while it is typed, and a document every letter.
+
+**What the user typed or removed** can be had back. In Slides and Design, Escape ends the typing and keeps the words, and
+undoing takes them back. A cell of a table or a sheet is the other way round, as everywhere: there Escape leaves it as it was.
+A table's changes are taken back by the reader beside the window (`src/data/history.rs`), because the page has only the rows
+on the screen. Each step goes back to its own place also when an agent has changed other rows, and is refused when the place
+itself was changed. The steps are forgotten when the file closes.
 
 ## Two ways to a file
 
@@ -98,7 +112,7 @@ files on this computer. `src/replace.rs` is the only place that writes, and it
 Two changes at once are therefore not brought together there: the later one is refused, and the user sends it again.
 A program that saves slowly leaves half a file for a moment. So when a file can't be read right after somebody wrote to it,
 it is read again once it rests for a second, and only then is it called broken (`read_whole` in `src/replace.rs`).
-CSV and JSON can be changed up to 8 MB. Data can't undo a change yet.
+CSV and JSON can be changed up to 8 MB.
 
 A database is opened for reading only, without trusting what it defines, and no file is made beside it. One that a crash
 left with its log is read from a private copy, up to 1 GB. No value may be

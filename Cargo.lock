@@ -635,6 +635,7 @@ dependencies = [
  "host",
  "look",
  "rune",
+ "rune-kit-core",
  "types",
 ]
 
@@ -916,6 +917,7 @@ dependencies = [
  "projects",
  "rune",
  "rune-theme-opencode",
+ "setup",
  "text-box",
  "tools",
  "types",
@@ -1790,35 +1792,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "opencode-runtime"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-dependencies = [
- "http",
- "opencode-i18n",
- "opencode-kit",
- "rune",
- "rustc-hash",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "opencode-ui"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-dependencies = [
- "opencode-i18n",
- "opencode-kit",
- "rune",
- "rune-kit-core",
- "rune-knobs",
- "rune-theme-opencode",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1971,6 +1944,7 @@ dependencies = [
  "approvals",
  "conversation",
  "display",
+ "duel",
  "host",
  "look",
  "opencode",
@@ -1995,6 +1969,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "opencode",
  "ring",
  "rustix",
@@ -2147,12 +2122,11 @@ dependencies = [
  "conversation",
  "delivery",
  "display",
+ "duel",
  "editors",
  "host",
  "look",
  "opencode",
- "opencode-kit",
- "opencode-ui",
  "overview",
  "pdf",
  "pointing",
@@ -2161,11 +2135,10 @@ dependencies = [
  "rune",
  "rune-core",
  "rune-kit-core",
- "rune-knobs",
  "rune-theme-opencode",
  "serde",
  "serde_json",
- "session-view",
+ "setup",
  "text-box",
  "tools",
  "tracker",
@@ -2813,14 +2786,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rune-knobs"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=591bc516d500b169855c176a50eab40f38c11dec#591bc516d500b169855c176a50eab40f38c11dec"
-dependencies = [
- "rune",
-]
-
-[[package]]
 name = "rune-layout"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=591bc516d500b169855c176a50eab40f38c11dec#591bc516d500b169855c176a50eab40f38c11dec"
@@ -2896,14 +2861,6 @@ dependencies = [
  "bytemuck",
  "rune-core",
  "rune-motion",
-]
-
-[[package]]
-name = "rune-parts"
-version = "0.0.0"
-source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-dependencies = [
- "rune",
 ]
 
 [[package]]
@@ -3561,29 +3518,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "session-view"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
+name = "setup"
+version = "0.1.0"
 dependencies = [
- "browser-policy",
- "harness-log",
- "memchr",
- "opencode-i18n",
- "opencode-kit",
- "opencode-runtime",
- "opencode-ui",
+ "host",
+ "look",
  "rune",
+ "rune-core",
  "rune-kit-core",
- "rune-knobs",
- "rune-markdown",
- "rune-parts",
- "rune-sha",
- "rune-theme-opencode",
- "rustc-hash",
  "serde",
  "serde_json",
- "unicode-segmentation",
- "wasm-bindgen",
 ]
 
 [[package]]

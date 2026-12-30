@@ -8,10 +8,10 @@ use tools::{Block, Differs, Run, SetupsFile, State, ToolsHost};
 use types::agents::DisplayRefusal;
 use types::{Command, Item, Refusal, Setups, Ticket, Update};
 
-use crate::app::App;
+use crate::app::{App, Page};
 
 const AGENTS: &str = "AGENTS.md";
-/// How often the window looks whether something else changed `setups.json`.
+/// How often the window looks whether `setups.json` changed.
 const LOOK: Duration = Duration::from_secs(1);
 
 pub struct Part {
@@ -21,6 +21,9 @@ pub struct Part {
     /// The project of the page, by its folder. `None`: the page for all of them.
     pub home: Option<String>,
     writings: Vec<Writing>,
+    /// What the user set and the plugin hasn't stored yet, and what they set after that.
+    saving: Option<(Ticket, Setups)>,
+    next: Option<Setups>,
     /// Waits for the display of this session to say whether it is there: without it, nobody would see the terminal.
     runs: Option<(Ticket, String, Run)>,
 }
@@ -47,7 +50,16 @@ enum Step {
 impl Part {
     pub fn new(folder: &std::path::Path) -> Part {
         let file = SetupsFile::read(folder.to_owned());
-        Part { state: State::default(), file, looked: None, home: None, writings: Vec::new(), runs: None }
+        Part {
+            state: State::default(),
+            file,
+            looked: None,
+            home: None,
+            writings: Vec::new(),
+            saving: None,
+            next: None,
+            runs: None,
+        }
     }
 
     /// Whether a block is on its way into a file.
@@ -62,10 +74,10 @@ impl Part {
         self.runs.as_ref().map(|(ticket, ..)| *ticket)
     }
 
-    /// What to say when the window opens, wherever the user is: until they decide, agents may do more than they think.
+    /// What to say when the window opens, wherever the user is: they decide whether it is taken over.
     pub fn trouble(&self) -> Option<String> {
         let says = &self.file.differs()?.says;
-        Some(format!("{says} The page \"What agents have to work with\" can put it back."))
+        Some(format!("{says} The page \"What agents have to work with\" asks what to do with it."))
     }
 }
 
@@ -77,32 +89,44 @@ impl ToolsHost for App {
         &mut self.tools.state
     }
     fn setups(&self) -> &Setups {
-        self.tools.file.setups()
+        let Part { file, saving, next, .. } = &self.tools;
+        next.as_ref().or(saving.as_ref().map(|(_, setups)| setups)).unwrap_or(file.setups())
     }
     fn change_setups(&mut self, setups: Setups) {
-        let changed = self.tools.file.change(setups);
-        said(self, changed);
+        self.tools.file.look();
+        if let Some(differs) = self.tools.file.differs() {
+            let first = "Decide about that first, on the page \"What agents have to work with\".";
+            let why = format!("{} {first}", differs.says);
+            return self.say(why);
+        }
+        if self.tools.saving.is_some() {
+            self.tools.next = Some(setups);
+        } else {
+            let before = self.tools.file.setups().clone();
+            save(self, &before, setups);
+        }
     }
     fn differs(&self) -> Option<Differs> {
         self.tools.file.differs().cloned()
     }
     fn put_back(&mut self) {
-        let put = self.tools.file.put_back();
-        said(self, put);
+        let command = asked(self, "leave_setups", serde_json::json!({}));
+        let ticket = self.ask(command);
+        self.tools.saving = Some((ticket, self.tools.file.setups().clone()));
     }
     fn keep_it(&mut self) {
-        let kept = self.tools.file.keep();
-        said(self, kept);
+        let Some(outside) = self.tools.file.outside().cloned() else { return };
+        let before = self.tools.file.setups().clone();
+        save(self, &before, outside);
     }
     /// It opens beside a conversation of the page's project, because a terminal belongs to one: the open one, or the latest.
+    /// Without any it is a new one, which the server takes once something is written there.
     fn terminal(&mut self, run: Run, _: &mut Tx) {
-        let home = self.tools.home.clone().unwrap_or_else(|| self.home().to_owned());
+        let of_page = self.tools.home.clone().filter(|_| self.page == Page::Setup);
+        let home = of_page.unwrap_or_else(|| self.home().to_owned());
         let open = self.info().filter(|_| self.home() == home).map(|session| session.id.clone());
         let latest = || self.store.conversations(&home).first().map(|session| session.id.clone());
-        let Some(session) = open.or_else(latest) else {
-            let why = "A terminal opens beside a conversation, and there is none in this project yet.";
-            return self.say(format!("{why} Start one, or {}.", run.by_hand));
-        };
+        let session = open.or_else(latest).unwrap_or_else(|| self.new_in(&home));
         let directory = self.store.session(&session).map_or(home, |session| session.directory.clone());
         let input = serde_json::json!({"session": session});
         let read = Command::Display { session: session.clone(), directory, method: "read".into(), input };
@@ -117,9 +141,27 @@ impl ToolsHost for App {
     }
 }
 
-fn said(s: &mut App, result: Result<(), String>) {
-    if let Err(problem) = result {
-        s.say(problem);
+/// A call to the plugin about what counts everywhere, so any folder does.
+fn asked(s: &App, method: &str, input: serde_json::Value) -> Command {
+    Command::Setups { directory: s.home().to_owned(), method: method.into(), input }
+}
+
+/// Has the plugin store `setups`, which the user made out of `before`. Only it writes the file.
+fn save(s: &mut App, before: &Setups, setups: Setups) {
+    let command = asked(s, "take_setups", serde_json::json!({ "before": before, "setups": setups }));
+    let ticket = s.ask(command);
+    s.tools.saving = Some((ticket, setups));
+}
+
+/// The plugin stored it, or says why not.
+fn saved(s: &mut App, stored: Setups, problem: Option<String>) {
+    s.tools.file.look();
+    tools::changed(s);
+    match (problem, s.tools.next.take()) {
+        (None, Some(next)) => save(s, &stored, next),
+        (None, None) => {}
+        // What was set after that began from something that isn't so.
+        (Some(problem), _) => s.say(problem),
     }
 }
 
@@ -143,6 +185,19 @@ fn open(s: &mut App, session: String, run: Run, answer: &Result<serde_json::Valu
 }
 
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
+    if let Update::Setups { ticket: Some(ticket), .. } | Update::Refused { ticket, .. } = update
+        && let Some((_, stored)) = s.tools.saving.take_if(|(asked, _)| asked == ticket)
+    {
+        // Whoever is refused hears it from the window already.
+        let problem = match update {
+            Update::Setups { answer: Err(refusal), .. } => Some(tools::why(refusal)),
+            _ => None,
+        };
+        if matches!(update, Update::Refused { .. }) {
+            s.tools.next = None;
+        }
+        return saved(s, stored, problem);
+    }
     tools::hear(s, update, tx);
     if let Update::Display { ticket: Some(ticket), answer, .. } = update
         && let Some((_, session, run)) = s.tools.runs.take_if(|(asked, ..)| asked == ticket)

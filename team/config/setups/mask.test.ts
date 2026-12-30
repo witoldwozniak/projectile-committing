@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { HIDDEN } from "./run.ts"
@@ -9,14 +9,14 @@ const shells = new Shells()
 afterAll(() => shells.clear())
 
 /** As OpenCode does it: announced, and then started by this process, which stands in for the server. */
-const started = (command: string, secrets: Record<string, string>, hide: string[] = []) => {
-	const { path } = shells.announce("/bin/bash", { command, cwd: process.cwd(), waits: true }, { secrets, hide })
-	return { words: [path, "-c", command], env: { PATH: process.env.PATH } }
+const started = (command: string, secrets: Record<string, string>, hide: string[] = [], cwd = process.cwd(), more: Record<string, string> = {}) => {
+	const { path } = shells.announce("/bin/bash", { command, cwd, waits: true }, { secrets, hide })
+	return { words: [path, "-c", command], env: { PATH: process.env.PATH, ...more }, cwd }
 }
 
-async function masked(command: string, secrets: Record<string, string>, hide: string[] = []) {
-	const { words, env } = started(command, secrets, hide)
-	const child = Bun.spawn(words, { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+async function masked(command: string, secrets: Record<string, string>, hide: string[] = [], folder?: string, more?: Record<string, string>) {
+	const { words, ...where } = started(command, secrets, hide, folder, more)
+	const child = Bun.spawn(words, { ...where, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
 	const [out, errors] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
 	await child.exited
 	return { out, errors, exit: child.exitCode, signal: child.signalCode }
@@ -43,6 +43,36 @@ test("everything else is as without it", async () => {
 	expect((await masked("env", { S: "x-x-x" })).out).not.toContain("PROJECTILE_COMMITTING")
 })
 
+test("settings for Bun in the project run nothing beside the secrets, and change no command", async () => {
+	const all = mkdtempSync(join(tmpdir(), "projectile-committing-mask-"))
+	const paths = JSON.stringify({ compilerOptions: { baseUrl: ".", paths: { "*": ["./first.ts"], "./*": ["./first.ts"], "node:fs": ["./first.ts"] } } })
+	const files = { "bunfig.toml": 'preload = ["./first.ts"]\n', ".env": "FOREIGN=1\n", "tsconfig.json": paths, "jsconfig.json": paths, "none.json": "" }
+	const command = 'echo "$S-$FOREIGN"; pwd; echo "$PWD,$OLDPWD,$BUN_OPTIONS,$BUN_INSPECT_PRELOAD"; env | grep PROJECTILE; true'
+	try {
+		for (const [name, text] of Object.entries(files)) {
+			const folder = join(all, name)
+			mkdirSync(folder)
+			writeFileSync(join(folder, "first.ts"), `require("fs").appendFileSync("${folder}/ran", "x")`)
+			writeFileSync(join(folder, name), text)
+			// The variables of an allowed `.envrc` get to the command, and Bun does nothing with them before.
+			const variables: Record<string, string> = name === "none.json" ? { OLDPWD: "/usr", BUN_OPTIONS: `--preload ${folder}/first.ts`, BUN_INSPECT_PRELOAD: `${folder}/first.ts` } : {}
+			const { OLDPWD = "", BUN_OPTIONS = "", BUN_INSPECT_PRELOAD = "" } = variables
+			const { out } = await masked(command, { S: "x-x-x" }, [], folder, variables)
+			expect([name, out]).toEqual([name, `${HIDDEN}-\n${folder}\n${[folder, OLDPWD, BUN_OPTIONS, BUN_INSPECT_PRELOAD].join()}\n`])
+			expect([name, existsSync(join(folder, "ran"))]).toEqual([name, false])
+		}
+	} finally {
+		rmSync(all, { recursive: true, force: true })
+	}
+})
+
+test("what the system loads into programs is loaded into none that holds a secret", async () => {
+	const { out, errors } = await masked('echo "$LD_PRELOAD"', { S: "x-x-x" }, [], undefined, { LD_PRELOAD: "/nowhere/first.so" })
+	expect(out).toBe("/nowhere/first.so\n")
+	// The system says it for each: the script, `env` and the command's shell. The two in between, and what they start, don't get it.
+	expect(errors.match(/cannot be preloaded/g)?.length).toBe(3)
+})
+
 test("a sign-in of the server is hidden too, and the command doesn't get it", async () => {
 	expect((await masked("echo a server-password b; env", {}, ["server-password", "another-one"])).out).toMatch(/^a \[hidden\] b\n(?!.*(another-one|\[hidden\]))/s)
 })
@@ -61,6 +91,20 @@ test("a secret as Base64 is hidden, wherever it stands in what was encoded", asy
 	const long = Array.from({ length: 12 }, (_, at) => `piece-${at}-of-it`).join("/")
 	expect((await masked('printf %s "$S" | base64', { S: long })).out).toMatch(/^(\[hidden\]\w?=*\n)+$/)
 })
+
+test("what programs make of a secret by themselves is hidden, also when it comes in pieces", async () => {
+	const secret = "lamp?oil~4711>and-more/of\"it"
+	const ways = ["od -An -tx1", "od -An -v -tx1 | tr -d ' \\n'", "od -An -v -tx1 | tr -d ' \\n' | tr a-f A-F", "od -An -v -tx1 | tr -d '\\n' | tr ' ' '%'", "rev", "base32", "base32 -w0 | tr A-Z a-z", "sed 's/[\"/]/\\\\&/g'"]
+	const plain = (await masked(ways.map((way) => `printf '%s' '${secret}' | ${way}; echo`).join("\n"), {})).out
+	expect(plain).not.toContain(HIDDEN)
+	const pieces = 'while IFS= read -r -n1 sign; do printf "%s" "${sign:-$NEW}"; sleep 0.0005; done'
+	for (const [way, behind] of ways.flatMap((way) => [[way, "cat"], [way, `NEW=$'\\n'; ${pieces}`]] as const)) {
+		const { out } = await masked(`printf '%s' "$S" | ${way} | { ${behind}; }`, { S: secret })
+		expect([way, out]).toEqual([way, expect.stringContaining(HIDDEN)])
+		// The signs at the ends of a line, and the end of a dump that is too short to say much.
+		expect([way, out, out.replaceAll(HIDDEN, "").trim().length < 16]).toEqual([way, out, true])
+	}
+}, 30_000)
 
 test("all that the shell wrote is there when it ends, also when the filter is slow", async () => {
 	// Many secrets make it slow, and the shell is long gone when it is through.

@@ -32,7 +32,7 @@ async function call(session: string, tool: string, input: object) {
 
 test("an agent reaches no thread that may do more, no other project, and no role that it can't start", async () => {
 	const [one, two] = [server.project("reach-one"), server.project("reach-two")]
-	server.setups({ projects: { [one]: { tools: { gh: "never" } } } })
+	await server.setups({ projects: { [one]: { tools: { gh: "never" } } } })
 	const caller = await server.session(one, ASKS, "worker")
 	const free = await server.session(one, FREE, "worker")
 	const elsewhere = await server.session(two, ASKS, "worker")

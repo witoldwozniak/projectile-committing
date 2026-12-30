@@ -18,6 +18,7 @@ pointing.workspace = true
 projects.workspace = true
 rune.workspace = true
 rune-theme-opencode.workspace = true
+setup.workspace = true
 text-box.workspace = true
 tools.workspace = true
 duel.workspace = true

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use look::{Look, space, text, unseen};
-use rune::{El, Image, ImageCache, SurfaceFit, TextEdit, Tx, Waker, col, el, row};
+use rune::{El, ImageCache, TextEdit, Tx, Waker, col, row};
 use rune_kit::markdown::Markdown;
 use rune_kit::syntax::lang_for_path;
 use rune_kit::{
@@ -18,7 +18,7 @@ use types::{Attachment, Command, Item, Refusal, Time};
 use crate::kind::{self, Kind};
 use crate::merge::{self, Keep};
 use crate::shared::{AGAIN, Next, QUIET, Shared, Unsaved};
-use crate::{Ask, Asked, DisplayHost, Seen, comment, frame, request, shown as record, wake_at, web};
+use crate::{Ask, Asked, DisplayHost, Seen, attached, comment, frame, request, shown as record, wake_at, web};
 
 /// The session's folder, and the path of the file in it.
 pub type Id = (String, String);
@@ -64,7 +64,7 @@ struct Content {
     text: Option<Words>,
     /// What another part draws when it isn't text.
     raw: Arc<[u8]>,
-    picture: Option<Image>,
+    picture: Option<attached::Picture>,
     /// Grows with each content, for what draws it from a copy.
     version: u64,
     /// The version that the harness gave it.
@@ -145,6 +145,12 @@ impl Files {
         }
     }
 
+    /// Whether a picture was read, or failed, since this was asked before.
+    pub fn pictures_arrived(&mut self) -> bool {
+        let contents = self.known.values_mut().filter_map(|known| known.content.as_mut());
+        contents.filter_map(|content| content.picture.as_mut()).fold(false, |any, picture| picture.arrived() | any)
+    }
+
     /// Where the picture `id` is in `rect`.
     pub fn picture_in(&self, id: &Id, rect: [f32; 4]) -> Option<[f32; 4]> {
         let size = self.known.get(id)?.content.as_ref()?.picture.as_ref()?.intrinsic_size()?;
@@ -164,7 +170,7 @@ impl Files {
         let raw = if another && text.is_none() { Arc::from(bytes.as_slice()) } else { Arc::default() };
         let picture = (kind == Kind::Picture).then(|| {
             let cache = self.pictures.get_or_insert_with(|| ImageCache::new(waker));
-            cache.load(bytes)
+            attached::Picture::new(cache.load(bytes))
         });
         let before = known.content.take();
         let number = before.as_ref().map_or(0, |content| content.version + 1);
@@ -312,6 +318,8 @@ impl Files {
 
     /// Changes and answers may have been missed.
     pub fn gap(&mut self) {
+        // A server that started again has forgotten it.
+        self.told.clear();
         for known in self.known.values_mut() {
             (known.asked, known.watched) = (false, false);
             match known.words_mut() {
@@ -445,8 +453,10 @@ pub fn need<H: DisplayHost>(s: &mut H, id: &Id) {
     }
 }
 
-/// Saves what the user typed, brings changes together, and tells the plugin whose files agents leave alone.
-pub fn save<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
+/// Saves what the user typed, brings changes together, and tells the plugin whose files agents leave alone. Returns whether
+/// there is something new to draw: that agents wait ends with time alone.
+pub fn save<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let mut changed = false;
     let now = s.now();
     let ids: Vec<Id> =
         s.display().files.known.iter().filter(|(_, known)| known.content.is_some()).map(|(id, _)| id.clone()).collect();
@@ -455,6 +465,7 @@ pub fn save<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
         s.display_mut().files.words_mut(&id).into_iter().for_each(|words| words.shared.seen(seen));
         s.display_mut().files.another(&id, now);
         while let Some(next) = s.display_mut().files.words_mut(&id).and_then(|words| words.shared.next(now)) {
+            changed = true;
             let (directory, path) = id.clone();
             match next {
                 Next::Read => request(s, Command::Read { directory, path }, Asked::Read(id.clone())),
@@ -467,6 +478,7 @@ pub fn save<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
         let wake = s.display_mut().files.words_mut(&id).and_then(|words| words.shared.wake());
         wake.into_iter().for_each(|at| wake_at(now, at, tx));
     }
+    changed
 }
 
 /// Whether the file is open on a display that is known here, or in the dialog.
@@ -560,7 +572,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
                 from: &content.from,
             }),
             (Some(Kind::Picture), _) => picture::<H>(look, &key, content),
-            (Some(Kind::Markdown), Some(words)) => markdown::<H>(look, &key, session, id, words),
+            (Some(Kind::Markdown), Some(words)) => markdown(s, look, &key, session, id, words),
             (Some(Kind::Table(_)), Some(words)) => table(s, look, &key, id, words),
             (Some(Kind::Page), Some(_)) => web::page(s, session, id),
             (_, Some(words)) => editor::<H>(look, &key, session, id, known, words, s.writes()),
@@ -602,9 +614,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
         .h_full()
         .child(bar)
         .children(words.and_then(|words| question::<H>(look, id, words)))
-        .children(words.filter(|words| !words.hidden.is_empty()).map(|words| {
-            frame::warning(look, &format!("Characters that you can't see are on {}.", kind::named(&words.hidden)))
-        }))
+        .children(words.and_then(|words| frame::unseen(look, &words.hidden)))
         .child(col().w_full().grow(1.0).min_h(0.0).child(content))
         .children(comment::bar(s, session, Some(&id.1)))
 }
@@ -696,12 +706,7 @@ fn picture<H: DisplayHost>(look: &Look, key: &str, content: &Content) -> El {
     if let Some(why) = picture.error() {
         return frame::note(look, "The picture can't be read", &why.to_string());
     }
-    let side = |side: f32| if side > 0.0 { side } else { 1.0 };
-    // No larger than it is.
-    let [width, height] = picture.intrinsic_size().unwrap_or([1.0, 1.0]);
-    let shown = el().key("picture").w_full().h_full().max_w(side(width)).max_h(side(height));
-    let shown = record::watched::<H>(shown.pixels_fit(picture.pixels(), SurfaceFit::Fit), record::inner_key(key));
-    col().w_full().h_full().center().padding(space::L).child(shown)
+    attached::shown(picture, |shown| record::watched::<H>(shown, record::inner_key(key)))
 }
 
 /// Where a picture of this size is in `rect`: as large as it can be, and in the middle.
@@ -711,9 +716,10 @@ fn fitted([width, height]: [f32; 2], [left, top, across, down]: [f32; 4]) -> [f3
     [left + (across - width) / 2.0, top + (down - height) / 2.0, width, height]
 }
 
-fn markdown<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, words: &Words) -> El {
+fn markdown<H: DisplayHost>(s: &H, look: &Look, key: &str, session: &str, id: &Id, words: &Words) -> El {
+    let link = s.focused_link().filter(|(path, _)| path.contains("-markdown")).map(|(_, to)| to);
     let (session, file) = (session.to_owned(), id.1.clone());
-    let words = Markdown::new(words.shared.text())
+    let words = look::ringed_link(Markdown::new(words.shared.text()), look, link)
         .key(format!("{key}-markdown"))
         .scroll_wide(true)
         .on_link_tx(move |s: &mut H, link, tx: &mut Tx| {

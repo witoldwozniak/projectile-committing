@@ -95,9 +95,17 @@ impl DisplayHost for Window {
         let higher = look::button(self.look(), "higher", &says);
         rune::col().key(file.key).child(higher.on_press(move |s: &mut Window, _: &mut Tx| typing(s, &id)))
     }
-    #[cfg(test)]
-    fn more(&self, _: &str) -> Vec<El> {
-        vec![look::button(self.look(), "open-tide", "New tide")]
+    /// As the editors and the duel add them.
+    fn more(&self, _: &str, roomy: bool) -> More {
+        let look = self.look();
+        let tile = |kind: look::Kind| look::tile(look, &format!("new-{}", kind.name()), kind.name(), kind, roomy);
+        let duel = look::entry(look, "open-duel", "Duel", &look::DUEL, "Duel", roomy);
+        let kept = look::seldom_entry(look, "trash", "Temporary files", &look::TEMPORARY, "Temporary files");
+        More {
+            opens: vec![duel.child(look::detail("one task for several models", look.muted))],
+            makes: look::Kind::ALL.into_iter().map(tile).collect(),
+            ends: vec![kept.child(look::detail("3", look.muted))],
+        }
     }
 }
 
@@ -183,7 +191,12 @@ fn serve(s: &mut Window) {
                     Update::Changes { ticket, changes }
                 }
                 Command::Terminals { session } => {
-                    let terminals = vec![Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true }];
+                    let terminals = vec![Terminal {
+                        id: "pty_1".into(),
+                        name: "Terminal 1".into(),
+                        runs: true,
+                        ..Default::default()
+                    }];
                     Update::Terminals { session, terminals }
                 }
                 _ => continue,
@@ -215,6 +228,16 @@ fn shows(look: Look, sides: &[&[(Item, bool)]]) -> Window {
     stage.part.rooms =
         HashMap::from([(format!("display-{ROOT}"), [2000.0, 800.0]), ("terminal-pty_1".into(), [720.0, 700.0])]);
     serve(&mut stage);
+    stage
+}
+
+fn no_plugin(look: Look) -> Window {
+    let mut stage = shows(look, &[]);
+    let answer = Err(types::agents::DisplayRefusal::NoPlugin);
+    stage.part.canvases.gap();
+    crate::read(&mut stage);
+    let ticket = Some(Ticket(stage.done.len() as u64));
+    hear(&mut stage, &Update::Display { ticket, session: ROOT.into(), answer }, &mut Tx::default());
     stage
 }
 
@@ -271,13 +294,42 @@ fn clash(look: Look) -> Window {
 /// The user typed in a file that somebody deleted, and closed its tab.
 fn deleted(look: Look) -> Window {
     let mut stage = one(look, a("src/lamp.rs"));
+    leave(&mut stage);
+    stage.part.plus.insert(ROOT.to_owned(), 0);
+    stage
+}
+
+/// What was typed in a file that is gone.
+fn leave(stage: &mut Window) {
     let id = ("/work/lighthouse".to_owned(), "docs/night.md".to_owned());
     let file = Attachment { data: Some(kind::base64(b"# The night\n")), ..Attachment::default() };
     stage.part.files.arrived(&id, &file, "1", false, std::sync::Arc::new(|| {}));
-    files::typed(&mut stage, &id, "# The night\n\nThe lamp is lit at eight.\n");
+    files::typed(stage, &id, "# The night\n\nThe lamp is lit at eight.\n");
     let why = Refusal::NoFile { why: "There is no file docs/night.md.".into(), path: id.1.clone() };
     stage.part.files.unread(&id, &why);
+}
+
+fn plus(look: Look) -> Window {
+    let mut stage = guide(look);
     stage.part.plus.insert(ROOT.to_owned(), 0);
+    serve(&mut stage);
+    stage
+}
+
+/// Two terminals run, and a sign-in has ended.
+fn busy(look: Look) -> Window {
+    let mut stage = shows(look, &[]);
+    let names = [("Terminal 1", None, true), ("Terminal 2", Some("vim"), true), ("Sign-in", None, false)];
+    let terminal = |(at, (name, program, runs)): (usize, &(&str, Option<&str>, bool))| Terminal {
+        id: format!("pty_{at}"),
+        name: (*name).into(),
+        folder: "/work/lighthouse".into(),
+        program: program.map(str::to_owned),
+        runs: *runs,
+    };
+    let terminals = names.iter().enumerate().map(terminal).collect();
+    stage.hear(Update::Terminals { session: ROOT.into(), terminals });
+    leave(&mut stage);
     stage
 }
 
@@ -338,6 +390,65 @@ fn long(look: Look) -> Window {
     stage
 }
 
+/// A picture out of a message, over the window. `None`: only its name came.
+pub(crate) fn attached(look: Look, data: Option<String>) -> Window {
+    let mut stage = guide(look);
+    let files = vec![Attachment { name: "Plan of the harbor.svg".into(), mime: "image/svg+xml".into(), data }];
+    let message = types::UserMessage { id: "msg_plan".into(), files, ..Default::default() };
+    let message = Box::new(types::Message::User(message));
+    stage.store.apply(Update::Message { session: ROOT.into(), message });
+    let item = Item::Attached { session: ROOT.into(), message: "msg_plan".into(), step: None, at: 0 };
+    crate::show(&mut stage, ROOT, item, host::Beside::Over, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    stage.part.attached.wait();
+    stage
+}
+
+/// One of three, beside another file.
+pub(crate) fn several(look: Look) -> Window {
+    let mut stage = attached(look, Some(map()));
+    let file = |name: &str, mime: &str| Attachment { name: name.into(), mime: mime.into(), data: Some(map()) };
+    let svg = "image/svg+xml";
+    let files = vec![
+        file("Plan of the harbor.svg", svg),
+        file("Costs.pdf", "application/pdf"),
+        file("The pier.svg", svg),
+        file("/work/lighthouse/The lamp.svg", svg),
+    ];
+    let message =
+        Box::new(types::Message::User(types::UserMessage { id: "msg_plan".into(), files, ..Default::default() }));
+    stage.store.apply(Update::Message { session: ROOT.into(), message });
+    stage
+}
+
+fn lost(look: Look) -> Window {
+    let mut stage = guide(look);
+    let away = types::Session { id: "ses_away".into(), directory: "/work/lighthouse".into(), ..Default::default() };
+    stage.store.apply(Update::Session(Box::new(away)));
+    stage.store.apply(Update::MessagesFailed { session: "ses_away".into(), why: "The server didn't answer.".into() });
+    let item = Item::Attached { session: "ses_away".into(), message: "msg_plan".into(), step: None, at: 0 };
+    crate::show(&mut stage, ROOT, item, host::Beside::Over, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// Nobody can write in it.
+fn notes(look: Look) -> Window {
+    let text = "# How bright each lamp is, in candelas\n[lamps]\nfirst = 1200\npier = 300\n\n[turns]\nseconds = 7.5 # \u{202e}evil\u{202c}\n";
+    let mut stage = attached(look, None);
+    let file =
+        Attachment { name: "lamps.toml".into(), mime: "text/plain".into(), data: Some(kind::base64(text.as_bytes())) };
+    let message = types::UserMessage { id: "msg_plan".into(), files: vec![file], ..Default::default() };
+    let message = Box::new(types::Message::User(message));
+    stage.store.apply(Update::Message { session: ROOT.into(), message });
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+pub(crate) fn map() -> String {
+    kind::base64(include_bytes!("scenes/map.svg"))
+}
+
 fn picture(look: Look) -> Window {
     let stage = one(look, a("docs/map.svg"));
     stage.part.files.wait();
@@ -393,9 +504,42 @@ fn moves(s: &Window, cx: &mut Cx<Window>) -> El {
     rune::col().w_full().h_full().child(bar).child(draw(s, cx).grow(1.0).min_h(0.0))
 }
 
+/// An agent showed two more things while the user typed in the chat of a thread.
+fn waiting(look: Look) -> Window {
+    let mut stage = chat(look);
+    let known = stage.part.canvases.get(ROOT).expect("it shows a chat").clone();
+    let chat = json!({"id": known.sides[0].open, "item": known.sides[0].front().item, "by": "agent", "shown": 1});
+    let tab = |id: &str, item: Item| json!({"id": id, "item": item, "by": "agent", "shown": 2});
+    let sides =
+        json!([{"open": known.sides[0].open, "tabs": [chat, tab("8", a("docs/map.svg")), tab("9", changes())]}]);
+    let canvas = json!({"revision": 2, "next": 10, "front": 0, "ratio": 0.5, "sides": sides});
+    let shown = Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) };
+    hear(&mut stage, &shown, &mut Tx::default());
+    stage
+}
+
+fn beyond(look: Look) -> Window {
+    let mut stage = waiting(look);
+    let sides = &stage.part.canvases.get(ROOT).expect("it shows a chat").sides;
+    let (open, before) = (&sides[0].open, sides[0].tabs.iter());
+    let before = before.map(|tab| json!({"id": tab.id, "item": tab.item, "by": "agent", "shown": tab.shown}));
+    let more = ["src/lamp.rs", "docs/guide.md", "docs/rooms.csv"].into_iter().zip(20..);
+    let more = more.map(|(path, id)| json!({"id": id.to_string(), "item": a(path), "by": "agent", "shown": 3}));
+    let sides = json!([{"open": open, "tabs": before.chain(more).collect::<Vec<_>>()}]);
+    let canvas = json!({"revision": 3, "next": 30, "front": 0, "ratio": 0.5, "sides": sides});
+    let shown = Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) };
+    hear(&mut stage, &shown, &mut Tx::default());
+    // It is known only after the row was drawn.
+    let gone = ["21", "22"].map(|id| ((ROOT.to_owned(), id.to_owned()), crate::LOOKS));
+    stage.part.beyond = HashMap::from(gone);
+    stage
+}
+
 pub fn scenes() -> Vec<Scene> {
     const ONE: (f32, f32) = (740.0, 860.0);
     const TWO: (f32, f32) = (1240.0, 760.0);
+    const WIDE: (f32, f32) = (900.0, 860.0);
+    const NARROW: (f32, f32) = (320.0, 860.0);
     vec![
         Scene::new("display/tabs", "Tabs, with a document in front", ONE, guide, draw),
         Scene::new("display/split", "Two things side by side", TWO, split, draw),
@@ -407,6 +551,9 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/deleted", "A file that was deleted while the user typed in it", TWO, deleted_over, draw),
         Scene::new("display/table", "A table", ONE, |look| one(look, a("docs/rooms.csv")), draw),
         Scene::new("display/picture", "A picture", ONE, picture, draw),
+        Scene::new("display/attached", "One of the pictures that came with a message", TWO, several, draw),
+        Scene::new("display/attached-lost", "The messages that it is in didn't load", TWO, lost, draw),
+        Scene::new("display/attached-text", "Text that came with a message", TWO, notes, draw),
         Scene::new("display/folder", "The files of the project", ONE, folder, draw),
         Scene::new(
             "display/changes",
@@ -434,7 +581,21 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("display/chat", "The place for a thread's chat", ONE, chat, draw),
-        Scene::new("display/empty", "Nothing yet, and what can be opened", ONE, |look| shows(look, &[]), draw),
+        Scene::new("display/beyond", "More of them than the row has room for", (560.0, 860.0), beyond, draw),
+        Scene::new(
+            "display/waiting",
+            "What an agent showed while the user typed waits with a mark",
+            ONE,
+            waiting,
+            draw,
+        ),
+        Scene::new("display/empty", "Nothing yet, and what can be opened", WIDE, |look| shows(look, &[]), draw),
+        Scene::new("display/empty-narrow", "The same in a narrow window", NARROW, |look| shows(look, &[]), draw),
+        Scene::new("display/plus", "What can be opened, above a document", WIDE, plus, draw),
+        Scene::new("display/plus-narrow", "The same in a narrow window", NARROW, plus, draw),
+        Scene::new("display/busy", "Terminals run, and something isn't saved", WIDE, busy, draw),
+        Scene::new("display/busy-narrow", "The same in a narrow window", NARROW, busy, draw),
+        Scene::new("display/no-plugin", "A server without the plugin", ONE, no_plugin, draw),
         Scene::new("display/moves", "What moves. The button does what an agent would", TWO, guide, moves),
         Scene::new("display/dialog", "A file that a link led to, over the window", TWO, dialog, draw),
     ]

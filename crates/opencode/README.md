@@ -10,6 +10,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `talk.rs` | One open session: its messages, those on their way to the server, and those that wait for the agent |
 | `authors.rs` | Who wrote a message that OpenCode calls the user's |
 | `holes.rs` | Lets a reply grow that was opened while the agent wrote it |
+| `accounts.rs` | Signing in to services with models and out again, as `opencode auth login` does it. A key goes to the server once and into nothing else |
 | `approvals.rs` | What OpenCode's client leaves out of an approval |
 | `calls.rs` | What this adapter asks of the server by itself, where OpenCode's client can't or doesn't say who asked |
 | `halts.rs`, `engine/halts.rs` | Sessions that stand still: a used-up limit, a run that was cut off, and going on later |
@@ -18,6 +19,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `guard.rs` | Keeps what is forbidden in force: whether the server has read its settings, files that it can't read, the plugin |
 | `going_back.rs` | Which files a step back, or forward again, would overwrite although the person changed them |
 | `files.rs` | Files, changes and terminals |
+| `running.rs` | What runs in the terminals of all conversations. Not in a browser build |
 | `usage.rs` | Tokens and cost, the limits of subscriptions, new versions and models |
 | `computer.rs` | What only the computer of the window can tell. A browser has none |
 | `sessions.rs`, `runs.rs`, `requests.rs`, `flights.rs` | One truth out of events and lists that can be out of date |
@@ -25,6 +27,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `display.rs` | Calls to the display's plugin |
 | `terminal.rs` | Attaches the display to a terminal. It belongs to that part |
 | `server.rs` | Finds the server and the folder on it, and keeps its password away from programs that are started |
+| `reasons.rs` | Why something failed, in words for a person |
 | `raw.rs` | What OpenCode's message view needs until it is replaced. Nothing new may use it |
 | `testing.rs`, `testing/live.rs` | For tests: a server that the test plays, and a real one with the stand-in model |
 
@@ -47,8 +50,11 @@ What to know about the rest:
 
 - **Messages** come in pages of 80. Whether there are older ones is exact, apart from a conversation whose length is a
   multiple of 80: its last page is empty. They stand in the server's order, which isn't always that of their times: a
-  reply that takes long to begin has an earlier time than what came before it. After a lost connection with more than 80 new ones, the older pages are
-  dropped and can be read again.
+  reply that takes long to begin has an earlier time than what came before it. After a lost connection with more than 80
+  new ones, the older pages are dropped and can be read again.
+- **Events come in their order, but on a busy computer up to seconds late.** The end of an earlier run can therefore be
+  told after a new message was sent and the server works on it. A run only counts as a message's own after the event
+  that the message arrived (`Talk::arrived`), and what is told before that event stands before the message.
 - **A reply that is opened while it's written** grows on at once. OpenCode's pieces of text don't say where they belong,
   so the adapter asks for the messages once more after the first piece and joins both (`holes.rs`). Its thoughts show
   only when that part ends, because the server doesn't have them before. When a text repeats itself, a piece can show
@@ -114,9 +120,11 @@ What to know about the rest:
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and
   add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes
-  back as `NotSent` with its files. When that stops halfway, the command is refused with `Unsure`; any other refusal
-  means that nothing was changed. A message that was taken back, here or in another window, goes from the conversation
-  when the server says so.
+  back as `NotSent` with its files. Until the last change is done and a new list has arrived, the queue is told as the
+  person left it: a list without a message doesn't say then that the agent read it. When nothing was taken out for a
+  change that failed, the queue is as before at once. When a change stops halfway, the command is refused with `Unsure`;
+  any other refusal means that nothing was changed. After a Stop what goes back doesn't wake the agent. A message that
+  was taken back, here or in another window, goes from the conversation when the server says so.
 - **`Stop`** ends the run and nothing else starts. A message that the server didn't confirm yet is taken back and comes
   back as `NotSent`, unless the agent has read it: then it stands in the conversation, and the run it began is stopped.
   OpenCode's own app goes on with messages for the running turn. `GoOn` then sends the first message that waits, or,
@@ -130,9 +138,45 @@ What to know about the rest:
   a file that the server doesn't let be read, such as a link that leads out of the folder, or one outside the session's
   folder, the adapter can't notice other contents. What is changed in the moment between the look and the step isn't
   noticed either.
+- **Who answers when nobody picked an agent:** OpenCode takes its default agent then and doesn't write it into the
+  session, so nobody could tell whose conversation it is. A new conversation of the person therefore names that agent.
+  It waits until the server has loaded the folder, and then for ten seconds at most, because right after the start of a
+  computer the answers are slow. One without an agent gets it just before the person's next message, unless it runs
+  then; that waits for a second at most. None is named when it isn't sure: the server doesn't say in time, or it shows a
+  file with settings that it couldn't read. The person hears why (`Unanswered`), also when every agent is switched off,
+  in the conversations of that folder that have no agent. That ends in the whole folder when a new conversation there
+  has one or the reason is gone: the adapter looks every five seconds while there is one. Another window finds the
+  reason by itself when such a conversation is opened there, apart from an answer that came too late. A thread, a
+  session shown under another one, and one that an agent or a program began never get one. A conversation from before
+  this version that the Coordinator has answered already stays under "Other conversations". Begin a new one. (OpenCode
+  drops a switch to the agent that gave the last whole reply. When the person picks that one, the window only knows that
+  they did.)
+- **A message to an agent that isn't there**, or that the settings switch off, comes back with that reason. OpenCode
+  would take it, and nobody would answer. When the server doesn't say for sure that the agent is missing, the message
+  goes.
+- **"OpenCode doesn't have this conversation"** (`Session not found`) has two causes, as far as a search with three
+  windows and thousands of commands found: another window acts on a conversation in the moment before it is created, or
+  on one whose first message was refused, because the adapter takes an empty conversation away again. No conversation
+  that was there when it was asked for was "not found". A conversation is made only when its first message can go, about
+  5 ms before it, and it stays when somebody wrote in it from another window. Between that look and the deletion are
+  about 5 ms more, up to 18 on a busy moment. OpenCode has no call that closes them, so a message can come in there.
+- **When a conversation is deleted, what nobody read comes back** (`NotSent`) in the window that wrote it, just before
+  the news that the conversation is gone, with the text it was changed to last. Only a window that is still open knows
+  what it wrote. When the first message of a new conversation is refused, the window hears why before the adapter takes
+  the empty conversation away. OpenCode gives a shortcut an id of its own. So one comes back too, as `Unsure`, unless
+  a list from after it was sent has no message that could be it. While another window changes the order of what waits, a
+  list can lack it for a moment. A shortcut that is taken for read then doesn't come back.
+- **A new worktree** that no conversation came to is removed again, unless one works in it, it has new or changed files,
+  or it may have a commit that is on no branch. For the last two the person hears that it is still there. Files that Git
+  ignores don't count, and go with it. The agents of a new worktree of a named branch, and what its settings forbid, are
+  only looked at once it is made.
+- **A reason** says what happened and what to do, without the method, the address or the status of a call
+  (`reasons.rs`). Those go to the terminal. When the server gives a sentence of its own, that sentence is the reason.
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass.
-  "Accept edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask. Rules that are
-  none of the three show as `None`.
+  "Accept edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask, for looking and
+  for changes. Rules that are none of the three show as `None`.
+- **"Always allow" isn't offered** when the words of an approval end as in `format/each-time.json`: the team's plugin asks
+  about that file or link each time.
 - **What the settings or the agent deny stays denied in every mode.** In OpenCode a session's rules win over both, so
   the adapter repeats those denials behind the mode's rules. It brings them up to date with everything it sends, when
   the agent changes, when the settings change, and with each connection. A session that nobody used for a week gets them
@@ -192,6 +236,16 @@ What to know about the rest:
 - **A run that was cut off** began, never ended, and isn't worked on three seconds after the connection was made.
   `opencode serve` leaves it there, and the adapter goes on with it when `GoOnAfterRestart(true)` was sent: only when
   something happened in it within a day, and ten times in a row at most. Until the command was sent, it waits.
+- **A message that was left unread:** OpenCode takes a message, says so, and only then begins the run that reads it. When it
+  ends in between, the session looks idle and nothing wakes it. The adapter finds such a message in OpenCode's inbox and
+  treats the session like a run that was cut off, so the same rules hold. A message counts when the person wrote it, or when
+  its metadata has `projectile-committing-wakes`: a notice for the next run lies in the inbox in the same way. It has to
+  come after the session's last run, before the server started that runs now, and within the last day. When the server
+  started is told by the computer that it runs on (`/proc`), so a browser and a window on another computer wake nobody.
+  The session is woken by putting that message into the queue and out again. Several windows can do that at once, and it
+  sends nothing twice.
+  A message that was changed or moved after a stop is a new one for OpenCode. It is put back with
+  `projectile-committing-rests` in its metadata, and nothing wakes the agent for it.
 - **A server that runs as a service** (`opencode serve --service`, OpenCode's own app) goes on by itself as it starts,
   and has no switch for it. After `GoOnAfterRestart(false)` the adapter stops such runs as soon as it's connected. What
   the agent does before that can't be prevented, and nothing stops it while no window is open.

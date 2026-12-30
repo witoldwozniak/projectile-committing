@@ -2,11 +2,11 @@
 
 use host::Place;
 use look::{Look, corner, motion, size, space, text};
-use rune::{El, ScrollSpec, Tx, col, el, row};
+use rune::{El, KeyEvent, ScrollSpec, Tx, col, el, row};
 use rune_theme_opencode::icons;
 use voice_wire::{Ask, State as Now};
 
-use crate::{VoiceHost, change_checked, hold, listen_again, send_checked, settings, switch};
+use crate::{By, VoiceHost, change_checked, hold, is_space, let_go, listen_again, send_checked, settings, switch};
 
 /// How tall the settings above the bar get before they scroll.
 const PANEL: f32 = 420.0;
@@ -38,11 +38,22 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
     if holds && voice.now != Now::Off {
         let button = look::button(look, &format!("voice-hold-{session}"), "Hold to talk")
             .on_pressing_change(|s: &mut H, down: bool, _: &mut Tx| {
-                hold(s, down);
-                s.voice_mut().stuck &= down;
+                if down {
+                    hold(s, By::Pointer);
+                } else {
+                    let_go(s, By::Pointer);
+                }
+            })
+            // `key_up` hears when it is let go.
+            .on_key(|s: &mut H, key: &KeyEvent, _: &mut Tx| {
+                let holds = is_space(key);
+                if holds {
+                    hold(s, By::Space);
+                }
+                holds
             })
             .on_press(|_: &mut H, _: &mut Tx| {});
-        buttons.push(button.fill(if voice.held { look.accent } else { look.selected }));
+        buttons.push(button.fill(if voice.held.is_some() { look.accent } else { look.selected }));
     }
     let ready = voice.setup.as_ref().is_some_and(|setup| setup.is_ready());
     let take = voice.now == Now::Off && voice.elsewhere.as_ref().is_some_and(Option::is_some);

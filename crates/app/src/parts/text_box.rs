@@ -2,10 +2,10 @@
 
 use rune::{El, KeyEvent, Tx, Waker};
 use serde_json::{Map, Value};
-use text_box::{Connects, State, TextBoxHost};
+use text_box::{State, TextBoxHost};
 use types::{Command, Update, tracker};
 
-use crate::app::App;
+use crate::app::{App, Page};
 
 #[derive(Default)]
 pub struct Part {
@@ -24,11 +24,14 @@ impl TextBoxHost for App {
     fn waker(&self) -> Waker {
         App::waker(self)
     }
-    fn connects(&self) -> Connects {
-        crate::team::connects()
+    fn duels(&self, model: &types::ModelChoice) -> Option<String> {
+        ::duel::won(self, model)
     }
     fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
         self.kept.take(part, change)
+    }
+    fn chat_with_keyboard(&self) -> Option<String> {
+        (self.page == Page::Talk).then(|| self.talks_in().to_owned())
     }
     fn answers_to(&self, session: &str) -> Option<El> {
         ::projects::asked_here(self, session)
@@ -50,6 +53,7 @@ impl TextBoxHost for App {
         self.arrange();
         // Nobody did anything just now when one goes out that waited: what they look at stays, and so does an error.
         if from_field {
+            ::display::sent(self, session);
             self.problem = None;
             // The message flies to its place, and the messages scroll to their end.
             super::conversation::sent(self, session, message, &format!("text-box-{session}/prompt"));
@@ -57,16 +61,15 @@ impl TextBoxHost for App {
     }
 }
 
-/// The text box of the open conversation.
-pub fn view(s: &App) -> El {
-    ::text_box::view(s, s.here())
-}
+pub use ::text_box::view;
 
 /// A key that nothing with the focus took. While something waits in its place there is no text box to use.
 pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // Escape stops the agent also while voice is on. The other keys open what belongs to the text box.
-    let covered = super::approvals::waits(s) || super::voice::is_on(s) && ev.key != rune::Key::Escape;
-    s.writes() && !covered && ::text_box::key(s, ev, tx)
+    let session = s.talks_in().to_owned();
+    let voice = super::voice::is_on(s, &session) && ev.key != rune::Key::Escape;
+    let covered = super::approvals::waits(s, &session) || voice;
+    s.writes_in(&session) && !covered && ::text_box::key(s, ev, tx)
 }
 
 pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {

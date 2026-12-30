@@ -158,6 +158,20 @@ pub fn draw<H: PdfHost>(s: &H, pdfs: &Pdfs, file: File, waker: &Waker) -> El {
     view(s, key)
 }
 
+/// The key of a document's pages begins like this.
+const PAGES: &str = "pdf-pages-";
+
+/// The key of the pages of the document `key`, which take the keys of whoever reads it.
+#[cfg_attr(target_arch = "wasm32", expect(dead_code, reason = "there are no pages in a browser"))]
+pub fn pages_of(key: &str) -> String {
+    format!("{PAGES}{key}")
+}
+
+/// Whether Rune's path `path` leads to the pages of a document.
+pub fn leads_to_pages(path: &str) -> bool {
+    path.rsplit('/').next().is_some_and(|last| last.trim_start_matches("#!").starts_with(PAGES))
+}
+
 /// Whether the file with this name is a PDF.
 pub fn is(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, end)| end.eq_ignore_ascii_case("pdf"))

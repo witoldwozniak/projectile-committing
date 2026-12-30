@@ -1,16 +1,22 @@
-// The two files that make the app menu start the team.
+// The two files that make the app menu start the team, and what the team's start needs beside them.
 
 import { REPOSITORY } from "../repository.ts"
 
-/** The program behind the menu entry. It finds the window that was installed with it before any other. */
+/** What `start.ts` consists of. The installed app has a copy of each, and doesn't start when one is missing. */
+export const START = ["start.ts", "control.ts", "front/front.ts", "front/git", "terminals.ts", "home.ts", "problem.ts", "repository.ts", "needs.ts", "setup/accounts.ts", "setup/agents.ts", "setup/claude.ts", "setup/git.ts", "setup/pass.ts", "setup/programs.ts", "setup/proton.ts", "setup/rows.ts", "setup/run.ts"]
+
+/** The program behind the menu entry. It finds the window that was installed with it before any other. Last it looks where
+ * programs go that belong to the user alone, such as `pass-cli`: not every desktop does. */
 export function launcher(app: string, bun: string) {
 	return `#!/bin/sh
 # Written by team/install.ts.
-PATH=${shell(`${app}/bin`)}:"$PATH"
+PATH=${shell(`${app}/bin`)}:"$PATH":"$HOME/.local/bin"
 export PATH
 if [ ! -x ${shell(bun)} ]; then
 	exec projectile-committing --problem ${shell(`Bun isn't at ${bun} anymore. To repair the app, clone https://github.com/${REPOSITORY} and run \`bun install\` and \`bun run install-app\` in its \`team\` folder.`)}
 fi
+# Bun reads settings in the folder where it starts, and those of the user's home aren't meant for this.
+cd /
 exec ${shell(bun)} ${shell(`${app}/team/start.ts`)} --desktop "$@"
 `
 }

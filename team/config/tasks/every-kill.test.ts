@@ -30,12 +30,28 @@ async function everywhere(run: (world: World, nth: number) => Promise<boolean>) 
 				try {
 					if (!(await run(world, nth))) return nth
 				} catch (problem) {
-					throw new Error(`With a kill at moment ${nth}: ${problem instanceof Error ? problem.message : problem}`)
+					throw new Error(`With a kill at moment ${nth}: ${problem instanceof Error ? (problem.stack ?? problem.message) : problem}`)
 				}
 		}),
 	)
 	console.log(`${Math.max(...reached)} moments`)
 	return Math.max(...reached)
+}
+
+/** The user has the Coordinator call a tool, and from then on the server ends at the moment `nth`. That can come before it has
+ * answered, because it wrote something of its own just then. Gives whether that was so, and whether the message arrived: without it
+ * nothing has begun, and there is nothing to look at. */
+async function says(world: World, nth: number, coordinator: string, turn: Parameters<World["say"]>[1]) {
+	const all = async () => (await world.messages(coordinator)).filter(({ type }) => type === "user").length
+	const before = await all()
+	world.killAtWrite(nth)
+	try {
+		await world.say(coordinator, turn)
+		return { killed: false, arrived: true }
+	} catch (problem) {
+		if (!(await world.wasKilled())) throw problem
+		return { killed: true, arrived: (await all()) > before }
+	}
 }
 
 const taskOf = async (world: World, goal: string) => {
@@ -50,12 +66,12 @@ test("a task that starts, writes a message and ends", async () => {
 		const { folder } = await world.project(`whole-${nth}`)
 		const coordinator = await world.session(folder)
 		world.work(goal, { tools: [{ name: "message_send", input: { to: "coordinator", text: "On my way." } }] }, end("done", "It is there."))
-		world.killAtWrite(nth)
-		await world.say(coordinator, { tools: [{ name: "task_start", input: { goal, why: "x" } }] })
+		const said = await says(world, nth, coordinator, { tools: [{ name: "task_start", input: { goal, why: "x" } }] })
+		if (!said.arrived) return true
 		const done = async () => (await taskOf(world, goal))?.fields.state === "done" && (await heard(world, coordinator).catch(() => [])).some((text) => text.includes("> It is there."))
-		await until("the task to end, or a kill", async () => world.gone || (await done()), 30_000)
+		await until("the task to end, or a kill", async () => said.killed || world.gone || (await done()), 30_000)
 		await Bun.sleep(300)
-		const killed = await world.wasKilled()
+		const killed = (await world.wasKilled()) || said.killed
 		// Until its plan is written down, nothing has begun, and the Coordinator's call has failed. The count of starts comes first.
 		if (killed && nth <= BEFORE_THE_PLAN) {
 			await Bun.sleep(1500)
@@ -92,12 +108,12 @@ test("a question that the Coordinator answers, until the task ends", async () =>
 		const { id, fields } = (await taskOf(world, goal))!
 		world.answer("> Blue.", end("done", "It is blue."))
 		const goOn = { tools: [{ name: "task_go_on", input: { task: id, text: "Blue." } }] }
-		world.killAtWrite(nth)
-		await world.say(coordinator, goOn)
+		const said = await says(world, nth, coordinator, goOn)
+		if (!said.arrived) return true
 		const done = async () => (await taskOf(world, goal))?.fields.state === "done" && (await heard(world, coordinator).catch(() => [])).some((text) => text.includes("> It is"))
-		await until("the task to end, or a kill", async () => world.gone || (await done()), 30_000)
+		await until("the task to end, or a kill", async () => said.killed || world.gone || (await done()), 30_000)
 		await Bun.sleep(300)
-		const killed = await world.wasKilled()
+		const killed = (await world.wasKilled()) || said.killed
 		if (killed && nth <= BEFORE_THE_PLAN) {
 			await Bun.sleep(1500)
 			// The Coordinator's call has failed before anything was written down, so the question is still there for another one.

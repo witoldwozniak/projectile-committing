@@ -13,6 +13,24 @@ of one exchange, and the tests of every side read the same files: `crates/types/
 | Window and tracker | HTTP and an event stream | [The tracker](#the-tracker) |
 | Agents and tracker | MCP over HTTP | [The tools of agents](#the-tools-of-agents) |
 | Window and the program that delivers to agents | A file with the settings | [The settings](#the-settings) |
+| Window and what sets this computer up | Lines of JSON over the input and output of a program | [Setting up](#setting-up) |
+| Window and the program that serves the phone | The same, and the colors of the projects in another | [The settings](#the-settings) |
+
+Which conversation of a project is the one with its Coordinator, the window, the program that delivers and the tasks' plugin
+each find out by themselves, and `coordinator.json` has the rule for all: the one with that role in the project's own
+folder that was started last, without threads and archived ones. `coordinators` are the answers, each after the one before
+was deleted.
+
+While the tasks' plugin holds a Worker back because it missed a change, OpenCode asks the user before each step, and the words
+of these approvals begin as in `held.json`. The window shows one card for all of them, and lists every other approval.
+That beginning is a mark: whoever rewords it changes the file and both sides. OpenCode lets a plugin put no other mark on an
+approval, and nothing that an agent writes can stand there.
+
+What a permission mode allows is written into a session as OpenCode's rules, by the window (`crates/opencode`) and by the tasks'
+plugin (`team/config/tasks`). `modes.json` has what both write for some roles.
+
+The words of an approval end as in `each-time.json` when it comes again each time, whatever the user allowed for good: for a
+file with secrets, and for a link that leads out. The window then offers no "Always allow". This is a mark too.
 
 Times are milliseconds since the start of 1970. Names are in `snake_case`. A field that isn't there and one that is
 `null` mean the same, except in an edit, where `null` as the text means that the message was deleted. A reader skips
@@ -124,6 +142,13 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 - The user's stop and start of a task are also an `event` by the user, with `who` = `"user"`: `failed` or `finished` for a stop,
   as the task's new state says, and `started` for a start. It is saved before the task. After a stop nothing runs for that task
   until a start, whatever the task says, because agents may change tasks but no event of the user.
+- An `event` that is `asked` can say in `asks` what kind of answer fits, so that the window shows a button for it
+  (`tracker/tool-asks.json`). `go_on`: a Worker is held back, and goes on once the user agrees to what its task gives now. It
+  counts only from the Worker of the task itself. `answer`: a question that the user answers in words. It stays in sight,
+  whatever the Worker is held back for after it, until an event of the task says that it is over: `answered`, `finished` or
+  `failed` by the Worker or the user, the user's `started`, or what another agent `wrote` to the Worker. Whoever reads a
+  word that they don't know takes it as absent, and nobody goes by `text`. It gives no rights: an agent can write it, so the
+  window shows what the task's own record gives, and the user's answer is a start of exactly the revision that they saw.
 - `position` orders issues and tasks, the smallest first. One that moves between two others gets a number halfway.
 - A record refers to others by their ids. The tracker refuses an issue, a task, an event, a duel, a report or a rule of a
   project that isn't there. A rule can name one that it contradicts in `against` (`tracker/create-against.json`), and that
@@ -256,7 +281,7 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `open` | `session`, `tab` | `display/open.json` |
 | `close` | `session`, `tab` | `display/close.json` |
 | `resize` | `session`, `ratio` | `display/resize.json` |
-| `typing` | `session`, `path`, `until` | `display/typing.json` |
+| `typing` | `session`, `path` or `tab`, `until` | `display/typing.json`, `display/typing-tab.json` |
 | `beside` | `path` | `display/beside.json` |
 | `keep` | `session`, `path` | `display/keep.json` |
 | `trash` | nothing | `display/trash.json` |
@@ -264,8 +289,8 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `back` | `session`, `id` | `display/back.json` |
 
 Each but the last five answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
-examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `close`. After every
-change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
+examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `typing-tab`,
+`close`. After every change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
 an older answer never undoes a newer event.
 
 A display has at most two `sides`, from left to right, and `ratio` is the left one's share of the width. Each has tabs, of
@@ -277,9 +302,14 @@ there already brings its tab forward. With `beside`, a new tab goes to the other
 A tab of the kind `asked` has what a request that waits for the user would change in a file. The window opens it from the
 request, and agents can't. The plugin keeps only the two names, and the window asks the adapter for the change.
 
+A tab of the kind `attached` has a file that came with a message, or out of a `step` of it, where `at` is its number among
+the files there, from 0. Agents can't open one either. The plugin keeps only these names, and the window has the content
+from the message. The kind was called `picture` once, and both sides still understand that.
+
 `typing` says until when the user works on a file, in milliseconds since 1970 and at most ten minutes ahead. Until then
-agents can't change that file with their file tools, cover its tab or close it. The window says so again while it goes on,
-and a time that has passed ends it. The plugin forgets it when the server restarts.
+agents can't change that file with their file tools, cover its tab or close it. For anything else that they type in, such as
+a chat or a terminal, it names the `tab` in place of the `path`, and agents can't cover or close that one. The window says
+so again while it goes on, and a time that has passed ends it. The plugin forgets it when the server restarts.
 
 `beside` hands out a file for a web page of the project, as `data` in base64. An agent may have written the page, so it gets
 only what is in the project once every link is followed, up to 32 MB, and only what a page without scripts can show: pages,
@@ -300,11 +330,11 @@ folder, each with the issue or report that it stays for (`linked`), if there is 
 `.projectile/new/` again. `keep` moves a new file into the session's folder, under the next free name when its own is taken,
 and changes its tabs, which `changed` brings.
 
-The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals and the chats of
-other sessions, with the names that `types::Item` has. A web page with the `profile` `user` gets the user's sign-ins, and
-its `address` is only a name, `page-…`: which page it is, the window alone knows, and the plugin refuses a real address
-there. Agents hear of it as "a page of the user's". The plugin never gives an agent such a page: without a profile it is
-the agents' own. An editor's file and a PDF are files too.
+The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals, the chats of
+other sessions, and the results of a duel, which only the user opens, with the names that `types::Item` has. A web page
+with the `profile` `user` gets the user's sign-ins, and its `address` is only a name, `page-…`: which page it is, the
+window alone knows, and the plugin refuses a real address there. Agents hear of it as "a page of the user's". The plugin
+never gives an agent such a page: without a profile it is the agents' own. An editor's file and a PDF are files too.
 
 The name `command-center.canvas` is the program's old one. OpenCode keeps the plugin's data under it, so with another
 name every display would be empty. A display that an older version kept, with panes in place of tabs, is turned into this
@@ -323,13 +353,44 @@ differ, and they win over the general ones. What it does without is in `without_
 anything else. `agents_token` is where the agents' own token for Proton Pass is, and without it that is
 `pass://Agents/projectile-committing-agents/token`. `crates/types/src/setup.rs` explains the fields.
 
-`setups.last.json` is the window's own copy of what it wrote there last. When the two differ, something else changed the
-file, and the user is asked what counts.
+Only the plugin that holds agents to the setup writes that file (`team/config/setups/kept.ts`). The window tells it each
+change with the method `take_setups` (`setups/take_setups.json`): the whole setup as the user wants it, and the one that they saw
+when they changed it. When another one counts by now, it refuses. `setups.last.json` is what the user set last, and is another one only while an answer
+is waited for. `setups.outside.json` is what something else wrote into the file, and is there only until the user answers: `take_setups` with
+it takes it over, and `leave_setups` with an empty `input` drops it.
 
-`window.json` holds what the parts of the window keep for themselves. Nothing else reads it.
+`window.json` holds what the parts of the window keep for themselves, also what the user typed and didn't send. One other
+program reads it, the one that serves the phone, and only the colors of the projects: `window.json`. Each stands under the
+project's folder, as the place of its color in `tints` of `crates/look`, from 0. The window puts a new file in the place
+of the old one, so nobody reads half of it.
 
 What agents really find on the computer is told by the plugin that holds them to the setup (`team/config/setups`). The
 window calls `POST /api/rpc/projectile-committing.setups/look?location[directory]={folder}` with an empty `input`
-(`setups/look.json`). `problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is
-refused with its reason. `version` (`setups/version.json`)
-says that a server has the plugin at all. The first call for a folder can be answered with `rpc.unavailable` while the plugin starts there.
+(`setups/look.json`). `envrc` has the `text` of an `.envrc` that isn't allowed yet and a `mark` of just that, and neither when it is too long or no
+text. The method `allow_envrc` takes the `file` and the `mark` back (`setups/allow_envrc.json`). `held` are the automations that are held back, and `mark` names the end or limit of the task that
+they are held back for. The method `let_go` takes the `id` of one back with its `runs`, `to`, `when`, `why` and `mark`
+as they were shown, and refuses when one is another by now. `pass` is the agents' sign-in at Proton Pass: `state` is
+`works`, `no_program`, `missing`, `refused` or `ended`, `soon` says that its token ends within a week, and `opens` are the items that it opens, or `null` when it wasn't made on the
+page "Set up". The method
+`check_sign_in` takes the token that the user has saved by now, and answers like `pass`, or refuses with what is wrong.
+`problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is refused with its
+reason. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
+answered with `rpc.unavailable` while the plugin starts there.
+
+## Setting up
+
+The window starts `team/setup/run.ts` beside itself while its page "Set up" is open, with the command in
+`PROJECTILE_COMMITTING_SETUP`, a list of words in JSON that `team/start.ts` gives to every window. They talk over its input and
+output, one line of JSON each way: `setup.json`. It listens nowhere, and it ends after the step that it is at when its input
+does.
+
+- `server` comes first from the window of a team that runs, with the server's address and password. It has no answer. The
+  password is in no variable of the program and not in how it is called, because others can read those.
+- `check` asks for `rows`: what the app needs from this computer, and whether it is `there`, `missing` or `unknown`. Only what
+  is `missing` in the group `start` keeps the team from starting. `shows` is what the button will do, and `copy` a command for
+  a terminal, where no button can do it. `steps` are what the user does first, and `link` is a page of the web that a button
+  opens, only with `https`. `goes` names another page of the window, where the user does it: `accounts` or `tools`. A field that is `secret` is drawn covered, and is empty after the click and once the page is left.
+- `do` does what the button of the row with this `id` says, with what was typed in its `fields`. `shown` is what
+  `shows` said beside the button: when that is another by now, nothing is done, and the `problem` says so. `wrote` are the lines that
+  the step writes, and `link` is a page that the user has to go to for the step to go on. At its end come the `rows` anew and then `ended`, with the `problem` when it didn't work.
+- What was typed is never written to a log or into a message, also not when a line can't be read.

@@ -12,6 +12,12 @@ use crate::{ApprovalsHost, asks, give, usable};
 /// How tall the questions get before they scroll.
 const QUESTIONS: f32 = 400.0;
 
+/// What stands in the card of a request that a duel holds back, and what stands there when that lasts.
+const HELD: &str = "What it is could tell whose an attempt in your duel is. It is shown by itself as soon as it is known who asks \
+                    and what the models are called.";
+const LASTS: &str = "That takes longer than it should. You can go on waiting, or refuse it here. Then the agent gets a no, and \
+                     nobody has seen what it wanted.";
+
 /// What was picked and written for the questions of a request. Nobody has it yet.
 #[derive(Default)]
 pub struct Given {
@@ -48,6 +54,11 @@ impl Given {
         self.choices.iter_mut().find(|(key, ..)| key == question).map(|(.., choice)| choice)
     }
 
+    pub fn unfocus(&mut self, which: impl Fn(&str) -> bool) {
+        let choices = self.choices.iter_mut().filter(|(key, ..)| which(key));
+        choices.for_each(|(.., choice)| choice.own.focused = false);
+    }
+
     /// All that was typed, with the names of the questions when there are several.
     pub fn typed(&self) -> Option<String> {
         let typed = self.choices.iter().map(|(_, name, choice)| (name, choice.own.text.trim()));
@@ -65,6 +76,19 @@ pub struct Choice {
     own: TextEdit,
     /// Whether what stands in the field counts. Picking another answer lets it stand there unused.
     own_counts: bool,
+}
+
+/// The key of a field for an answer in one's own words begins like this.
+const OWN: &str = "own-";
+
+pub fn field_key(request: &str, question: &str) -> String {
+    format!("{OWN}{request}-{question}")
+}
+
+/// The key of the field for an answer in one's own words that Rune's path `path` leads into.
+pub fn field_at(path: &str) -> Option<String> {
+    let part = path.split('/').map(|part| part.trim_start_matches("#!")).find(|part| part.starts_with(OWN))?;
+    Some(part.replace("%2F", "/").replace("%25", "%"))
 }
 
 /// Whether the person can write an answer.
@@ -99,6 +123,12 @@ impl Choice {
     pub fn write_for_test(&mut self, words: &str) {
         self.own = TextEdit::new(words);
         self.write(QuestionKind::Many);
+    }
+
+    /// A key for the field that isn't drawn now.
+    pub fn key(&mut self, ev: &rune::KeyEvent, question: QuestionKind) {
+        drop(self.own.key(ev, None));
+        self.write(question);
     }
 
     fn write(&mut self, question: QuestionKind) {
@@ -162,6 +192,18 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, questions
     let count = questions.questions.len();
 
     let mut card = Card::new(s, session, id);
+    if let Some(no) = types::blind::held(request) {
+        // Not a word of OpenCode's own app, which would show the model.
+        card.head(s, asks(s, session, request, "asks for something", None));
+        card.add(card::words(look, HELD));
+        if !s.approvals().lasts(id) {
+            return card.view::<H>(Vec::new());
+        }
+        card.add(card::words(look, LASTS));
+        let (place, request) = (session.to_owned(), id.to_owned());
+        let refuse = move |s: &mut H, tx: &mut Tx| give(s, &place, &request, no.clone(), tx);
+        return card.view::<H>(vec![card::button(look, format!("refuse-{id}"), "Refuse", live.then_some(refuse))]);
+    }
     let verb = if count == 1 { "asks a question" } else { "asks questions" };
     card.head(s, asks(s, session, request, verb, None));
     if count == 0 {
@@ -254,7 +296,7 @@ fn one<H: ApprovalsHost>(s: &H, id: &str, question: &Question, given: Option<&Gi
 fn field<H: ApprovalsHost>(s: &H, id: &str, question: &Question, given: &Choice, says: &str, live: bool) -> El {
     let look = s.look();
     let (request, asked, kind) = (id.to_owned(), question.key.clone(), question.kind);
-    let (written, key) = ((request.clone(), asked.clone()), format!("own-{id}-{asked}"));
+    let (written, key) = ((request.clone(), asked.clone()), field_key(id, &question.key));
     let field = key.clone();
     let input = text_input(&given.own, text::BODY)
         .key(key)

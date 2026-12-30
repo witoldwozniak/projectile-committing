@@ -3,14 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use look::{Look, corner, space, text};
-use rune::{El, Tx, col, row, spacer};
+use rune::{El, Tx, col, row};
 use types::agents::{PermissionMode, Place};
 use types::tracker::{
     self, Author, Change, Content, Event, Happened, LeadsTo, Record, Task, TaskState, Update as Tracked,
 };
 use types::{Command, Refusal, ShortcutKind, Ticket, Time, Update};
 
-use crate::channels::COORDINATOR;
 use crate::{ProjectsHost, bits, home, keep, settled, waits};
 
 /// How long a report is waited for. An agent has to write it, after what it does now.
@@ -19,6 +18,15 @@ const WAITS: Time = 10 * bits::MINUTE;
 /// How high a question above the text box may be. A longer one scrolls.
 const QUESTION: f32 = 160.0;
 
+/// How much sooner the card of a Worker gets lower than the approval below it.
+const GIVES_WAY: f32 = 1000.0;
+
+/// The room for the line that says that there is more below.
+const MORE: f32 = 24.0;
+
+/// How long it may take from the user's word that they start a task until the task says so. The window saves both at once.
+const AT_ONCE: Time = bits::MINUTE / 12;
+
 /// How long the plugin may take until a task that was started has a session. It looks every two seconds.
 const TAKES: Time = bits::MINUTE;
 
@@ -26,7 +34,7 @@ const TAKES: Time = bits::MINUTE;
 const AGAIN: Time = bits::DAY;
 
 /// The command that the team's plugin for tasks brings along. A server that has it starts tasks too.
-pub const UPDATE_NOW: &str = "update-now";
+pub const REPORT: &str = "report";
 
 #[derive(Default)]
 pub struct Asks {
@@ -41,8 +49,6 @@ pub struct Asks {
     changed: HashMap<String, BTreeMap<String, (Author, Time)>>,
     /// What each task gave when it was last heard of.
     seen: HashMap<String, BTreeMap<String, String>>,
-    /// The tasks that the user started and nobody took up since.
-    untaken: HashSet<String>,
     /// The tracker told of all its records at least once.
     heard: bool,
     /// When each session that works began to, as far as the window saw it.
@@ -53,6 +59,12 @@ pub struct Asks {
     untrue: Vec<String>,
     /// Home lists all tasks, and not only the first.
     pub all: bool,
+    /// The same for the reports.
+    pub all_reports: bool,
+    /// Whether the end of what scrolls in a thread is in sight, for each that didn't fit.
+    ends: HashMap<String, bool>,
+    /// The tasks on whose card all is shown that an agent says about it.
+    unfolded: HashSet<String>,
     /// The conversations that waiting tasks name and the window didn't know, which the server was asked for.
     looked_up: HashSet<String>,
     /// The conversations in which a Worker waits for the user's answer. The channels ask for each of theirs, so it is looked
@@ -90,7 +102,7 @@ struct Asked {
 }
 
 /// A report that the user wants: `session` is the conversation of the project's Coordinator. The window runs
-/// [`UPDATE_NOW`] there and says with [`sent`] as which message.
+/// [`REPORT`] there and says with [`sent`] as which message.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wanted {
     pub home: String,
@@ -172,8 +184,12 @@ pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &Tracked) {
             agrees(s, records);
             // Nobody asks about a task that is gone.
             let there: HashSet<&String> = records.iter().map(|record| &record.id).collect();
-            if s.projects().kept().agreed.keys().any(|id| !there.contains(id)) {
-                keep(s, |kept| kept.agreed.retain(|id, _| there.contains(id)));
+            let kept = s.projects().kept();
+            if kept.agreed.keys().chain(&kept.untaken).any(|id| !there.contains(id)) {
+                keep(s, |kept| {
+                    kept.agreed.retain(|id, _| there.contains(id));
+                    kept.untaken.retain(|id| there.contains(id));
+                });
             }
             let left = left_untrue(s);
             s.projects_mut().asks.untrue.extend(left);
@@ -260,6 +276,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     look_up(s);
     let asking = waits::tasks(s).into_iter().filter_map(|waiting| match waiting {
         waits::Waiting::Talk(_, _, session) => Some(session.to_owned()),
+        waits::Waiting::Word(record, task) if goes_on(s, record, task) => task.session.clone(),
         _ => None,
     });
     let asking = asking.collect();
@@ -339,11 +356,9 @@ pub fn home_of<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> Option<&'a str
     }
 }
 
-/// The latest conversation of the project with its Coordinator.
+/// The conversation of the project with its Coordinator.
 pub fn coordinator<'a, H: ProjectsHost>(s: &'a H, home: &str) -> Option<&'a str> {
-    let all = s.store().conversations(home).into_iter();
-    let theirs = all.filter(|info| info.agent.as_deref() == Some(COORDINATOR));
-    theirs.max_by_key(|info| (info.created, &info.id)).map(|info| &*info.id)
+    s.store().coordinator(home).map(|info| &*info.id)
 }
 
 /// The projects that can be asked for a report, by their folders. The tracker has to know them, to keep one.
@@ -374,8 +389,8 @@ fn ask<H: ProjectsHost>(s: &mut H, home: &str) {
     asks.wanted.push(Wanted { home: home.to_owned(), session });
 }
 
-/// "Update now" for the project in the folder `home`, or how it stands with the report that was asked for.
-pub fn update_now<H: ProjectsHost>(s: &H, home: &str) -> El {
+/// "Ask for a report" for the project in the folder `home`, or how it stands with the report that was asked for.
+pub fn ask_for_a_report<H: ProjectsHost>(s: &H, home: &str) -> El {
     let look = s.look();
     let asked = s.projects().asks.reports.get(home);
     let words = match asked {
@@ -385,7 +400,7 @@ pub fn update_now<H: ProjectsHost>(s: &H, home: &str) -> El {
         None => None,
     };
     let home = home.to_owned();
-    let button = small(look, &format!("update-{home}"), "Update now")
+    let button = small(look, &format!("update-{home}"), "Ask for a report")
         .help("Asks the project's coordinator for a report")
         .on_press(move |s: &mut H, _: &mut Tx| ask(s, &home));
     row()
@@ -431,7 +446,7 @@ fn nobody_would<H: ProjectsHost>(s: &H, home: &str, what: &str) -> Option<String
         None => unknown(),
         Some(Err(why)) => Some(format!("Whether the server can {what} couldn't be read: {why}")),
         Some(Ok(catalog)) => {
-            let has = |one: &types::Shortcut| one.kind == ShortcutKind::Command && one.name == UPDATE_NOW;
+            let has = |one: &types::Shortcut| one.kind == ShortcutKind::Command && one.name == REPORT;
             let words = format!("The server can't {what}, because the team's plugin for tasks isn't there.");
             (!catalog.shortcuts.iter().any(has)).then_some(words)
         }
@@ -454,6 +469,8 @@ pub enum Waits {
     Word,
     /// An answer in the conversation of its Worker.
     Talk,
+    /// The same as [`Self::Word`], for a Worker that is held back in the middle of its work. The user can write to it as well.
+    GoOn,
 }
 
 /// The tasks that wait for the user.
@@ -487,13 +504,17 @@ pub fn waiting<H: ProjectsHost>(s: &H) -> Vec<(&Record, &Task, Waits)> {
     let waits = tasks.filter_map(|(record, task)| {
         let waits = match (task.state, &task.session) {
             (TaskState::NeedsUser, None) => Waits::Word,
+            (TaskState::NeedsUser, Some(_)) if goes_on(s, record, task) => Waits::GoOn,
             (TaskState::NeedsUser, Some(_)) => Waits::Talk,
             (TaskState::Failed, _) if again.contains(&*record.id) => Waits::Word,
             _ => return None,
         };
         Some((record, task, waits))
     });
-    waits.filter(|(record, task, _)| !starting(s, record) && !stopping(s, record, task)).collect()
+    // What a duel needs stands in `waits::duels`.
+    let duels = types::blind::parts(&s.store().records);
+    let free = |record: &Record, task: &Task| !starting(s, record) && !stopping(s, record, task);
+    waits.filter(|(record, task, _)| free(record, task) && !duels.contains_key(&*record.id)).collect()
 }
 
 /// The task was started long ago, and nobody took it.
@@ -519,9 +540,15 @@ pub fn users_words<H: ProjectsHost>(s: &H) -> HashMap<&str, (Happened, Time)> {
 
 pub fn can_start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     // One without a session waits for the user's word.
-    let word = task.state == TaskState::NeedsUser && task.session.is_none();
+    let word = task.state == TaskState::NeedsUser && (task.session.is_none() || goes_on(s, record, task));
     let fits = task.state == TaskState::Next || word || left(s, record, task) || ended(s, record, task);
-    fits && !starting(s, record) && !stopping(s, record, task)
+    fits && !starting(s, record) && !stopping(s, record, task) && !in_duel(s, record)
+}
+
+/// The task belongs to a duel, which stands under "Duels" with all that it needs. That goes for the losers after the choice too. A duel that an agent
+/// wrote takes in nobody else's task.
+fn in_duel<H: ProjectsHost>(s: &H, record: &Record) -> bool {
+    types::blind::parts(&s.store().records).contains_key(&*record.id)
 }
 
 pub fn runs(task: &Task) -> bool {
@@ -592,6 +619,7 @@ fn word<H: ProjectsHost>(s: &mut H, task: &str, of: &Task, what: Happened, text:
         what,
         text: text.into(),
         why: None,
+        asks: None,
         leads_to: of.session.clone().map(LeadsTo::Session),
         at: s.now(),
     });
@@ -608,7 +636,7 @@ fn save_stopped<H: ProjectsHost>(s: &mut H, record: &Record, task: &Task, word: 
 }
 
 pub fn can_stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
-    runs(task) && !stopping(s, record, task) && !starting(s, record)
+    runs(task) && !stopping(s, record, task) && !starting(s, record) && !in_duel(s, record)
 }
 
 /// The button that stops the task `record`.
@@ -647,7 +675,9 @@ pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
 fn gives(task: &Task) -> Vec<(&'static str, String)> {
     let mode = match task.permissions {
         Some(PermissionMode::FullAccess) => "Full access: it runs commands and changes files without asking",
-        Some(PermissionMode::AcceptEdits) => "It changes files by itself, and asks before other things",
+        Some(PermissionMode::AcceptEdits) => {
+            "It changes files by itself, except secrets such as .env, and asks before other things"
+        }
         Some(PermissionMode::AskFirst) => "It asks before commands and changes",
         None => "What the settings allow",
     };
@@ -672,7 +702,7 @@ fn gives(task: &Task) -> Vec<(&'static str, String)> {
 }
 
 /// All that a task says about what its agent does and may do, by the name of each part.
-fn parts(task: &Task) -> BTreeMap<String, String> {
+pub fn parts(task: &Task) -> BTreeMap<String, String> {
     let gives = gives(task).into_iter().map(|(name, words)| (name.to_owned(), words));
     gives.chain([("Goal".to_owned(), task.goal.clone())]).collect()
 }
@@ -684,28 +714,52 @@ const FILLED_IN: [&str; 3] = ["Role", "Model", "Place"];
 /// somebody wrote, and is said. So is that of a user who changed it there.
 pub const USUAL_CHECK: &str = "The project's own checks pass, and a pull request is open";
 
-/// Remembers what the user agreed to: a task that they made or started. The tracker keeps only the last change, and that is
+/// Remembers what the user agreed to: a task that they made or started, and what they changed about it themselves. Whoever
+/// only moves a task hasn't read the rest. The tracker keeps only the last change, and that is
 /// often the plugin's, which notes the session.
 fn agrees<H: ProjectsHost>(s: &mut H, records: &[Record]) {
     let mut agreed: Vec<(String, BTreeMap<String, String>)> = Vec::new();
+    let before = s.projects().kept().untaken.clone();
+    let mut untaken = before.clone();
+    let started: HashMap<String, Time> = users_words(s)
+        .into_iter()
+        .filter(|(_, (what, _))| *what == Happened::Started)
+        .map(|(task, (_, at))| (task.to_owned(), at))
+        .collect();
     for record in records {
         let Content::Task(task) = &record.content else { continue };
         let now = parts(task);
         let kept = s.projects().kept().agreed.get(&record.id).cloned();
         let asks = &mut s.projects_mut().asks;
         let seen = asks.seen.insert(record.id.clone(), now.clone());
-        let started = asks.untaken.remove(&record.id);
-        if record.changed.by == Author::User && matches!(task.state, TaskState::Next | TaskState::Working) {
+        let was_started = untaken.remove(&record.id);
+        let theirs = record.changed.by == Author::User;
+        let word = started.get(&record.id).is_some_and(|at| (0..=AT_ONCE).contains(&(record.changed.at - at)));
+        let starts = theirs && word && task.state == TaskState::Working;
+        if theirs && (starts || was_started) && task.state == TaskState::Working && task.session.is_none() {
+            untaken.insert(record.id.clone());
+        }
+        let made = theirs && kept.is_none() && record.made.by == Author::User;
+        if starts || made {
             asks.changed.remove(&record.id);
-            if task.state == TaskState::Working && task.session.is_none() {
-                asks.untaken.insert(record.id.clone());
-            }
             agreed.push((record.id.clone(), now));
             continue;
         }
         let Some(mut kept) = kept else { continue };
+        // Between two lists of all records somebody else can have changed it too, and nobody knows what is whose.
+        if let (true, 1, Some(seen)) = (theirs, records.len(), &seen) {
+            for name in differing(seen, &now) {
+                match now.get(name) {
+                    Some(words) => _ = kept.insert(name.clone(), words.clone()),
+                    None => _ = kept.remove(name),
+                }
+                asks.changed.get_mut(&record.id).into_iter().for_each(|who| _ = who.remove(name));
+            }
+            agreed.push((record.id.clone(), kept));
+            continue;
+        }
         // Whoever takes the task up right after the user started it does what they asked for.
-        let taken = started && task.session.is_some();
+        let taken = was_started && task.session.is_some();
         if taken {
             for name in FILLED_IN {
                 match now.get(name) {
@@ -732,8 +786,13 @@ fn agrees<H: ProjectsHost>(s: &mut H, records: &[Record]) {
         }
     }
     agreed.retain(|(id, parts)| s.projects().kept().agreed.get(id) != Some(parts));
-    if !agreed.is_empty() {
-        keep(s, |kept| kept.agreed.extend(agreed));
+    if !agreed.is_empty() || untaken != before {
+        keep(s, |kept| {
+            kept.agreed.extend(agreed);
+            // Another window may have kept more since.
+            kept.untaken.retain(|id| untaken.contains(id) || !before.contains(id));
+            kept.untaken.extend(untaken);
+        });
     }
 }
 
@@ -741,6 +800,27 @@ fn agrees<H: ProjectsHost>(s: &mut H, records: &[Record]) {
 fn differing<'a>(before: &'a BTreeMap<String, String>, now: &'a BTreeMap<String, String>) -> Vec<&'a String> {
     let names: BTreeSet<&String> = before.keys().chain(now.keys()).collect();
     names.into_iter().filter(|name| before.get(*name) != now.get(*name)).collect()
+}
+
+/// Whether the program for tasks fills in the part `name` of an attempt in the user's duel, which they had left open. Then nobody
+/// changed it: the usual check, and with the choice the model whose attempt it was.
+fn fills_in<H: ProjectsHost>(
+    s: &H,
+    record: &Record,
+    before: &BTreeMap<String, String>,
+    now: &BTreeMap<String, String>,
+    name: &str,
+) -> bool {
+    let records = &s.store().records;
+    !before.contains_key(name)
+        && match name {
+            "Check" => {
+                now.get(name).is_some_and(|check| check == USUAL_CHECK)
+                    && types::blind::duel_of(records, record).is_some()
+            }
+            "Model" => types::blind::is_model_told(records, record),
+            _ => false,
+        }
 }
 
 /// Says what somebody else changed about what the task gives since the user agreed to it, and who.
@@ -751,7 +831,7 @@ pub fn changed_since<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Op
     // Each one with all that they changed, and apart from that with what the user had left open.
     type By<'a> = (&'static str, Option<&'a (Author, Time)>);
     let mut said: Vec<(By, Vec<String>)> = Vec::new();
-    for name in differing(before, &now) {
+    for name in differing(before, &now).into_iter().filter(|name| !fills_in(s, record, before, &now, name)) {
         let words = |parts: &'_ BTreeMap<String, String>| parts.get(name).cloned();
         let now = words(&now).unwrap_or_else(|| "nothing".into());
         let (did, part) = match words(before) {
@@ -784,16 +864,83 @@ fn name_of<H: ProjectsHost>(s: &H, author: &Author) -> String {
     }
 }
 
-/// The newest question about the task, with who made that record. The tracker says that, and the event only who did it.
-fn newest<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> Option<(&'a Author, &'a Event)> {
-    let asked = s.store().records.iter().filter_map(|other| match &other.content {
-        Content::Event(event) if event.what == Happened::Asked && event.task.as_ref() == Some(&record.id) => {
-            Some((&other.made.by, event))
-        }
-        _ => None,
-    });
+/// The question that counts for the task. Who asked it is who made that record: the tracker says that, and the event only who
+/// did it.
+/// What its own Worker asked stands before all that others write about the task, and one that the user answers in words
+/// stands until somebody did.
+fn newest<'a, H: ProjectsHost>(s: &'a H, record: &Record, task: &Task) -> Option<(&'a Record, &'a Event)> {
+    let waits = task.state == TaskState::NeedsUser;
+    let worker = task.session.as_deref().filter(|_| waits);
+    let (mut others, mut own, mut open) = (None, None, None);
     // They come in the order they were made.
-    asked.last()
+    for other in s.store().records.iter() {
+        let Content::Event(event) = &other.content else { continue };
+        if event.task.as_ref() != Some(&record.id) {
+            continue;
+        }
+        let by = &other.made.by;
+        let by_worker = matches!((by, worker), (Author::Agent(session), Some(worker)) if session == worker);
+        match event.what {
+            Happened::Asked if by_worker => {
+                own = Some((other, event));
+                if event.asks == Some(tracker::Asks::Answer) {
+                    open = own;
+                }
+            }
+            Happened::Asked => others = Some((other, event)),
+            Happened::Answered | Happened::Finished | Happened::Failed if by_worker || *by == Author::User => {
+                open = None
+            }
+            Happened::Started if *by == Author::User => open = None,
+            // An agent answered it in the user's place.
+            Happened::Wrote if !by_worker && leads_to(event, worker) => open = None,
+            _ => {}
+        }
+    }
+    open.or(own).or(others)
+}
+
+fn leads_to(event: &Event, session: Option<&str>) -> bool {
+    matches!((&event.leads_to, session), (Some(LeadsTo::Session(to)), Some(session)) if to == session)
+}
+
+/// Whether the Worker of the task is held back until the user agrees to what the task gives now. Only the Worker itself says
+/// so, because the card stands in the place of what it asked.
+pub fn goes_on<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
+    let (TaskState::NeedsUser, Some(session)) = (task.state, &task.session) else { return false };
+    let Some((asked, event)) = newest(s, record, task) else { return false };
+    if asked.made.by != Author::Agent(session.clone())
+        || event.asks != Some(tracker::Asks::GoOn)
+        || s.store().is_gone(session)
+    {
+        return false;
+    }
+    // Until the user agreed to it.
+    let after = s.store().records.iter().skip_while(|other| other.id != asked.id);
+    let mut after = after.filter(|other| other.made.by == Author::User);
+    !after.any(|other| {
+        matches!(&other.content, Content::Event(it) if it.what == Happened::Started && it.task.as_ref() == Some(&record.id))
+    })
+}
+
+/// How the words of an approval begin that is only asked for because of the hold: `format/held.json`.
+pub const MISSED: &str = "A change of this task was missed, so it isn't known whether you took something away from it.";
+
+/// The sessions of the Workers whose card for that is shown.
+pub fn held<H: ProjectsHost>(s: &H) -> Vec<&str> {
+    let held = waiting(s).into_iter().filter(|(.., waits)| *waits == Waits::GoOn);
+    held.filter_map(|(_, task, _)| task.session.as_deref()).collect()
+}
+
+/// The card for that, when the Worker in `session` is the one. It gives way to what stands below it, down to its buttons.
+pub fn go_on<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
+    let held = waiting(s)
+        .into_iter()
+        .find(|(_, task, waits)| *waits == Waits::GoOn && task.session.as_deref() == Some(session));
+    let card = card(s, held.as_ref()?.0, held.as_ref()?.1, true).shrink().min_h(0.0);
+    let least = space::S + 2.0 * space::M + bits::low(s.look(), 24.0) + MORE;
+    let place = col().key(format!("go-on-{session}")).w_full().min_h(least).shrink_by(GIVES_WAY);
+    Some(place.px(space::S).pt(space::S).child(card))
 }
 
 /// What the Worker of the task asked last, and who that is. It stands above the text box in which the user answers.
@@ -801,8 +948,11 @@ pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     let look = s.look();
     let record = waits::answers(s, session)?;
     let Content::Task(task) = &record.content else { unreachable!("only tasks wait") };
-    let (who, words) = match newest(s, record) {
-        Some((by, event)) => (name_of(s, by), event.why.as_ref().unwrap_or(&event.text).clone()),
+    if goes_on(s, record, task) {
+        return Some(card(s, record, task, true));
+    }
+    let (who, words) = match newest(s, record, task) {
+        Some((asked, event)) => (name_of(s, &asked.made.by), asked_in(task, event)),
         None => (format!("#{}", s.name(session)), "It waits for you, and didn't say why.".to_owned()),
     };
     let words = rune::text(words).selectable(true).font(text::BODY).color(look.text).wrap_anywhere();
@@ -823,19 +973,27 @@ pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     Some(asked)
 }
 
+/// The question itself. In front of it can stand the goal of the task, which is shown beside it.
+fn asked_in(task: &Task, event: &Event) -> String {
+    let words = event.why.as_ref().unwrap_or(&event.text);
+    words.strip_prefix(&format!("{}: ", bits::flat(&task.goal))).unwrap_or(words).to_owned()
+}
+
 /// What the Worker of the task asked last.
 pub fn question<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
-    newest(s, record).map(|(_, event)| event.why.as_ref().unwrap_or(&event.text).clone())
+    let Content::Task(task) = &record.content else { return None };
+    newest(s, record, task).map(|(_, event)| asked_in(task, event))
 }
 
 /// What an agent wrote last about why the task waits.
-fn asked<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
-    let (by, event) = newest(s, record)?;
-    Some(format!("{}: {}", name_of(s, by), event.why.as_ref()?))
+fn asked<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
+    let (asked, event) = newest(s, record, task)?;
+    Some(format!("{}: {}", name_of(s, &asked.made.by), event.why.as_ref()?))
 }
 
-/// A task that waits for the user's word. Everything that they agree to stands beside the button, whole.
-pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
+/// A task that waits for the user's word. Everything that they agree to stands below the buttons, whole.
+/// `in_thread`: there is little room, so that scrolls, and the buttons stay in sight.
+pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: bool) -> El {
     let look = s.look();
     let line = |name: &str, words: String, color| {
         let name = bits::note(look, name.to_owned()).w(84.0).shrink_by(0.0);
@@ -843,14 +1001,35 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
         row().w_full().gap(space::S).items_baseline().child(name).child(words)
     };
     let free = task.permissions == Some(PermissionMode::FullAccess);
-    let gives = gives(task)
+    let mut gives = gives(task)
         .into_iter()
         .map(|(name, words)| line(name, words, if free && name == "Permissions" { look.waits } else { look.text }));
+    let rights = gives.next();
     let missed = settled::missed(s, &record.id);
     let missed = missed.map(|words| bits::note(look, words).color(look.waits).wrap_anywhere());
-    let title = rune::text(format!("Start it like that? {}", task.goal)).font(text::NAME).color(look.text);
+    let goes_on = goes_on(s, record, task);
+    let asks = if goes_on { "Go on like that?" } else { "Start it like that?" };
+    let title = rune::text(asks).font(text::NAME).color(look.text).nowrap().shrink_by(0.0).key("asks");
+    // On a phone the buttons have no room beside it, and it must be read before they are touched.
+    let group = || row().flex_wrap().max_w_full().items_center().gap(space::S);
+    let badge = (!in_thread).then(|| look::badge(look, home::project_of(s, record)));
+    let asked_for = group().child(title).children(badge);
+    let stop = can_stop(s, record, task).then(|| stop(s, record, task));
+    let buttons = group().children(stop).child(start(s, record, task));
+    let goal = rune::text(task.goal.clone()).font(text::BODY).color(look.text).wrap_anywhere();
+    // A task that a Coordinator started, for example.
+    let unknown = goes_on && !s.projects().kept().agreed.contains_key(&record.id);
+    let unknown = unknown.then(|| line("Changed", UNKNOWN.to_owned(), look.waits));
+    let changed = unknown.or_else(|| changed_since(s, record, task).map(|words| line("Changed", words, look.waits)));
+    // It begins with what the user mustn't miss. A goal can be long, and an agent wrote it.
+    let first = rights.into_iter().chain(changed).chain([goal]);
+    let said = asked(s, record, task).map(|words| said(s, &record.id, words));
+    let all = col().w_full().shrink_by(0.0).gap(space::XS).children(first).children(gives).children(said);
+    let all = if in_thread { scrolls(s, format!("gives-{}", record.id), all) } else { all };
     col()
         .key(format!("waits-{}", record.id))
+        .role("group")
+        .label(format!("{asks} {}", task.goal))
         .w_full()
         .padding(space::M)
         .gap(space::XS)
@@ -859,26 +1038,78 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
         .child(
             row()
                 .w_full()
-                .items_start()
+                .shrink_by(0.0)
+                .flex_wrap()
+                .items_center()
                 .gap(space::S)
-                .child(title.wrap_anywhere().shrink().min_w(0.0))
-                .child(look::badge(look, home::project_of(s, record)))
-                .child(spacer())
-                .children(can_stop(s, record, task).then(|| stop(s, record, task)))
-                .child(start(s, record, task)),
+                .child(asked_for.grow(1.0))
+                .child(buttons),
         )
         .children(missed)
-        .children(gives)
-        .children(changed_since(s, record, task).map(|words| line("Changed", words, look.waits)))
-        .children(asked(s, record).map(|words| line("An agent says", words, look.muted)))
+        .child(all)
 }
+
+/// What an agent says about it, folded to one line: most of it says again what the rows above say for sure.
+fn said<H: ProjectsHost>(s: &H, id: &str, words: String) -> El {
+    let look = s.look();
+    let open = s.projects().asks.unfolded.contains(id);
+    let name = bits::note(look, "An agent says").w(84.0).shrink_by(0.0);
+    let text = rune::text(if open { words.clone() } else { bits::flat(&words) });
+    let text = text.font(text::SMALL).color(look.muted).grow(1.0).min_w(0.0);
+    let text = if open { text.wrap_anywhere() } else { text.truncate() };
+    let key = format!("said-{id}");
+    let turns = id.to_owned();
+    let help = if open { "Show one line of it" } else { "Show all of it" };
+    let row = bits::pressable(look, key, format!("An agent says {words}"));
+    // For a finger one line is higher than its words.
+    let row = if open { row.items_baseline() } else { row.items_center() };
+    row.help(help)
+        .w_full()
+        .gap(space::S)
+        .child(name)
+        .child(text)
+        .child(bits::note(look, if open { "Less" } else { "More" }).shrink_by(0.0))
+        .on_press(move |s: &mut H, _: &mut Tx| {
+            let unfolded = &mut s.projects_mut().asks.unfolded;
+            if !unfolded.remove(&turns) {
+                unfolded.insert(turns.clone());
+            }
+        })
+}
+
+/// `what` with a line under it that says so while not all of it is in sight.
+fn scrolls<H: ProjectsHost>(s: &H, key: String, what: El) -> El {
+    let look = s.look();
+    let more = s.projects().asks.ends.get(&key).map(|end| match end {
+        true => bits::note(look, "The end"),
+        false => bits::note(look, "More below, scroll to read it").color(look.waits),
+    });
+    let area = col().key(key.clone()).w_full().max_h(QUESTION).min_h(0.0).shrink().scroll(rune::ScrollSpec::default());
+    let area = area.on_at_bottom(move |s: &mut H, end| {
+        let ends = &mut s.projects_mut().asks.ends;
+        // What fits is at its end from the start, and has no line under it.
+        if !end || ends.contains_key(&key) {
+            ends.insert(key.clone(), end);
+        }
+    });
+    let more = more.map(|line| line.shrink_by(0.0));
+    col().w_full().min_h(0.0).shrink().gap(space::XS).child(area.child(what)).children(more)
+}
+
+/// What the card says when there is nothing to compare the task with.
+const UNKNOWN: &str =
+    "This app doesn't know what you agreed to before, so it can't say what is different now. Read all of it.";
 
 /// The button that starts the task `record`.
 pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
     let look = s.look();
-    let name = if task.state == TaskState::Failed { "Start again" } else { "Start" };
+    let name = match task.state {
+        TaskState::Failed => "Start again",
+        TaskState::NeedsUser if task.session.is_some() => "Go on like that",
+        _ => "Start",
+    };
     // The plugin for tasks gives it to an agent, and puts the session in. One that ended goes on where it was.
-    let session = task.session.clone().filter(|_| task.state == TaskState::Failed);
+    let session = task.session.clone().filter(|_| matches!(task.state, TaskState::Failed | TaskState::NeedsUser));
     let content = Content::Task(Box::new(Task { state: TaskState::Working, session, ..task.clone() }));
     let (id, revision, this) = (record.id.clone(), record.revision, record.clone());
     let key = format!("start-{id}");

@@ -5,31 +5,38 @@
 import { existsSync, realpathSync, statSync } from "node:fs"
 import { join, resolve } from "node:path"
 import type { Plugin } from "@opencode/plugin"
+import { withoutFront } from "../../front/front.ts"
+import type { Automation } from "./automations.ts"
 import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
 import { denied, deniedInside, type Rule } from "./denied.ts"
-import { Direnv, type Envrc } from "./direnv.ts"
+import { Direnv, type Envrc, shown } from "./direnv.ts"
+import { Forms } from "./forms.ts"
 import { changes, isKept, names, PERHAPS, WHY } from "./guard.ts"
+import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
+import { kept as setupThatCounts } from "./kept.ts"
 import { loses } from "./made.ts"
-import { type Env, hidden, run } from "./run.ts"
-import { own as ownPass, Secrets, TOKEN } from "./secrets.ts"
-import { Problem, SetupFile } from "./setup.ts"
+import { forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
+import { type Env, hidden, hiddenIn, run } from "./run.ts"
+import { own as ownPass, Secrets } from "./secrets.ts"
+import { Problem } from "./setup.ts"
 import { Settings } from "./settings.ts"
-import { shells as sharedShells } from "./shells.ts"
+import { first, kept, shells as sharedShells } from "./shells.ts"
 import { refusing, stopping } from "./shims.ts"
 import { look, type Tool } from "./tools.ts"
 import { refused, type Thread } from "./threads.ts"
 import { Tracker } from "./tracker.ts"
 import { worktrees } from "./worktree.ts"
 
+// Here and not in `setup`: OpenCode starts MCP servers and other programs as soon as the plugins are loaded.
+hold()
+
 const ID = "projectile-committing.setups"
 
 /** The version of what the window can ask and rely on. It grows when that changes. */
 const VERSION = 1
 
-/** What the server knows and no command of an agent gets. */
-const SERVER_ONLY = ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD", TOKEN]
 /** One that is shorter than this is no real sign-in, and hiding it would tear holes into every text. */
 const SHORTEST = 8
 /** How long a call waits for the plugin to start. */
@@ -49,19 +56,24 @@ const SHOWN = 16_000
 type Registration = Awaited<ReturnType<Plugin.Context["tool"]["transform"]>>
 
 const answer = { type: "object" } as const
+const text = { type: "string" } as const
+const maybe = { anyOf: [text, { type: "null" }] } as const
+/** Only the window can call these: they need the server's password. */
 const RPC = {
 	id: ID,
-	methods: { look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
+	methods: {
+		let_go: { input: { type: "object", properties: { id: text, runs: text, to: maybe, when: text, why: text, mark: maybe }, required: ["id", "runs", "to", "when", "why", "mark"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		delete_automation: { input: { type: "object", properties: { id: text }, required: ["id"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		take_sign_in: { input: { type: "object", properties: { token: text, agents: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		take_github_token: { input: { type: "object", properties: { token: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
+		take_setups: { input: { type: "object", properties: { before: answer, setups: answer }, required: ["before", "setups"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		leave_setups: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
+		allow_envrc: { input: { type: "object", properties: { file: text, mark: text }, required: ["file", "mark"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
+		version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
 	events: {},
 } as const
-
-/** A copy of `value` with the secrets hidden in every text of it. */
-function without<T>(value: T, hide: string[]): T {
-	if (typeof value === "string") return hidden(value, hide) as T
-	if (Array.isArray(value)) return value.map((one) => without(one, hide)) as T
-	if (value === null || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return value
-	return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, without(one, hide)])) as T
-}
 
 const listed = (answer: unknown) => (answer as { data: unknown[] }).data
 
@@ -71,9 +83,9 @@ const plugin: Plugin.Plugin = {
 		const directory = ctx.location.directory
 		/** The project's main checkout: the setup is kept under it, also for the worktrees. */
 		const home = ctx.location.project.canonical === "/" ? directory : ctx.location.project.canonical
-		const file = new SetupFile()
+		const file = setupThatCounts()
 		const secrets = new Secrets(undefined, undefined, () => file.setups().agents_token)
-		const direnv = new Direnv()
+		const direnv = new Direnv((envrc, content) => file.allows(envrc, content))
 		const shells = sharedShells()
 		const tracker = new Tracker()
 		const settings = new Settings(ctx.storage, directory)
@@ -97,12 +109,75 @@ const plugin: Plugin.Plugin = {
 		})
 		let prepare: Parameters<typeof ctx.shell.hook<"create.before">>[1] | undefined
 		await ctx.shell.hook("create.before", (event) => {
-			for (const name of SERVER_ONLY) delete event.env[name]
+			for (const name of serverOnly()) delete event.env[name]
 			return prepare?.(event)
 		})
+		// Also before the rest, so that no automation runs that isn't asked about.
+		const { all: automations, stop: letAll } = await holding(ctx, home, tracker)
 		let answers: { look(): Promise<object> } | undefined
 		await ctx.rpc.register(RPC, {
-			version: async () => ({ version: VERSION }) as any,
+			let_go: async (input, { error }) => {
+				const { id, runs, to, when, why: held, mark } = input as unknown as { id: string; runs: string; to: string | null; when: string; why: string; mark: string | null }
+				const why = await automations.letGo(id, { runs, to: to ?? undefined, when, why: held, mark: mark ?? undefined })
+				if (why) throw error("refused", why, {})
+				return {}
+			},
+			delete_automation: async (input, { error }) => {
+				const { id } = input as unknown as { id: string }
+				// Only one that is held back: the others aren't this page's.
+				if (!(await automations.held(home)).some((held) => held.id === id)) throw error("refused", "This automation isn't there any more, or it goes on already.", {})
+				await ctx.experimental.automation.delete({ automationID: id } as any)
+				await automations.look()
+				return {}
+			},
+			take_sign_in: async (input, { error }) => {
+				const { token, agents } = input as unknown as { token: string; agents?: string }
+				try {
+					secrets.take(token, agents)
+				} catch (problem) {
+					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
+				}
+				return {}
+			},
+			take_github_token: async (input, { error }) => {
+				try {
+					takeGitHub((input as unknown as { token: string }).token)
+				} catch (problem) {
+					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
+				}
+				return {}
+			},
+			take_setups: async (input, { error }) => {
+				try {
+					const { before, setups } = input as unknown as { before: unknown; setups: unknown }
+					await file.take(ctx.storage, before, setups)
+				} catch (problem) {
+					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
+				}
+				return {}
+			},
+			leave_setups: async () => {
+				await file.leave(ctx.storage)
+				return {}
+			},
+			allow_envrc: async (input, { error }) => {
+				try {
+					const { file: envrc, mark } = input as unknown as { file: string; mark: string }
+					await direnv.allow(directory, envrc, mark, process.env)
+					await file.allow(ctx.storage, envrc, mark)
+				} catch (problem) {
+					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
+				}
+				return {}
+			},
+			check_sign_in: async (_, { error }) => {
+				try {
+					return (await secrets.check()) as any
+				} catch (problem) {
+					throw problem instanceof Problem ? error("refused", hidden(problem.message, hiding()), {}) : problem
+				}
+			},
+			version: async () => ({ version: VERSION, github: gitHub() !== undefined, agents: secrets.told }) as any,
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})
 				const why = answers ? undefined : await started()
@@ -115,10 +190,11 @@ const plugin: Plugin.Plugin = {
 			},
 		})
 		/** Everything that no output may show: the project's secrets, and the sign-ins of the server and the tracker. */
-		const hiding = () => [...secrets.values, ...[...SERVER_ONLY, "GH_TOKEN"].map((name) => (process.env[name] ?? "").replace(/^PROTON_PASS_PERSONAL_ACCESS_TOKEN=/, "")), ...tracker.tokens()].filter((value) => value.length >= SHORTEST || secrets.values.includes(value))
+		const hiding = () => [...secrets.values, ...values().map((value) => value.replace(/^PROTON_PASS_PERSONAL_ACCESS_TOKEN=/, "")), ...tracker.tokens()].filter((value) => value.length >= SHORTEST || secrets.values.includes(value))
 
 		const start = async (keep: (registration: Registration) => void) => {
 			await settings.remember()
+			await file.begin(ctx.storage)
 
 			/** Why an agent may not reach another thread with one of OpenCode's own tools (threads.ts). */
 			const outOfReach = async ({ tool, input, sessionID, agent }: { tool: string; input: unknown; sessionID: string; agent: string }) => {
@@ -137,8 +213,8 @@ const plugin: Plugin.Plugin = {
 			/** What a command in `cwd` gets, on top of `base`, and which of it are secrets. */
 			const environment = async (cwd: string, base: Env, withhold = false): Promise<{ env: Env; secret: string[]; envrc: Envrc }> => {
 				const { all, own, general } = file.of(home)
-				const env: Env = { ...base }
-				for (const name of SERVER_ONLY) delete env[name]
+				const env: Env = { ...base, ...forCommands() }
+				for (const name of serverOnly()) delete env[name]
 				const reading = withhold ? Object.fromEntries(Object.keys(all.secrets).map((name) => [name, undefined])) : secrets.read(all.secrets)
 				const [envrc, values] = await Promise.all([direnv.read(cwd, env), reading])
 				const loaded = envrc.state === "loaded" ? envrc.variables : {}
@@ -150,7 +226,8 @@ const plugin: Plugin.Plugin = {
 				for (const name of secret) env[name] = values[name]
 				Object.assign(env, ownPass())
 				const never = [...reaches(all.tools)].filter(([, reach]) => reach === "never").map(([tool]) => tool)
-				env.PATH = `${refusing(shells, never, env.PATH ?? "")}:${env.PATH ?? ""}`
+				const path = withoutFront(env.PATH ?? "")
+				env.PATH = `${refusing(shells, never, path)}:${path}`
 				return { env, secret, envrc }
 			}
 
@@ -204,12 +281,22 @@ const plugin: Plugin.Plugin = {
 				const command = written.get(callOf(event))
 				if (command !== undefined) over(callOf(event), command, event.status === "completed")
 				written.delete(callOf(event))
+				if (event.tool === "opencode_session_create" && event.status === "completed") {
+					const { sessionID } = ((event.result as { output?: unknown }).output ?? {}) as { sessionID?: unknown }
+					if (typeof sessionID === "string") await automations.started(sessionID, event.sessionID)
+				}
 				if (event.tool === "automation_create" && event.status === "completed") {
 					const { id } = ((event.result as { output?: unknown }).output ?? {}) as { id?: unknown }
-					if (typeof id === "string") await ctx.storage.set(`automation:${id}`, event.sessionID)
+					if (typeof id === "string") {
+						await ctx.storage.set(`automation:${id}`, event.sessionID)
+						await automations.made(id, event.sessionID)
+					}
 				}
+				shells.takeBack(event.status === "completed" ? JSON.stringify(event.result) : event.error.message)
 				// A command may have written a secret to a file, which another tool then reads.
-				if (event.status === "completed") event.result = without(event.result, hiding())
+				const hide = new Forms(hiding())
+				if (event.status === "completed") event.result = hiddenIn(event.result, hide)
+				else event.error = hiddenIn(event.error, hide)
 			}))
 			/** The rules of the agent that acts, with those of the settings and without the session's. */
 			const actor = async (sessionID: string, agent: string | undefined): Promise<{ id: string; rules: readonly Rule[] }> => {
@@ -294,13 +381,17 @@ const plugin: Plugin.Plugin = {
 
 			prepare = async (event) => {
 				const base = { ...event.env }
+				const want = wanted.get(event.command)
 				let shell: () => string
 				let found: Awaited<ReturnType<typeof environment>>
 				try {
 					found = await environment(event.cwd, base)
 					const given = Object.fromEntries(found.secret.map((name) => [name, found.env[name]!]))
-					const want = wanted.get(event.command)
+					// Nobody could rename them for this one (below). It isn't an agent's as far as is known, so it gets nothing of ours.
+					const loads = want ? [] : first(found.env, base)
+					const names = found.secret.join(" and ")
 					shell = () => {
+						if (loads.length > 0) return names ? stopping(shells, event.shell, `The command didn't run. This project sets ${loads.join(" and ")}, so a command that you type gets no secrets, and it would run without ${names}. An agent can run it, or you in a terminal.`) : event.shell
 						const { path, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, waits: want !== undefined }, { secrets: given, hide: hiding() })
 						want?.ends.push(ended)
 						return path
@@ -316,6 +407,9 @@ const plugin: Plugin.Plugin = {
 				for (const name of found.secret) delete found.env[name]
 				// The shell tool sets it after this. Anything else has none, also when the server was started by an agent.
 				delete found.env.OPENCODE_SESSION_ID
+				// Only for an agent's: an automation runs in a shell of its own, which gives no variable its name back, and here it
+				// can't be told from a command that the user runs.
+				if (want) found.env = kept(found.env)
 				for (const name of Object.keys(event.env)) if (!(name in found.env)) delete event.env[name]
 				Object.assign(event.env, found.env)
 				event.shell = shell()
@@ -414,7 +508,7 @@ const plugin: Plugin.Plugin = {
 				try {
 					const { all } = file.of(home)
 					const [tools, { envrc }] = await Promise.all([toolsForAgents(), environment(directory, process.env)])
-					return brief({ setup: all, reaches: reaches(all.tools), tools, envrc, commands })
+					return brief({ setup: all, reaches: reaches(all.tools), tools, envrc, commands, github: gitHub() !== undefined })
 				} catch (problem) {
 					if (!(problem instanceof Problem)) throw problem
 					return `Your commands don't run now. ${problem.message} Tell the user.`
@@ -440,9 +534,20 @@ const plugin: Plugin.Plugin = {
 				}
 				told.set(sessionID, now)
 			}
+			/** Tells the user in the timeline, once for each token, that it ends soon. */
+			let toldOf: string | undefined
+			const endsSoon = async (sessionID: string) => {
+				const ends = secrets.endsSoon()
+				if (ends === undefined || ends === toldOf || Object.keys(file.of(home).all.secrets).length === 0) return
+				const project = await tracker.project(sessionID, home)
+				if (!project) return
+				await tracker.asked(sessionID, `event_pass_${ends}`, { project, text: `The agents' sign-in at Proton Pass ends on ${ends}. Renew it on the page "What agents have to work with"`, why: "After that, no command of an agent runs in a project that has secrets.", at: Date.now() })
+				toldOf = ends
+			}
 			keep(await ctx.session.hook("prompt", async ({ sessionID }) => {
 				// A thread begins, or goes on after the server was started again: its secrets are read now.
 				if (!told.has(sessionID)) secrets.forget()
+				void endsSoon(sessionID).catch((problem) => console.error("setups: the user isn't told that the agents' token ends:", problem instanceof Error ? problem.message : problem))
 				await Promise.all([switching(), tell(sessionID)]).catch((problem) => console.error("setups: a thread wasn't told of its setup:", problem))
 			}))
 
@@ -488,10 +593,14 @@ const plugin: Plugin.Plugin = {
 					if (!(problem instanceof Problem)) throw problem
 					problems.push(problem.message)
 				}
+				// The user decides by why each is held back, so that is what holds right now.
+				await automations.look().catch((problem) => problems.push(`Automations of ended tasks can't be looked for: ${problem instanceof Error ? problem.message : problem}`))
 				const { all } = file.of(home)
+				// Before the tools: `pass-cli` is one of them, and shows this sign-in.
+				const pass = await secrets.signIn()
 				// The tools are shown also when a secret can't be read: maybe that is why.
-				const env = { ...process.env, ...ownPass(), ...all.variables }
-				for (const name of SERVER_ONLY) delete (env as Env)[name]
+				const env: Env = { ...process.env, ...forCommands(), ...ownPass(), ...all.variables }
+				for (const name of serverOnly()) delete env[name]
 				const tools = envrc ? await lookAtTools() : await Promise.all([...reaches(all.tools).keys()].map((name) => look(name, directory, env, hiding())))
 				// One that is off isn't in OpenCode's list any more, so its name is its id.
 				const skills = new Map(Object.keys(all.skills).map((id) => [id, id]))
@@ -499,23 +608,26 @@ const plugin: Plugin.Plugin = {
 				return {
 					home,
 					tools,
-					envrc: envrc ? { state: envrc.state, ...("file" in envrc && { file: envrc.file }) } : null,
+					envrc: envrc ? { state: envrc.state, ...("file" in envrc && { file: envrc.file }), ...(envrc.state === "blocked" && shown(envrc.file)) } : null,
 					commands: commands.map(({ name, about, run, from }) => ({ name, about, run: run.replace(/ "\$@"$/, ""), from })),
 					servers: [...servers].map(([name, on]) => ({ name, on: all.servers[name] ?? on })),
 					skills: [...skills].map(([id, name]) => ({ id, name, on: all.skills[id] ?? true })),
+					held: (await automations.held(home)).map(({ id, name, kind, runs, to, when, why, mark, goal }) => ({ id, name, kind, runs, to: to ?? null, when, why, mark: mark ?? null, goal: goal ?? null })),
+					pass: { state: pass.state, ends: pass.ends ?? null, soon: secrets.endsSoon() !== undefined, why: pass.why === undefined ? null : hidden(pass.why, hiding()), opens: secrets.told.opens },
 					problems,
 				}
 			}
 
 			// Changes of the setup hold at once
 
-			const stamp = () => [file.path, ...["justfile", "Justfile", ".justfile"].map((name) => join(directory, name))].map((path) => (existsSync(path) ? statSync(path).mtimeMs : 0)).join(" ")
+			const stamp = () => [String(file.version), ...["justfile", "Justfile", ".justfile"].map((name) => join(directory, name)).map((path) => (existsSync(path) ? statSync(path).mtimeMs : 0))].join(" ")
 			let last = stamp()
 			let working = false
 			decide = deciding
 			answers = { look: lookAround }
 			const timer = setInterval(async () => {
 				await settings.remember().catch((problem) => console.error("setups: what the settings deny isn't remembered:", problem))
+				await file.look(ctx.storage).catch((problem) => console.error("setups: a change of setups.json from outside can't be put back:", problem))
 				const now = stamp()
 				if (now === last || working) return
 				last = now
@@ -554,7 +666,12 @@ const plugin: Plugin.Plugin = {
 			return starting
 		}
 		await attempt()
-		return () => stop?.()
+		return async () => {
+			stop?.()
+			// The last chance to put back what something else wrote.
+			await file.look(ctx.storage).catch(() => {})
+			await letAll()
+		}
 	},
 }
 

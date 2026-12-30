@@ -8,6 +8,7 @@ use types::ModelChoice;
 use types::agents::PermissionMode;
 
 use super::*;
+use crate::app::Page;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
 
@@ -60,6 +61,7 @@ fn window(program: PathBuf) -> (Runtime<App>, Asked) {
 fn window_of(program: PathBuf, size: (f32, f32)) -> (Runtime<App>, Asked) {
     let (agents, commands) = opencode::testing::opencode();
     let mut app = App::new(Launch {
+        by_chance: false,
         agents,
         tracker: Box::new(::tracker::Nowhere::default()),
         directory: "/work".into(),
@@ -235,6 +237,32 @@ fn a_held_key_is_let_go_when_the_window_loses_the_focus() {
 }
 
 #[test]
+fn space_is_held_on_the_button_like_the_pointer() {
+    let program = program("");
+    let (mut drawn, _) = window(program.clone());
+    talk(&mut drawn);
+    let holds = |program: &Path| -> Vec<bool> {
+        let asked = asked(program);
+        asked.lines().filter(|line| line.contains("hold")).map(|line| line.contains("\"down\":true")).collect()
+    };
+    let is = |wanted: &'static [bool]| {
+        let program = program.clone();
+        move |_: &Runtime<App>| holds(&program) == wanted
+    };
+    let space = || Key::Text(" ".into());
+    drawn.update(|_, tx| tx.focus(format!("voice-hold-{HERE}"), true));
+    frame(&mut drawn);
+    // It repeats itself.
+    (0..3).for_each(|_| press(&mut drawn, space()));
+    until(&mut drawn, "it is held", is(&[true]));
+    drawn.key_up(KeyEvent { key: voice_view::HOLD, mods: rune::Mods::default() });
+    drawn.key_up(KeyEvent { key: space(), mods: rune::Mods::default() });
+    until(&mut drawn, "it was let go", is(&[true, false]));
+    press(&mut drawn, space());
+    until(&mut drawn, "it is held again", is(&[true, false, true]));
+}
+
+#[test]
 fn what_waits_stands_above_the_bar_and_the_microphone_can_still_be_closed() {
     let (mut drawn, _) = window(program(""));
     talk(&mut drawn);
@@ -340,7 +368,7 @@ fn a_narrow_window_that_shows_only_the_display_has_the_sign() {
     let (mut drawn, _) = window_of(program(""), (760.0, 600.0));
     talk(&mut drawn);
     assert!(drawn.find("voice-line").is_none(), "the bar is there");
-    drawn.state.projects.canvas_first = true;
+    drawn.update(|s, _| s.projects.canvas_first = true);
     frame(&mut drawn);
     assert!(
         drawn.find("voice-line").is_some()

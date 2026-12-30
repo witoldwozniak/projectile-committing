@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use look::Mark;
-use types::{Message, Outcome, Session, State as Doing, StepState};
+use types::{Deleted, Draft, Message, Outcome, Session, State as Doing, StepState};
 
 use crate::bits::DAY;
 use crate::waits::{self, Waiting};
@@ -54,7 +54,18 @@ pub fn pressing<'a, H: ProjectsHost>(s: &'a H, home: &str, goings: &Goings<'a>) 
 pub fn state<H: ProjectsHost>(s: &H, session: &str) -> Doing {
     crate::work::did("state");
     // Its turn is over, so for the store it is done.
-    if asks::asking(s).contains(session) { Doing::Waits } else { s.state(session) }
+    if asks::asking(s).contains(session) || moved(s, session).is_some() { Doing::Waits } else { s.state(session) }
+}
+
+/// What the user wrote in a conversation that was deleted, while it stands in the new one `session` and nothing was sent
+/// from there. They may have been elsewhere, and never saw where it went.
+pub fn moved<H: ProjectsHost>(s: &H, session: &str) -> Option<(Draft, Deleted)> {
+    if s.store().session(session).is_some() {
+        return None;
+    }
+    let draft = s.draft(session)?;
+    let was_in = draft.was_in.clone()?;
+    Some((draft, was_in))
 }
 
 /// What a project shows from outside.
@@ -104,17 +115,22 @@ pub fn sums<H: ProjectsHost>(s: &H, goings: &Goings) -> HashMap<String, Sum> {
     let store = s.store();
     let mut sums: HashMap<String, Sum> = HashMap::new();
     let mut asked: HashSet<&str> = HashSet::new();
-    for request in store.requests() {
-        asked.extend(request.session.as_deref());
+    // The state of who asks is counted with it.
+    asked.extend(store.requests().iter().filter_map(|request| request.session.as_deref()));
+    for request in waits::requests(s) {
         if let Some(home) = store.home_of_request(request) {
             sums.entry(home.to_owned()).or_default().waits += 1;
         }
     }
     for waiting in waits::tasks(s) {
-        let (Waiting::Word(record, _) | Waiting::Talk(record, ..)) = waiting else { continue };
-        if let Waiting::Talk(_, _, session) = waiting {
-            asked.insert(session);
+        let (Waiting::Word(record, task) | Waiting::Talk(record, task, _)) = waiting else { continue };
+        asked.extend(task.session.as_deref());
+        if let Some(home) = asks::home_of(s, record) {
+            sums.entry(home.to_owned()).or_default().waits += 1;
         }
+    }
+    for waiting in waits::duels(s) {
+        let Waiting::Duel(record, ..) = waiting else { continue };
         if let Some(home) = asks::home_of(s, record) {
             sums.entry(home.to_owned()).or_default().waits += 1;
         }
@@ -165,6 +181,11 @@ pub fn unread<H: ProjectsHost>(s: &H, thread: &Session) -> bool {
     thread.idle.is_some_and(|idle| idle > read)
 }
 
+/// Whether the user put `info` away, and nothing happened in it since.
+pub fn was_put_away<H: ProjectsHost>(s: &H, info: &Session) -> bool {
+    settled(s, info) == Some(true)
+}
+
 /// Whether the finished thread or conversation `info` is out of sight: the user put it away, or it has been quiet for a
 /// day. It comes back when something happens in it.
 pub fn is_away<H: ProjectsHost>(s: &H, info: &Session) -> bool {
@@ -202,6 +223,7 @@ pub fn whole_words<H: ProjectsHost>(s: &H, root: &str) -> &'static str {
 fn say<H: ProjectsHost>(s: &H, session: &str, state: Doing) -> (Mark, &'static str) {
     let thread = s.store().session(session).filter(|info| info.parent.is_some());
     match (state, thread.and_then(|info| info.outcome)) {
+        (Doing::Waits, _) if moved(s, session).is_some() => (Mark::Waits, "not sent"),
         (Doing::Waits, _) => (Mark::Waits, "waits for you"),
         (Doing::Unsent, _) => (Mark::Failed, "not sent"),
         (Doing::Works, _) => (Mark::Works, "works"),

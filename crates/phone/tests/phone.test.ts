@@ -1,11 +1,11 @@
 // The app in a browser the size of a phone, used with touch, on a real OpenCode server with the stand-in model. It comes
 // through a stand-in for the user's own server, under a path of its own.
 
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
+import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Locator, Page } from "playwright"
-import { World, touch, until, words } from "./world.ts"
+import { World, placeOf, touch, until, words } from "./world.ts"
 
 setDefaultTimeout(90_000)
 
@@ -23,6 +23,7 @@ beforeAll(async () => {
 	await world.track()
 })
 afterAll(() => world?.stop())
+afterEach(() => world?.unpair())
 
 const says = (page: Parameters<typeof words>[0], text: string, patience?: number) => until(`“${text}”`, async () => (await words(page)).includes(text), patience)
 const works = async () => Object.keys(((await (await world.opencode("GET", "/api/session/active")).json()) as { data: object }).data)
@@ -42,7 +43,7 @@ test("a phone is paired, sees what waits and answers it", async () => {
 	await page.getByText("Say on the computer that this device is yours").waitFor()
 	await world.keep()
 	await world.opened(page)
-	await says(page, "Home, 1 wait for you")
+	await says(page, "Home, 1 waits for you")
 	await touch(page, "button", /made-by-agent/)
 	await says(page, "wants to use")
 	// What was touched before the card stood still isn't meant for it.
@@ -85,7 +86,7 @@ async function scroll(page: Page, name: string) {
 	const touches = await page.context().newCDPSession(page)
 	const finger = (type: string, y?: number) => touches.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints: y === undefined ? [] : [{ x: width / 2, y }] })
 	await until(`${name} in sight`, async () => {
-		const { y, height: high } = (await button.boundingBox())!
+		const { y, height: high } = await placeOf(button)
 		if (y > 60 && y + high < height - 60) return true
 		await finger("touchStart", height / 2)
 		for (let step = 1; step <= 10; step++) await finger("touchMove", height / 2 + (y > height / 2 ? -step : step) * 15)
@@ -98,6 +99,12 @@ async function scroll(page: Page, name: string) {
 		await Bun.sleep(700)
 		return false
 	})
+}
+
+/** Turns to the projects. For a moment the page still names what is on Home, where there can be a "lighthouse" too. */
+async function toProjects(page: Page) {
+	await touch(page, "tab", /Projects/)
+	await page.locator("[data-rune-a11y]").getByRole("button", { name: "lighthouse: menu" }).waitFor({ state: "attached" })
 }
 
 async function write(page: Page, text: string) {
@@ -186,10 +193,10 @@ test("a report is asked for on a phone that opened no conversation yet", async (
 	await world.say("Hello", "coordinator")
 	const { page, context } = await world.paired()
 	const before = world.model.calls.length
-	await says(page, "Update now")
+	await says(page, "Ask for a report")
 	await Bun.sleep(600)
-	await scroll(page, "Update now")
-	await touch(page, "button", "Update now")
+	await scroll(page, "Ask for a report")
+	await touch(page, "button", "Ask for a report")
 	await until("the request for a report", () => world.model.calls.slice(before).some(({ messages }) => messages.some(({ text }) => text.includes("Write a report."))))
 	await context.close()
 })
@@ -204,9 +211,10 @@ test("a message whose answer got lost is there once, whatever the user touches t
 		return data.filter((message) => message.type === "user" && JSON.stringify(message).includes(text)).length
 	}
 	const gone = async (text: string) => {
-		await until("the offer to go away", async () => !/Maybe sent|Send again/.test(await words(page)))
+		// Not only not there yet: the phone hears of the lost answer a moment after the computer has the message.
+		const offers = async () => /Maybe sent|Send again/.test(await words(page))
+		await until("the offer to go away", async () => !(await offers()) && (await Bun.sleep(1000), !(await offers())))
 		await until("the text box to be empty", async () => !(await page.locator("textarea").evaluateAll((all) => all.map((one) => (one as HTMLTextAreaElement).value).join())).includes(text))
-		await Bun.sleep(1000)
 		expect([text, await sent(text)]).toEqual([text, 1])
 	}
 	const lose = (more = () => {}) =>
@@ -219,7 +227,7 @@ test("a message whose answer got lost is there once, whatever the user touches t
 	// The computer gets the message, and the connection breaks before the phone hears of it.
 	await lose()
 	await write(page, "Trim the wick")
-	await touch(page, "button", /^Send/)
+	await touch(page, "button", /^Send$/)
 	await until("the message at the computer", async () => (await sent("Trim the wick")) === 1)
 	await gone("Trim the wick")
 	await page.unroute("**/prompt")
@@ -228,9 +236,9 @@ test("a message whose answer got lost is there once, whatever the user touches t
 	await lose(() => void world.front.stop())
 	// The text box still has the keyboard.
 	await page.keyboard.insertText("Polish the lens")
-	await touch(page, "button", /^Send/)
+	await touch(page, "button", /^Send$/)
+	await until("the message at the computer", async () => (await sent("Polish the lens")) === 1)
 	await says(page, "Maybe sent")
-	expect(await sent("Polish the lens")).toBe(1)
 	await page.unroute("**/prompt")
 	await touch(page, "button", "Send again")
 	await Bun.sleep(1000)
@@ -239,6 +247,155 @@ test("a message whose answer got lost is there once, whatever the user touches t
 	await gone("Polish the lens")
 	await context.close()
 })
+
+test("a first message that the computer refuses comes back with the reason, and can be sent again", async () => {
+	await world.say("Hello")
+	const { page, context } = await world.paired()
+	await toProjects(page)
+	await touch(page, "button", /^lighthouse: \d|^lighthouse$/)
+	await touch(page, "button", "lighthouse: menu")
+	await touch(page, "menuitem", "New conversation")
+	await touch(page, "textbox", /Message #/)
+	await page.keyboard.insertText("Paint the door")
+	const refuse = (url: URL) => url.pathname.endsWith("/api/session")
+	await page.route(refuse, (route) => (route.request().method() === "POST" ? route.fulfill({ status: 403, json: { _tag: "ForbiddenError", message: "No room for a door." } }) : route.continue()))
+	await touch(page, "button", /^Send/)
+	await says(page, "No room for a door.")
+	// The app then asks whether the computer has the conversation after all.
+	await Bun.sleep(1500)
+	const now = await words(page)
+	expect(now).toContain("No room for a door.")
+	expect(now).toContain("Paint the door")
+	expect(now).not.toContain("deleted")
+	await page.unroute(refuse)
+	await touch(page, "button", /^Send/)
+	await until("the message", () => world.model.calls.some(({ messages }) => messages.some(({ text }) => text.includes("Paint the door"))))
+	await context.close()
+})
+
+/** What stands in the text box or beside it, or what the page says. The browser has the words only while it has the keyboard. */
+async function drawn(page: Page) {
+	const fields = await page.locator("textarea, [role=textbox]").evaluateAll((all) => all.map((one) => (one as HTMLTextAreaElement).value ?? one.textContent))
+	return [...fields, await words(page)].join("\n")
+}
+
+test("words and a picture that weren't sent are there after a new start", async () => {
+	const session = await world.say("Hello")
+	const { page, context } = await world.paired()
+	await open(page, session)
+	await says(page, "it works")
+	await touch(page, "button", "Add files or a draft")
+	const [files] = await Promise.all([page.waitForEvent("filechooser"), touch(page, "option", /^Files/)])
+	const picture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+	await files.setFiles({ name: "hinge.png", mimeType: "image/png", buffer: Buffer.from(picture, "base64") })
+	await says(page, "hinge.png")
+	// The text box has the keyboard again.
+	await until("the keyboard", () => page.evaluate(() => document.activeElement?.tagName === "TEXTAREA"))
+	await page.keyboard.insertText("Oil the hinges")
+	// It is written down a second after the last letter.
+	await Bun.sleep(1500)
+	await page.reload()
+	await world.opened(page)
+	const has = async () => ["Oil the hinges", "hinge.png"].filter(((all) => (what) => all.includes(what))(await drawn(page)))
+	await until("the words and the picture", async () => (await has()).length === 2)
+	await touch(page, "button", /^Send$/)
+	const sent = await until("the message", async () => {
+		const { data } = (await (await world.opencode("GET", `/api/session/${session}/message?limit=80`)).json()) as { data: { type: string }[] }
+		return data.filter((message) => message.type === "user").map((message) => JSON.stringify(message)).find((message) => message.includes("Oil the hinges"))
+	})
+	expect(sent).toContain("hinge.png")
+	await context.close()
+})
+
+test("two pages keep their words apart, and those of one that was killed come to the other", async () => {
+	const session = await world.say("Hello")
+	const { page, context } = await world.paired()
+	await open(page, session)
+	await says(page, "it works")
+	await write(page, "Oil the hinges")
+	const other = await context.newPage()
+	await other.goto(page.url())
+	await world.opened(other)
+	await says(other, "it works")
+	await write(other, "Sweep the stairs")
+	// Each looks every ten seconds whether another one is gone.
+	await Bun.sleep(12_000)
+	const has = async (page: Page) => ["Oil the hinges", "Sweep the stairs"].filter(((all) => (what) => all.includes(what))(await drawn(page)))
+	expect([await has(page), await has(other)]).toEqual([["Oil the hinges"], ["Sweep the stairs"]])
+	// As a phone ends it: the page hears nothing of it.
+	const ended = page.waitForEvent("crash")
+	const killer = await context.newCDPSession(page)
+	killer.send("Page.crash").catch(() => {})
+	await ended
+	await until("the words of the other page", async () => (await has(other)).length === 2, 25_000)
+	await context.close()
+})
+
+test("what nobody read and what was being written go on in a new conversation when theirs is deleted", async () => {
+	const { page, context } = await world.paired()
+	const session = await world.say("Hello")
+	await open(page, session)
+	await says(page, "it works")
+	// OpenCode names it on the side, and nobody knows when. Without a name the line says "a conversation that was deleted".
+	expect((await world.opencode("PATCH", `/api/session/${session}`, { title: "Lighthouse keeper" })).ok).toBe(true)
+	await says(page, "Message #Lighthouse keeper", 30_000)
+	await world.tell(session, "slow")
+	await says(page, "One more line")
+	await write(page, "Also oil the hinges")
+	await touch(page, "button", /^Send$/)
+	await until("the message to wait", async () => (await (await world.opencode("GET", `/api/session/${session}/inbox`)).text()).includes("Also oil the hinges"))
+	await page.keyboard.insertText("Half a thought")
+	await until("the words", async () => (await drawn(page)).includes("Half a thought"))
+	expect((await world.opencode("DELETE", `/api/session/${session}`)).status).toBe(204)
+	const all = ["Also oil the hinges", "The conversation was deleted before the agent read it.", "Half a thought", "These words were in #Lighthouse keeper, which was deleted."]
+	const missing = async () => ((now) => all.filter((words) => !now.includes(words)))(await drawn(page))
+	/** Says what the page has in its place, too. */
+	const has = (when: string) => until(when, async () => (await missing()).length === 0).catch(async () => expect({ when, missing: await missing(), page: await drawn(page) }).toEqual({ when, missing: [], page: "all of it" }))
+	await has("after the deletion")
+	await Bun.sleep(1500)
+	await page.reload()
+	await world.opened(page)
+	await has("after a new start")
+	await context.close()
+})
+
+for (const first of ["reason", "deletion"])
+	test(`a first message that is refused isn't lost with its conversation, when the ${first} comes first`, async () => {
+		await world.say("Hello")
+		const { page, context } = await world.paired()
+		let deleted = 0
+		const gone = async (url: string) => (deleted = (await world.opencode("DELETE", /\/api\/session\/[^/?]+/.exec(url)![0])).status)
+		await page.route("**/prompt", async (route) => {
+			// Somebody deletes it on the computer while the message is on its way.
+			if (first === "deletion") await gone(route.request().url()), await Bun.sleep(1000)
+			await route.fulfill({ status: 400, json: { _tag: "InvalidRequestError", message: "No room for a window." } })
+		})
+		// The phone's server refuses to delete it, so a window on the computer does.
+		await page.route(/\/api\/session\/[^/?]+$/, async (route) => {
+			if (route.request().method() !== "DELETE") return route.continue()
+			await route.fulfill({ status: 204 })
+			if (first === "reason") await Bun.sleep(1000), await gone(route.request().url())
+		})
+		await toProjects(page)
+		await touch(page, "button", "lighthouse: menu")
+		await touch(page, "menuitem", "New conversation")
+		await touch(page, "textbox", /Message #/)
+		await page.keyboard.insertText(`Paint the window, ${first}`)
+		await touch(page, "button", /^Send$/)
+		await until("the deletion", () => deleted === 204)
+		await Bun.sleep(2500)
+		if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-${first}.png` })
+		const why = first === "reason" ? "No room for a window." : "The conversation was deleted before the agent read it."
+		expect(await drawn(page)).toContain(why)
+		// For the user it never began, so nothing says where the words were.
+		if (first === "reason") expect(await drawn(page)).not.toContain("which was deleted")
+		await page.reload()
+		await world.opened(page)
+		await until("the words", async () => (await drawn(page)).includes(`Paint the window, ${first}`))
+		if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-${first}-again.png` })
+		expect(await drawn(page)).toContain(why)
+		await context.close()
+	})
 
 test("an answer is followed while it is written, and the agent is stopped", async () => {
 	const { page, context } = await world.paired()
@@ -257,10 +414,76 @@ test("an answer is followed while it is written, and the agent is stopped", asyn
 test("what was answered on the computer goes away on the phone", async () => {
 	const { page, context } = await world.paired()
 	const session = await world.say("run")
-	await says(page, "Home, 1 wait for you")
+	await says(page, "Home, 1 waits for you")
 	const [request] = await requests(session)
 	await world.opencode("POST", `/api/session/${session}/permission/${request!.id}/reply`, { decision: "once" })
-	await until("nothing to wait", async () => !(await words(page)).includes("wait for you\n") && !(await words(page)).includes("1 wait for you"))
+	await until("nothing to wait", async () => !(await words(page)).includes("1 waits for you"))
+	await context.close()
+})
+
+test("agents that write to each other a lot go on once the user says so on the phone, and the window can answer too", async () => {
+	const { page, context } = await world.paired()
+	const session = await world.say("Hello")
+	const question = (key: string, text: string) => ({ key, kind: "question", title: "Agents write to each other a lot", text, opens: { session }, choices: [{ id: "go_on", label: "Let them go on" }, { id: "stop", label: "Stop" }] })
+	const [one, two] = [question("talk between ses_a ses_b", "Harbor and Lighthouse started each other 20 times."), question("talk from ses_c", "Harbor started other agents 60 times.")]
+	world.delivery.ask({ ...question("phone 0123", "It waits."), title: "Is this device yours?", choices: [{ id: "remove", label: "Remove it" }, { id: "keep", label: "It's mine" }] })
+	world.delivery.ask(one)
+	await says(page, "Home, 1 waits for you", 20_000)
+	await says(page, one.text)
+	expect(await words(page)).not.toContain("Is this device yours?")
+	expect(await page.locator("[data-rune-a11y]").getByRole("button", { name: "Let them go on" }).count()).toBe(1)
+	if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-asks.png` })
+	await Bun.sleep(600)
+	await touch(page, "button", "Let them go on")
+	await until("the answer", () => world.delivery.chose.length > 0)
+	expect(world.delivery.chose).toEqual([{ key: one.key, choice: "go_on" }])
+	await until("nothing to wait", async () => !(await words(page)).includes(one.text))
+
+	world.delivery.ask(two)
+	await says(page, two.text, 20_000)
+	world.delivery.settle(two.key)
+	await until("it gone", async () => !(await words(page)).includes(two.text), 20_000)
+	expect(world.delivery.chose.length).toBe(1)
+	world.delivery.settle("phone 0123")
+	await context.close()
+})
+
+test("the number on Home is how much stands there, and the app's icon has the same", async () => {
+	const { page, context } = await world.paired()
+	await page.evaluate(() => (navigator.setAppBadge = async (number) => void document.documentElement.setAttribute("data-badge", `${number}`)))
+	const counted = async (number: number) => {
+		await says(page, number > 0 ? `Home, ${number} wait${number === 1 ? "s" : ""} for you` : "Nothing.")
+		await until(`${number} on the icon`, async () => (await page.locator("html").getAttribute("data-badge")) === `${number}`)
+	}
+	const asks = await world.say("run")
+	await counted(1)
+	const task = { project: "project_lighthouse", check: "It turns", place: { folder: world.project }, state: "needs_user", position: 3 }
+	await world.record("task_agree", "task", { ...task, goal: "Oil the lamp" })
+	await counted(2)
+	const worker = await world.say("Hello")
+	await until("the worker's rest", async () => !(await works()).includes(worker))
+	await world.record("task_held", "task", { ...task, goal: "Turn the lens", session: worker, permissions: "accept_edits" })
+	const event = { project: "project_lighthouse", task: "task_held", who: { agent: worker }, what: "asked", text: "Go on like that? Turn the lens", why: "It gives edits without asking now.", asks: "go_on", at: Date.now() }
+	await world.agentRecord(worker, "event_held", "event", event)
+	await says(page, "It gives edits without asking now.")
+	await counted(3)
+	if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-waits.png` })
+	const [request] = await requests(asks)
+	await world.opencode("POST", `/api/session/${asks}/permission/${request!.id}/reply`, { decision: "once" })
+	await counted(2)
+	// A held back worker goes on with a touch, and the event says that the user agreed.
+	await Bun.sleep(600)
+	await scroll(page, "Go on like that: Turn the lens")
+	await Bun.sleep(600)
+	await touch(page, "button", "Go on like that: Turn the lens")
+	await counted(1)
+	const agreed = (await world.records("event")).filter(({ made, fields }) => made.by === "user" && fields.task === "task_held")
+	expect(agreed.map(({ fields }) => fields.what)).toEqual(["started"])
+	for (const id of ["task_agree", "task_held"]) {
+		const { fields, revision } = (await world.records("task")).find((record) => record.id === id)!
+		await world.record(id, "task", { ...fields, state: "done" }, revision)
+	}
+	await counted(0)
 	await context.close()
 })
 
@@ -270,7 +493,7 @@ test("a notification leads to what waits, and goes once that was answered elsewh
 	const session = await world.say("run")
 	const [request] = await until("the request", async () => ((await requests(session)).length > 0 ? requests(session) : undefined))
 	// The computer sends one only after four seconds, and then an open app has heard of it.
-	await says(page, "Home, 1 wait for you")
+	await says(page, "Home, 1 waits for you")
 	await until("the worker", () => page.evaluate(() => navigator.serviceWorker.controller !== null))
 	const browser = await context.newCDPSession(page)
 	const worker = new Promise<string>((found) => browser.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => registrations[0] && found(registrations[0].registrationId)))
@@ -368,7 +591,7 @@ test("a phone asks about one that was paired after it, and can remove it", async
 type Color = [red: number, green: number, blue: number]
 /** How many pixels in the picture of `what` have a color like this. */
 async function pixels(what: Locator, like: (color: Color) => boolean) {
-	const picture = (await what.page().screenshot({ clip: (await what.boundingBox())! })).toString("base64")
+	const picture = (await what.page().screenshot({ clip: await placeOf(what) })).toString("base64")
 	const all = await what.page().evaluate(async (picture) => {
 		const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${picture}`)).blob())
 		const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d")!
@@ -394,6 +617,34 @@ test("code is drawn in colors", async () => {
 	await context.close()
 })
 
+test("a project gets the color that it has on the computer, without a new start", async () => {
+	await world.say("Hello")
+	const { page, context } = await world.paired()
+	await toProjects(page)
+	const project = page.locator("[data-rune-a11y]").getByRole("button", { name: /^lighthouse: \d|^lighthouse$/ }).first()
+	const near = (wanted: Color) => (is: Color) => is.every((part, at) => Math.abs(part - wanted[at]!) < 4)
+	// `tints` in `crates/look`. The window's file has them by their places from 0.
+	const TINTS = [0x5b67c7, 0x4c8a5c, 0xa9557b, 0x6f62b8, 0x3d82ae, 0x96713a, 0x3f8786, 0xa85c48].map((all): Color => [all >> 16, (all >> 8) & 255, all & 255])
+	const has = async () => {
+		for (const [at, tint] of TINTS.entries()) if ((await pixels(project, near(tint))) > 500) return at
+	}
+	const own = await until("a color", async () => (await has())?.toString())
+	const other = (Number(own) + 3) % TINTS.length
+	const folder = join(world.home, ".config/projectile-committing")
+	mkdirSync(folder, { recursive: true })
+	writeFileSync(join(folder, "window.json"), JSON.stringify({ projects: { colors: { [world.project]: other } } }))
+	// The phone asks when it connects again.
+	await world.front.stop()
+	await Bun.sleep(500)
+	world.front.start()
+	await until("the computer's color", async () => (await has()) === other)
+	await page.reload()
+	await toProjects(page)
+	await until("the same color after a new start", async () => (await has()) === other)
+	rmSync(join(folder, "window.json"))
+	await context.close()
+})
+
 test("Polish, Japanese and emoji are drawn", async () => {
 	const { page, context } = await world.paired()
 	for (const [words, one, other] of [["Pchnąć w tę łódź jeża", "ż", "ł"], ["灯台を点ける", "灯", "台"], ["Świetnie 👍🎉", "👍", "🎉"]]) {
@@ -405,7 +656,7 @@ test("Polish, Japanese and emoji are drawn", async () => {
 		await says(page, "it works")
 		// A letter that no font has is drawn as a box, and every box looks the same.
 		const picture = async (letter: string) => {
-			const { x, y } = (await page.locator("[data-rune-a11y]").getByText(letter, { exact: true }).first().boundingBox())!
+			const { x, y } = await placeOf(page.locator("[data-rune-a11y]").getByText(letter, { exact: true }).first())
 			return (await page.screenshot({ clip: { x, y, width: 20, height: 20 } })).toString("base64")
 		}
 		const empty = (await page.screenshot({ clip: { x: 200, y: 60, width: 20, height: 20 } })).toString("base64")
@@ -419,7 +670,7 @@ test("a file from a link and the display are looked at, and nothing is changed t
 	const session = await world.say("Where is it written?")
 	await open(page, session)
 	await says(page, "the notes")
-	const link = (await page.locator("[data-rune-a11y]").getByText("In the notes.", { exact: true }).first().boundingBox())!
+	const link = await placeOf(page.locator("[data-rune-a11y]").getByText("In the notes.", { exact: true }).first())
 	await page.touchscreen.tap(link.x + link.width * 0.7, link.y + link.height / 2)
 	await says(page, "This link leads to")
 	await touch(page, "button", "Open it")

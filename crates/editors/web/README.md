@@ -2,7 +2,8 @@
 
 Each folder here is the page of one editor. The app serves it on this computer only (`../src/server.rs`), and the display
 or the user's own browser shows it. `frame.ts` is what all pages have in common: it fetches the file, sends what the user
-changed, and shows what somebody else did.
+changed, and shows what somebody else did. Each open file has a server of its own, at its own port: a browser has six
+connections for one address, and every page keeps two of them to hear what is new.
 
 | File | What it holds |
 |---|---|
@@ -45,5 +46,7 @@ box, and returns whether it did, `ask` asks the program that has a file that isn
    `merge::onto` takes over only what the user changed.
 4. Give `connect` a `busy` for what is open and in no change yet, such as a cell, and a `finish` that takes it in. A file
    that is closed waits for that. Call what `connect` returns when something opens or ends, too.
-5. Call `stay()`, so that nothing in an editor from outside leads to its makers' pages. The page's address is a secret:
+5. What somebody types and `text` doesn't have yet reaches the window by itself from fields of the page (`words.ts`). Say
+   where a field is with `data-where`. An editor that draws what is typed, as Sheets does, gives `connect` an `open`.
+6. Call `stay()`, so that nothing in an editor from outside leads to its makers' pages. The page's address is a secret:
    look for links that name it.
