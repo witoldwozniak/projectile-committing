@@ -7,8 +7,10 @@ import { basename, dirname, join, resolve } from "node:path"
 import { hold } from "./control.ts"
 import { Problem } from "./problem.ts"
 
-export const HOME = join(homedir(), ".local/share/projectile-committing")
-export const OLD_HOME = join(homedir(), ".local/share/command-center-team")
+/** The updater builds in a home of its own, and names the user's (`update/tools.ts`). */
+const user = process.env.PROJECTILE_COMMITTING_USER_HOME || homedir()
+export const HOME = join(user, ".local/share/projectile-committing")
+export const OLD_HOME = join(user, ".local/share/command-center-team")
 
 /** Lets nobody but the user into the folder, which one from an older version or a copy may do. What the user has to know about it. */
 export function narrow(home = HOME): string | undefined {

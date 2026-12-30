@@ -38,10 +38,11 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     };
     // What waits is seen even before the first message.
     let first = first::begins(s) && waits::all(s).is_empty();
-    let provider = places.provider;
+    let (provider, update) = (places.provider, places.update);
     let mut action = places.overview_action;
     // What nobody else drew comes from the tracker's records.
     let places = Places {
+        update: None,
         overview_action: None,
         tasks: places.tasks.or_else(|| tasks(s)).or_else(|| task::can_add(s).then(|| bits::note(look, "None now."))),
         timeline: places.timeline.or_else(|| timeline::view(s)).map(|happened| steady::above(s, happened)),
@@ -57,6 +58,7 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     } else {
         vec![section("waits", "Needs you", waits(s))]
     };
+    all.splice(0..0, update.map(|card| Part { key: "update".into(), about: 220.0, content: col().child(card) }));
     let mut filled = |places: Vec<(&'static str, &'static str, El)>| {
         let places = places.into_iter().map(|(key, title, content)| {
             let action = match key {

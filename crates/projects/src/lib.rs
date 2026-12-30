@@ -63,7 +63,7 @@ pub use notes::{
 };
 pub use scenes::scenes;
 pub use settings::More as MoreSettings;
-pub use settings::{delivered as delivered_versions, delivers, rest};
+pub use settings::{delivered as delivered_versions, delivers, rest, rests};
 pub use strip::view as strip;
 
 use kept::Kept;
@@ -221,6 +221,11 @@ pub trait ProjectsHost: Host {
         Vec::new()
     }
 
+    /// What stands on top of "Versions" on the settings page, about the app itself.
+    fn own_version(&self) -> Vec<El> {
+        Vec::new()
+    }
+
     /// What is on the page `place` that the settings lead to, in words, so that the search finds it there.
     fn stands_on(&self, _: &Place) -> String {
         String::new()
@@ -311,6 +316,8 @@ pub enum Provider {
 /// heading either.
 #[derive(Default)]
 pub struct Places {
+    /// A newer version of the app. It stands above everything, without a heading, and mostly there is none.
+    pub update: Option<El>,
     /// Whether an AI provider is connected. It is the first of the first steps, and has no heading of its own.
     pub provider: Provider,
     /// The summary of all projects. The "Overview assistant" part fills it.

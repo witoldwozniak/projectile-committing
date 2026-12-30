@@ -339,6 +339,33 @@ test("the exact PDF has a picture of each slide in its size, with the words at t
   await shut();
 });
 
+test("words that nobody sees on a slide aren't in the exact PDF", async () => {
+  const deck = `<!doctype html><html><head><title>Unseen</title><style>
+    section { width: 1280px; height: 720px; position: relative; background: #fff } p { position: absolute; font-size: 30px; margin: 0 }
+    p:nth-child(1) { color: #222 !important }</style></head><body><section>
+    <p style="top: 10px">plain</p>
+    <p style="top: 60px; color: transparent; background: linear-gradient(90deg, red, blue); -webkit-background-clip: text">gradient</p>
+    <p style="top: 110px; opacity: 0">opacity</p>
+    <div style="opacity: 0.004"><p style="top: 160px">faint</p></div>
+    <p style="top: 210px; color: #fff">paper</p>
+    <p style="top: 260px; color: rgb(0 0 0 / 0)">alpha</p>
+    <p style="top: 310px">covered</p><div style="position: absolute; top: 300px; width: 400px; height: 60px; background: linear-gradient(90deg, #333, #ddd)"></div>
+    <p style="top: 380px; width: 200px; height: 2px; overflow: hidden"><span style="position: relative; top: 20px">cutoff</span></p>
+    <p style="top: 430px; clip-path: inset(100%)">clipped</p>
+    <p style="top: 480px; background: #222; color: #ddd">dark</p>
+    <svg style="position: absolute; top: 540px; left: 0" width="400" height="60"><text x="0" y="40" font-size="30" fill="#080">drawn</text>
+      <text x="200" y="40" font-size="30" fill="none">hollow</text></svg>
+    </section></body></html>`;
+  const { page, calls, shut } = await editor(deck);
+  await page.click("[data-do=export]");
+  await page.click("[data-do=pdf]");
+  await expect.poll(async () => (await calls("download")).length + (await calls("say")).length, { timeout: 20_000 }).toBe(1);
+  expect(await calls("say")).toEqual([]);
+  const { words } = read(Buffer.from((await calls("download"))[0][0], "base64"));
+  expect(words[0].map(({ text }) => text)).toEqual(["plain", "gradient", "dark", "drawn"]);
+  await shut();
+});
+
 test("the menu of exports opens and closes with the keyboard", async () => {
   const { page, shut } = await editor();
   await page.focus("[data-do=export]");

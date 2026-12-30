@@ -15,6 +15,9 @@ export interface Setup {
   without?: Record<string, string>
   /** Text in the built page to put something else in place of, such as an address in the network. */
   instead?: Record<string, string>
+  /** What is changed in a file of a package, by the end of its path: each text, which has to be there once, and what comes in
+   * its place. */
+  changes?: Record<string, [text: string, instead: string][]>
 }
 
 /** What the plan allows: MIT, Apache 2.0 and the like. */
@@ -66,7 +69,16 @@ async function page(editor: string) {
   const setup: Setup = (await import(join(here, editor, "setup.ts"))).default
   const without: Plugin = {
     name: "without",
-    setup({ onResolve }) {
+    setup({ onResolve, onLoad }) {
+      for (const [end, changes] of Object.entries(setup.changes ?? {}))
+        onLoad({ filter: new RegExp(`/${end.replaceAll(".", "\\.")}$`) }, async ({ path }) => {
+          let contents = await Bun.file(path).text()
+          for (const [text, instead] of changes) {
+            if (contents.split(text).length !== 2) throw new Error(`${editor}: ${end} doesn't have this once any more: ${text}`)
+            contents = contents.replace(text, () => instead)
+          }
+          return { contents, loader: "js" }
+        })
       for (const [name, instead] of Object.entries(setup.without ?? {}))
         onResolve({ filter: new RegExp(`^${name}$`) }, () => ({ path: join(here, editor, instead) }))
     },

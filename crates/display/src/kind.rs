@@ -40,6 +40,14 @@ pub fn of(path: &str, text: Option<&str>) -> Kind {
     }
 }
 
+/// The text of a file, or `None` when it is something else. A sign that no text has can get into one by a paste or a program,
+/// so a few of them don't matter: whoever can't open their file any more can't take the sign out either.
+pub fn text(bytes: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let odd = text.bytes().filter(|byte| *byte < b' ' && !b"\t\n\r\x0c\x1b".contains(byte)).count();
+    (odd <= 1 + text.len() / 100).then_some(text)
+}
+
 /// "line 3", or "lines 3, 8 and 4 more".
 pub fn named(lines: &[u32]) -> String {
     let first: Vec<String> = lines.iter().take(6).map(u32::to_string).collect();

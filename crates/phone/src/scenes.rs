@@ -320,6 +320,42 @@ mod tests {
         assert!(answered());
     }
 
+    /// The second tap on a card hits what comes in its place.
+    #[test]
+    fn a_tap_right_after_a_card_went_opens_nothing_in_the_text_box() {
+        use approvals::ApprovalsHost as _;
+        use text_box::TextBoxHost as _;
+        let nowhere = Box::new(tracker::Nowhere::default());
+        let mut app =
+            App::new(Box::new(recorded()), nowhere, Settings::default(), Box::new(Memory::default()), page("a"));
+        app.poll(0.0, &mut Tx::default());
+        app.go(Place::Session(LIGHTHOUSE_COORDINATOR.into()), &mut Tx::default());
+        let mut drawn = drawn(app, USUAL);
+        let next = |drawn: &mut rune::Runtime<App>| {
+            drawn.update(|s, tx| {
+                s.poll(0.5, tx);
+            });
+            drawn.frame(FRAME);
+        };
+        drawn.window_focus(true);
+        next(&mut drawn);
+        drawn.state.approvals_mut().shown_for(READ);
+        let waits: Vec<String> = drawn.state.store().requests().iter().map(|request| request.id.clone()).collect();
+        for request in waits {
+            drawn.state.know(Update::Answered(request));
+        }
+        next(&mut drawn);
+        let button = format!("add-{LIGHTHOUSE_COORDINATOR}");
+        let at = drawn.find(&button).expect("the text box is back");
+        host::click(&mut drawn, &button);
+        assert!(!text_box::is_open(drawn.state.text_box()));
+        drawn.state.approvals_mut().shown_for(READ);
+        next(&mut drawn);
+        assert_eq!(drawn.find(&button), Some(at), "it glides nowhere");
+        host::click(&mut drawn, &button);
+        assert!(text_box::is_open(drawn.state.text_box()));
+    }
+
     #[test]
     fn a_tap_right_after_a_question_came_does_not_answer_it() {
         use approvals::ApprovalsHost as _;
