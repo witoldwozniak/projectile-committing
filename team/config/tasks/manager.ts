@@ -1221,14 +1221,16 @@ export class Manager {
 			await this.#stopped(id, "user")
 			return true
 		}
-		const ours = await this.#storage.get(`state:${id}`)
+		const [ours, saving] = [await this.#storage.get(`state:${id}`), (await this.#storage.get(`saving:${id}`)) as unknown as Saving | undefined]
+		// Whoever read the task before the last change from here compares an old state with a new one. That change was made on top of
+		// this one, or of a later one, and only after this was asked for that.
+		if (saving && saving.history === this.#historyOf(record) && saving.from >= record.revision && (await this.#task(id))?.revision !== record.revision) return false
 		if (fields.state === "next") {
 			// An agent that takes back an open task may hide with it that the user has just stopped it.
 			if (isUser(changed.by) || (ours !== "working" && ours !== "needs_user")) return false
 		} else {
 			if (fields.state !== "done" && fields.state !== "failed") return false
 			if (ours === undefined ? !isUser(changed.by) : ours === fields.state) return false
-			const saving = (await this.#storage.get(`saving:${id}`)) as unknown as Saving | undefined
 			if (saving && saving.history === this.#historyOf(record) && saving.from === record.changed_from && saving.state === fields.state && !isUser(changed.by) && "agent" in changed.by && changed.by.agent === saving.as) {
 				await this.#storage.set(`state:${id}`, fields.state)
 				return false
