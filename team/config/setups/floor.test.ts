@@ -92,3 +92,13 @@ test("nor when its start fails halfway, however late", async () => {
 		expect(plugins.find(({ state }) => state.error?.includes("it fails"))).toBeDefined()
 	}
 })
+
+test("nor when the plugin runs, and judging fails later", async () => {
+	writeFileSync(join(server.home, "config/plugins/setups.ts"), `import plugin from ${JSON.stringify(join(import.meta.dir, "index.ts"))}
+	const hook = (all) => (name, judges) => all.hook(name, name === "evaluate" ? (event) => { if (event.resources.some((resource) => resource.includes("-late"))) throw new Error("it fails late"); return judges(event) } : judges)
+	const permission = (all) => new Proxy(all, { get: (all, name) => (name === "hook" ? hook(all) : all[name]) })
+	export default { ...plugin, setup: (ctx) => plugin.setup(new Proxy(ctx, { get: (all, name) => (name === "permission" ? permission(all.permission) : all[name]) })) }\n`)
+	await Bun.sleep(3000)
+	const folder = server.project("late")
+	expect([await runs(folder, "build"), await runs(folder, "build", "-late"), await runs(folder, "build")]).toEqual([true, false, true])
+})
