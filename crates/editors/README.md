@@ -96,8 +96,8 @@ whiteboard has a text in the file while it is typed, and a document every letter
 **What the user typed or removed** can be had back. In Slides and Design, Escape ends the typing and keeps the words, and
 undoing takes them back. A cell of a table or a sheet is the other way round, as everywhere: there Escape leaves it as it was.
 A table's changes are taken back by the reader beside the window (`src/data/history.rs`), because the page has only the rows
-on the screen. Each step goes back to its own place also when an agent has changed other rows, and is refused when the place
-itself was changed. The steps are forgotten when the file closes.
+on the screen. Each step goes back to its own place also when an agent has changed other rows. It is refused when that place
+isn't certain any more: it was changed itself, or rows were added or taken away among others that look the same. The steps are forgotten when the file closes.
 
 ## Two ways to a file
 
