@@ -152,6 +152,62 @@ fn a_fast_answer_is_never_far_behind() {
     }
 }
 
+/// What was missed comes in one piece, whichever way the server tells it. 100 words would take half a second to appear.
+#[test]
+fn much_at_once_is_there_at_once() {
+    let whole = |drawn: &Runtime<Window>, more: &str| {
+        let mut messages = drawn.state.store.talk(ROOM).unwrap().messages.clone();
+        let Some(Message::Reply(answer)) = messages.last_mut() else { panic!("not an answer") };
+        let Some(Part::Text { text }) = answer.parts.last_mut() else { panic!("not a text") };
+        text.push_str(more);
+        (text.clone(), messages)
+    };
+    for words in [100, 3000] {
+        for way in ["text", "part", "message", "messages"] {
+            let mut drawn = scene("conversation/streaming");
+            run(&mut drawn, 60);
+            let more = " word".repeat(words);
+            let (text, messages) = whole(&drawn, &more);
+            let session = ROOM.to_owned();
+            let message = messages.last().unwrap().clone();
+            let part = 0;
+            let update = match way {
+                "text" => Update::Text { session, message: "m03".into(), part, text: more },
+                "part" => Update::Part { session, message: "m03".into(), part, content: Box::new(Part::Text { text }) },
+                "message" => Update::Message { session, message: Box::new(message) },
+                _ => Update::Messages { session, messages, older: false },
+            };
+            drawn.update(|s, tx| tell(s, update, tx));
+            run(&mut drawn, 12);
+            let (down, high) = appeared(&drawn);
+            assert!(down > high - 40.0, "{words} words as {way}: {down} of {high}");
+        }
+    }
+}
+
+/// What still waits for its turn is there as soon as the answer is complete.
+#[test]
+fn a_complete_answer_waits_for_nothing() {
+    let mut drawn = scene("conversation/streaming");
+    run(&mut drawn, 60);
+    let text = " one two three four five six".into();
+    let more = Update::Text { session: ROOM.into(), message: "m03".into(), part: 0, text };
+    drawn.update(|s, tx| tell(s, more, tx));
+    drawn.frame(FRAME);
+    let first = drawn.reveal_caret("text-m03").unwrap();
+    let Some(Message::Reply(mut done)) = drawn.state.store.talk(ROOM).unwrap().messages.last().cloned() else {
+        panic!("not an answer")
+    };
+    done.completed = Some(done.created);
+    let done = Update::Message { session: ROOM.into(), message: Box::new(Message::Reply(done)) };
+    drawn.update(|s, tx| tell(s, done, tx));
+    drawn.frame(FRAME);
+    let complete = drawn.reveal_caret("text-m03").unwrap();
+    assert_ne!(first, complete, "some still waited");
+    run(&mut drawn, 60);
+    assert_eq!(complete, drawn.reveal_caret("text-m03").unwrap());
+}
+
 #[test]
 fn a_slow_answer_appears_softly() {
     let mut drawn = scene("conversation/streaming");
@@ -304,6 +360,95 @@ fn tables_code_and_failures_can_be_read() {
     for part in ["Harbor", "fn lit(hour: u32) -> bool {", "Mind the ", "map.png", "This model can't make pictures."] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
+}
+
+#[test]
+fn all_rows_of_a_long_table_can_be_read() {
+    // 4,096 cells and more are where Rune would leave rows out.
+    for (rows, columns) in [(1366, 3), (300, 20)] {
+        for around in ["", "> "] {
+            let line = |row: usize| format!("{around}|{}\n", format!(" r{row} |").repeat(columns));
+            let head = format!("{around}|{}\n{around}|{}\n", " h |".repeat(columns), "---|".repeat(columns));
+            let table = head + &(0..rows).map(line).collect::<String>() + "\nBelow the table.";
+            let messages = vec![user("m01", 1, "All of it, please."), reply("m02", 2, 9, vec![text(&table)])];
+            let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+            run(&mut drawn, 60);
+            let shown = words(&mut drawn);
+            assert!(shown.contains(&format!("r{}", rows - 1)) && !shown.contains("more row"), "{rows} x {columns}");
+            // On the way up every row comes by.
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..rows {
+                let shown = words(&mut drawn);
+                seen.extend(shown.split_whitespace().filter_map(|word| word.strip_prefix('r')?.parse::<usize>().ok()));
+                if seen.contains(&0) {
+                    break;
+                }
+                drawn.wheel(300.0, 400.0, 400.0);
+                run(&mut drawn, 3);
+            }
+            assert_eq!(seen.len(), rows, "{rows} x {columns}, {around:?}");
+        }
+    }
+}
+
+#[test]
+fn no_message_covers_another_or_leaves_the_window() {
+    let piled = format!("Z{}algo", "\u{301}".repeat(180));
+    let deep = format!("{} deep down", ">".repeat(60));
+    let thought = Part::Reasoning { text: piled.clone(), started: START, completed: Some(START) };
+    let messages = vec![user("m01", 1, &piled), reply("m02", 2, 9, vec![thought, text(&format!("{piled}\n\n{deep}"))])];
+    let drawn = open(with(Look::dark(), messages, Vec::new()));
+    let elements = drawn.elements();
+    let texts = || elements.iter().filter_map(|element| Some((element.text.as_deref()?, element.rect)));
+    assert_eq!(texts().filter(|(text, _)| text.contains("algo")).count(), 2);
+    assert!(texts().all(|(text, _)| text.matches('\u{301}').count() <= 4));
+    let (_, [x, _, width, _]) = texts().find(|(text, _)| *text == "deep down").expect("it is drawn");
+    assert!(x < SIZE.0 / 2.0 && width > 60.0, "{x}, {width} wide");
+}
+
+/// A table opens downward, and must not fall behind its rows.
+#[test]
+fn a_fast_table_is_never_far_behind() {
+    let mut drawn = scene("conversation/streaming");
+    let say = |drawn: &mut Runtime<Window>, text: String| {
+        let more = Update::Text { session: ROOM.into(), message: "m03".into(), part: 0, text };
+        drawn.update(|s, tx| tell(s, more, tx));
+        drawn.frame(FRAME);
+    };
+    say(&mut drawn, "\n\n| a | b | c |\n|---|---|---|\n".into());
+    // Rows in each frame.
+    for rows in [1, 4, 20] {
+        for _ in 0..60 {
+            say(&mut drawn, "| one | the lamp | is lit |\n".repeat(rows));
+            let elements = drawn.elements();
+            // The rows of a long table are counted from another place than its beginning, so their height says nothing.
+            let inside = elements
+                .iter()
+                .filter(|element| element.path.contains("text-m03") && element.key.as_deref() != Some("vrows"));
+            let behind = inside.map(|element| element.target[3] - element.rect[3]).fold(0.0, f32::max);
+            assert!(behind < 40.0, "{rows} rows a frame: {behind} px are hidden");
+        }
+    }
+}
+
+/// While it is written, a table passes the length from which on only what is in sight is drawn.
+#[test]
+fn a_table_that_grows_long_stays_where_it_is() {
+    let mut drawn = scene("conversation/streaming");
+    let say = |drawn: &mut Runtime<Window>, text: String| {
+        let more = Update::Text { session: ROOM.into(), message: "m03".into(), part: 0, text };
+        drawn.update(|s, tx| tell(s, more, tx));
+        run(drawn, 2);
+    };
+    say(&mut drawn, "\n\n| a | b | c |\n|---|---|---|\n".into());
+    for ten in 0..150 {
+        say(&mut drawn, (ten * 10..ten * 10 + 10).map(|row| format!("| r{row} | x | y |\n")).collect());
+        let shown = words(&mut drawn);
+        assert!(shown.contains(&format!("r{}", (ten * 10_usize + 9).saturating_sub(12))), "after {ten}0 rows: {shown}");
+        assert!(!shown.contains("more row"));
+    }
+    run(&mut drawn, 60);
+    assert!(words(&mut drawn).contains("r1499"));
 }
 
 #[test]
