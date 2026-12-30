@@ -136,6 +136,12 @@ pub trait Host: Sized + 'static {
         None
     }
 
+    /// Whether the first message of `session` can go out now, which is asked right before. When it can't, the window says why,
+    /// and whoever asked keeps the words.
+    fn may_begin(&mut self, _session: &str, _tx: &mut Tx) -> bool {
+        true
+    }
+
     // Made of the above
 
     /// What the person wrote for `session` and hasn't sent.
@@ -150,7 +156,7 @@ pub trait Host: Sized + 'static {
             Some(session) => Some(session.title.trim().to_owned()).filter(|title| !title.is_empty()),
             None => self.starts_as(session).or_else(|| self.draft(session)?.words),
         };
-        title.unwrap_or_else(|| "New conversation".to_owned())
+        title.unwrap_or_else(|| "New channel".to_owned())
     }
 }
 
@@ -178,6 +184,8 @@ pub enum Place {
     Project(String),
     /// A new conversation in the project in this folder.
     New(String),
+    /// The main channel of the project in this folder, begun again. It is refused while its threads still need it.
+    Afresh(String),
     /// A conversation or a thread.
     Session(String),
     /// A message, which gets scrolled to.

@@ -7,9 +7,11 @@ use types::agents::{Place as Folder, Since};
 use types::tracker::{Change, Content, MessageRef, Reminder, Task, TaskState, new_id};
 use types::{Catalog, Command as Ask, Item, Message, Profile, ShortcutFrom, ShortcutKind, Time};
 
+use types::COORDINATOR;
+
 use crate::menu::{self, Does, Kind, Row};
 use crate::written::{Chip, Written};
-use crate::{Asked, ONLY_ANSWERS, TextBoxHost, focus, has_begun, is_there, ready, submit};
+use crate::{Asked, ONLY_ANSWERS, TextBoxHost, choice, focus, has_begun, is_there, ready, submit};
 
 /// The app's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,7 +134,11 @@ pub(crate) fn every<H: TextBoxHost>(s: &H, session: &str) -> Vec<Command> {
     let own = OWN.into_iter().map(|own| Command {
         what: What::Own(own),
         name: own.name().to_owned(),
-        says: own.says().to_owned(),
+        says: if own == Own::Clear && choice::leads(s, session) == Some(true) {
+            format!("Starts #{} afresh. What was said stays in the archive", s.name(session))
+        } else {
+            own.says().to_owned()
+        },
         from: "This app",
     });
     // One of the harness's can bring its own agent and model.
@@ -238,11 +244,16 @@ fn run_own<H: TextBoxHost>(s: &mut H, session: &str, own: Own, tx: &mut Tx) {
                 Some(session) => s.store().projects.home(session).to_owned(),
                 None => s.store().projects.around(&directory).to_owned(),
             };
-            s.go(Place::New(home), tx);
+            // One that nothing was sent from is as fresh as can be.
+            let afresh = has_begun(s, session) && choice::leads(s, session) == Some(true);
+            s.go(if afresh { Place::Afresh(home) } else { Place::New(home) }, tx);
         }
         Own::Rewind => menu::open(s, session, Kind::Rewind, tx),
         Own::Fork => {
-            let ticket = s.send(Ask::Fork { session: here.clone(), before: None });
+            // A copy of the Coordinator's conversation would be begun last of those, and so take the main channel's place.
+            let leads = s.store().session(session).is_some_and(|runs| runs.agent.as_deref() == Some(COORDINATOR));
+            let agent = leads.then(|| choice::beside(s, session));
+            let ticket = s.send(Ask::Fork { session: here.clone(), before: None, agent });
             s.text_box_mut().asked.insert(ticket, Asked::Fork { from: here });
         }
         Own::Stop => _ = submit::stop(s, &here),

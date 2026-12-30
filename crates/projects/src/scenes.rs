@@ -51,6 +51,12 @@ impl ProjectsHost for Window {
     fn same_folders(&self) -> bool {
         true
     }
+    fn leads(&self, session: &str) -> Option<bool> {
+        let store = &self.store;
+        let main = doing::home_of(self, session).and_then(|home| store.coordinator(home)).map(|main| &*main.id);
+        let afresh = store.session(session).is_none() && self.draft(session).is_some_and(|draft| draft.afresh);
+        main.map(|main| afresh || main == session)
+    }
     fn written_in(&self, home: &str) -> Vec<&str> {
         let ours = |draft: &&types::Draft| {
             draft.words.is_some()
@@ -138,6 +144,13 @@ pub fn scenes() -> Vec<Scene> {
         ),
         Scene::new("projects/renaming", "The name of a thread is written in place", (1300.0, 520.0), renaming, draw),
         Scene::new("projects/channel-menu", "The menu of a thread", (1300.0, 520.0), channel_menu, draw),
+        Scene::new(
+            "projects/afresh",
+            "The main channel can't start afresh while threads need it",
+            (1300.0, 620.0),
+            afresh,
+            draw,
+        ),
         Scene::new("projects/moved", "Words of a conversation that was deleted", (1300.0, 700.0), moved, draw),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
         Scene::new("projects/away", "Home while the work tracker is away", (1300.0, 700.0), away, draw),
@@ -275,6 +288,16 @@ fn renaming(look: Look) -> Window {
     stage
 }
 
+fn afresh(look: Look) -> Window {
+    let mut stage = project(look);
+    let tx = &mut Tx::default();
+    stage.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+    assert!(!general::may_begin_afresh(&mut stage, &sample::folder("Lighthouse"), tx));
+    let from = format!("channel-{LIGHTHOUSE_COORDINATOR}");
+    menu::open(&mut stage, menu::Of::Channel(LIGHTHOUSE_COORDINATOR.into()), from, rune::Side::Bottom, tx);
+    stage
+}
+
 fn channel_menu(look: Look) -> Window {
     let mut stage = project(look);
     let of = crate::menu::Of::Channel("ses_player_guide".into());
@@ -291,6 +314,7 @@ pub(crate) fn moved(look: Look) -> Window {
         unsent: false,
         was_in: Some(types::Deleted { name: Some("rose-bed".into()) }),
         replaces: true,
+        afresh: false,
     });
     stage
 }
