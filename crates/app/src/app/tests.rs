@@ -3992,23 +3992,41 @@ fn the_question_about_terminals_names_what_runs_and_both_answers_do_what_they_sa
 /// What is typed in a web page is nowhere else. Closing it anyway goes on to the question about the terminals.
 #[test]
 fn a_window_asks_before_unsaved_changes_in_web_pages_are_lost() {
+    let asks = |app: &mut App, since: Duration| {
+        let since = Instant::now() - since;
+        app.leaves = Some(closing::Leaves::Unsaved(vec!["Order a lamp".into()], since));
+    };
     for (key, goes_on) in [("closing-stay", false), ("closing-anyway", true)] {
         let mut app = closes_with_the_team().0;
-        app.leaves = Some(closing::Leaves::Unsaved(vec!["Order a lamp".into()]));
+        asks(&mut app, Duration::ZERO);
         let mut drawn = host::draw(app, (900.0, 700.0), crate::view::view);
         let words = host::words(&mut drawn);
         for says in ["A web page has unsaved changes", "Order a lamp", "lost when the app closes"] {
             assert!(words.contains(says), "{says}: {words}");
         }
+        // Nobody can have read it yet: a click, Enter and Escape were meant for something else.
+        host::click(&mut drawn, key);
+        for key in [rune::Key::Enter, rune::Key::Escape] {
+            drawn.key(rune::KeyEvent { key, mods: rune::Mods::NONE });
+            drawn.frame(1.0 / 60.0);
+        }
+        assert!(matches!(drawn.state.leaves, Some(closing::Leaves::Unsaved(..))), "{key} was too early");
+        drawn.update(|s, _| asks(s, Duration::from_secs(1)));
+        drawn.frame(1.0 / 60.0);
         host::click(&mut drawn, key);
         assert!(drawn.state.closing.is_none(), "{key}");
         assert_eq!(matches!(drawn.state.leaves, Some(closing::Leaves::Asked(..))), goes_on, "{key}");
     }
-    // "×" once more means the pages, and not what runs in the terminals.
+    // "×" once more is no answer, however long the question stands: it may be the second half of a double click.
     let (mut app, tx) = (closes_with_the_team().0, &mut Tx::default());
-    app.leaves = Some(closing::Leaves::Unsaved(vec!["Order a lamp".into()]));
-    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
-    assert!(matches!(app.leaves, Some(closing::Leaves::Asked(..))));
+    for since in [0, 1, 60].map(Duration::from_secs) {
+        asks(&mut app, since);
+        assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+        assert!(matches!(app.leaves, Some(closing::Leaves::Unsaved(..))), "after {since:?}");
+        app.leaves = Some(closing::Leaves::Pages(Instant::now() - since));
+        assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+        assert!(matches!(app.leaves, Some(closing::Leaves::Pages(..))), "the pages haven't answered, after {since:?}");
+    }
 }
 
 /// Many press Enter on a question. In the text box behind it, that would send what isn't finished.

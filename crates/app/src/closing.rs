@@ -21,6 +21,9 @@ use crate::parts::{display, voice};
 
 /// Until then it only looks as if the window took a moment.
 const SAYS: Duration = Duration::from_secs(1);
+/// So long nobody can have read a question, and what is pressed was meant for something else, such as the second half of a
+/// double click.
+const READS: Duration = Duration::from_millis(500);
 /// The longest that a window waits.
 const LONGEST: Duration = Duration::from_secs(10);
 /// How long the server may take to say what runs in terminals. It gives up by itself a little earlier, and takes half a second for 500 conversations.
@@ -32,8 +35,8 @@ const LINES: usize = 4;
 pub enum Leaves {
     /// The web pages were asked whether something in them isn't saved.
     Pages(Instant),
-    /// The person decides: these have something.
-    Unsaved(Vec<String>),
+    /// The person decides: these have something. Since when that stands there.
+    Unsaved(Vec<String>, Instant),
     /// The server was asked.
     Asked(Ticket, Instant),
     /// The person decides. `None`: the server didn't say.
@@ -54,13 +57,13 @@ fn sends(s: &App) -> bool {
     s.store.offline.is_none() && s.text_box.state.drafts().any(Draft::sending)
 }
 
-/// The person closes the window. A second time means at once.
+/// The person closes the window. A second time means at once, but it is no answer to the question about web pages: it can be
+/// a double click, and what is lost in a page is gone.
 pub fn asked(s: &mut App, tx: &mut Tx) -> CloseResponse {
     match s.leaves {
         // Nothing was said yet, so a second time can't mean that it may end.
-        Some(Leaves::Asked(_, since) | Leaves::Pages(since)) if since.elapsed() < SAYS => return CloseResponse::Defer,
-        // The question about the terminals is still to come.
-        Some(Leaves::Pages(_) | Leaves::Unsaved(_)) => return after_pages(s, tx),
+        Some(Leaves::Asked(_, since)) if since.elapsed() < SAYS => return CloseResponse::Defer,
+        Some(Leaves::Pages(_) | Leaves::Unsaved(..)) => return CloseResponse::Defer,
         Some(_) => return CloseResponse::Close,
         None if s.closing.is_some() => return CloseResponse::Close,
         None => {}
@@ -80,7 +83,7 @@ fn pages_said(s: &mut App, unsaved: Vec<String>, tx: &mut Tx) -> CloseResponse {
     if unsaved.is_empty() {
         return after_pages(s, tx);
     }
-    s.leaves = Some(Leaves::Unsaved(unsaved));
+    s.leaves = Some(Leaves::Unsaved(unsaved, Instant::now()));
     CloseResponse::Defer
 }
 
@@ -187,7 +190,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         Some(Leaves::Runs(Some(programs))) if programs.is_empty() => {
             goes_on(s, tx);
         }
-        Some(Leaves::Runs(_) | Leaves::Unkept(_) | Leaves::Unsaved(_)) => return false,
+        Some(Leaves::Runs(_) | Leaves::Unkept(_) | Leaves::Unsaved(..)) => return false,
         Some(Leaves::Pages(_)) => unreachable!("that is above"),
         None => {}
     }
@@ -214,7 +217,7 @@ pub fn layer(s: &App) -> Option<El> {
             return Some(dialog(s, "Checking your web pages", Vec::new(), words, closes_pages));
         }
         Some(Leaves::Asked(..) | Leaves::Pages(_)) => return None,
-        Some(Leaves::Unsaved(pages)) => {
+        Some(Leaves::Unsaved(pages, _)) => {
             let title =
                 if let [_] = &**pages { "A web page has unsaved changes" } else { "Web pages have unsaved changes" };
             let lines = pages.iter().map(|page| look::unseen::spelled(page)).collect();
@@ -265,13 +268,28 @@ fn ends_in_terminals(s: &App, programs: Option<&[Running]>) -> Option<El> {
     Some(dialog(s, title, lines, words, goes_on))
 }
 
+/// Whether a question about web pages stands there for so short that no answer can be meant for it.
+fn is_unread(s: &App) -> bool {
+    match &s.leaves {
+        Some(Leaves::Pages(since)) => since.elapsed() < SAYS + READS,
+        Some(Leaves::Unsaved(_, since)) => since.elapsed() < READS,
+        _ => false,
+    }
+}
+
 fn closes_pages(s: &mut App, tx: &mut Tx) {
+    if is_unread(s) {
+        return;
+    }
     if matches!(after_pages(s, tx), CloseResponse::Close) {
         tx.close_window();
     }
 }
 
 fn stays(s: &mut App, _: &mut Tx) {
+    if is_unread(s) {
+        return;
+    }
     (s.closing, s.leaves) = (None, None);
 }
 
