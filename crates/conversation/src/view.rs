@@ -71,11 +71,6 @@ pub(crate) fn rows_key(session: &str) -> String {
     format!("rows-{session}")
 }
 
-/// The key of the list of the rows in the chat of `session`.
-pub(crate) fn rows_key(session: &str) -> String {
-    format!("rows-{session}")
-}
-
 pub fn view_key(session: &str) -> String {
     format!("conversation-{session}")
 }
