@@ -299,7 +299,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
                  write the overview on Home isn't counted, because OpenCode doesn't tell it.";
     let spent =
         col().w_full().gap(space::M).child(head).child(all).child(by_project).child(bits::note(look, about).wrap());
-    bits::page(look, "usage", vec![limits, spent])
+    let part = |key: &str, about, content| look::Part { key: key.to_owned(), about, content };
+    let parts = vec![part("limits", 400.0, limits), part("spent", 500.0, spent)];
+    look::page(look, s.pages(), H::pages, "usage", None, None, parts)
 }
 
 fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {

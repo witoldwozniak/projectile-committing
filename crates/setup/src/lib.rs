@@ -234,9 +234,17 @@ impl State {
     }
 }
 
+/// What stands on the page, for a search from elsewhere. Until this computer was looked at it is what the app always needs.
+pub fn words<H: SetupHost>(s: &H) -> String {
+    let rows = s.setup().rows.iter().flatten().map(|row| format!("{} {}", row.title, row.why));
+    format!("programs git name email address github sound notifications {}", rows.collect::<Vec<_>>().join(" "))
+}
+
 /// A window with the page in it: the main one, or a small one before there is a team.
 pub trait SetupHost: Sized + 'static {
     fn look(&self) -> &Look;
+    /// What is known of the pages that were drawn, for [`look::page()`].
+    fn pages(&self) -> &look::Pages;
     fn setup(&self) -> &State;
     fn setup_mut(&mut self) -> &mut State;
     /// Hands it to the program, and starts that when it doesn't run. What goes wrong comes as [`breaks`].

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use look::{Look, Mark, Ringed, corner, size, space, text};
-use rune::{El, ScrollSpec, Tx, col, el, row, spacer};
+use rune::{El, Tx, col, el, row, spacer};
 use rune_kit::{Switch, TextInput};
 use serde_json::json;
 use types::{AGENTS_TOKEN, ProjectCommand, Reach, Secret, Setup};
@@ -12,7 +12,6 @@ use crate::found::{EnvrcState, Found, Kind, PassState, Source, Trouble};
 use crate::write::{self, Block};
 use crate::{Run, State, ToolsHost, change, change_all, decide, known, rules, secretish};
 
-pub(crate) const WIDTH: f32 = 960.0;
 pub const REACHES: [(Reach, &str, &str); 4] = [
     (Reach::Freely, "freely", "Freely"),
     (Reach::LookOnly, "look", "Look only"),
@@ -47,39 +46,33 @@ pub(crate) fn secrets_of<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
 pub fn view<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
     let look = s.look();
     let page = page(s, home);
+    let above: Vec<El> = page.differs().into_iter().chain(page.troubles()).collect();
+    let above = (!above.is_empty()).then(|| col().w_full().gap(space::L).children(above));
     let sections = [
-        page.differs(),
-        page.troubles(),
-        page.held(),
-        Some(page.tools()),
-        Some(page.variables()),
-        Some(page.secrets()),
-        Some(page.commands()),
-        Some(page.worktrees()),
-        page.switches(),
-        Some(rules::section_of(s, home)),
-        Some(page.share()),
-        Some(page.limits()),
+        ("held", 300.0, page.held()),
+        ("tools", 700.0, Some(page.tools())),
+        ("variables", 260.0, Some(page.variables())),
+        ("secrets", 320.0, Some(page.secrets())),
+        ("commands", 320.0, Some(page.commands())),
+        ("worktrees", 260.0, Some(page.worktrees())),
+        ("switches", 260.0, page.switches()),
+        ("rules", 320.0, Some(rules::section_of(s, home))),
+        ("share", 200.0, Some(page.share())),
+        ("limits", 320.0, Some(page.limits())),
     ];
-    let inside =
-        col().w_full().max_w(WIDTH).px(space::XL).pb(space::XL).gap(space::XL).children(sections.into_iter().flatten());
+    let parts = sections
+        .into_iter()
+        .filter_map(|(key, about, content)| Some(look::Part { key: format!("setup-{key}"), about, content: content? }));
+    let parts = parts.collect();
+    let scrolls = look::page(look, s.pages(), H::pages, "setup-scroll", above, None, parts);
     col()
         .key("setup-page")
-        .role("main")
         .w_full()
         .h_full()
         .fill(look.chat)
         .child(page.heading())
         .child(look::line_across(look))
-        .child(
-            col()
-                .key("setup-scroll")
-                .grow(1.0)
-                .min_h(0.0)
-                .w_full()
-                .scroll(ScrollSpec::default())
-                .child(inside.pt(space::L)),
-        )
+        .child(scrolls.min_h(0.0))
 }
 
 fn setup_of<H: ToolsHost>(s: &H, home: Option<&str>) -> Setup {

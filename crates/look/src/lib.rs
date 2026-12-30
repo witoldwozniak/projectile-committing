@@ -5,6 +5,7 @@
 
 mod elements;
 pub mod motion;
+pub mod page;
 pub mod unseen;
 
 use std::sync::Arc;
@@ -16,6 +17,7 @@ pub use elements::{
     Mark, Ringed, badge, button, icon_button, line_across, line_down, mark, picture, project, reaction, ring_over,
     ringed_link, rings, wrapping_button,
 };
+pub use page::{Pages, Part, page};
 
 /// The fonts, for `AppSpec::fonts` and `AppSpec::families`: Inter and IBM Plex Mono, both under the SIL Open Font License.
 pub const FONTS: &[&[u8]] = rune_theme_opencode::FONTS;

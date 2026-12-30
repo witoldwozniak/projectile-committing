@@ -12,7 +12,7 @@ use types::{Command, Item, Message, Time};
 
 use crate::bits;
 use crate::doing::{is_away, rests, whole_words, words};
-use crate::{ProjectsHost, channels, columns, home_open, menu, timeline, work};
+use crate::{ProjectsHost, channels, columns, home_open, menu, settings, timeline, work};
 
 /// The most that is listed of one kind.
 const MOST: usize = 40;
@@ -58,6 +58,7 @@ pub struct Finder {
 struct Index {
     commands: Vec<Entry>,
     places: Vec<Entry>,
+    settings: Vec<Entry>,
     /// Both the newest first.
     messages: Vec<Entry>,
     happened: Vec<Entry>,
@@ -83,6 +84,8 @@ const HOLDS: f64 = 2.0;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     Go(Place),
+    /// Opens the settings at the line with this key.
+    Setting(String),
     /// A command of the text box in this session, by [`Offered::id`].
     Run(String, String),
     Swap,
@@ -97,7 +100,7 @@ pub enum Act {
 pub struct Found {
     group: &'static str,
     pub title: String,
-    note: String,
+    pub(crate) note: String,
     pub act: Act,
     /// It can't be done right now, and `note` says why.
     pub off: bool,
@@ -230,7 +233,13 @@ impl Index {
             |found: Found| Entry { lower: format!("{} {}", found.title, found.note).to_lowercase(), found, at: 0 };
         let commands = commands(s).into_iter().map(entry).collect();
         let places = places(s).into_iter().map(entry).collect();
-        Index { commands, places, messages: messages(s), happened: happened(s), ..Index::default() }
+        let settings = settings::hits(s).into_iter().map(|hit| {
+            let act = Act::Setting(hit.key);
+            let found = Found { group: "Settings", title: hit.words, note: hit.section.into(), act, off: false };
+            Entry { lower: hit.all, found, at: 0 }
+        });
+        let settings = settings.collect();
+        Index { commands, places, settings, messages: messages(s), happened: happened(s), ..Index::default() }
     }
 
     fn find(&self, mode: Mode, query: &str) -> Vec<Found> {
@@ -251,10 +260,12 @@ impl Index {
         };
         let (commands, places) = (named(&self.commands), named(&self.places));
         let (messages, happened) = (said(&self.messages), said(&self.happened));
+        // There are many, so they are only looked for too.
+        let settings = if words.is_empty() { Vec::new() } else { named(&self.settings) };
         match mode {
             Mode::Folder => Vec::new(),
-            Mode::Commands => [commands, places, messages, happened].into_iter().flatten().collect(),
-            Mode::Search => [messages, happened, places, commands].into_iter().flatten().collect(),
+            Mode::Commands => [commands, places, settings, messages, happened].into_iter().flatten().collect(),
+            Mode::Search => [messages, happened, places, commands, settings].into_iter().flatten().collect(),
         }
     }
 }
@@ -288,7 +299,7 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
     }
     add("Home", "What waits for you", Act::Go(Place::Home));
     add("Usage", "/usage", Act::Go(Place::Usage));
-    add("Accounts", "Sign in at services with models", Act::Go(Place::Accounts(None)));
+    add("AI providers", "Connect services with models", Act::Go(Place::Accounts(None)));
     add("Settings", "Ctrl+,", Act::Go(Place::Settings));
     add("Set up", "What the app needs from this computer", Act::Go(Place::SetUp));
     if let Place::Session(here) = s.place() {
@@ -434,6 +445,10 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
     s.projects_mut().finder = None;
     match act {
         Act::Go(place) => s.go(place, tx),
+        Act::Setting(key) => {
+            s.go(Place::Settings, tx);
+            settings::show(s, key);
+        }
         Act::Run(session, id) => s.run_command(&session, &id, tx),
         Act::Swap => columns::swap(s, tx),
         Act::Put(session, true) if !rests(s, &session) => {

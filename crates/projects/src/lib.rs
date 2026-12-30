@@ -48,6 +48,7 @@ pub use notes::{
     questions, questions_gone, show as show_note, take_back as take_back_note,
 };
 pub use scenes::scenes;
+pub use settings::More as MoreSettings;
 pub use settings::{delivered as delivered_versions, delivers, rest};
 pub use strip::view as strip;
 
@@ -73,6 +74,7 @@ pub struct State {
     timeline: timeline::State,
     usage: usage::State,
     versions: settings::Versions,
+    settings: settings::Page,
     notes: notes::Notes,
     asks: asks::Asks,
     settled: settled::Settled,
@@ -166,9 +168,14 @@ pub trait ProjectsHost: Host {
     /// Since it was offered, the session may be gone, or something may have taken the text box's place.
     fn run_command(&mut self, session: &str, id: &str, tx: &mut Tx);
 
-    /// Sections of other parts for the settings page, each with its title.
-    fn more_settings(&self) -> Vec<(&'static str, El)> {
+    /// Sections of other parts for the settings page.
+    fn more_settings(&self) -> Vec<settings::More> {
         Vec::new()
+    }
+
+    /// What is on the page `place` that the settings lead to, in words, so that the search finds it there.
+    fn stands_on(&self, _: &Place) -> String {
+        String::new()
     }
 }
 
@@ -276,6 +283,10 @@ pub fn page<H: ProjectsHost>(s: &H) -> Place {
 
 /// Turns to the page `place`. The window calls it before it shows the start screen.
 pub fn turn_to<H: ProjectsHost>(s: &mut H, place: Place) {
+    let leaves = s.projects().page == Page::Settings && place != Place::Settings;
+    if leaves {
+        settings::leave(s);
+    }
     s.projects_mut().page = match place {
         Place::Usage => Page::Usage,
         Place::Settings => Page::Settings,
@@ -458,7 +469,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= columns::poll(s, tx);
     changed |= finder::poll(s, tx);
     usage::poll(s, tx);
-    changed |= settings::poll(s, tx);
+    changed |= settings::poll(s, tx) | settings::poll_page(s, tx);
     changed |= asks::poll(s, tx);
     changed |= read_thread(s);
     changed |= notes::poll(s, tx);
@@ -520,6 +531,8 @@ pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.is_command('k') {
         finder::open(s, Mode::Commands, tx);
+    } else if ev.is_command('f') && s.place() == Place::Settings && !open {
+        settings::search(tx);
     } else if ev.is_command('f') {
         finder::open(s, Mode::Search, tx);
     } else if ev.is_command(',') {

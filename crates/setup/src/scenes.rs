@@ -12,6 +12,7 @@ const EXAMPLE: &str = include_str!("../../../format/setup.json");
 
 pub(crate) struct Window {
     look: Look,
+    pages: look::Pages,
     pub state: State,
     pub asked: Vec<Ask>,
     /// Whether this is the window before there is a team, and how often it started one.
@@ -24,6 +25,9 @@ pub(crate) struct Window {
 impl SetupHost for Window {
     fn look(&self) -> &Look {
         &self.look
+    }
+    fn pages(&self) -> &look::Pages {
+        &self.pages
     }
     fn setup(&self) -> &State {
         &self.state
@@ -68,6 +72,7 @@ pub(crate) fn tell(name: &str) -> Tell {
 pub(crate) fn empty(look: Look) -> Window {
     Window {
         look,
+        pages: look::Pages::default(),
         state: State::default(),
         asked: Vec::new(),
         starts: true,

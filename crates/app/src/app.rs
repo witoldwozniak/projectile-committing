@@ -106,6 +106,7 @@ pub struct App {
     /// Copies of what no file has, for when the window crashes.
     pub crash: crash::Copies,
     pub voice: voice::Part,
+    pub pages: look::Pages,
     /// The window's clock at the last frame, and when that was. Without a change nothing is drawn, and it stands still.
     pub frame: (f64, Instant),
     tracker_there: Tracked,
@@ -202,6 +203,7 @@ impl App {
             pointing: pointing::Part::default(),
             crash: crash::Copies::default(),
             voice: voice::Part::default(),
+            pages: look::Pages::default(),
             frame: (0.0, Instant::now()),
             tracker_there: Tracked::There,
             missing: crate::missing::Part::default(),
@@ -1145,6 +1147,9 @@ impl App {
 impl Host for App {
     fn look(&self) -> &Look {
         &self.look
+    }
+    fn pages(&self) -> &look::Pages {
+        &self.pages
     }
     fn store(&self) -> &Store {
         &self.store

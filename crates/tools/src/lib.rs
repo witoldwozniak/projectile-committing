@@ -28,6 +28,14 @@ pub use page::view;
 mod allow_tests;
 pub use write::{Block, put, rules as rules_text, setup as setup_text};
 
+/// What stands on the page, for a search from elsewhere.
+pub fn words<H: ToolsHost>(_: &H) -> String {
+    let tools: Vec<&str> = known::all().iter().map(|known| &*known.name).collect();
+    let sections =
+        "Command-line tools Variables Secrets Own commands New worktrees MCP servers and skills Rules Limits";
+    format!("{sections} {}", tools.join(" "))
+}
+
 pub fn scenes() -> Vec<Scene> {
     scenes::scenes()
 }

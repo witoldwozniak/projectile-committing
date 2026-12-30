@@ -334,6 +334,10 @@ pub fn before_dictation(s: &App) -> dictation::First {
 }
 
 /// For the settings page.
+pub fn words(s: &App) -> String {
+    voice_view::words(s)
+}
+
 pub fn settings(s: &App) -> El {
     voice_view::settings(s)
 }
