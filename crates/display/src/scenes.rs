@@ -280,7 +280,15 @@ fn unread(look: Look) -> Window {
     let why = "/work/lighthouse belongs to another user of this computer, so Git doesn't read it. It says:\nfatal: detected \
                dubious ownership in repository at '/work/lighthouse'\nTo add an exception for this directory, call:\n\n\t\
                git config --global --add safe.directory /work/lighthouse";
-    stage.display_mut().changes.failed(&id, why);
+    stage.display_mut().changes.failed(&id, &Refusal::Failed(why.into()));
+    stage
+}
+
+fn no_git(look: Look) -> Window {
+    let mut stage = one(look, changes());
+    let id = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    let why = "The folder /work/lighthouse has no Git, so changes can't be shown.";
+    stage.display_mut().changes.failed(&id, &Refusal::NoRepository(why.into()));
     stage
 }
 
@@ -582,6 +590,7 @@ pub fn scenes() -> Vec<Scene> {
         ),
         Scene::new("display/changes-comment", "A comment on a changed line", ONE, noted, draw),
         Scene::new("display/changes-unread", "Changes that Git can't look at, and why", ONE, unread, draw),
+        Scene::new("display/changes-no-git", "A folder without Git, and the way to start it", ONE, no_git, draw),
         Scene::new("display/asked-parts", "The same in two parts, with hidden characters", ONE, asked_in_parts, draw),
         Scene::new("display/asked-move", "A file that would move over another one", ONE, asked_move, draw),
         Scene::new("display/asked", "What a request would change in a file", ONE, asked_change, draw),

@@ -127,10 +127,15 @@ pub enum Command {
         path: String,
     },
     /// Reads what changed in `directory` since the last commit, or since the branch left the main one
-    /// ([`Update::Changes`]).
+    /// ([`Update::Changes`]). [`Refusal::NoRepository`] when nothing keeps versions there.
     Changes {
         directory: String,
         since: Since,
+    },
+    /// Starts a repository in `directory`, which has none, and commits nothing. Only for a click of the user. Refused while
+    /// an agent there waits for an answer: the harness would forget the question.
+    StartGit {
+        directory: String,
     },
 
     // Talking
@@ -381,6 +386,8 @@ pub enum Refusal {
         why: String,
         path: String,
     },
+    /// Neither the folder nor one above it is a repository. [`Command::StartGit`] makes it one.
+    NoRepository(String),
     /// It was changed by somebody else since, so nothing was done.
     Changed(String),
     /// It would overwrite files that may hold something of the person's, so nothing was done. The command can be given
@@ -705,6 +712,7 @@ impl Refusal {
         match self {
             Refusal::NotSupported(why)
             | Refusal::Failed(why)
+            | Refusal::NoRepository(why)
             | Refusal::Changed(why)
             | Refusal::NoFile { why, .. }
             | Refusal::Overwrites { why, .. }
