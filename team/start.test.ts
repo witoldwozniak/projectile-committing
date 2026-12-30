@@ -1,14 +1,16 @@
 // The start script with a real OpenCode server, and stand-ins for the window, the model, Proton Pass and the desktop.
 
+import { Database } from "bun:sqlite"
 import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, statSync } from "node:fs"
+import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, statSync } from "node:fs"
 import { connect as reach, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { send } from "./control.ts"
-import { START } from "./desktop/files.ts"
+import { launcher, menuEntry, START } from "./desktop/files.ts"
 import { shown, waits } from "./terminals.ts"
 import { testPort } from "./test-port.ts"
+import { exchange, places } from "./versions.ts"
 
 setDefaultTimeout(30_000)
 
@@ -101,6 +103,9 @@ afterEach(async () => {
 		each.kill()
 		await each.exited
 	}
+	// A version of the app that another one started belongs to nobody here.
+	for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
+		if (commandOf(pid).includes(`${home}/.local/share/projectile-committing/app/team/start.ts`)) process.kill(Number(pid))
 	rmSync(home, { recursive: true, force: true })
 })
 
@@ -1226,4 +1231,251 @@ test("in a terminal: the team outlives its window, Enter opens it again, and the
 	input.end()
 	expect(await team.exited).toBe(0)
 	expect(await serverRuns()).toBe(false)
+})
+
+/** A version of the app as the installer leaves it, whose windows write down its name. `does` is what each does then. */
+function version(name: string, where: "app" | "next", does = "") {
+	const { [where]: folder, app } = places(join(home, ".local/share/projectile-committing"))
+	for (const file of [...START, "config", "package.json"]) {
+		mkdirSync(dirname(join(folder, "team", file)), { recursive: true })
+		cpSync(join(import.meta.dir, file), join(folder, "team", file), { recursive: true })
+	}
+	mkdirSync(join(folder, "crates/delivery"), { recursive: true })
+	symlinkSync(join(import.meta.dir, "../crates/delivery/plugin"), join(folder, "crates/delivery/plugin"))
+	symlinkSync(join(import.meta.dir, "node_modules"), join(folder, "team/node_modules"))
+	mkdirSync(join(folder, "desktop/applications"), { recursive: true })
+	writeFileSync(join(folder, "desktop/applications/app.desktop"), menuEntry(name, "/app"))
+	writeFileSync(join(folder, "built.json"), JSON.stringify({ commit: name, changed: false, from: "/" }))
+	writeFileSync(join(folder, "projectile-committing"), launcher(app, process.execPath))
+	mkdirSync(join(folder, "bin"))
+	writeFileSync(join(folder, "bin/projectile-committing"), `#!/bin/sh
+	if [ "$1" = --problem ]; then printf '%s\n' "$2" >> "$HOME/problems"; exit; fi
+	if [ "$1" = --setup ]; then echo x >> "$HOME/setups"; . "$HOME/set-up"; fi
+	echo "${name} $(printf %s "$PROJECTILE_COMMITTING_SAYS" | tr '\\n' ' ')" >> "$HOME/versions"
+	echo $PPID > "$HOME/team-of-${name}"
+	${does}
+	while [ ! -e "$HOME/close-${name}" ]; do sleep 0.05; done
+	exit "$(cat "$HOME/close-${name}")"\n`)
+	for (const file of ["projectile-committing", "bin/projectile-committing"]) chmodSync(join(folder, file), 0o755)
+}
+
+const versions = () => written("versions").split("\n").filter(Boolean)
+const kept = () => places(join(home, ".local/share/projectile-committing"))
+const commitOf = (folder: string) => (existsSync(folder) ? JSON.parse(readFileSync(join(folder, "built.json"), "utf8")).commit : undefined)
+
+/** Starts the app from its menu entry, and has the test end whatever it leads to. */
+function openApp(extra: Record<string, string> = {}) {
+	rmSync(join(home, "bin/projectile-committing"), { force: true })
+	const { PATH: _, ...env } = process.env
+	const child = Bun.spawn([join(kept().app, "projectile-committing")], {
+		env: { ...env, PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, XDG_DATA_HOME: undefined, PROJECTILE_COMMITTING_PORT: String(port), PROJECTILE_COMMITTING_QUIET_MS: "500", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG_CONTENT: JSON.stringify(config), ...extra },
+		stdio: ["ignore", "ignore", "inherit"],
+	})
+	started.push(child)
+	return child
+}
+
+/** Closes the windows of `name`, and waits until its team has ended. */
+async function close(name: string, code = 0) {
+	const team = Number(written(`team-of-${name}`))
+	writeFileSync(join(home, `close-${name}`), String(code))
+	await until(`the team of ${name} to end`, () => commandOf(String(team)) === "")
+}
+
+test("a new version that waits takes the place of the app when a window asks for the restart, and the one before stays", async () => {
+	version("one", "app")
+	const app = openApp()
+	await until("the window", () => versions().length === 1)
+	version("two", "next")
+	await Bun.sleep(300)
+	// Nothing happens by itself.
+	expect([commitOf(kept().app), commitOf(kept().next)]).toEqual(["one", "two"])
+	writeFileSync(join(home, "close-one"), "12")
+	await until("the new version", () => versions().length === 2)
+	expect(versions()).toEqual(["one ", "two "])
+	expect(await app.exited).toBe(0)
+	expect([commitOf(kept().app), commitOf(kept().old), commitOf(kept().next)]).toEqual(["two", "one", undefined])
+	expect([kept().first, kept().returned].filter((path) => existsSync(path))).toEqual([])
+	// The entry of the menu is the new one's.
+	expect(readFileSync(join(home, ".local/share/applications/app.desktop"), "utf8")).toContain("Icon=two")
+	await close("two")
+	expect(written("problems")).toBe("")
+})
+
+test("a new version that waits comes with the next start too, and a restart without one opens the same", async () => {
+	version("one", "app")
+	version("two", "next")
+	openApp()
+	await until("the new version", () => versions().length === 1)
+	await until("its start to be over", () => !existsSync(kept().first))
+	writeFileSync(join(home, "close-two"), "12")
+	await until("the window again", () => versions().length === 2)
+	expect(versions()).toEqual(["two ", "two "])
+	await close("two")
+})
+
+test("a new version that doesn't start makes way for the one before, with the databases as that one knows them", async () => {
+	version("one", "app")
+	const tracker = join(home, ".local/share/projectile-committing/tracker.sqlite")
+	const layout = (...sql: string[]) => {
+		const database = new Database(tracker)
+		for (const each of sql) database.run(each)
+		const found = database.query("SELECT version FROM schema_migrations").all().map((row) => (row as { version: number }).version)
+		database.close()
+		return found
+	}
+	layout("CREATE TABLE schema_migrations(version INTEGER)", "INSERT INTO schema_migrations VALUES (1)")
+	version("two", "next", `${process.execPath} -e 'new (require("bun:sqlite").Database)(process.env.HOME + "/.local/share/projectile-committing/tracker.sqlite").run("INSERT INTO schema_migrations VALUES (2)")'; echo "no graphics" >&2; exit 101`)
+	openApp()
+	await until("the version before", () => versions().length === 2)
+	expect(versions()[0]).toBe("two ")
+	expect(versions()[1]).toStartWith("one The new version of the app didn't start, so the one before is back")
+	expect(versions()[1]).toEndWith("no graphics Its window stopped with an error.")
+	expect([commitOf(kept().app), commitOf(kept().old), commitOf(kept().next)]).toEqual(["one", undefined, undefined])
+	expect(JSON.parse(readFileSync(kept().returned, "utf8"))).toMatchObject({ commit: "two", restored: true, said: true })
+	expect(versions()[1]).toContain("what agents did in between is gone from their conversations")
+	expect(layout()).toEqual([1])
+	expect(existsSync(join(kept().aside, "tracker.sqlite"))).toBe(true)
+	await close("one")
+	// It is said once.
+	rmSync(join(home, "close-one"))
+	openApp()
+	await until("the next start", () => versions().length === 3)
+	expect(versions()[2]).toBe("one ")
+	await close("one")
+})
+
+test("a first start may take long while the new version works", async () => {
+	version("one", "app")
+	version("two", "next")
+	// OpenCode brings its data along before it answers.
+	rmSync(join(kept().next, "team/node_modules"))
+	const opencode = join(kept().next, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
+	mkdirSync(dirname(opencode), { recursive: true })
+	writeFileSync(opencode, `#!/bin/sh\nsleep 5\nexec ${join(import.meta.dir, "node_modules/@opencode/cli-linux-x64/bin/opencode")} "$@"\n`)
+	chmodSync(opencode, 0o755)
+	openApp({ PROJECTILE_COMMITTING_FIRST_MS: "2500" })
+	await until("the new version", () => versions().length === 1)
+	expect(versions()).toEqual(["two "])
+	await close("two")
+})
+
+test("a new version that hangs in its first start makes way too", async () => {
+	version("one", "app")
+	version("two", "next")
+	writeFileSync(join(kept().next, "team/start.ts"), "await Bun.sleep(60_000)")
+	openApp({ PROJECTILE_COMMITTING_FIRST_MS: "500" })
+	await until("the version before", () => versions().length === 1)
+	expect(versions()[0]).toStartWith("one The new version of the app didn't start")
+	await close("one")
+})
+
+test("a first start that nobody saw the end of is made again, and watched", async () => {
+	for (const [bad, last] of [[true, "one"], [false, "two"]] as const) {
+		for (const folder of Object.values(kept())) rmSync(folder, { recursive: true, force: true })
+		for (const file of ["versions", "close-one", "close-two"]) rmSync(join(home, file), { force: true })
+		version("one", "app")
+		version("two", "next")
+		// As a power cut leaves it.
+		renameSync(kept().app, kept().old)
+		renameSync(kept().next, kept().app)
+		writeFileSync(kept().first, JSON.stringify({ commit: "two", folder: statSync(kept().app).ino }))
+		if (bad) writeFileSync(join(kept().app, "team/start.ts"), "a mistake (")
+		openApp()
+		await until("a window", () => versions().length === 1)
+		expect(versions()[0]).toStartWith(`${last} `)
+		await until("the start to be over", () => !existsSync(kept().first))
+		expect(commitOf(kept().app)).toBe(last)
+		await close(last)
+	}
+})
+
+test("without room for a copy of the databases nothing changes, and the window says why", async () => {
+	version("one", "app")
+	version("two", "next")
+	// Copying a folder fails, as a full disk does.
+	mkdirSync(join(home, ".local/share/projectile-committing/tracker.sqlite"))
+	openApp()
+	await until("the window", () => versions().length === 1)
+	expect(versions()[0]).toStartWith("one The new version wasn't put in place, because what you have can't be copied first")
+	expect([commitOf(kept().app), commitOf(kept().next)]).toEqual(["one", "two"])
+	await close("one")
+})
+
+test("a window that sets something up doesn't make a new version count as started", async () => {
+	version("one", "app")
+	version("two", "next", "exit 101")
+	// Something is missing that the new version needs, and it takes the user longer than a window has to stay.
+	const git = readFileSync(join(home, ".gitconfig"), "utf8")
+	rmSync(join(home, ".gitconfig"))
+	writeFileSync(join(home, "git"), git)
+	writeFileSync(join(home, "set-up"), 'sleep 4; cp "$HOME/git" "$HOME/.gitconfig"; exit 11')
+	openApp()
+	await until("the version before", () => versions().some((line) => line.startsWith("one ")))
+	expect(written("setups")).toBe("x\n")
+	expect(commitOf(kept().app)).toBe("one")
+	await close("one")
+})
+
+test("a new version that is closed while something is still missing has its first start the next time", async () => {
+	version("one", "app")
+	version("two", "next")
+	const git = readFileSync(join(home, ".gitconfig"), "utf8")
+	rmSync(join(home, ".gitconfig"))
+	writeFileSync(join(home, "set-up"), "exit 0")
+	expect(await openApp().exited).toBe(0)
+	expect([commitOf(kept().app), commitOf(kept().old), existsSync(kept().first)]).toEqual(["two", "one", true])
+	writeFileSync(join(home, ".gitconfig"), git)
+	openApp()
+	await until("the start to be over", () => !existsSync(kept().first))
+	expect(versions()).toEqual(["two "])
+	await close("two")
+})
+
+test("a change of places that was cut off after any step goes on at the next start", async () => {
+	for (const cut of ["there", "back"] as const) {
+		for (const folder of Object.values(kept())) rmSync(folder, { recursive: true, force: true })
+		for (const file of ["versions", "close-one", "close-two"]) rmSync(join(home, file), { force: true })
+		version("one", "app")
+		version("two", "next")
+		const folder = statSync(kept().next).ino
+		exchange(kept().app, kept().next)
+		expect([commitOf(kept().app), statSync(kept().app).ino]).toEqual(["two", folder])
+		writeFileSync(kept().first, JSON.stringify({ commit: "two", folder }))
+		if (cut === "back") {
+			// It hadn't started, and the version before was in its place again.
+			renameSync(kept().next, kept().old)
+			exchange(kept().old, kept().app)
+		}
+		openApp()
+		await until("a window", () => versions().length === 1)
+		await until("the start to be over", () => !existsSync(kept().first))
+		const [last, before] = cut === "back" ? ["one", undefined] : ["two", "one"]
+		expect([cut, versions(), commitOf(kept().app), commitOf(kept().old), commitOf(kept().next)]).toEqual([cut, [`${last} `], last, before, undefined])
+		await close(last!)
+	}
+})
+
+test("a note that a power cut left half written keeps nobody from starting", async () => {
+	for (const half of ["", '{"commit":"tw']) {
+		for (const folder of Object.values(kept())) rmSync(folder, { recursive: true, force: true })
+		for (const file of ["versions", "close-two", "problems"]) rmSync(join(home, file), { force: true })
+		version("one", "app")
+		version("two", "next")
+		writeFileSync(kept().first, half)
+		writeFileSync(kept().returned, half)
+		openApp()
+		await until("a window or a problem", () => versions().length === 1 || written("problems") !== "")
+		expect([half, written("problems"), versions()]).toEqual([half, "", ["two "]])
+		await until("the start to be over", () => !existsSync(kept().first))
+		expect([commitOf(kept().app), commitOf(kept().old)]).toEqual(["two", "one"])
+		await close("two")
+		// The one about a version that came back, when no other waits.
+		writeFileSync(kept().returned, half)
+		for (const file of ["versions", "close-two"]) rmSync(join(home, file), { force: true })
+		openApp()
+		await until("the window again", () => versions().length === 1 || written("problems") !== "")
+		expect([written("problems"), versions()]).toEqual(["", ["two "]])
+		await close("two")
+	}
 })

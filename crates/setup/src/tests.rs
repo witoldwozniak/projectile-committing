@@ -5,7 +5,7 @@ use rune::{Key, KeyEvent, Mods, Runtime};
 use crate::scenes::{Window, draw, empty, example, first, tell, there};
 use crate::{Ask, Tell, breaks, check, closes, hear};
 
-const SIZE: (f32, f32) = (720.0, 1800.0);
+const SIZE: (f32, f32) = (720.0, 2200.0);
 
 fn open(s: Window) -> Runtime<Window> {
     drawn(s, SIZE, draw)

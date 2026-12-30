@@ -2,7 +2,7 @@
 //! that gets one. The team says it when it opens the window (`team/start.ts`).
 
 use host::{Host as _, Place};
-use look::{space, text};
+use look::{size, space, text};
 use rune::{El, Tx, row};
 use serde_json::json;
 
@@ -42,9 +42,9 @@ pub fn poll(s: &mut App) -> bool {
 pub fn view(s: &App) -> Option<El> {
     let look = s.look();
     let words = rune::text(s.no_github.clone()?).font(text::SMALL).color(look.waits).selectable(true).wrap_anywhere();
-    let set_up = look::button(look, "no-github-set-up", "Set it up").h(24.0).px(space::S);
+    let set_up = look::button(look, "no-github-set-up", "Set it up").h(size::LOW).px(space::S);
     let set_up = set_up.on_press(|s: &mut App, tx: &mut Tx| s.go(Place::SetUp, tx));
-    let hide = look::button(look, "no-github-hide", "Hide").h(24.0).px(space::S);
+    let hide = look::button(look, "no-github-hide", "Hide").h(size::LOW).px(space::S);
     let hide = hide.on_press(|s: &mut App, _: &mut Tx| hides(s));
     let line = row().key("no-github").role("status").w_full().px(space::L).py(space::XS).gap(space::S);
     Some(line.items_center().justify_center().child(words.shrink().min_w(0.0)).child(set_up).child(hide))

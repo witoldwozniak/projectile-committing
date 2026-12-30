@@ -27,7 +27,7 @@ const CLAUDE: &str = "claude-agent";
 /// How many that were looked for show at once.
 const SHOWN: usize = 12;
 /// The square with the letters of a provider.
-const LETTERS: f32 = 22.0;
+const LETTERS: f32 = 26.0;
 /// Seconds between two looks at how a sign-in in the browser is going.
 const LOOK: f64 = 1.0;
 const KEPT: &str =
