@@ -12,7 +12,7 @@ use types::{Message, Time};
 
 use crate::bits;
 use crate::doing::{is_away, rests, whole_words, words};
-use crate::{ProjectsHost, channels, columns, home_open, menu, timeline, work};
+use crate::{ProjectsHost, channels, columns, home_open, list, menu, timeline, work};
 
 /// The most that is listed of one kind.
 const MOST: usize = 40;
@@ -484,6 +484,7 @@ fn open_folder<H: ProjectsHost>(s: &mut H, folder: String, tx: &mut Tx) {
         finder.fails(why);
         return tx.focus("finder-field", false);
     }
+    list::add(s, &folder);
     run(s, Act::Go(Place::New(folder)), tx);
 }
 

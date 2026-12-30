@@ -102,7 +102,9 @@ test("nothing is installed that didn't stand beside the button", async () => {
 test("a refusal and a failure are said in plain words", async () => {
 	const fails = (code: number, errors = "", adds: string[] = []) => click(having([], { installs: { code, errors, adds } }).at, "programs")
 	expect(await fails(126)).toContain("the password wasn't given")
-	expect(await fails(127, "Error executing command as another user: No authentication agent found.")).toContain("No authentication agent found")
+	expect(await fails(127, "Error executing command as another user: No authentication agent found.")).toMatch(/couldn't ask for your password.*No authentication agent found/)
+	// As Fedora says it after a wrong password.
+	expect(await fails(127, "Error executing command as another user: Not authorized")).toMatch(/^Nothing was installed\. The password may have been wrong/)
 	expect(await fails(1, "Curl error (6): Could not resolve host: mirrors.fedoraproject.org")).toContain("A download failed")
 	expect(await fails(1, "No match for argument: gh")).toContain("couldn't install them")
 	expect(await fails(0, "", ["git", "gh", "setpriv"])).toContain("`notify-send` still can't be found")
