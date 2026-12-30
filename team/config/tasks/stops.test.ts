@@ -9,7 +9,7 @@ import { until, World } from "./stand-ins.ts"
 const LIMIT = 60_000
 let world: World
 beforeAll(async () => {
-	world = await World.start({ check_every_seconds: 1, look_every_seconds: 0.5, restarts_a_day: 3 })
+	world = await World.start({ check_every_seconds: 1, look_every_seconds: 0.5, restarts_a_day: 3, last_words_seconds: 4 })
 	world.quiet()
 }, 90_000)
 afterAll(() => world?.stop())
@@ -636,4 +636,34 @@ test.each(["failed", "done"])("a stop by an agent that only the Worker's next st
 		expect(text).not.toContain("The user did it")
 	}
 	expect(event.why).toContain("It was the agent")
+}, LIMIT)
+
+const shell = (command: string) => ({ tools: [{ name: "shell", input: { command, description: "Work" } }] })
+
+test("a Worker that has ended its task changes nothing more, and its run is ended, until somebody has it go on", async () => {
+	const { folder } = await world.project("over")
+	const coordinator = await world.session(folder)
+	const goal = "Work on over"
+	const look = { tools: [{ name: "glob", input: { pattern: "*" } }] }
+	// It would go on for good.
+	const more = { ...shell("touch later"), text: "And so on and so on.", pace: 500 }
+	world.work(goal, done, shell("touch late"), look, ...Array.from({ length: 40 }, () => more), { text: "Through." })
+	await world.use(coordinator, "task_start", { goal, why: "x", where: "folder" })
+	const { id, fields } = (await world.records<any>("task")).find(({ fields }) => fields.goal === goal)!
+	const worker = fields.session as string
+	await until("the end", async () => (await state(id)) === "done")
+	await until("its run to be over", async () => !(await runs(worker)), 20_000)
+	const steps = await world.steps(worker)
+	expect(JSON.stringify(steps[1]!.state)).toContain("You ended your task with `task_end`")
+	expect(steps[2]!.state.status).toBe("completed")
+	expect([steps.length < 43, existsSync(join(folder, "late")), existsSync(join(folder, "later"))]).toEqual([true, false, false])
+	expect(await state(id)).toBe("done")
+
+	// The Coordinator has it go on, and so does the user.
+	world.answer("Once more", shell("touch again"), done, { text: "There." })
+	await world.use(coordinator, "task_go_on", { task: id, text: "Once more" })
+	await until("the file", async () => existsSync(join(folder, "again")))
+	await until("it to be done again", async () => (await state(id)) === "done" && !(await runs(worker)))
+	await world.say(worker, shell("touch mine"))
+	await until("the user's file", async () => existsSync(join(folder, "mine")))
 }, LIMIT)

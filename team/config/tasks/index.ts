@@ -33,6 +33,9 @@ const ASK_THEMSELVES = new Set(["shell", "write", "edit", "patch", "read", "glob
 /** Tools that only tell or show the user something, or end the task. */
 const HARMLESS = /^(question|task_end|task_list|note_decision|message_react|canvas_(show|close|look))$/
 
+/** What a Worker that has ended its task may still do, such as answer another one that asks what it found. */
+const AFTER_THE_END = /^(read|glob|grep|message_send)$/
+
 /** As many tasks are listed, the open ones first. */
 const LISTED = 60
 
@@ -81,7 +84,8 @@ const plugin: Plugin.Plugin = {
 			if (event.effect === "deny" || event.action === "question") return
 			if (event.source && approvedCalls.has(`${event.sessionID} ${event.source.messageID} ${event.action}`)) return
 			const held = await holds(event.sessionID)
-			if (!held) return
+			// Each tool was looked at before it began (below).
+			if (!held || held.reads) return
 			// What the lower mode allows by itself is no question. When that can't be told, it is one. ../links has looked before this at
 			// what is behind a path, by the rules of the lower mode, and then the effect isn't "allow" any more.
 			const allowed = async (mode: Mode, agent: string) => {
@@ -97,6 +101,7 @@ const plugin: Plugin.Plugin = {
 		await ctx.tool.hook("execute.before", async ({ tool, sessionID, agent, messageID, id, input }) => {
 			const held = await holds(sessionID)
 			if (!held) return
+			if (held.reads && (HARMLESS.test(tool) || AFTER_THE_END.test(tool))) return
 			if (held.effect === "deny") throw new Error(held.why)
 			if (ASK_THEMSELVES.has(tool) || HARMLESS.test(tool)) return
 			await ctx.permission.assert({
@@ -246,7 +251,7 @@ const plugin: Plugin.Plugin = {
 			)
 			add(
 				"message_send",
-				"Writes to another agent: a Worker of this project, its Coordinator, or the main channel of another project. The message starts that agent, so write only what it needs to know or answer, and don't thank or confirm. An answer comes as a message later: until then you can end your turn, and you are told when none came. When the receiver may do more than you, by its role or its permission mode, the user is asked first. The Coordinator of your own project you reach without that.",
+				"Writes to another agent: a Worker of this project, its Coordinator, or the main channel of another project. A Worker that has ended its task only answers: to have it do more, the Coordinator uses `task_go_on`. The message starts that agent, so write only what it needs to know or answer, and don't thank or confirm. An answer comes as a message later: until then you can end your turn, and you are told when none came. When the receiver may do more than you, by its role or its permission mode, the user is asked first. The Coordinator of your own project you reach without that.",
 				{ to: text("The session of a Worker of this project (`task_list` shows them), \"coordinator\", or the id or name of another project"), text: text("The message, clear without this conversation"), why: text("What it is for, when the user wouldn't see that from the message") },
 				["to", "text"],
 				async ({ to, text, why }, context) => {

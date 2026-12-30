@@ -284,6 +284,8 @@ export class Manager {
 	readonly #workers = new Map<string, { session: string; task: string }>()
 	/** Sessions whose last message says that it is the user's, and when it came. */
 	readonly #spoken = new Map<string, number>()
+	/** Workers that have ended their task, and when, until their run is over. */
+	readonly #ending = new Map<string, number>()
 	/** What is known of the tasks whose Workers began here. It is written down a little later, and a kill before that only makes a
 	 * change count as missed. */
 	#followed = new Map<string, Followed>()
@@ -624,11 +626,14 @@ export class Manager {
 		const between = worker && ["between", ...[starter, worker].sort()].join(" ")
 		if (Object.keys(this.#heldBack()).some((name) => name === between || name === `from ${starter}`)) throw new Refused("You started others again and again without anything from the user in between, so your messages are held back until the user decides. Don't try again: tell the user what goes on and what is left.")
 		const key = `starts:${starter}`
-		const now = Date.now()
-		const recent = (((await this.#storage.get(key)) as number[] | undefined) ?? []).filter((at) => now - at < HOUR && at <= now)
-		const most = this.#policy.starts_an_hour
-		if (recent.length + more > most) throw new Refused(`You had Workers begin or go on ${recent.length} times within an hour, and ${most} is the limit, so that nothing goes on by itself without end. Don't try again now: tell the user what goes on and what is left.`)
-		await this.#storage.set(key, [...recent, ...Array.from({ length: more }, () => now)])
+		// One after the other: a model can call the tool many times in one turn, and each has to count those before it.
+		await this.#one(key, async () => {
+			const now = Date.now()
+			const recent = (((await this.#storage.get(key)) as number[] | undefined) ?? []).filter((at) => now - at < HOUR && at <= now)
+			const most = this.#policy.starts_an_hour
+			if (recent.length + more > most) throw new Refused(`You had Workers begin or go on ${recent.length} times within an hour, and ${most} is the limit, so that nothing goes on by itself without end. Don't try again now: tell the user what goes on and what is left.`)
+			await this.#storage.set(key, [...recent, ...Array.from({ length: more }, () => now)])
+		})
 	}
 
 	/** Does what is left of a plan. The task is locked. */
@@ -661,7 +666,7 @@ export class Manager {
 			if (followed?.session !== session) this.#begin(beginningOf(plan), { revision: followed?.revision ?? plan.revision, history: followed?.history, fields: plan.fields }, true)
 			await this.#writeFollowed()
 			// Whatever ended or stopped it before is over.
-			for (const [name, value] of [["state", "working"], ["stop", ""], ["question", ""], ["nudged", "0"], ["revived", ""], ["held", ""], ["begun", beginning(plan.fields)]]) await this.#storage.set(`${name}:${plan.task}`, value!)
+			for (const [name, value] of [["state", "working"], ["stop", ""], ["question", ""], ["over", ""], ["nudged", "0"], ["revived", ""], ["held", ""], ["begun", beginning(plan.fields)]]) await this.#storage.set(`${name}:${plan.task}`, value!)
 			this.#begins.delete(plan.task)
 			plan.saved = true
 			await keep()
@@ -851,7 +856,7 @@ export class Manager {
 	/** What holds a session back that works on a task, asked at every tool call: whoever woke a Worker, such as the window after a
 	 * restart, a post or the user, it does nothing with what was taken away, and nothing by itself for a task that was ended.
 	 * The user can still allow each thing. Subagents of a Worker count as the Worker. */
-	async holds(session: string): Promise<{ effect: "ask" | "deny"; why: string; mode?: Mode } | undefined> {
+	async holds(session: string): Promise<{ effect: "ask" | "deny"; why: string; mode?: Mode; reads?: true } | undefined> {
 		for (const end = Date.now() + TRACKER_MS; ; await Bun.sleep(200)) {
 			try {
 				// An attempt at a duel gets nothing from its own task once the user has ended or taken back the whole.
@@ -862,6 +867,12 @@ export class Manager {
 				// Below it is waited for, and then the user is asked.
 			}
 			const found = await this.standing(session)
+			// Also when something was taken away from it: here nobody is asked. One that somebody opened again in the tracker is on Home
+			// with its "Stop", so nothing is hidden there.
+			if (found && found.now !== "ended" && found.state !== "working" && (await this.#storage.get(`over:${found.task}`)) === found.session) {
+				await this.#endLate(found.session)
+				return { effect: "deny", reads: true, why: "You ended your task with `task_end`, so you change and run nothing more. End your turn now, with one short sentence. The user can have you go on, and the Coordinator with `task_go_on`. If another agent asked you for more, tell it that with `message_send`." }
+			}
 			if (!found || found.now === "runs") return undefined
 			const { now, why } = found
 			// Whoever wrote last is only a claim, which any agent with a shell can make. It gets no more than a question.
@@ -871,6 +882,19 @@ export class Manager {
 			if (now === "less") return { effect: "ask", why: `${why} So you are asked before each step. To end that, ${why === MISSED ? "use “Go on like that” where it is offered, or " : ""}stop the task and start it again.` }
 			if (Date.now() > end) return { effect: "ask", why: `So you are asked before each step, until it is known whether you took something away from this task: ${why}` }
 		}
+	}
+
+	/** Ends the run of a Worker that goes on although it has ended its task, once it had the time for a last sentence. Otherwise it
+	 * would work where nobody looks any more. Returns whether it still runs. */
+	async #endLate(session: string): Promise<boolean> {
+		const worker = await this.harness.session(session)
+		if (!worker || !works(worker)) return false
+		const since = Math.max(this.#ending.get(session) ?? 0, worker.time.busy!)
+		// The clock may have been set back.
+		if (Math.abs(Date.now() - since) < this.#policy.last_words_seconds * SECOND) return true
+		// The user may have written to it just now.
+		if ((this.#spoken.get(session) ?? 0) <= since) await this.harness.stop(session)
+		return true
 	}
 
 	/** How the task of a session stands right now. Nothing when it is no Worker and no subagent of one. */
@@ -1289,12 +1313,15 @@ export class Manager {
 					...((await this.duels.isSilent(now.id)) ? [{ keep: { key: `words:${now.id}`, value: { summary: summary.trim(), ...(check && { check: check.trim() }), at: Date.now() } } }] : []),
 					{ change: { as: session, task: now.id, session, set } },
 					{ keep: { key: `question:${now.id}`, value: state === "needs_user" ? "open" : "" } },
+					{ keep: { key: `over:${now.id}`, value: session } },
 					event(session, { project: now.fields.project, task: now.id, who: session, what, text: `${goal}: ${state === "needs_user" ? question(summary) : line(summary, 300)}`, why: state === "needs_user" ? undefined : check && line(check, 500), ...(state === "needs_user" && { asks: "answer" as const }), leads_to: pulls[0] ? { pull_request: pulls[0] } : { session } }, id),
 					...(parent ? [{ save: { as: session, id, fields: { to: { session: parent }, text: result({ ...now, fields: { ...now.fields, ...set } }, state, summary, check) } } }] : []),
 				],
+				said: true,
 				answer: `Written down: ${state}.${parent ? " The Coordinator gets what you said." : ""} End your turn now, with one short sentence.`,
 			}
 		})
+		if ((await this.#storage.get(`over:${record.id}`)) === session) this.#ending.set(session, Date.now())
 		return answer ?? ended
 	}
 
@@ -1330,6 +1357,7 @@ export class Manager {
 					{ keep: { key: `sent:${id}`, value: String(Date.now()) } },
 					{ keep: { key: `nudged:${id}`, value: "0" } },
 					{ keep: { key: `question:${id}`, value: "" } },
+					{ keep: { key: `over:${id}`, value: "" } },
 					...(await this.#waitsNoMore(worker)),
 					// As long as it waits for an approval, the task waits for the user. Their answer has it go on.
 					...(this.#waits.get(worker)?.size ? [] : [{ change: { as: session, task: id, session: worker, set: { state: "working" as State } } }]),
@@ -1436,6 +1464,7 @@ export class Manager {
 		// The turn before may only end now, and doesn't tell how this one goes (`settle`). What came before isn't counted any more.
 		await this.#storage.set(`sent:${record.id}`, String(Date.now()))
 		await this.#storage.set(`nudged:${record.id}`, "0")
+		await this.#storage.set(`over:${record.id}`, "")
 		if (!(await this.#storage.get(`question:${record.id}`))) return
 		const parent = await this.#parentOf(record)
 		await this.#change(record.id, async (now) => ({
@@ -1662,6 +1691,7 @@ export class Manager {
 			...(own && ["working", "needs_user"].includes(own.fields.state) ? [{ keep: { key: `awaits:${session}:${target}`, value: { to: target, at: Date.now() } } }] : []),
 		]
 		const listens = mine ?? coordinator?.id
+		const rests = worker !== undefined && !isCoordinator && worker.fields.state !== "working" && (await this.#storage.get(`over:${worker.id}`)) === target
 		const whom = other ? `the project ${line(other.fields.name, 60)}` : isCoordinator ? "the Coordinator" : `the Worker of “${line(worker!.fields.goal, 60)}”`
 		await this.#do(id, [
 			...waits,
@@ -1672,7 +1702,7 @@ export class Manager {
 			// The Coordinator hears of what Workers settle, and isn't woken for it.
 			...(own && !other && worker && listens && listens !== target ? [{ tell: { session: listens, id: message(Date.now(), id, "settled"), text: settled(session, target, text, why), label: "Settled without you", wake: false } }] : []),
 		])
-		return `${other ? "Its Coordinator gets it, with who sent it." : isCoordinator ? "The Coordinator gets it." : "That Worker gets it."} An answer comes as a message, so don't wait for it.`
+		return `${other ? "Its Coordinator gets it, with who sent it." : isCoordinator ? "The Coordinator gets it." : "That Worker gets it."}${rests ? " It has ended its task, so it only answers and does no more work. Only the Coordinator can have it go on, with `task_go_on`." : ""} An answer comes as a message, so don't wait for it.`
 	}
 
 	async decided(home: string, session: string, text: string, why: string, task: string | undefined, pull?: string) {
@@ -2146,7 +2176,7 @@ export class Manager {
 				}
 			this.#paused.delete(session)
 			await this.#do(id, [
-				...[["stop", ""], ["question", ""], ["nudged", "0"], ["revived", ""], ["held", ""], ["begun", now], ["state", "working"]].map(([name, value]) => ({ keep: { key: `${name}:${id}`, value: value! } })),
+				...[["stop", ""], ["question", ""], ["over", ""], ["nudged", "0"], ["revived", ""], ["held", ""], ["begun", now], ["state", "working"]].map(([name, value]) => ({ keep: { key: `${name}:${id}`, value: value! } })),
 				event(session, { project: fields.project, task: id, who: session, what: "started", text: `Goes on: ${line(fields.goal)}`, why: "The user started it again", leads_to: { session } }, id, revision, "again"),
 				{ tell: { session, id: message(record.changed.at, id, revision, "again"), text: goesOn(record, other), label: "The user has you go on", wake: true } },
 			])
@@ -2218,6 +2248,7 @@ export class Manager {
 
 	/** Compares each open task with its session, for what wasn't heard. */
 	async #check() {
+		for (const session of [...this.#ending.keys()]) if (!(await this.#endLate(session))) this.#ending.delete(session)
 		for (const record of await this.#tasks()) {
 			const { state, session } = record.fields
 			// One that the user has just started again gets another Worker in a moment, so nobody looks after the one before.
