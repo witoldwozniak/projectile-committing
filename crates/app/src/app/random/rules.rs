@@ -11,6 +11,8 @@ mod key;
 mod set_up;
 
 const LONG: usize = 120;
+/// How the key of the field begins in which somebody renames a conversation.
+const NAME: &str = "rename-";
 /// Two sides of the display need so much width.
 const TWO_SIDES: f32 = 2.0 * look::size::BESIDE + look::size::LINE;
 /// How many letters one step can have.
@@ -491,6 +493,8 @@ impl Writer {
         let boxes = drafts.map(|draft| format!("text-box-{}/prompt", draft.session));
         let own = self.requests.iter().map(|waits| format!("own-{}-k", waits.id));
         let mut fields: Vec<String> = boxes.chain(own).chain(["display-address".to_owned()]).collect();
+        // A double click makes a field of its name.
+        fields.extend(SESSIONS.map(|session| format!("channel-{session}")));
         fields.retain(|key| self.used.drawn.find(key).is_some());
         if fields.is_empty() {
             return;
@@ -498,6 +502,12 @@ impl Writer {
         let field = self.used.dice.of(&fields);
         self.say(format!("clicks into {field}"));
         host::click(&mut self.used.drawn, &field);
+        if field.starts_with("channel-") && !::projects::is_open(self.app()) {
+            self.frame();
+            if self.used.drawn.find(&field).is_some() {
+                host::click(&mut self.used.drawn, &field);
+            }
+        }
         self.finds_the_keyboard();
     }
 
@@ -534,7 +544,11 @@ impl Writer {
         // Whoever is on a card and typed nothing has no place there to come back to.
         let on_a_card = self.focus().is_some_and(|path| path.contains("/waits-in-"));
         let no_place = on_a_card && !self.wrote;
-        let before = self.writes.take().filter(|_| !no_place);
+        let mut before = self.writes.take().filter(|_| !no_place);
+        // A click elsewhere ends that, and keeps the name.
+        if let Some(name) = before.take_if(|at| matches!(at, At::Field(key) if key.starts_with(NAME))) {
+            self.letters.values_mut().filter(|at| **at == name).for_each(|at| *at = At::Gone);
+        }
         host::click(&mut self.used.drawn, &key);
         self.settle();
         self.means = None;
@@ -561,8 +575,8 @@ impl Writer {
     fn keyboard(&self) -> Option<At> {
         let path = self.focus()?;
         let part = |name: &str| path.split('/').find(|part| part.starts_with(name)).map(str::to_owned);
-        if let Some(own) = part("own-") {
-            return Some(At::Field(own));
+        if let Some(field) = part("own-").or_else(|| part(NAME)) {
+            return Some(At::Field(field));
         }
         if part("service-key").is_some() {
             return Some(At::Key);
@@ -638,6 +652,14 @@ impl Writer {
                 let size = self.used.dice.of(&[(1400.0, 900.0), (1100.0, 900.0), (700.0, 800.0)]);
                 self.say(format!("the window is {size:?} large"));
                 self.used.drawn.set_viewport(size, 1.0);
+                // A small window folds the list of channels, and the name that they write there with it.
+                let named = matches!(&self.writes, Some(At::Field(key)) if key.starts_with(NAME));
+                if let Some(field) = self.writes.take_if(|_| named && size.0 < 1000.0) {
+                    self.letters.values_mut().filter(|at| **at == field).for_each(|at| *at = At::Gone);
+                    self.writes = Some(At::Adrift);
+                    // Until it is drawn, a letter still goes into the name.
+                    self.frame();
+                }
             }
             12 => {
                 let session = self.used.dice.of(&SESSIONS);
@@ -799,9 +821,15 @@ impl Writer {
             Some(at) if at == written => Some(if open { to } else { At::Adrift }),
             // The new conversation has another display.
             Some(At::Draft(_)) if open && beside => Some(At::Adrift),
+            // The field for its name goes with it. That of another one stays.
+            Some(At::Field(key)) if key.starts_with(NAME) => {
+                Some(if key.ends_with(&session) { At::Adrift } else { At::Field(key) })
+            }
             Some(At::Field(key)) if open && beside && key != "finder-field" => Some(At::Adrift),
             other => other,
         };
+        let gone = At::Field(format!("{NAME}{session}"));
+        self.letters.values_mut().filter(|at| **at == gone).for_each(|at| *at = At::Gone);
     }
 
     /// The server takes a message or refuses it, or an agent reads one.
@@ -889,7 +917,7 @@ impl Writer {
         let stays = !covers
             || self.on_the_accounts()
             || self.is_on_set_up()
-            || matches!(&self.writes, Some(At::Field(key)) if main || ["finder-field", "display-address"].contains(&&**key));
+            || matches!(&self.writes, Some(At::Field(key)) if main || key.starts_with(NAME) || ["finder-field", "display-address"].contains(&&**key));
         self.writes = match self.writes.take() {
             Some(at) if at == here || stays => Some(at),
             Some(_) => Some(At::Adrift),
