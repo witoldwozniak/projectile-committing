@@ -175,7 +175,7 @@ pub struct State {
     files: BTreeMap<(String, String), File>,
     docs: BTreeMap<(String, String), docs::Doc>,
     #[cfg(not(target_arch = "wasm32"))]
-    server: Option<server::Server>,
+    servers: server::Servers,
     #[cfg(not(target_arch = "wasm32"))]
     pages: BTreeMap<(String, String), server::Page>,
     /// The files that aren't read whole.
@@ -841,7 +841,7 @@ fn follow_pages<H: EditorsHost>(s: &mut H) -> bool {
     let fresh = |place: &&(String, String)| !s.editors().pages.contains_key(*place);
     let kept: BTreeMap<_, _> =
         s.editors().files.keys().filter(fresh).map(|place| (place.clone(), parts::kept(s, place))).collect();
-    let State { files, server, pages, .. } = s.editors_mut();
+    let State { files, servers, pages, .. } = s.editors_mut();
     pages.retain(|place, _| files.contains_key(place));
     let (mut changed, mut problems) = (false, Vec::new());
     // What was open in a page that was lost, and is in its place again.
@@ -879,23 +879,19 @@ fn follow_pages<H: EditorsHost>(s: &mut H) -> bool {
         if !file.is_open() {
             continue;
         }
-        if server.is_none() {
-            match server::Server::start() {
-                Ok(started) => *server = Some(started),
+        if !pages.contains_key(place) {
+            match servers.page(assets, file.turn(), file.text(), waker.clone(), clipboard) {
+                Ok(page) => {
+                    kept.get(place).cloned().into_iter().for_each(|kept| page.keep(kept));
+                    pages.insert(place.clone(), page);
+                }
                 Err(why) => {
                     file.shut(format!("its editor couldn't start: {why}"));
                     continue;
                 }
             }
         }
-        let server = server.as_ref().expect("started above");
-        let page = pages.entry(place.clone());
-        page.or_insert_with(|| {
-            let page = server.page(assets, file.turn(), file.text(), waker.clone(), clipboard);
-            kept.get(place).cloned().into_iter().for_each(|kept| page.keep(kept));
-            page
-        })
-        .show(file.turn(), file.text(), !file.is_on_disk());
+        pages[place].show(file.turn(), file.text(), !file.is_on_disk());
     }
     problems.into_iter().for_each(|problem| s.say(problem));
     for (place, words) in left {

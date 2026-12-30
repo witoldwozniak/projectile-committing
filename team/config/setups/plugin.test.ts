@@ -118,7 +118,7 @@ test("a changed .envrc keeps nothing of the one before", async () => {
 	// Like `direnv`, it says only what is different from what is set already.
 	writeFileSync(join(programs, "direnv"), `#!/bin/bash\necho "{$(while IFS== read -r name value; do [ "\${!name}" = "$value" ] || printf '%s"%s":"%s"' "$comma" "$name" "$value"; [ "\${!name}" = "$value" ] || comma=,; done < .envrc)}"\n`)
 	chmodSync(join(programs, "direnv"), 0o755)
-	const direnv = new Direnv()
+	const direnv = new Direnv(() => true)
 	const read = async (text: string) => {
 		writeFileSync(join(project, ".envrc"), text)
 		const found = await direnv.read(project, { PATH: `${programs}:${process.env.PATH}` })
@@ -137,7 +137,7 @@ test("an .envrc counts as allowed where the user allows it, also in the team's s
 	writeFileSync(join(programs, "direnv"), `#!/bin/bash\necho "{\\"PLACE\\":\\"\${XDG_DATA_HOME:-the usual one}\\"}"\n`)
 	chmodSync(join(programs, "direnv"), 0o755)
 	const place = async (data: string) => {
-		const found = await new Direnv().read(project, { PATH: `${programs}:${process.env.PATH}`, XDG_DATA_HOME: data })
+		const found = await new Direnv(() => true).read(project, { PATH: `${programs}:${process.env.PATH}`, XDG_DATA_HOME: data })
 		return found.state === "loaded" && found.variables.PLACE
 	}
 	expect(await place(join(dataFolder(), "data"))).toBe("the usual one")
