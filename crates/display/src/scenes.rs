@@ -300,6 +300,51 @@ fn no_git_yet(look: Look) -> Window {
     stage
 }
 
+/// One file is asked about, and another one was taken back.
+fn discards(look: Look) -> Window {
+    let mut stage = one(look, changes());
+    let id = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    let done = serde_json::json!({ "id": "2099-12-31-0a1b2c3d4e5f" });
+    let about = discard::Ask::Discard { was: ChangeKind::Modified };
+    discard::answered(&mut stage, &id, "docs/night.md", &about, Ok(&done));
+    discard::asks(&mut stage, &id, "src/lamp.rs");
+    stage
+}
+
+/// Three repositories inside: one that is open, one that Git knows at another commit, and one that nobody can look into.
+fn inside(look: Look) -> Window {
+    let mut stage = one(look, changes());
+    let id = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    let change = |path: &str, change, patch: Option<&str>| Change {
+        path: path.into(),
+        change,
+        added: 0,
+        removed: 0,
+        patch: patch.map(str::to_owned),
+    };
+    let moved = "diff --git a/lens b/lens\nindex 1a2b3c4..5d6e7f8 160000\n--- a/lens\n+++ b/lens\n@@ -1 +1 @@\n\
+                 -Subproject commit 1a2b3c4\n+Subproject commit 5d6e7f8\n";
+    let repository = |changed| ChangeKind::Repository { changed };
+    let list = [
+        change("bell/", repository(Some(2)), None),
+        change("lens", repository(Some(0)), Some(moved)),
+        change("tower/", repository(None), None),
+        Change { added: 2, removed: 1, ..change("src/lamp.rs", ChangeKind::Modified, Some(HUNKS)) },
+    ];
+    let within = [
+        change("bell/ring.rs", ChangeKind::Modified, Some("@@ -1 +1 @@\n-Ding\n+Dong\n")),
+        change("bell/rope.md", ChangeKind::Added, Some("@@ -0,0 +1 @@\n+Pull here.\n")),
+    ];
+    changes::came(&mut stage, &id, &list);
+    for path in ["bell/", "tower/"] {
+        changes::toggle(&mut stage, &id, path);
+    }
+    changes::came_inside(&mut stage, &id, "bell/", Ok(&within));
+    let why = Refusal::Failed("Git can't read the repository in tower/. It says: bad config line 1".into());
+    changes::came_inside(&mut stage, &id, "tower/", Err(&why));
+    stage
+}
+
 fn code(look: Look) -> Window {
     let lines = Some((14, 20));
     let mut stage = one(look, Item::File { path: "src/lamp.rs".into(), lines });
@@ -615,6 +660,8 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/changes-comment", "A comment on a changed line", ONE, noted, draw),
         Scene::new("display/changes-unread", "Changes that Git can't look at, and why", ONE, unread, draw),
         Scene::new("display/changes-git-refused", "Git didn't start there, and why", ONE, no_git_yet, draw),
+        Scene::new("display/changes-discard", "A file is taken back to the last commit", ONE, discards, draw),
+        Scene::new("display/changes-inside", "Repositories inside of the project", ONE, inside, draw),
         Scene::new("display/changes-no-git", "A folder without Git, and the way to start it", ONE, no_git, draw),
         Scene::new("display/asked-parts", "The same in two parts, with hidden characters", ONE, asked_in_parts, draw),
         Scene::new("display/asked-move", "A file that would move over another one", ONE, asked_move, draw),

@@ -2706,8 +2706,7 @@ fn goes_nowhere(drawn: &mut Runtime<App>, asked: &Asked, how: &str) {
 fn whoever_was_in_a_message_goes_on_in_it_after_a_click_on_a_tab() {
     let tab =
         |id: &str, path: &str| json!({"id": id, "item": {"kind": "file", "path": path}, "by": "user", "shown": 8});
-    // One with an editor that takes no keyboard, and one without.
-    let (first, second) = (tab("7", "notes.rs"), tab("9", "lamp.md"));
+    let (first, second) = (tab("7", "notes.rs"), tab("9", "lamp.rs"));
     for (clicks_on, left) in
         [("tab-9", json!([first, second])), ("close-7", json!([second])), ("close-9", json!([first]))]
     {
@@ -2730,6 +2729,44 @@ fn whoever_was_in_a_message_goes_on_in_it_after_a_click_on_a_tab() {
         clicks(&mut drawn, &format!("tab-{open}"));
         types(&mut drawn, "!");
         assert_eq!(text(&drawn, HERE), "Half and more!", "{clicks_on}, through several tabs");
+    }
+}
+
+/// What comes to the front can show a cursor, such as a page that asks for a password. They may mean that, and Enter would send
+/// it to the agent.
+#[test]
+fn whoever_was_in_a_message_is_nowhere_when_something_to_write_in_comes_to_the_front() {
+    let tab = |id: &str, item: Value| json!({"id": id, "item": item, "by": "user", "shown": 8});
+    let file = tab("7", json!({"kind": "file", "path": "notes.rs"}));
+    let other = tab("8", json!({"kind": "file", "path": "lamp.rs"}));
+    for item in [
+        json!({"kind": "web", "address": "https://example.org/login", "profile": "agents"}),
+        json!({"kind": "terminal", "name": "Terminal 1"}),
+        json!({"kind": "file", "path": "guide.md"}),
+    ] {
+        // Behind what they close, and shown by an agent a moment later.
+        for is_later in [false, true] {
+            let behind = tab("9", item.clone());
+            let (mut drawn, asked) = window(THERE, "/work");
+            drawn.on_key = Some(crate::on_key);
+            drawn.poll = Some(App::poll);
+            let next = if is_later { &other } else { &behind };
+            canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [next, file]}]));
+            clicks(&mut drawn, &in_text_box(HERE));
+            types(&mut drawn, "Half a");
+            clicks(&mut drawn, "close-7");
+            canvas(&mut drawn, 9, json!([{"open": next["id"], "tabs": [next]}]));
+            if is_later {
+                canvas(&mut drawn, 10, json!([{"open": "9", "tabs": [other, behind]}]));
+            }
+            asked.take(&drawn.state.agents);
+            "hunter1".chars().for_each(|letter| types(&mut drawn, &letter.to_string()));
+            press(&mut drawn, Key::Enter);
+            assert_eq!(text(&drawn, HERE), "Half a", "{item}, later: {is_later}");
+            let went = asked.take(&drawn.state.agents);
+            assert!(!went.iter().any(|one| one.starts_with("send")), "{item}, later: {is_later}: {went:?}");
+            assert!(host::words(&mut drawn).contains(crate::keyboard::NOWHERE), "{item}, later: {is_later}");
+        }
     }
 }
 

@@ -7,6 +7,7 @@ use rune::time::SystemTime;
 use rune::{Key, KeyEvent, Tx};
 use types::Item;
 
+use crate::kind::Kind;
 use crate::{DisplayHost, term, web};
 
 /// How long something may take to open, in seconds.
@@ -61,6 +62,20 @@ pub fn by_user<H: DisplayHost>(s: &mut H, session: &str, item: &Item) {
     state.leaves_keyboard = (!takes && !has_chats).then_some(Leaves::ToAnyChat);
 }
 
+/// What the user sees on the display and could write in: pages, terminals and files with an editor or a page. A page can show a cursor
+/// in a field of its own although it has no keyboard.
+pub fn writable<H: DisplayHost>(s: &H) -> Vec<(String, Option<String>, Item)> {
+    let takes = |seen: &crate::Seen| match &seen.item {
+        Item::Terminal { .. } | Item::Web { .. } => true,
+        Item::File { path, .. } => {
+            let file = (seen.directory.clone(), path.clone());
+            s.edits(&file) || s.display().files.formatted(&file) == Some(Kind::Page)
+        }
+        _ => false,
+    };
+    crate::seen(s).into_iter().filter(takes).map(|seen| (seen.session, seen.tab, seen.item)).collect()
+}
+
 /// They closed a tab with `item`.
 pub fn closed<H: DisplayHost>(s: &mut H, item: &Item) {
     let has_chats = matches!(item, Item::Chat { .. } | Item::Duel { .. });
@@ -109,12 +124,7 @@ pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     }
     if !opened.ready {
         match focus(s, &opened, tx) {
-            Focus::None => {
-                // Not for a page that doesn't open: what they typed for that belongs in no message.
-                let is_file = matches!(item, Item::File { .. });
-                s.display_mut().leaves_keyboard = is_file.then_some(Leaves::ToAnyChat);
-                return;
-            }
+            Focus::None => return,
             Focus::Later if now >= opened.until => {
                 if !opened.held.is_empty() {
                     s.say("What you opened isn't there yet, so what you typed for it is lost.".to_owned());

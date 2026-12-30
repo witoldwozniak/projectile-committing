@@ -92,6 +92,8 @@ struct Open {
     opener: Option<String>,
     /// The number of what [`TELLS_ITS_END`] asked such a page.
     ends: Option<u64>,
+    /// The question with a field that it asks, by its number.
+    asked: Option<u64>,
     /// The number of what [`IS_THERE`] asked it.
     comes: Option<u64>,
     /// What stands in the field was entered, and no page of the web has that address.
@@ -428,6 +430,7 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
     asks(s, tx);
     links(s, tx);
     changed |= closes(s, tx);
+    to_question(s, tx);
     addresses(s);
     changed
 }
@@ -496,6 +499,7 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
             _ => None,
         },
         ends: None,
+        asked: None,
         comes: None,
         is_wrong: false,
         version,
@@ -757,6 +761,23 @@ pub fn asks_first<H: DisplayHost>(s: &mut H, session: &str, tab: &str) -> bool {
     true
 }
 
+/// Whoever is in a page that asks something with a field goes on in that field.
+fn to_question<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
+    let web = &mut s.display_mut().web;
+    let host = web.host.as_ref().expect("a page is open");
+    for open in web.pages.values_mut() {
+        let asked = host.tab(open.id).and_then(|tab| tab.prompts.dialog.open());
+        let asked = asked.filter(|asked| asked.kind == DialogKind::Prompt).map(|asked| asked.id);
+        if open.asked == asked {
+            continue;
+        }
+        open.asked = asked;
+        if asked.is_some() && tx.focus_within(&format!("{SURFACE}{}", open.id)) {
+            tx.focus_when_shown(format!("web-answer-{}", open.id), false);
+        }
+    }
+}
+
 /// Closes the tabs whose pages have nothing to lose, and those of pages that closed themselves. Returns whether something is
 /// asked now.
 fn closes<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
@@ -841,8 +862,11 @@ fn closing<H: DisplayHost>(s: &H, session: &str, tab: &str, open: &Open) -> Opti
         Closes::Hangs(_) => ("This page doesn't respond. It can be that something in it isn't saved.", "Wait"),
     };
     let page = Page::Tab(session.to_owned(), tab.to_owned());
-    let stay = look::button(look, "web-stay", stays).on_press(move |s: &mut H, _: &mut Tx| {
-        s.display_mut().web.pages.get_mut(&page).into_iter().for_each(|open| open.closes = None);
+    let stay = look::button(look, "web-stay", stays).on_press(move |s: &mut H, tx: &mut Tx| {
+        let Some(open) = s.display_mut().web.pages.get_mut(&page) else { return };
+        open.closes = None;
+        // They go on in it.
+        tx.focus(format!("{SURFACE}{}", open.id), false);
     });
     let (session, tab) = (session.to_owned(), tab.to_owned());
     let close = look::button(look, "web-close", "Close it").on_press(move |s: &mut H, _: &mut Tx| {

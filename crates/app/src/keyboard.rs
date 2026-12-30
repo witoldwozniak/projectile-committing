@@ -36,6 +36,8 @@ pub struct Keyboard {
     clicked: Option<bool>,
     /// They wrote in the message of this chat when they clicked last.
     wrote_in: Option<String>,
+    /// What they could write in on the display then.
+    saw: Vec<(String, Option<String>, types::Item)>,
     /// The parts of the window in which they clicked last, by their keys, the smallest one last.
     clicked_in: Vec<String>,
     /// They pressed a button, and it is gone. The first letter goes into the message of this chat, and nothing else does.
@@ -107,6 +109,7 @@ pub fn heard(window: El) -> El {
             ::display::let_go(s);
             let in_foot = s.chats().iter().any(|chat| tx.is_hovered(&foot_key(chat)));
             (s.keyboard.clicked, s.keyboard.presses, s.keyboard.looks) = (Some(in_foot), None, None);
+            s.keyboard.saw = ::display::writable(s);
             // Also when they click through several tabs.
             let waits = s.keyboard.waits_for_a_letter.take();
             s.keyboard.wrote_in = s.keyboard.place.as_ref().and_then(message_of).or(waits);
@@ -181,11 +184,10 @@ impl Keyboard {
     pub fn says_nowhere(&self, opens_page: bool) -> Option<&'static str> {
         let opening = "The page is still opening. What you type goes nowhere until it is there.";
         let words = match (self.was_on_display, opens_page, self.opens) {
-            (true, ..) => NOWHERE,
-            (_, true, _) => opening,
+            (false, true, _) => opening,
             // A terminal and an editor get what is typed for them once they are there.
-            (.., true) => return None,
-            _ => "What you type goes nowhere. Click where you want to type.",
+            (false, _, true) => return None,
+            _ => NOWHERE,
         };
         self.told.then_some(words)
     }
@@ -366,6 +368,12 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     if let Some(leaves) = ::display::leaves_keyboard(s) {
         stays_in_message(s, leaves);
     }
+    if s.keyboard.waits_for_a_letter.is_some() && ::display::writable(s).iter().any(|one| !s.keyboard.saw.contains(one))
+    {
+        // Something came to the front that may be what they type for, such as a page with its cursor in a field for a password.
+        goes_nowhere(s, tx);
+        s.keyboard.waits_for_a_letter = None;
+    }
     if ::display::is_opening(s) && !covered(s) {
         // What they opened gets it, and until then nothing else does.
         s.keyboard.opens = true;
@@ -427,7 +435,7 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
 }
 
 /// Stands above the text box from the first letter that went nowhere, until something has the keyboard.
-pub const NOWHERE: &str = "Nothing has the keyboard, because what you were in is gone. Click where you want to type.";
+pub const NOWHERE: &str = "What you type goes nowhere. Click where you want to type.";
 
 /// Whether they are in something on the display that isn't a chat there.
 pub fn is_in_display(s: &App) -> bool {
