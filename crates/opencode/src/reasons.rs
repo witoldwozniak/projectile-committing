@@ -19,6 +19,20 @@ pub fn plain_text(text: &str) -> String {
     }
 }
 
+const PASSWORD: &str = "The agents can't be reached right now, because the part of the app that runs them has another \
+                        password. Close the app and open it again";
+
+/// Why nothing is heard of the agents, as it stands alone in the window until it is over.
+pub fn away(error: &WireError) -> String {
+    const AWAY: &str = "The agents can't be reached right now";
+    // The server's own words for this one tell a person nothing.
+    let words = match error.status() {
+        Some(401) => PASSWORD.to_owned(),
+        _ => words(error),
+    };
+    if words.starts_with(AWAY) { format!("{words}.") } else { format!("{AWAY}. {words}.") }
+}
+
 /// Tells the terminal what a person needn't read. Nobody may listen there any more, and that is no problem of its own.
 pub fn note(what: &str) {
     writeln!(std::io::stderr(), "OpenCode: {what}").ok();
@@ -30,40 +44,47 @@ pub fn of_system(error: &std::io::Error) -> String {
     text.split(" (os error").next().unwrap_or_default().to_owned()
 }
 
-/// Without a period, because some of them stand behind what they are the reason for.
+/// Without a period, because some of them stand behind what they are the reason for. One call can fail while all else works,
+/// so only one that found nobody says that the agents are away.
 pub fn words(error: &WireError) -> String {
     let ours = match &error.kind {
-        WireKind::TimedOut => "The part of the app that runs the agents didn't answer in time",
+        WireKind::TimedOut => "There was no answer in time from the part of the app that runs the agents",
         WireKind::Unreachable(why) => match why.to_lowercase() {
             why if ["host not found", "lookup", "dns", "no route", "unreachable"]
                 .iter()
                 .any(|word| why.contains(word)) =>
             {
-                "The computer where the agents work can't be reached. Check the address and the network"
+                "The agents can't be reached right now, because their computer isn't found. Check the address and the network"
             }
-            _ => "The part of the app that runs the agents isn't running",
+            _ => "The agents can't be reached right now, because the part of the app that runs them isn't running",
         },
-        WireKind::Dropped(_) => "The connection to the agents was lost",
-        WireKind::Tls(_) => "The secure connection to the agents couldn't be made. Check its certificate",
+        WireKind::Dropped(_) => "The connection to the agents was lost before an answer came",
+        WireKind::Tls(_) => {
+            "The agents can't be reached right now, because no secure connection could be made. Check its certificate"
+        }
         WireKind::Redirected { .. } | WireKind::NotOpenCode { .. } => {
-            "Something else answered. Check the address, and whether the network wants you to sign in first"
+            "The agents can't be reached right now, because something else answered. Check the address, and whether the network wants you to sign in first"
         }
         // The server's own sentence says it best.
         WireKind::Status { message: Some(message), .. } if !message.trim().is_empty() => {
             return of_server(message);
         }
         WireKind::Status { status, .. } => match status {
-            401 => "The part of the app that runs the agents has another password. Close the app and open it again",
+            401 => PASSWORD,
             403 => "This isn't allowed",
             404 => "This isn't there. It may be gone, or a part of the app is of another version",
             413 => "This is too large",
-            429 => "The part of the app that runs the agents has too much to do. Try again in a moment",
-            502..=504 => "The part of the app that runs the agents can't answer right now. Try again in a moment",
-            500.. => "Something went wrong in the part of the app that runs the agents",
+            429 => {
+                "This couldn't be done, because the part of the app that runs the agents has too much to do. Try again in a moment"
+            }
+            502..=504 => {
+                "This couldn't be done, because the part of the app that runs the agents can't answer right now. Try again in a moment"
+            }
+            500.. => "This couldn't be done, because something went wrong in the part of the app that runs the agents",
             _ => "This couldn't be done",
         },
         WireKind::Shape(_) => {
-            "The part of the app that runs the agents gave an answer that this window can't read. They may be of different versions"
+            "The answer can't be read. This window and the part of the app that runs the agents may be of different versions"
         }
         WireKind::TooLarge { limit, .. } => {
             return format!("This is larger than the {} MB that the app reads at once", limit / 1_000_000);
@@ -126,6 +147,22 @@ fn is_id(word: &str) -> bool {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// A person wants to know what doesn't work, and only then which part of the app is to blame.
+    #[test]
+    fn each_reason_begins_with_what_is_lost_and_the_line_that_stays_says_it_once() {
+        for error in all() {
+            assert!(!words(&error).starts_with("The part of the app"), "{}", words(&error));
+            let line = away(&error);
+            assert!(line.starts_with("The agents can't be reached right now") && line.ends_with('.'), "{line}");
+            assert_eq!(line.matches("can't be reached").count(), 1, "{line}");
+        }
+        // Such as a slow model: everybody else works on.
+        for kind in [WireKind::TimedOut, WireKind::Dropped("".into()), WireKind::Other("odd".into())] {
+            let said = words(&WireError::new("POST", "/api/x", kind));
+            assert!(!said.contains("can't be reached"), "{said}");
+        }
+    }
 
     /// One of each kind, as the client makes them.
     pub fn all() -> Vec<WireError> {

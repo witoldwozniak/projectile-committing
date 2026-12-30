@@ -42,7 +42,8 @@ use crate::usage;
 
 /// What tells an agent to go on, and what the conversation shows in its place.
 const GO_ON: &str = "Your work was interrupted. Continue from where you left off, without repeating what is done.";
-const GOES_ON: &str = "Goes on where it stopped.";
+/// Not "where it stopped": the server can have lost the last text.
+const GOES_ON: &str = "Goes on with its work.";
 /// How many of the last messages are looked through for the notice of a restart.
 const RECENT: usize = 20;
 
@@ -1581,8 +1582,8 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
         None => {
             let words = match failed {
                 0 => GOES_ON.to_owned(),
-                1 => "Goes on where it stopped. The first try didn't get through.".to_owned(),
-                failed => format!("Goes on where it stopped. {failed} tries before that didn't get through."),
+                1 => "Goes on with its work. The first try didn't get through.".to_owned(),
+                failed => format!("Goes on with its work. {failed} tries before that didn't get through."),
             };
             let body = json!({"id": id, "text": GO_ON, "description": words});
             server.write("POST", &at(session, "/synthetic"), Some(body)).await?;
@@ -1870,7 +1871,7 @@ pub(crate) mod tests {
         assert_eq!(
             composed(200, json!({"data": {}})),
             Err(NotComposed::Failed(
-                "The part of the app that runs the agents gave an answer that this window can't read. They may be of different versions.".into()
+                "The answer can't be read. This window and the part of the app that runs the agents may be of different versions.".into()
             ))
         );
     }
@@ -2614,7 +2615,7 @@ pub(crate) mod tests {
             let at = |words: &str| asked.iter().rposition(|asked| asked.contains(words)).expect("it was asked");
             assert!(at("/api/model") < at("/synthetic"), "{asked:?}");
             let said = said.lock().unwrap().clone();
-            assert_eq!(said, "Goes on where it stopped. 2 tries before that didn't get through.");
+            assert_eq!(said, "Goes on with its work. 2 tries before that didn't get through.");
         }
     }
 

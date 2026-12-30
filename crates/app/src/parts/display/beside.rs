@@ -155,6 +155,97 @@ fn a_question_in_one_chat_leaves_the_keyboard_in_the_other() {
     }
 }
 
+/// The second click of a double click on a card hits what comes in its place.
+#[test]
+fn what_comes_in_the_place_of_a_card_stands_still_and_takes_no_click_for_half_a_second() {
+    for chat in [HERE, THERE] {
+        for button in ["permissions", "model", "add"] {
+            let (mut drawn, _) = window(THERE, "/work");
+            let button = format!("{button}-{chat}");
+            let at = drawn.find(&button).unwrap();
+            event(&mut drawn, chat, "permission.asked", approval(chat));
+            drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+            let replied = json!({"sessionID": chat, "requestID": format!("per_{chat}")});
+            drawn.state.agents.hear_event("permission.replied", &replied);
+            for step in 0..20 {
+                let now = drawn.state.frame.0 + 1.0 / 60.0;
+                drawn.update(|s, tx| {
+                    s.poll(now, tx);
+                });
+                drawn.frame(1.0 / 60.0);
+                assert_eq!(drawn.find(&button), Some(at), "{button} in frame {step}");
+            }
+            let open = |drawn: &Runtime<App>| ::text_box::is_open(&drawn.state.text_box.state);
+            // Whoever goes on clicking still hasn't seen it.
+            for wait in [0, 70, 250, 450, 450] {
+                drawn.state.approvals.state.pass(std::time::Duration::from_millis(wait));
+                click(&mut drawn, &button);
+                assert!(!open(&drawn), "{button}, after another {wait} ms");
+            }
+            // The keyboard is in the text box all the time.
+            if chat == HERE {
+                write(&mut drawn, "Hello");
+                assert_eq!(text(&drawn, HERE), "Hello");
+            }
+            drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+            frame(&mut drawn);
+            click(&mut drawn, &button);
+            assert!(open(&drawn), "{button}");
+        }
+    }
+}
+
+/// A line that comes above the text box, such as that of a thread, moves nothing below it, not even while the rest glides.
+#[test]
+fn a_line_that_comes_above_the_text_box_moves_none_of_its_buttons() {
+    let (mut drawn, _) = window(THERE, "/work");
+    let button = format!("permissions-{HERE}");
+    let at = drawn.find(&button).unwrap();
+    drawn.state.agents.hear_event("permission.asked", &{
+        let mut asked = approval(THREAD);
+        asked["sessionID"] = THREAD.into();
+        asked
+    });
+    for step in 0..40 {
+        let now = drawn.state.frame.0 + 1.0 / 60.0;
+        drawn.update(|s, tx| {
+            s.poll(now, tx);
+            tx.animated();
+        });
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(drawn.find(&button), Some(at), "in frame {step}");
+    }
+    assert!(drawn.find(&line()).is_some(), "the line of the thread");
+}
+
+/// They write in one chat and answer in the other with a double click. The second click means nothing, also not where to write.
+#[test]
+fn the_second_click_on_a_card_that_went_leaves_the_keyboard_where_it_was() {
+    let (mut drawn, _) = window(THERE, "/work");
+    click(&mut drawn, &in_text_box(THERE));
+    write(&mut drawn, "wri");
+    event(&mut drawn, HERE, "permission.asked", approval(HERE));
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    let (x, y) = drawn.find(&format!("once-per_{HERE}")).unwrap();
+    for replied in [true, false] {
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.state.approvals.state.pass(std::time::Duration::from_millis(150));
+        if replied {
+            let replied = json!({"sessionID": HERE, "requestID": format!("per_{HERE}")});
+            drawn.state.agents.hear_event("permission.replied", &replied);
+        }
+        let now = drawn.state.frame.0 + 0.1;
+        drawn.update(|s, tx| {
+            s.poll(now, tx);
+        });
+        drawn.frame(0.1);
+    }
+    assert!(drawn.find(&in_text_box(HERE)).is_some() && !::text_box::is_open(&drawn.state.text_box.state));
+    write(&mut drawn, "ting");
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "writing".into()));
+}
+
 /// An agent that asks is at work, and Escape stops it everywhere else.
 #[test]
 fn escape_goes_back_from_what_always_covers_and_stops_no_agent() {

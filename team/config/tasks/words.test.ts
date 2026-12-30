@@ -69,4 +69,6 @@ test("the window knows by the first words of an answer that a tool did it", asyn
 	// The id of a task is put in there, and "…" stands for the id of a Worker.
 	const written = (words: string) => words.replace("task_", "${").split("…").every((part) => answers.includes(part))
 	expect(begins.filter((words) => !written(words))).toEqual([])
+	// It leaves out what is only for the agent.
+	expect(answers).toContain("Don't call this again: it is written down")
 })

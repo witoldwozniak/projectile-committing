@@ -652,7 +652,12 @@ fn a_server_with_another_password_is_said_in_plain_words() {
     let news = code.poll();
     let why = news.iter().find_map(|update| if let Update::Offline(why) = update { Some(why) } else { None });
     let why = why.expect("it is said");
-    assert!(why.ends_with("because it was started with another password.") && !why.contains("401"), "{why}");
+    assert!(
+        why.contains("another password. Close the app")
+            && why.starts_with("The agents can't be reached right now")
+            && !why.contains("401"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -1550,6 +1555,44 @@ fn what_nobody_read_comes_back_before_its_conversation_goes() {
     code.hear_call(taken_back(&waits));
     let news = code.poll();
     assert!(!news.iter().any(|news| matches!(news, Update::NotSent { .. })), "{news:?}");
+}
+
+/// The adapter takes away a conversation whose first message was refused, and the window can hear of both at once.
+#[test]
+fn a_refused_first_message_says_why_although_its_conversation_goes() {
+    for is_first in [true, false] {
+        let mut code = new();
+        let (events, inbox) = channel();
+        let (answers, calls_inbox) = channel();
+        let link = code.link.as_mut().expect("attached");
+        (link.inbox, link.calls_inbox) = (inbox, calls_inbox);
+        let id = say(&mut code, "Look at this");
+        exists(&mut code);
+        code.poll();
+        let error = WireError::new("POST", "/api/session/ses_root/prompt", WireKind::TimedOut);
+        let failed =
+            || Heard::Incoming(Incoming::SendFailed { session: ROOT.into(), id: id.clone(), error: error.clone() });
+        let refused =
+            || Heard::NotSent { session: ROOT.into(), id: id.clone(), why: Refusal::Failed("Too large.".into()) };
+        let (answer, expected) = if is_first {
+            (failed(), calls::refusal(&error))
+        } else {
+            (refused(), Refusal::Failed("Too large.".into()))
+        };
+        answers.send(answer).unwrap();
+        let data = json!({"sessionID": ROOT});
+        events.send(Incoming::Event { ty: "session.deleted".into(), data }).unwrap();
+        let news = code.poll();
+        let back: Vec<&Refusal> = news
+            .iter()
+            .filter_map(|news| if let Update::NotSent { why, .. } = news { Some(why) } else { None })
+            .collect();
+        assert_eq!(back, [&expected]);
+        let at = |wanted: fn(&Update) -> bool| news.iter().position(wanted);
+        let (back, gone) =
+            (at(|news| matches!(news, Update::NotSent { .. })), at(|news| matches!(news, Update::Gone(_))));
+        assert!(back < gone && gone.is_some(), "{news:?}");
+    }
 }
 
 #[test]

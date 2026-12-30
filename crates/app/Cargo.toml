@@ -24,6 +24,7 @@ pdf.workspace = true
 pointing.workspace = true
 projects.workspace = true
 setup.workspace = true
+updates.workspace = true
 text-box.workspace = true
 tools.workspace = true
 tracker.workspace = true

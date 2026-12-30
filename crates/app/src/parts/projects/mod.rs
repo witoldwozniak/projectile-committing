@@ -201,6 +201,9 @@ impl ProjectsHost for App {
     fn sum_up(&mut self, on: bool) {
         super::overview::sum_up_by_itself(self, on);
     }
+    fn own_version(&self) -> Vec<El> {
+        updates::lines(self)
+    }
 }
 
 /// Whether the command goes on in the text box, or in a list above it.

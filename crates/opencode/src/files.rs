@@ -726,12 +726,12 @@ mod tests {
             ("Upload failed with status 413", "This is too large"),
             (
                 "Upload timed out waiting for server response",
-                "The part of the app that runs the agents didn't answer in time",
+                "There was no answer in time from the part of the app that runs the agents",
             ),
             ("Upload failed", "The app didn't take it"),
             (
                 "GET /api/info: connection failed: Connection refused (os error 111)",
-                "The part of the app that runs the agents isn't running",
+                "The agents can't be reached right now, because the part of the app that runs them isn't running",
             ),
         ] {
             assert_eq!(not_taken(said), why);

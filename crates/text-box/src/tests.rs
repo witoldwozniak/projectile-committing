@@ -3798,6 +3798,31 @@ fn the_text_box_has_the_same_two_lines_whatever_is_in_it() {
     }
 }
 
+/// The folder of a project that just opened tells its models a moment later. Who clicks into the text box just then would
+/// hit a button below it.
+#[test]
+fn nothing_moves_once_the_models_of_a_folder_are_known() {
+    for (width, look) in [(545.0, Look::dark()), (1100.0, Look::dark()), (390.0, Look::dark().for_touch())] {
+        let mut stage = window(look, SESSION);
+        let mut draft = Draft::new("ses_new".into(), "/work/new".into());
+        draft.edit.focused = true;
+        stage.part.insert(draft);
+        stage.place = Place::Session("ses_new".into());
+        let mut drawn = draw(stage, (width, 700.0), crate::scenes::draw);
+        rest(&mut drawn);
+        let place = |drawn: &Drawn| drawn.presented("text-box-ses_new").unwrap().0;
+        let before = place(&drawn);
+        let catalog = Update::Catalog { directory: "/work/new".into(), catalog: Ok(crate::scenes::catalog()) };
+        drawn.update(|s, tx| {
+            s.hear(catalog.clone());
+            crate::hear(s, &catalog, tx);
+        });
+        rest(&mut drawn);
+        assert!(drawn.presented("model-ses_new").is_some());
+        assert_eq!(place(&drawn), before, "{width}");
+    }
+}
+
 /// Two letters of a name tell nobody who answers.
 #[test]
 fn who_answers_can_be_read_beside_the_display() {

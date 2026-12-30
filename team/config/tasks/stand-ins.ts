@@ -23,9 +23,10 @@ const CONFIG = join(import.meta.dir, "..")
 const REAL = { tracker: process.env.PROJECTILE_COMMITTING_TRACKER, delivery: process.env.PROJECTILE_COMMITTING_DELIVERY }
 if (REAL.tracker) console.log("With the real tracker and the real program that delivers")
 if (!REAL.tracker !== !REAL.delivery) throw new Error("Name both real programs, or none: Delivery starts the tracker.")
-/** The plugin with a storage that ends the server when the file `kill` says so. */
+/** The plugin with a storage that ends the server when the file `kill` says so. What it has written down since then stands in `written`
+ * beside it: each key, and what a job is about. */
 const KILLED = (plugin: string, file: string) => `import plugin from ${JSON.stringify(plugin)}
-import { existsSync, readFileSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync } from "node:fs"
 let armed = "", left = 0
 const moment = () => {
 	if (!existsSync(${JSON.stringify(file)})) return void (armed = "")
@@ -37,6 +38,7 @@ const watched = (storage) => {
 	const around = (name) => async (...all) => {
 		moment()
 		const answer = await storage[name](...all)
+		if (name === "set" && armed !== "") appendFileSync(${JSON.stringify(`${file}-written`)}, all[0] + " " + (all[1]?.about ?? "") + "\\n")
 		moment()
 		return answer
 	}
@@ -357,7 +359,13 @@ export class World {
 	/** The server ends itself as a crash does at its `nth` write into the plugin's storage from now on, before and after each of
 	 * them. What the plugin does elsewhere lies between two of these, so every step is reached. */
 	killAtWrite(nth: number) {
+		writeFileSync(join(this.home, "kill-written"), "")
 		writeFileSync(join(this.home, "kill"), String(nth))
+	}
+
+	/** Whether something with this key was written down since `killAtWrite`, for a job about `about`. */
+	wrote(key: string, about = ""): boolean {
+		return readFileSync(join(this.home, "kill-written"), "utf8").split("\n").some((line) => line.startsWith(key) && line.endsWith(` ${about}`))
 	}
 
 	/** Whether it did, after which it is started again. Otherwise it doesn't happen any more. */

@@ -1,5 +1,7 @@
 //! Brings two changes of the same text together, for [`crate::Editor::merge`].
 
+use std::collections::{HashMap, HashSet};
+
 use serde_json::Value;
 
 /// For text in lines: Markdown, HTML, CSV. Both may change any lines, as long as they aren't the same or next to each
@@ -52,13 +54,13 @@ fn change(file: Option<&Value>, before: Option<&Value>, after: Option<&Value>) -
             let (Some(old), Some(was), Some(is)) = (ids(file), ids(before), ids(after)) else {
                 return Some(Value::Array(after.clone()));
             };
-            let find = |all: &[Value], id: &str| all.iter().find(|one| one["id"] == *id).cloned();
             // The editor doesn't know the others, so they stay behind what they stood behind.
-            let mut order = is.clone();
-            insert(&mut order, &old, |id| !was.contains(id) && !is.contains(id));
+            let known: HashSet<_> = was.iter().chain(&is).copied().collect();
+            let order = inserted(&is, &old, |id| !known.contains(id));
+            let (file, before, after) = (named(&old, file), named(&was, before), named(&is, after));
             let one = |id: &str| {
-                let (file, before, after) = (find(file, id), find(before, id), find(after, id));
-                change(file.as_ref(), before.as_ref(), after.as_ref()).or(after)
+                let after = after.get(id).copied();
+                change(file.get(id).copied(), before.get(id).copied(), after).or(after.cloned())
             };
             Some(Value::Array(order.into_iter().filter_map(one).collect()))
         }
@@ -66,12 +68,26 @@ fn change(file: Option<&Value>, before: Option<&Value>, after: Option<&Value>) -
     }
 }
 
-/// Puts those of `from` that `wanted` picks into `order`, each behind what it stands behind in `from`.
-fn insert<'a>(order: &mut Vec<&'a str>, from: &[&'a str], wanted: impl Fn(&&str) -> bool) {
-    for (place, id) in from.iter().enumerate().filter(|(_, id)| wanted(id)) {
-        let before = from[..place].iter().rev().find_map(|id| order.iter().position(|known| known == id));
-        order.insert(before.map_or(0, |before| before + 1), id);
+/// The objects of `list` by their `ids`. A board can have ten thousand shapes, so none of them is searched for.
+fn named<'a>(ids: &[&'a str], list: &'a [Value]) -> HashMap<&'a str, &'a Value> {
+    ids.iter().copied().zip(list).collect()
+}
+
+/// `order` with those of `from` that `wanted` picks, each behind what it stands behind in `from`.
+fn inserted<'a>(order: &[&'a str], from: &[&'a str], wanted: impl Fn(&str) -> bool) -> Vec<&'a str> {
+    let known: HashSet<_> = order.iter().copied().collect();
+    // Those that come behind each one, and at the start.
+    let mut behind: HashMap<Option<&str>, Vec<&'a str>> = HashMap::new();
+    let mut last = None;
+    for id in from {
+        if known.contains(id) {
+            last = Some(*id);
+        } else if wanted(id) {
+            behind.entry(last).or_default().push(id);
+        }
     }
+    let all = [None].into_iter().chain(order.iter().map(|id| Some(*id)));
+    all.flat_map(|id| id.into_iter().chain(behind.remove(&id).unwrap_or_default())).collect()
 }
 
 fn three<'a>(
@@ -101,19 +117,20 @@ fn three<'a>(
         (base, Some(Value::Array(mine)), Some(Value::Array(theirs))) => {
             let base = base.as_array().map_or(&[][..], Vec::as_slice);
             let (Some(old), Some(my), Some(their)) = (ids(base), ids(mine), ids(theirs)) else { return Err(torn(at)) };
-            let find = |all: &'a [Value], id: &str| all.iter().find(|one| one["id"] == *id);
             // Who changed the order sets it, and what the other one added goes behind what it stood behind there.
             let kept = |of: &[&str], other: &[&str]| -> Vec<String> {
-                of.iter().filter(|id| other.contains(id)).map(|id| (*id).to_owned()).collect()
+                let other: HashSet<_> = other.iter().copied().collect();
+                of.iter().filter(|id| other.contains(*id)).map(|id| (*id).to_owned()).collect()
             };
             let i_moved = kept(&my, &old) != kept(&old, &my);
             let (first, second) = if i_moved { (&my, &their) } else { (&their, &my) };
-            let mut order = first.clone();
-            insert(&mut order, second, |id| !first.contains(id));
+            let order = inserted(first, second, |_| true);
+            let (base, mine, theirs) = (named(&old, base), named(&my, mine), named(&their, theirs));
+            let find = |all: &HashMap<&str, &'a Value>, id: &str| all.get(id).copied();
             let mut all = Vec::new();
             for id in order {
                 at.push(id.to_owned());
-                all.extend(three(find(base, id), find(mine, id), find(theirs, id), counts, at)?);
+                all.extend(three(find(&base, id), find(&mine, id), find(&theirs, id), counts, at)?);
                 at.pop();
             }
             Ok(Some(Value::Array(all)))
@@ -171,6 +188,34 @@ mod tests {
                 "{mine} and {theirs}"
             );
         }
+    }
+
+    #[test]
+    fn what_is_added_stands_behind_what_it_stood_behind() {
+        for (order, from, wanted) in [
+            ("abc", "xaybz", "xaybzc"),
+            ("cba", "axybz", "cbzaxy"),
+            ("", "xyz", "xyz"),
+            ("ab", "xyz", "xyzab"),
+            ("abc", "bxcya", "abxcy"),
+        ] {
+            let (order, from): (Vec<_>, Vec<_>) = (order.split("").collect(), from.split("").collect());
+            let letters = |all: &[&'static str]| all.iter().copied().filter(|one| !one.is_empty()).collect::<Vec<_>>();
+            assert_eq!(inserted(&letters(&order), &letters(&from), |_| true).concat(), wanted);
+        }
+    }
+
+    /// Searched for one by one, ten thousand took half a minute.
+    #[test]
+    fn a_large_board_is_saved_in_a_moment() {
+        let list = |count: u32, x: u32| {
+            json!((0..count).map(|id| json!({"id": format!("e{id}"), "x": x})).collect::<Vec<_>>())
+        };
+        let (before, after) = (list(20_000, 1), list(20_001, 1));
+        let began = std::time::Instant::now();
+        assert_eq!(onto(&before, &before, &after), after);
+        assert_eq!(json(&before, &after, &list(20_000, 2), &[]).unwrap()[19_999]["x"], 2);
+        assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
     }
 
     #[test]

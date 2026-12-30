@@ -337,7 +337,7 @@ pub fn trouble(s: &App, no_tracker: bool) -> Vec<String> {
             About::Agents | About::Tracker | About::NoTracker => "Reactions and replies may not reach the agents. ",
             _ => "",
         };
-        format!("{about}The program that delivers to agents says: {}", problem.words)
+        format!("{about}{}", problem.words)
     };
     problems.map(words).collect()
 }
