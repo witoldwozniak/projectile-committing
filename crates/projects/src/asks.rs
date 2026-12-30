@@ -587,7 +587,11 @@ pub fn stopping<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
 /// What came out of a task that is done, as its Worker said it.
 pub fn result<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
     let events = s.store().records.iter().filter_map(|other| match &other.content {
-        Content::Event(event) if event.task.as_ref() == Some(&record.id) => Some(event),
+        // Any other agent can write that it is done, too.
+        Content::Event(event) if event.task.as_ref() == Some(&record.id) => match &other.made.by {
+            Author::Agent(session) if task.session.as_ref() != Some(session) => None,
+            _ => Some(event),
+        },
         _ => None,
     });
     let last = events.filter(|event| event.what == Happened::Finished).last()?;
@@ -671,7 +675,7 @@ pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
             return;
         }
         if !settled::settled(s, &pressed) {
-            return settled::miss(s, &record.id);
+            return settled::miss(s, &record.id, &pressed);
         }
         // Its agent would go on, and the task stand there as stopped.
         if s.store().offline.is_some() {
@@ -1141,7 +1145,7 @@ pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
             return;
         }
         if !settled::settled(s, &pressed) || !settled::read(s, &id) {
-            return settled::miss(s, &id);
+            return settled::miss(s, &id, &pressed);
         }
         // Without anybody to start it, it would stand there as one that is worked on.
         if let Some(why) = nobody_for(s, &this, "start tasks") {

@@ -266,12 +266,20 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
     let left = if s.projects().asks.all { 0 } else { listed.len().saturating_sub(shown) };
     let shown = listed.len() - left;
     let rows = listed.into_iter().take(shown).map(|Listed { record, task, words, color, stops, starts, .. }| {
-        // What the user did themselves is answered at once.
-        let starts = starts && !(words == "failed" && steady::is_new(s, &record.id));
+        let line = |line: &'static str, wants: bool| {
+            // What the user did themselves is answered at once.
+            if wants && words != "failed" && line != "changed" {
+                steady::answers(s, &record.id, line);
+            }
+            steady::has_line(s, &record.id, line, wants)
+        };
+        // Whoever starts it has to see what it gives.
+        let starts = line("gives", starts);
         let result = (task.state == TaskState::Done).then(|| asks::result(s, record, task)).flatten();
         // Rights that somebody raised while it runs are a reason to stop it.
         let changed = (starts || stops).then(|| asks::changed_since(s, record, task)).flatten();
-        let leaves = asks::leaves(s, task).filter(|_| words == "stopped");
+        let changed = if line("changed", changed.is_some()) { changed } else { None };
+        let leaves = asks::leaves(s, task).filter(|_| line("leaves", words == "stopped"));
         let missed = settled::missed(s, &record.id);
         let came = result.as_ref().map(|result| format!(": {result}")).unwrap_or_default();
         let row = bits::pressable(look, format!("task-{}", record.id), format!("{}, {words}{came}", task.goal))
@@ -437,12 +445,9 @@ fn marked<H: ProjectsHost>(
 /// of two clicks isn't meant for that.
 fn goes_away<H: ProjectsHost>(button: El, key: String, of: &str, change: Change) -> El {
     let (pressed, of) = (key.clone(), of.to_owned());
-    let button =
-        button.on_press(
-            move |s: &mut H, _: &mut Tx| {
-                if settled::settled(s, &pressed) { _ = s.save(change.clone()) } else { settled::miss(s, &of) }
-            },
-        );
+    let button = button.on_press(move |s: &mut H, _: &mut Tx| {
+        if settled::settled(s, &pressed) { _ = s.save(change.clone()) } else { settled::miss(s, &of, &pressed) }
+    });
     settled::follow::<H>(button, key)
 }
 
