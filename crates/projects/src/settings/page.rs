@@ -99,7 +99,7 @@ pub struct Hit {
 }
 
 /// Letters without case and accents, one for each, so that a place in one is the same place in the other.
-fn plain(letter: char) -> char {
+pub(crate) fn plain(letter: char) -> char {
     let lower = letter.to_lowercase().next().unwrap_or(letter);
     match lower {
         'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
@@ -419,7 +419,7 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
         section("look", "Look and motion", "", looks),
         section("writing", "Writing and links", "", writing),
         section("told", "Notifications and sounds", "", told),
-        section("works", "While agents work", "", works),
+        section("works", "While agents are working", "", works),
         section("projects", "Projects", "What a project has for itself, in place of what is set for all.", projects),
         section("versions", "Versions", "", versions(s, &models)),
     ];

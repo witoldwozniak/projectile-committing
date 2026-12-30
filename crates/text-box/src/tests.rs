@@ -832,6 +832,26 @@ fn a_message_with_another_model_waits_here_until_the_turn_is_over() {
     assert_eq!((&*prompt.text, prompt.model, texts(&drawn).len()), ("two", Some(large), 0));
 }
 
+/// What was picked for it is from before the conversation was the main channel, where only the Coordinator answers.
+#[test]
+fn a_message_that_waited_does_not_take_the_main_channel_from_the_coordinator() {
+    for leads in [false, true] {
+        let mut drawn = on(window(Look::dark(), HARBOR));
+        works(&mut drawn);
+        change(&mut drawn, |draft| draft.pick.agent = Some("plan".into()));
+        queues(&mut drawn, "one");
+        change(&mut drawn, |draft| draft.pick = Picked::default());
+        if leads {
+            let store = &drawn.state.store;
+            let known = store.session(HARBOR).unwrap().clone();
+            let (agent, directory) = (Some(types::COORDINATOR.to_owned()), store.home(HARBOR).unwrap().to_owned());
+            hear(&mut drawn, Update::Session(Box::new(Session { agent, directory, ..known })));
+        }
+        turn_ends(&mut drawn, Outcome::Succeeded, true);
+        assert_eq!(sent(&drawn).0.agent.as_deref(), (!leads).then_some("plan"));
+    }
+}
+
 /// The harness has message `prompt`, and the session runs with what it brought.
 fn takes_on(drawn: &mut Drawn, prompt: &Prompt) {
     let known = drawn.state.store.session(HARBOR).unwrap().clone();
@@ -1548,13 +1568,25 @@ fn command(session: &str, written: &str) -> Drawn {
     drawn
 }
 
+/// It would be the one that was begun last, and so the project's main channel.
+#[test]
+fn a_copy_of_the_coordinators_conversation_has_another_role() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    let known = drawn.state.store.session(HARBOR).unwrap().clone();
+    hear(&mut drawn, Update::Session(Box::new(Session { agent: Some(types::COORDINATOR.into()), ..known })));
+    type_in(&mut drawn, "/fork");
+    press(&mut drawn, Key::Enter);
+    let agent = Some("build".to_owned());
+    assert_eq!(last(&drawn), &Done::Sent(Ask::Fork { session: HARBOR.into(), before: None, agent }));
+}
+
 #[test]
 fn commands_do_what_they_say() {
     let here = || HARBOR.to_owned();
     let all = [
         ("/compact", Done::Sent(Ask::Compact { session: here() })),
         ("/stop", Done::Sent(Ask::Stop { session: here() })),
-        ("/fork", Done::Sent(Ask::Fork { session: here(), before: None })),
+        ("/fork", Done::Sent(Ask::Fork { session: here(), before: None, agent: None })),
         ("/clear", Done::Went(Place::New("/work/lighthouse".into()))),
         ("/usage", Done::Went(Place::Usage)),
         ("/open terminal", Done::Showed(Item::Terminal { name: "terminal".into(), id: None }, Beside::Tab)),
@@ -1598,7 +1630,13 @@ fn going_back_asks_before_it_overwrites_files() {
         click(&mut drawn, "pick-ses_lighthouse-files");
         let ticket = Ticket(drawn.state.done.len() as u64);
         let (files, unclear) = (vec!["src/lamp.rs".into()], vec!["notes.md".into()]);
-        hear(&mut drawn, Update::Refused { ticket, why: Refusal::Overwrites { why: "?".into(), files, unclear } });
+        hear(
+            &mut drawn,
+            Update::Refused {
+                ticket,
+                why: Refusal::Overwrites { why: "?".into(), files, unclear, stays: Vec::new(), nothing: false },
+            },
+        );
         drawn
     };
     let still = || {
@@ -1610,7 +1648,7 @@ fn going_back_asks_before_it_overwrites_files() {
     let mut drawn = still();
     let shown = words(&mut drawn);
     let at = |words: &str| shown.find(words).unwrap_or_else(|| panic!("{words} is missing: {shown}"));
-    assert!(at("You changed these since") < at("src/lamp.rs"), "{shown}");
+    assert!(at("Changed since") < at("src/lamp.rs"), "{shown}");
     assert!(at("src/lamp.rs") < at("You or the agent changed these since"), "{shown}");
     assert!(at("You or the agent changed these since") < at("notes.md"), "{shown}");
     // With Shift and Tab the keyboard goes over the + to the last answer, and on to the one before it.
@@ -1649,7 +1687,13 @@ fn a_question_that_comes_up_takes_no_key_from_who_writes() {
     let ticket = Ticket(drawn.state.done.len() as u64);
     type_in(&mut drawn, "I am wri");
     let (files, unclear) = (vec!["src/lamp.rs".into()], Vec::new());
-    hear(&mut drawn, Update::Refused { ticket, why: Refusal::Overwrites { why: "?".into(), files, unclear } });
+    hear(
+        &mut drawn,
+        Update::Refused {
+            ticket,
+            why: Refusal::Overwrites { why: "?".into(), files, unclear, stays: Vec::new(), nothing: false },
+        },
+    );
     type_in(&mut drawn, "ting");
     drawn.frame(1.0);
     type_in(&mut drawn, " on");
@@ -1675,7 +1719,11 @@ fn a_long_path_is_shown_whole_and_a_strange_name_is_one_line() {
     let long = format!("src/{}/lamp.rs", "a_folder_with_a_long_name".repeat(6));
     let mut stage = window(Look::dark(), SESSION);
     let files = vec![long.clone(), "one\nsrc/two.rs".into()];
-    crate::menu::ask(&mut stage, SESSION, crate::Kind::Overwrites { to: "msg_1".into(), files, unclear: Vec::new() });
+    crate::menu::ask(
+        &mut stage,
+        SESSION,
+        crate::Kind::Overwrites { to: "msg_1".into(), files, unclear: Vec::new(), stays: Vec::new(), nothing: false },
+    );
     let mut drawn = draw(stage, (340.0, 700.0), crate::scenes::draw);
     drawn.frame(1.0);
     let tree = drawn.accessibility_tree();
@@ -3480,4 +3528,30 @@ fn the_line_stays_while_a_message_of_the_deleted_conversation_is_here() {
     moved.edit = TextEdit::new("");
     assert!(!moved.forget_deleted());
     assert_eq!(moved.summary().was_in, Some(was));
+}
+
+/// Without Git, or for a file that it ignores, the server has no older version. Whoever goes back hears that first.
+#[test]
+fn what_does_not_go_back_is_said_before_the_step() {
+    let shown = |files: &[&str], nothing: bool| {
+        let mut stage = window(Look::dark(), SESSION);
+        let files = files.iter().map(|file| (*file).to_owned()).collect();
+        let stays = vec!["local.env".to_owned()];
+        let kind = crate::Kind::Overwrites { to: "msg_1".into(), files, unclear: Vec::new(), stays, nothing };
+        crate::menu::ask(&mut stage, SESSION, kind);
+        let mut drawn = draw(stage, (560.0, 700.0), crate::scenes::draw);
+        drawn.frame(1.0);
+        words(&mut drawn)
+    };
+    let some = shown(&[], false);
+    for words in
+        ["Some file changes can't be undone", "Undo the other files", "These files stay as they are now", "local.env"]
+    {
+        assert!(some.contains(words), "{words}: {some}");
+    }
+    assert!(!some.contains("Overwrite the files"), "{some}");
+    assert!(shown(&["a.rs"], false).contains("Overwrite the files"));
+    let none = shown(&[], true);
+    assert!(none.contains("The file changes can't be undone") && none.contains("Keep the files as they are"), "{none}");
+    assert!(!none.contains("Undo the other files") && !none.contains("Overwrite the files"), "{none}");
 }
