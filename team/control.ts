@@ -70,7 +70,7 @@ export async function claim(path: string, request: Request, take: (request: Requ
 	const end = Date.now() + PATIENCE_MS
 	while (Date.now() < end) {
 		if (await send(path, request)) return undefined
-		const held = await hold(nameOf(path))
+		const held = await hold(teamName(path))
 		if (held) {
 			// Whatever is there belongs to a team that has ended.
 			rmSync(path, { force: true })
@@ -95,12 +95,13 @@ export async function ended(path: string) {
 
 /** Whether a team runs that takes no requests, because it's just starting or stopping. */
 export async function busy(path: string) {
-	const held = await hold(nameOf(path))
+	const held = await hold(teamName(path))
 	held?.close()
 	return held === undefined
 }
 
-const nameOf = (path: string) => `projectile-committing-${Bun.hash(path).toString(36)}`
+/** The name that the team with the socket `path` holds as long as it runs. */
+export const teamName = (path: string) => `projectile-committing-${Bun.hash(path).toString(36)}`
 
 /** Holds `name`, unless another process does. Linux drops such a name with its process, while a file would stay after a
  * crash. */
