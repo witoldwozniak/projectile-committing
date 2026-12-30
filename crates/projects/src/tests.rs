@@ -1554,7 +1554,15 @@ fn channels_come_from_where_they_stand_in_the_list() {
     use look::motion::From;
     let mut stage = project(Look::dark());
     travel::poll(&mut stage);
+    let hidden = "ses_not_listed";
+    stage.hear(Update::Session(Box::new(types::Session {
+        id: hidden.into(),
+        parent: Some(LIGHTHOUSE_COORDINATOR.into()),
+        directory: folder("Lighthouse"),
+        ..Default::default()
+    })));
     let all = channels::in_order(&stage, "/work/lighthouse");
+    assert!(!all.iter().any(|one| one == hidden));
     let mut go = |place: Place| {
         stage.place = place;
         went(&mut stage);
@@ -1564,12 +1572,28 @@ fn channels_come_from_where_they_stand_in_the_list() {
     go(at(0));
     assert_eq!(go(at(1)), (true, Some(From::Below)));
     assert_eq!(go(at(0)), (true, Some(From::Above)));
+    // A thread that the list doesn't show lies behind its conversation.
+    assert_eq!(go(Place::Session(hidden.into())), (true, Some(From::Right)));
+    assert_eq!(go(at(0)), (true, Some(From::Left)));
     assert_eq!(go(Place::Setup(Some("/work/lighthouse".into()))), (false, Some(From::Right)));
     assert_eq!(go(at(0)), (false, Some(From::Left)));
     assert_eq!(go(Place::New("/work/museum".into())), (false, Some(From::Below)));
     assert_eq!(go(Place::Settings), (false, Some(From::Below)));
     assert_eq!(go(Place::Accounts(None)), (false, Some(From::Right)));
+    // Both lie behind the settings, side by side.
+    assert_eq!(go(Place::SetUp), (false, None));
     assert_eq!(go(Place::Home), (false, Some(From::Above)));
+    // The channels of a project that was taken off the strip come like those of the others.
+    go(at(0));
+    list::remove(&mut stage, "/work/lighthouse", &mut Tx::default());
+    stage.place = at(1);
+    went(&mut stage);
+    assert!(strip::lies(&stage, "/work/lighthouse").is_none());
+    assert_eq!((stage.part.travel.within, stage.part.travel.from), (true, Some(From::Below)));
+    // What comes a moment later, such as a folder that opens, comes for another reason.
+    assert!(travel::now(&stage).is_some());
+    stage.clock += 1.5;
+    assert!(travel::now(&stage).is_none());
 }
 
 #[test]

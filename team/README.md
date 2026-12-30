@@ -94,9 +94,11 @@ The team ends about 15 seconds after the last window is closed, when nothing wor
 reminder that comes due later is shown at the next start.
 
 The app is a copy in `~/.local/share/projectile-committing/app`. After a `git pull`, run `bun install` and
-`bun run install-app` again. To remove it, delete that folder, `dev.witoldwozniak.projectile-committing.desktop` in
-`~/.local/share/applications`, and `dev.witoldwozniak.projectile-committing.svg` in
-`~/.local/share/icons/hicolor/scalable/apps`.
+`bun run install-app` again. To remove it, run
+`bun run uninstall-app`. It says first what goes and what stays, and does nothing without a yes. Then it ends the app, takes it and
+its entry in the app menu away, and asks for each part of what you made whether it may go too: your conversations and sign-ins,
+your settings, and what can be made again. Without a second yes it stays. It follows no link, and leaves each folder alone that
+isn't provably the app's.
 What the installation downloaded for building stays in `~/.blood` and `~/.cache/seer`.
 
 ### A new version takes its place

@@ -218,6 +218,11 @@ impl Canvases {
         self.known.get_mut(session).into_iter().for_each(|canvas| canvas.open(tab));
     }
 
+    /// Whether something is about to show for `session`: it was asked for and the answer isn't here yet.
+    pub fn shows(&self, session: &str) -> bool {
+        self.asked.values().any(|asked| asked.session == session && matches!(asked.ask, Ask::Show { .. }))
+    }
+
     /// The question that brings the canvas of `session`, unless it's here or on its way.
     pub fn read(&mut self, session: &str, directory: &str) -> Option<Question> {
         let reads = |asked: &Question| asked.session == session && asked.ask == Ask::Read;
