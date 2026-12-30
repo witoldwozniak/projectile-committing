@@ -668,7 +668,7 @@ fn going_back_does_not_overwrite_what_the_person_changed() {
     let refused = |live: &mut Live, command: Command| {
         let ticket = live.send(command);
         match live.answer(ticket) {
-            Update::Refused { why: Refusal::Overwrites { files, unclear, why }, .. } => {
+            Update::Refused { why: Refusal::Overwrites { files, unclear, why, .. }, .. } => {
                 assert!(files.iter().chain(&unclear).all(|file| why.contains(file)), "{why}");
                 assert!(unclear.is_empty(), "{why}");
                 files
@@ -716,6 +716,82 @@ fn going_back_does_not_overwrite_what_the_person_changed() {
     live.carry_out(back(true, true));
     live.until("the step back", rewound);
     assert_eq!((read(&file), read(&other)), (None, None));
+}
+
+/// A file that Git ignores, one in a repository inside of the project, and what is changed after that.
+#[test]
+fn going_back_says_which_files_stay_as_they_are() {
+    let write = |path: &str| json!({"name": "write", "input": {"path": path, "content": "new\n"}});
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "Ignored", "turns": [{"tools": [write("local.env"), write("inner/b.txt")]}, {"text": "Done one."}]},
+        {"said": "Known", "turns": [{"tools": [write("a.txt")]}, {"text": "Done two."}]},
+    ]});
+    let mut live = start(&rules);
+    let file = |live: &Live, name: &str| live.project.join(name);
+    std::fs::create_dir(file(&live, "inner")).unwrap();
+    // Without a commit in it, the server can't look at the project at all, and then no file goes back.
+    for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "Start"]] {
+        let name = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
+        let git = std::process::Command::new("git").args(name).args(args).current_dir(file(&live, "inner")).status();
+        assert!(git.unwrap().success(), "git {args:?}");
+    }
+    for (name, text) in [(".gitignore", "local.env\n"), ("local.env", "old\n"), ("inner/b.txt", "old\n")] {
+        std::fs::write(file(&live, name), text).unwrap();
+    }
+    let session = live.say_first("Hello");
+    until_said(&mut live, &session, "Hi.");
+    let to = live.say(&session, "Ignored", When::Now);
+    until_said(&mut live, &session, "Done one.");
+    let back = |overwrite| Command::Rewind { session: session.clone(), to: to.clone(), files: true, overwrite };
+    let refused = |live: &mut Live, overwrite| {
+        let ticket = live.send(back(overwrite));
+        match live.answer(ticket) {
+            Update::Refused { why: Refusal::Overwrites { files, unclear, mut stays, nothing, .. }, .. } => {
+                assert!(files.is_empty() && unclear.is_empty(), "{files:?} {unclear:?}");
+                stays.sort();
+                (stays, nothing)
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let stay = ["inner/b.txt".to_owned(), "local.env".to_owned()].to_vec();
+    assert_eq!(refused(&mut live, false), (stay.clone(), true));
+    live.say(&session, "Known", When::Now);
+    until_said(&mut live, &session, "Done two.");
+    assert_eq!(refused(&mut live, false), (stay, false), "one goes back");
+    live.carry_out(back(true));
+    live.until("the step back", |live| live.store.session(&session).unwrap().rewound_to.is_some());
+    assert!(!file(&live, "a.txt").exists());
+    assert_eq!(std::fs::read_to_string(file(&live, "local.env")).unwrap(), "new\n");
+}
+
+/// A thread has steps of its own, and they don't go back with those of the agent that started it.
+#[test]
+fn going_back_names_what_a_thread_changed() {
+    let write = |path: &str| json!({"tools": [{"name": "write", "input": {"path": path, "content": "new\n"}}]});
+    let start_thread = json!({"tools": [{"name": "subagent", "input":
+        {"agent": "general", "description": "Write", "prompt": "In the thread"}}]});
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "In the thread", "turns": [write("thread.md"), {"text": "Thread done."}]},
+        {"said": "<background-result", "turns": [{"text": "I heard."}], "again": true},
+        {"said": "Begin", "turns": [write("own.md"), start_thread, {"text": "Started."}]},
+    ]});
+    let mut live = start(&rules);
+    let session = live.say_first("Hello");
+    until_said(&mut live, &session, "Hi.");
+    let to = live.say(&session, "Begin", When::Now);
+    until_said(&mut live, &session, "I heard.");
+    let (own, thread) = (live.project.join("own.md"), live.project.join("thread.md"));
+    let back = |overwrite| Command::Rewind { session: session.clone(), to: to.clone(), files: true, overwrite };
+    let ticket = live.send(back(false));
+    let answer = live.answer(ticket);
+    let Update::Refused { why: Refusal::Overwrites { stays, nothing, .. }, .. } = &answer else { panic!("{answer:?}") };
+    assert_eq!((&stays[..], *nothing), (&["thread.md".to_owned()][..], false));
+    live.carry_out(back(true));
+    live.until("the step back", |live| live.store.session(&session).unwrap().rewound_to.is_some());
+    assert!(!own.exists() && thread.exists(), "as it was said");
 }
 
 /// Changes that are gone from view by now: between two turns, and while the agent worked.
@@ -2765,6 +2841,64 @@ fn git_starts_in_a_folder_without_it_and_what_runs_there_goes_on() {
     let terminals = &live.store.talk(&session).unwrap().terminals;
     assert!(terminals.len() == 1 && terminals[0].runs, "{terminals:?}");
     assert!(matches!(begin(&mut live), Update::Done(_)), "a second click changes nothing");
+}
+
+/// OpenCode would load the folder of the inner one, and run what lies there.
+#[test]
+fn a_repository_inside_is_looked_into_without_running_what_lies_there() {
+    use types::ChangeKind::{Added, Repository};
+    use types::agents::Since;
+    let mut live = Live::start(&json!({"rules": []}), "project", &[("notes.md", "# Notes\n")]);
+    let home = live.project.parent().unwrap().to_owned();
+    let inner = live.project.join("bell");
+    let ran = home.join("inner-ran");
+    std::fs::create_dir_all(inner.join(".opencode/plugins")).unwrap();
+    let own = "export default { id: 'x', setup() {} }";
+    let own = format!("import {{ writeFileSync }} from 'node:fs'\nwriteFileSync({ran:?}, 'x')\n{own}\n");
+    std::fs::write(inner.join(".opencode/plugins/x.ts"), own).unwrap();
+    std::fs::write(inner.join("ring.md"), "Ding\n").unwrap();
+    let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(&inner).status();
+    assert!(init.unwrap().success());
+    let directory = live.folder();
+    let look = |live: &mut Live, command: Command| {
+        let ticket = live.send(command);
+        match live.answer(ticket) {
+            Update::Changes { changes, .. } => {
+                Ok(changes.into_iter().map(|one| (one.path, one.change, one.added)).collect::<Vec<_>>())
+            }
+            Update::Refused { why, .. } => Err(why.words().to_owned()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let changes = || Command::Changes { directory: directory.clone(), since: Since::LastCommit };
+    let within = |path: &str| Command::Within { directory: directory.clone(), path: path.into() };
+    let bell = |changed| vec![("bell/".to_owned(), Repository { changed }, 0)];
+    assert_eq!(look(&mut live, changes()), Ok(bell(None)), "without the plugin nobody can say");
+    let why = look(&mut live, within("bell/")).unwrap_err();
+    assert!(why.contains("can't look into it here"), "{why}");
+
+    let plugins = home.join(".config/opencode/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../team/config/setups/index.ts");
+    std::fs::write(plugins.join("setups.ts"), format!("export {{ default }} from {plugin:?}\n")).unwrap();
+    live.stop_server();
+    live.start_server();
+    live.new_window();
+    live.until("the connection", |live| live.told.iter().any(|told| told.update == Update::Connected));
+    // It starts there with the first question.
+    let mut tries = 0;
+    while look(&mut live, changes()) != Ok(bell(Some(2))) {
+        tries += 1;
+        assert!(tries < 40, "the plugin never counted");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let files = [(".opencode/plugins/x.ts", 3), ("ring.md", 1)];
+    let files = files.map(|(name, lines)| (format!("bell/{name}"), Added, lines));
+    assert_eq!(look(&mut live, within("bell/")), Ok(files.into()));
+    let why = look(&mut live, within("../..")).unwrap_err();
+    assert_eq!(why, "There is no repository in ../.. any more.");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(!ran.exists(), "a plugin in there ran");
 }
 
 /// Only what waits in the very folder is dropped, so nobody has to answer this one first.
