@@ -1280,6 +1280,65 @@ fn an_error_the_person_has_seen_makes_room_for_news() {
     assert_eq!(going_on(&app, "/a"), all);
 }
 
+/// Two things can go wrong at once, and a line that stood there for a moment wasn't read.
+#[test]
+fn a_new_message_leaves_the_one_before_it_until_somebody_closes_that() {
+    use host::Host as _;
+    use text_box::TextBoxHost as _;
+    let mut app = app();
+    exists(&mut app);
+    ["one", "two", "one", "three"].iter().for_each(|said| app.say((*said).into()));
+    let all = |app: &App| app.problem.iter().chain(&app.earlier).cloned().collect::<Vec<_>>().join(" ");
+    assert_eq!(all(&app), "three one two", "the same twice is one");
+    app.page = Page::Talk;
+    let mut drawn = host::draw(app, (1400.0, 900.0), crate::view::view);
+    let at = |drawn: &rune::Runtime<App>, key: &str| drawn.presented(key).map(|(rect, _)| rect[1]);
+    assert!(at(&drawn, "problem-2") < at(&drawn, "problem-1") && at(&drawn, "problem-1") < at(&drawn, "problem"));
+    let pass = |drawn: &mut rune::Runtime<App>, seconds: f64| {
+        drawn.update(|app, tx| _ = app.poll(app.clock() + seconds, tx));
+        drawn.frame(0.1);
+    };
+    host::click(&mut drawn, "close-problem-1");
+    pass(&mut drawn, 1.0);
+    assert_eq!(all(&drawn.state), "three two");
+    // A double click closes one: the next one moved under the pointer.
+    host::click(&mut drawn, "close-problem");
+    host::click(&mut drawn, "close-problem");
+    assert_eq!(all(&drawn.state), "two");
+    pass(&mut drawn, 1.0);
+    host::click(&mut drawn, "close-problem");
+    assert_eq!(all(&drawn.state), "");
+    // Whoever sends a message has seen them.
+    drawn.update(|app, _| {
+        (0..9).for_each(|at| app.say(at.to_string()));
+        assert_eq!(all(app), "8 7 6 5 4");
+        (0..5).for_each(|at| app.say(format!("{at} {}", "long ".repeat(300))));
+    });
+    drawn.frame(0.1);
+    let (rect, _) = drawn.presented("earlier-problems").unwrap();
+    assert!(rect[3] <= 240.0, "there is room to write: {rect:?}");
+    drawn.update(|app, tx| {
+        app.sent(ROOT, "msg_1", true, tx);
+        assert_eq!(all(app), "");
+    });
+}
+
+/// What isn't so any more goes, also when something else was said since.
+#[test]
+fn an_earlier_message_that_is_over_goes() {
+    let mut app = app();
+    app.says(format!("The chat was deleted.{GOES_HERE}"));
+    app.says(format!("{} The disk is full.", text_box::UNKEPT));
+    app.says("Something else.".into());
+    app.write_again(&mut Tx::default());
+    assert_eq!(app.earlier, [format!("The chat was deleted.{GOES_HERE}")]);
+    app.moved(&mut Tx::default());
+    assert_eq!(
+        (app.problem.as_deref(), &*app.earlier),
+        (Some("Something else."), &["The chat was deleted.".to_owned()][..])
+    );
+}
+
 /// It can be one of another conversation, and nobody may have read the error yet.
 #[test]
 fn a_message_that_goes_out_by_itself_leaves_the_error_above_the_text_box() {
@@ -4348,7 +4407,11 @@ fn a_window_whose_team_ended_says_so_and_whether_there_is_another_one() {
     let control = folder.join("control.sock");
     app.problem = Some("Kept.".into());
     app.opened_by(Some(crate::team::Team::gone(control.clone())), Some("No secrets.".into()));
-    assert_eq!(app.problem.as_deref(), Some("Kept. No secrets."), "neither hides the other");
+    assert_eq!(
+        (app.problem.as_deref(), &*app.earlier),
+        (Some("No secrets."), &["Kept.".to_owned()][..]),
+        "neither hides the other"
+    );
     let tx = &mut Tx::default();
     app.poll(10.0, tx);
     assert!(app.trouble().is_empty(), "nobody looks while its server is there");
