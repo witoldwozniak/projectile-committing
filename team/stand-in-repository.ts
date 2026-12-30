@@ -5,8 +5,13 @@ import { chmodSync, cpSync, mkdirSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { START } from "./desktop/files.ts"
 import { BLOOD } from "./needs.ts"
+import type { Sources } from "./update/tools.ts"
 
 const HERE = import.meta.dir
+const BLOODS = `folder="$HOME/.blood/toolchains/v${BLOOD}"
+mkdir -p "$folder"
+printf '#!/bin/sh\\n[ "$1" = pkg ] || echo tracker > "$4"\\n' > "$folder/blood"
+chmod +x "$folder/blood"\n`
 
 export class StandInRepository {
 	/** What a build may find, and nothing of the user's own. */
@@ -30,11 +35,14 @@ export class StandInRepository {
 		this.write("tracker/package.blood", "")
 		this.write(".gitignore", "target\nnode_modules\n")
 		// It fails when the version says so, and leaves its programs where Cargo does.
+		this.write("rust-toolchain.toml", `[toolchain]\nchannel = "1.0.0"\n`)
 		this.tool("cargo", `case "$1" in +*) echo "toolchain isn't installed" >&2; exit 1;; esac
+		echo "$PWD $*" >> "${home}/cargo-ran"
+		for word in "$@"; do [ "$before" != --manifest-path ] || cd "$(dirname "$word")"; before=$word; done
 		[ ! -e broken ] || { echo "error: it is broken" >&2; exit 101; }
 		while [ "$1" != --target-dir ]; do shift; done
 		echo "    Building [===>   ] 2/4: window" >&2
-		if [ -e slow ]; then echo $$ > "$HOME/building"; sleep 60 & wait; fi
+		if [ -e slow ]; then echo $$ > "${home}/building"; sleep 60 & wait; fi
 		mkdir -p "$2/release"
 		for name in projectile-committing projectile-committing-delivery projectile-committing-voice; do
 			{ echo "#!/bin/sh"; echo "echo $(cat version)"; } > "$2/release/$name"; chmod +x "$2/release/$name"
@@ -42,10 +50,18 @@ export class StandInRepository {
 		this.tool("cc", "")
 		this.tool("ld.lld", "")
 		this.tool("clang", 'echo "clang version 21.1.0"')
-		const blood = join(home, ".blood/toolchains", `v${BLOOD}`, "blood")
-		mkdirSync(dirname(blood), { recursive: true })
-		writeFileSync(blood, `#!/bin/sh\n[ "$1" = pkg ] || echo tracker > "$4"\n`)
-		chmodSync(blood, 0o755)
+		Bun.spawnSync(["sh", "-c", BLOODS], { env: this.env })
+	}
+
+	/** Installers for an update, which put these tools into the home that they run in. `rustup` writes down where it ran. */
+	sources(): Sources {
+		const rustup = `#!/bin/sh
+		mkdir -p "$HOME/.cargo/bin"
+		cp "${this.home}/tools/cargo" "$HOME/.cargo/bin/cargo"
+		{ echo "#!/bin/sh"; echo 'mkdir -p "$HOME/.rustup/toolchains/1.0.0-x86_64"; echo "$PWD $*" >> "${this.home}/rustup-ran"'; } > "$HOME/.cargo/bin/rustup"
+		chmod +x "$HOME/.cargo/bin/rustup"\n`
+		const sha256 = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex")
+		return { get: async (address) => new Response(address.includes("rustup") ? rustup : BLOODS), rustup: sha256(rustup), blood: sha256(BLOODS) }
 	}
 
 	#copy(path: string) {

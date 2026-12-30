@@ -219,7 +219,8 @@ class Reader {
       if (!part) return undefined
       if (part[0]) all.push([column - left, ...part])
     }
-    return short(JSON.stringify(all))
+    // Some functions count empty cells too.
+    return short(JSON.stringify([bottom - top, right - left, all]))
   }
 
   private size(sheet: string) {

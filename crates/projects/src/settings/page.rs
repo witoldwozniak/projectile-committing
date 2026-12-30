@@ -498,7 +498,13 @@ fn versions<H: ProjectsHost>(s: &H, models: &Models) -> Vec<Line> {
     let looks = turns(s, "updates", "Look for updates", "Nothing is installed by itself.", |s| &mut s.look_for_updates)
         .also("update upgrade automatic");
     let asks = Line::new("look-now", "Programs and models", last, now).also("update upgrade check version");
-    [looks, asks].into_iter().chain(refused).chain(programs).chain(fresh).collect()
+    // It brings its own words and buttons. The palette leads to it by the line below.
+    let own = s.own_version();
+    let own = (!own.is_empty()).then(|| {
+        let own = col().key("own-version").w_full().gap(space::XS).pb(space::S).children(own);
+        Line::new("own-version", "", "", own).also("projectile committing app update upgrade version restart newer")
+    });
+    own.into_iter().chain([looks, asks]).chain(refused).chain(programs).chain(fresh).collect()
 }
 
 /// Everything that can be found, for the command palette.

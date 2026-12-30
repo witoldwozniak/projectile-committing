@@ -395,6 +395,39 @@ fn tables_code_and_failures_can_be_read() {
 }
 
 #[test]
+fn code_says_its_language_and_is_copied_as_it_is() {
+    let long = (0..200).map(|at| format!("    line({at});\n")).collect::<String>();
+    let said = format!("Two:\n\n```rust\nfn lit() {{\n{long}}}\n```\n\n> ```\n> dark\n> ```\n");
+    let messages = vec![user("m01", 1, "Show me."), reply("m02", 2, 9, vec![text(&said)])];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    let label = |drawn: &Runtime<Window>, key: &str| {
+        let elements = drawn.elements();
+        elements.iter().find(|one| one.key.as_deref() == Some(key)).expect("it is drawn").label.clone().unwrap()
+    };
+    let shown = words(&mut drawn);
+    assert!(shown.contains("rust") && shown.contains("code"), "{shown}");
+    click(&mut drawn, "copy-code-m02-1");
+    assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "dark");
+    assert_eq!(
+        (label(&drawn, "copy-code-m02-1"), label(&drawn, "copy-code-m02-0")),
+        ("Copied".into(), "Copy this code".into())
+    );
+    drawn.state.clock += 3.0;
+    drawn.update(|s, tx| _ = poll(s, tx));
+    drawn.frame(FRAME);
+    assert_eq!(label(&drawn, "copy-code-m02-1"), "Copy this code");
+    // In the middle of the long one, its button is still there.
+    drawn.wheel(300.0, 400.0, 2000.0);
+    run(&mut drawn, 60);
+    let y = top(&drawn, "copy-code-m02-0");
+    assert!((0.0..60.0).contains(&y), "{y}");
+    click(&mut drawn, "copy-code-m02-0");
+    let copied = drawn.take_copy_request().expect("it was copied").to_string();
+    assert_eq!(copied, format!("fn lit() {{\n{long}}}"));
+}
+
+#[test]
 fn all_rows_of_a_long_table_can_be_read() {
     // 4,096 cells and more are where Rune would leave rows out.
     for (rows, columns) in [(1366, 3), (300, 20)] {
@@ -490,6 +523,76 @@ fn the_bar_of_a_long_message_stays_in_sight() {
     assert!(lowest > 80.0 && (lowest - begins).abs() < 40.0, "{lowest}, {begins}");
     press(&mut drawn, "turn-m01", "yes-m02");
     assert_eq!(stored(&drawn)["fields"]["emoji"], "\u{1f44d}");
+}
+
+#[test]
+fn a_long_message_of_the_person_is_folded_until_they_ask() {
+    let long = (0..60).map(|at| format!("line {at}\n")).collect::<String>();
+    let short = "One line.";
+    let messages = vec![user("m01", 1, &long), reply("m02", 2, 9, vec![text(&long)]), user("m03", 3, short)];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    drawn.wheel(300.0, 400.0, 9000.0);
+    run(&mut drawn, 60);
+    let high = |drawn: &Runtime<Window>, key: &str| drawn.presented(key).expect("it is drawn").0[3];
+    let folded = high(&drawn, "message-m01");
+    assert!((400.0..600.0).contains(&folded), "{folded}");
+    // Its bar copies all of it, and the answer is never folded.
+    assert!(!has(&drawn, "long-m02") && !has(&drawn, "long-m03"));
+    click(&mut drawn, "long-m01");
+    run(&mut drawn, 60);
+    assert!(high(&drawn, "message-m01") > 1000.0);
+    drawn.wheel(300.0, 400.0, -800.0);
+    run(&mut drawn, 60);
+    click(&mut drawn, "long-m01");
+    run(&mut drawn, 60);
+    assert_eq!(high(&drawn, "message-m01"), folded);
+    // What somebody looks for can be further down in it.
+    drawn.update(|s, tx| {
+        crate::seek(s, &on("m01"));
+        poll(s, tx);
+    });
+    run(&mut drawn, 60);
+    assert!(high(&drawn, "message-m01") > 1000.0);
+}
+
+#[test]
+fn a_long_message_is_folded_from_the_first_frames_on_and_only_the_persons_own() {
+    // One endless line: only the width of the chat says how many it takes.
+    let endless = "lamp ".repeat(2000);
+    let lines = |count: usize| (0..count).map(|at| format!("line {at}\n")).collect::<String>();
+    let theirs = |id: &str| {
+        Message::User(types::UserMessage {
+            by: types::Author::Agent("ses_land".into()),
+            ..match user(id, 4, &lines(60)) {
+                Message::User(message) => message,
+                _ => unreachable!(),
+            }
+        })
+    };
+    let messages = vec![theirs("m04"), user("m05", 5, &lines(24)), user("m06", 6, &endless)];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 3);
+    assert!(has(&drawn, "long-m06"), "nothing else has to happen first");
+    drawn.wheel(300.0, 400.0, 9000.0);
+    run(&mut drawn, 60);
+    assert!(!has(&drawn, "long-m04") && !has(&drawn, "long-m05"));
+}
+
+#[test]
+fn lines_are_no_wider_than_one_can_follow_and_code_is_as_wide_as_the_chat() {
+    let says = format!("{}\n\n- {0}\n\n```\n{}\n```\n", "The lamp is lit from dusk on. ".repeat(20), "x".repeat(400));
+    let messages = vec![user("m01", 1, "Go."), reply("m02", 2, 9, vec![text(&says)])];
+    let mut drawn = drawn_as(with(Look::dark(), messages, Vec::new()), (1600.0, 900.0), draw);
+    run(&mut drawn, 60);
+    let elements = drawn.elements();
+    let wide = |starts: &str| {
+        let one = elements.iter().find(|one| one.text.as_deref().is_some_and(|text| text.starts_with(starts)));
+        one.expect("it is drawn").rect[2]
+    };
+    assert!((600.0..720.0).contains(&wide("The lamp")), "{}", wide("The lamp"));
+    let code = elements.iter().find(|one| one.key.as_deref() == Some("code-0")).expect("it is drawn").rect[2];
+    assert!(code > 1300.0, "{code}");
 }
 
 /// A table opens downward, and must not fall behind its rows.
@@ -1186,6 +1289,31 @@ fn a_link_that_names_another_address_is_shown_and_asks_first() {
     assert!(lines.windows(3).any(|lines| lines == asks), "{shown}");
     click(&mut drawn, &format!("open-link-{ROOM}"));
     assert_eq!(drawn.state.done, [Done::Followed("https://evil.example/x".into(), false)]);
+}
+
+#[test]
+fn a_file_in_backticks_opens_when_the_agent_worked_with_it() {
+    let read = types::Step { input: json!({"path": "src/lamp.rs"}), ..step("a", "read", "", StepState::Done) };
+    let says = "The fault is in `lamp.rs:12`, not in `harbor.rs`. Run `cargo test`.";
+    let messages = vec![user("m1", 1, "Where?"), reply("m2", 1, 1, vec![Part::Step(Box::new(read)), text(says)])];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    assert!(drawn.find("harbor.rs").is_none() && drawn.find("cargo test").is_none(), "nobody knows such a file");
+    let (x, y) = drawn.find("src/lamp.rs:12").expect("the link is drawn");
+    drawn.pointer_down(x, y);
+    drawn.pointer_up(x, y);
+    run(&mut drawn, 5);
+    assert_eq!(drawn.state.done, [Done::Followed("src/lamp.rs:12".into(), false)]);
+    // One more is known as soon as the agent has read it, and not when it couldn't.
+    let next = Box::new(user("m25", 2, "And now?"));
+    drawn.update(|s, tx| tell(s, Update::Message { session: ROOM.into(), message: next }, tx));
+    for (state, there) in [(StepState::Failed, false), (StepState::Done, true)] {
+        let read = types::Step { input: json!({"path": "src/harbor.rs"}), ..step("b", "read", "", state) };
+        let message = Box::new(reply("m3", 2, 1, vec![Part::Step(Box::new(read)), text("Done.")]));
+        drawn.update(|s, tx| tell(s, Update::Message { session: ROOM.into(), message }, tx));
+        run(&mut drawn, 5);
+        assert_eq!(drawn.find("src/harbor.rs").is_some(), there);
+    }
 }
 
 #[test]
@@ -2804,6 +2932,26 @@ fn a_file_of_a_message_or_a_step_opens_or_says_why_not() {
     }
 }
 
+/// What the program tells a Worker fills a screen, and is meant for the agent.
+#[test]
+fn a_long_message_of_a_program_is_folded_and_one_of_an_agent_is_not() {
+    let long = "You have a task.\n\nDraw the map.\n\nIt is done when the map is drawn.\n\nThen say the last word.";
+    let by = |by: types::Author| {
+        let said =
+            types::UserMessage { id: "m1".into(), created: Some(START), text: long.into(), by, ..Default::default() };
+        open(with(Look::dark(), vec![Message::User(said)], Vec::new()))
+    };
+    let mut drawn = by(types::Author::Program("Tasks".into()));
+    let (x, y) = drawn.find("program-m1").expect("it can be opened");
+    drawn.pointer_down(x, y);
+    drawn.pointer_up(x, y);
+    drawn.frame(1.0 / 60.0);
+    assert!(words(&mut drawn).contains("Show less"));
+    for other in [types::Author::User, types::Author::Agent(THREAD.into())] {
+        assert!(by(other).find("program-m1").is_none(), "their words are shown whole");
+    }
+}
+
 /// Everything that is written in the conversation goes on in the next window, where it was.
 #[test]
 fn what_is_written_in_fields_is_there_in_the_next_window() {
@@ -2853,6 +3001,8 @@ fn what_is_written_in_fields_is_there_in_the_next_window() {
 fn a_tool_of_ours_is_said_to_have_done_only_what_its_answer_says() {
     let later = "The tracker can't be reached. Don't call this again: it is written down, and is done by itself as soon as \
         that works again.";
+    let done_later =
+        "The tracker can't be reached. It is written down, and is done by itself as soon as that works again.";
     let goal = json!({"goal": "Light the harbor", "why": "x"});
     let duel = json!({"goal": "Light the harbor", "models": [{"id": "a"}, {"id": "b"}], "why": "x"});
     let text = json!({"to": "ses_a", "text": "The harbor comes last"});
@@ -2872,13 +3022,13 @@ fn a_tool_of_ours_is_said_to_have_done_only_what_its_answer_says() {
             None,
         ),
         ("task_start", &goal, &*some, "Gave to a Worker: ", Some(more)),
-        ("task_start", &goal, later, "Wanted to give to a Worker: ", Some(later)),
+        ("task_start", &goal, later, "Wanted to give to a Worker: ", Some(done_later)),
         ("task_start", &duel, suggested, "Suggested a duel: ", None),
         ("task_go_on", &text, going, "Had a Worker go on: ", None),
         ("task_go_on", &text, waits, "Wanted a Worker to go on: ", Some(waits)),
         ("message_send", &text, "That Worker gets it. An answer comes as a message.", "Wrote to another agent: ", None),
-        ("message_send", &text, later, "Wanted to write to another agent: ", Some(later)),
-        ("project_report", &json!({"now": "Two work"}), later, "Wanted to report: ", Some(later)),
+        ("message_send", &text, later, "Wanted to write to another agent: ", Some(done_later)),
+        ("project_report", &json!({"now": "Two work"}), later, "Wanted to report: ", Some(done_later)),
     ] {
         let step = Step { input: input.clone(), output: output.into(), ..step("c", tool, "", StepState::Done) };
         let said = steps::words(&Store::default(), &step, Goes::Done);
