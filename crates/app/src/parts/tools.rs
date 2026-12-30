@@ -184,7 +184,7 @@ fn open(s: &mut App, session: String, run: Run, answer: &Result<serde_json::Valu
     let name = names.find(|name| !taken(name)).expect("there is always another number");
     s.open(&session, tx);
     s.ask(Command::StartTerminal { session, name: name.clone(), command: Some(run.command) });
-    s.show(Item::Terminal { name }, Beside::Tab, tx);
+    s.show(Item::Terminal { name, id: None }, Beside::Tab, tx);
 }
 
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {

@@ -30,6 +30,7 @@ export class TestServer {
 				OPENCODE_CONFIG_DIR: import.meta.dir,
 				OPENCODE_CONFIG_PROJECT_DISABLE: "1",
 				OPENCODE_DISABLE_MODELS_FETCH: "1",
+				OPENCODE_DISABLE_FREE_MODELS: "1",
 				OPENCODE_SERVER_PASSWORD: "test",
 				GH_TOKEN: "test",
 			},

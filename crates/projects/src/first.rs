@@ -6,7 +6,7 @@ use rune::{El, Tx, col, el, row};
 use types::Waits;
 
 use crate::finder::{self, Mode};
-use crate::{ProjectsHost, bits};
+use crate::{ProjectsHost, Provider, bits};
 
 /// Whether nobody wrote anything yet. Until the harness listed all of it, nobody knows.
 pub fn begins<H: ProjectsHost>(s: &H) -> bool {
@@ -18,10 +18,10 @@ pub fn begins<H: ProjectsHost>(s: &H) -> bool {
 /// Connecting an AI provider comes first, because nobody answers before that. Whether one is connected is known a moment later, so
 /// each step has its place and its height from the start: nothing moves while the user is about to click. The buttons act at the
 /// press, so a page that changes until the release takes nothing from them.
-pub fn steps<H: ProjectsHost>(s: &H, provider: Option<bool>) -> Vec<El> {
+pub fn steps<H: ProjectsHost>(s: &H, provider: Provider) -> Vec<El> {
     let look = s.look();
     let project = s.store().projects.order().first();
-    let connected = provider == Some(true);
+    let connected = provider == Provider::Connected;
     // The one that is next is blue.
     let button = |key: &str, words: &str, next: bool| {
         let button = look::button(look, key, words).fill(if next { look.accent } else { look.selected });
