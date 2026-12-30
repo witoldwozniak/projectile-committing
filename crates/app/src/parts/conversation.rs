@@ -20,6 +20,9 @@ impl ConversationHost for App {
     fn conversation_mut(&mut self) -> &mut State {
         &mut self.conversation.state
     }
+    fn waker(&self) -> rune::Waker {
+        App::waker(self)
+    }
     fn tab_name(&self, item: &Item) -> String {
         ::display::name_of(item)
     }
