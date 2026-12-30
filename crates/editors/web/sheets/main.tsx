@@ -24,6 +24,63 @@ const { univerAPI: api } = createUniver({
 
 const book = () => api.getActiveWorkbook()!
 
+/** The user has changed something since the file was shown. */
+let changedByUser = false
+
+/** What Univer writes in place of a value that it can't calculate. */
+const ERROR = /^#(NAME\?|REF!|VALUE!|DIV\/0!|N\/A|NUM!|NULL!|CALC!|SPILL!|CYCLE!|CONNECT!|ERROR!)$/
+const isError = (value: unknown) => typeof value === "string" && ERROR.test(value)
+/** Stands in a cell whose value can't be calculated here, such as one from another program, with the value that the file
+ * has. It moves along with its cell. */
+const STORED = "storedValue"
+
+/** The cells as the file has them, until the user changes something. */
+let known: Record<string, Cells | undefined> = {}
+
+/** Univer has calculated `cells`. When a value is lost by that though the user hasn't done anything, the file keeps it. */
+function keepValues(id: string, cells: Cells) {
+  for (const [row, columns] of Object.entries(cells))
+    for (const [column, { v } = {} as ICellData] of Object.entries(columns ?? {}) as [string, ICellData | undefined][]) {
+      const had = known[id]?.[row]?.[column]
+      if (!isError(v) || had?.v === undefined || had.v === null || isError(had.v)) continue
+      const cell = book().getSheetBySheetId(id)?.getSheet().getCellRaw(Number(row), Number(column))
+      if (cell) cell.custom = { ...cell.custom, [STORED]: { v: had.v, t: had.t } }
+    }
+}
+
+/** The user has written into `cells`, so what they wrote counts. */
+function letGo(id: string, cells: Cells) {
+  for (const [row, columns] of Object.entries(cells))
+    for (const [column, wrote] of Object.entries(columns ?? {})) {
+      // When rows come or go, Univer writes the formulas of the others anew, and nothing but them.
+      if (wrote && Object.keys(wrote).every((name) => name === "f" || name === "si")) continue
+      const cell = book().getSheetBySheetId(id)?.getSheet().getCellRaw(Number(row), Number(column))
+      if (cell?.custom) delete cell.custom[STORED]
+    }
+}
+
+/** The whole file, with the values that are kept in place of errors. */
+function saved() {
+  const data = book().save()
+  for (const sheet of Object.values(data.sheets))
+    for (const columns of Object.values((sheet.cellData ?? {}) as Cells))
+      for (const [column, cell] of Object.entries(columns ?? {})) {
+        const stored = cell?.custom?.[STORED]
+        if (!cell || !stored) continue
+        const { [STORED]: _, ...custom } = cell.custom!
+        const { custom: __, ...rest } = cell
+        const plain: ICellData = Object.keys(custom).length ? { ...rest, custom } : rest
+        // It has none for a moment while it is calculated.
+        if ((cell.f || cell.si) && (isError(cell.v) || cell.v === undefined || cell.v === null)) {
+          plain.v = stored.v
+          if (stored.t === undefined) delete plain.t
+          else plain.t = stored.t
+        }
+        columns![column] = plain
+      }
+  return data
+}
+
 type Cells = Record<string, Record<string, ICellData | null> | undefined>
 
 /** Agents and other programs write `null` for what isn't there. Univer only takes that where nothing is written. */
@@ -32,7 +89,8 @@ function without(all: object) {
 }
 
 const changed = connect({
-  text: () => JSON.stringify(book().save()),
+  text: () => JSON.stringify(saved()),
+  changed: () => changedByUser,
   show(file, first) {
     const data: Partial<IWorkbookData> = without(JSON.parse(file))
     data.sheets = Object.fromEntries(Object.entries(data.sheets!).map(([id, sheet]) => [id, without(sheet)]))
@@ -43,6 +101,8 @@ const changed = connect({
       at = { sheet: sheet.getSheetId(), range: sheet.getActiveRange()?.getA1Notation(), row, column }
       api.disposeUnit(book().getId())
     }
+    known = Object.fromEntries(Object.entries(data.sheets).map(([id, sheet]) => [id, structuredClone(sheet!.cellData) as Cells]))
+    changedByUser = false
     api.createWorkbook({ locale: LocaleType.EN_US, ...data })
     // Where the user was.
     const sheet = at && book().getSheetBySheetId(at.sheet)
@@ -71,9 +131,21 @@ const changed = connect({
   },
 })
 
-api.addEvent(api.Event.CommandExecuted, ({ type }) => {
-  if (type === CommandType.MUTATION) changed()
+api.addEvent(api.Event.CommandExecuted, ({ type, id, params, options }) => {
+  if (type !== CommandType.MUTATION) return
+  const { subUnitId, cellValue } = (params ?? {}) as { subUnitId?: string; cellValue?: Cells }
+  const cells = id === "sheet.mutation.set-range-values" && subUnitId !== undefined ? cellValue : undefined
+  if (options?.fromFormula) {
+    if (cells && !changedByUser) keepValues(subUnitId!, cells)
+  } else if (!options?.onlyLocal && !NOT_THE_USER.test(id)) {
+    changedByUser = true
+    if (cells) letGo(subUnitId!, cells)
+  }
+  changed()
 })
+
+/** What is typed in an open cell isn't in the sheet yet, and Univer finds out by itself how high a row has to be. */
+const NOT_THE_USER = /^doc\.|auto-height/
 
 /** What is typed in the cell that is open. Univer draws it, so no field of the page has it. */
 let typed: { where: string; text: string } | undefined
