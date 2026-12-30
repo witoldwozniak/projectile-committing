@@ -17,6 +17,7 @@ mod canvas;
 mod changes;
 mod comment;
 pub mod copies;
+mod discard;
 mod files;
 mod folder;
 mod frame;
@@ -30,6 +31,7 @@ mod offers;
 mod opened;
 mod scenes;
 mod shared;
+mod shortcuts;
 mod shown;
 #[cfg(not(target_arch = "wasm32"))]
 mod term;
@@ -54,6 +56,7 @@ pub use offers::{More, offers};
 pub use opened::{Focus, is_opening, let_go, press};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
+pub use shortcuts::{Pressed, press as shortcut};
 pub use shown::record;
 #[cfg(not(target_arch = "wasm32"))]
 pub use terminal::{TerminalConfig, TerminalSession};
@@ -71,11 +74,15 @@ pub struct State {
     files: files::Files,
     folders: folder::Folders,
     changes: changes::All,
+    discards: discard::Discards,
     attached: attached::Attached,
     looks: terminals::Looks,
     /// Which terminal each name on a tab means.
     names: terminals::Names,
     opened: Option<opened::Opened>,
+    /// The terminal that the user typed into last, by its id, in each session.
+    used: HashMap<String, String>,
+    before: shortcuts::Before,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
     comments: comment::Comments,
@@ -128,6 +135,10 @@ enum Asked {
     Write(files::Id),
     List(folder::Id),
     Changes(changes::Id),
+    /// What changed in a repository inside, by its path.
+    Within(changes::Id, String),
+    /// What the user does with a file of the changes, by its path.
+    Discard(changes::Id, String, discard::Ask),
     /// Git was started in this folder.
     StartGit(String),
     /// What runs in the terminals of this session.
@@ -364,6 +375,16 @@ fn measured<H: DisplayHost>(el: El, key: String) -> El {
 /// Whether words go to the element at Rune's path `path`, although it is no text field: a page of the browser or a terminal.
 pub fn takes_words(path: &str) -> bool {
     web::leads_here(path) || term::leads_here(path)
+}
+
+/// Whether Rune's path leads to a page of the browser, one of an editor's too.
+pub fn is_page(path: &str) -> bool {
+    web::leads_here(path)
+}
+
+/// Whether it leads to an editor's page.
+pub fn is_editor(path: &str) -> bool {
+    path.split('/').any(|part| part == "own-page")
 }
 
 /// The sessions whose chat is in front on the display that is on screen.
@@ -711,7 +732,11 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             if state.web.brought(*ticket, answer) {
                 return;
             }
-            let mine = state.asked.remove(ticket) == Some(Asked::Mine(session.clone()));
+            let asked = state.asked.remove(ticket);
+            if let Some(Asked::Discard(id, path, about)) = &asked {
+                return discard::answered(s, id, path, about, answer.as_ref().map_err(discard::why));
+            }
+            let mine = asked == Some(Asked::Mine(session.clone()));
             let problem = state.canvases.answered(*ticket, answer);
             // Newer than this answer, it can be empty again.
             let side = state.canvases.get(session).and_then(|canvas| canvas.sides.get(canvas.front));
@@ -750,10 +775,13 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
         }
         Update::Changes { ticket, changes } => {
             let now = s.clock();
-            if let Some(Asked::Changes(id)) = s.display_mut().asked.remove(ticket) {
-                s.display_mut().changes.answered(&id, now);
-                s.display_mut().changes.arrived(&id, changes);
-                changes::place_comments(s);
+            match s.display_mut().asked.remove(ticket) {
+                Some(Asked::Changes(id)) => {
+                    s.display_mut().changes.answered(&id, now);
+                    changes::came(s, &id, changes);
+                }
+                Some(Asked::Within(id, path)) => changes::came_inside(s, &id, &path, Ok(changes)),
+                _ => {}
             }
         }
         Update::AskedChange { request, path, patch } => {
@@ -799,10 +827,17 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
 }
 
 /// Whether `update` says that something didn't work which is said here, so that the window needn't: the changes say it in
-/// their place, and the list of what can be opened leaves out what isn't known.
+/// their place, the list of what can be opened leaves out what isn't known, and a file says that it still isn't saved.
 pub fn shows_itself(state: &State, update: &Update) -> bool {
-    let Update::Refused { ticket, .. } = update else { return false };
-    matches!(state.asked.get(ticket), Some(Asked::Changes(_) | Asked::StartGit(_) | Asked::Terminals(_)))
+    let Update::Refused { ticket, why } = update else { return false };
+    match state.asked.get(ticket) {
+        Some(Asked::Changes(_) | Asked::Within(..) | Asked::Discard(..) | Asked::StartGit(_) | Asked::Terminals(_)) => {
+            true
+        }
+        // It is tried again by itself, and the person has heard why it doesn't work.
+        Some(Asked::Write(id)) => state.files.stuck(id) == Some(why.words()),
+        _ => false,
+    }
 }
 
 fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
@@ -816,6 +851,10 @@ fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
         Some(Asked::Changes(id)) => {
             state.changes.answered(&id, now);
             state.changes.failed(&id, why);
+        }
+        Some(Asked::Within(id, path)) => changes::came_inside(s, &id, &path, Err(why)),
+        Some(Asked::Discard(id, path, about)) => {
+            discard::answered(s, &id, &path, &about, Err(why.words().to_owned()));
         }
         Some(Asked::StartGit(directory)) => state.changes.started(&directory, Some(why)),
         Some(Asked::Mine(_) | Asked::Terminals(_)) | None => {}

@@ -10,6 +10,7 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
+use rune_core::blake3::{self, Hash};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -28,6 +29,16 @@ const WITH_LONG: [&str; 1] = [editors::UNSAVED];
 /// Whoever holds it may read a file and write it again. It is empty.
 const LOCK: &str = ".lock";
 
+/// The last change that this window made to each file. When somebody breaks the file after that, it isn't lost: the parts
+/// write only what changed, so nobody would write it again.
+type Wrote = BTreeMap<&'static str, Written>;
+
+struct Written {
+    /// What was in the file before, as its hash.
+    over: Hash,
+    all: Entries,
+}
+
 pub struct Kept {
     folder: PathBuf,
     settings: Settings,
@@ -37,6 +48,8 @@ pub struct Kept {
     /// So the next try makes the whole change, and not only what was changed last.
     late_settings: Option<Settings>,
     late: BTreeMap<String, Value>,
+    /// What this window wrote last, by the name of the file.
+    wrote: Wrote,
     /// Why nothing can be written, for as long as that is so.
     failed: Option<String>,
     /// What to tell the user about the files once the window is open.
@@ -82,7 +95,7 @@ impl Kept {
                 // Another window can do the same.
                 let _lock = lock(&folder)
                     .map_err(|why| format!("{} can't be put right: {why}", folder.join(name).display()))?;
-                problems.extend(mend(&folder, name)?.1);
+                problems.extend(mend(&folder, &Wrote::new(), name)?.1);
             }
         }
         let (settings, unknown) = settings_of(read(&folder.join(SETTINGS))?.unwrap_or_default());
@@ -95,7 +108,16 @@ impl Kept {
             ));
         }
         let problem = (!problems.is_empty()).then(|| problems.join(" "));
-        Ok(Kept { folder, settings, parts, late_settings: None, late: BTreeMap::new(), failed: None, problem })
+        Ok(Kept {
+            folder,
+            settings,
+            parts,
+            late_settings: None,
+            late: BTreeMap::new(),
+            wrote: Wrote::new(),
+            failed: None,
+            problem,
+        })
     }
 
     pub fn folder(&self) -> &Path {
@@ -111,7 +133,7 @@ impl Kept {
         let before = std::mem::replace(&mut self.settings, settings);
         let before = self.late_settings.take().unwrap_or(before);
         let value = |settings: &Settings| serde_json::to_value(settings).expect("all keys are text");
-        match change(&self.folder, SETTINGS, &value(&before), &value(&self.settings)) {
+        match change(&self.folder, &mut self.wrote, SETTINGS, &value(&before), &value(&self.settings)) {
             Ok((merged, mended)) => {
                 let Value::Object(merged) = merged else { unreachable!("it holds the settings by their names") };
                 (self.settings, _) = settings_of(merged);
@@ -130,6 +152,17 @@ impl Kept {
     /// Whether something isn't written yet, and why.
     pub fn failed(&self) -> Option<&str> {
         self.failed.as_deref()
+    }
+
+    /// Has what this window wrote in the files again, when somebody broke one since.
+    pub fn put_right(&mut self) -> Result<(), String> {
+        for name in [SETTINGS, PARTS] {
+            if let Read::Broken(_) = look::<Entries>(&self.folder.join(name))? {
+                let ((), mended) = in_one_step(&self.folder, &mut self.wrote, name, |now| Ok((now, ())))?;
+                self.tell(mended);
+            }
+        }
+        Ok(())
     }
 
     /// Tries again to write what couldn't be written.
@@ -192,7 +225,7 @@ impl Kept {
     }
 
     /// Makes the change from `before` to what this window has of `part`.
-    fn write_part(&self, part: &str, before: Option<&Value>) -> Result<Option<String>, String> {
+    fn write_part(&mut self, part: &str, before: Option<&Value>) -> Result<Option<String>, String> {
         let after = &self.parts[part];
         // Only this part, so that nothing is said about the others.
         let only = |value: Option<&Value>| {
@@ -200,10 +233,10 @@ impl Kept {
         };
         let (before, after) = (only(before), only(Some(after)));
         if !WITH_LONG.contains(&part) {
-            return change(&self.folder, PARTS, &before, &after).map(|(_, mended)| mended);
+            return change(&self.folder, &mut self.wrote, PARTS, &before, &after).map(|(_, mended)| mended);
         }
         let (before, after) = (aside(&before), aside(&after));
-        let ((), mended) = in_one_step(&self.folder, PARTS, |theirs| {
+        let ((), mended) = in_one_step(&self.folder, &mut self.wrote, PARTS, |theirs| {
             // While no other window can let go of the same text.
             after.files.iter().try_for_each(|(name, text)| write_text(&self.folder, name, text))?;
             Ok((merge(&before.rest, &after.rest, theirs), ()))
@@ -212,7 +245,7 @@ impl Kept {
         // keeps the same text names the same file.
         let old: Vec<&String> = before.files.keys().filter(|name| !after.files.contains_key(*name)).collect();
         if !old.is_empty() {
-            in_one_step(&self.folder, PARTS, |parts| {
+            in_one_step(&self.folder, &mut self.wrote, PARTS, |parts| {
                 let still = parts.to_string();
                 for name in old.into_iter().filter(|name| !still.contains(name.as_str())) {
                     if let Err(problem) = fs::remove_file(self.folder.join(name))
@@ -246,9 +279,10 @@ impl Kept {
     /// between that and the end. So what it takes out is this window's alone, such as the drafts of a window that is gone.
     /// When the file can't be written, nothing was taken, and what `change` returned is dropped.
     ///
-    /// This window's own copy ([`Self::part`]) gets the same change, and nothing else that others wrote.
+    /// This window's own copy ([`Self::part`]) gets the same change, and nothing else that others wrote. Don't use it together
+    /// with [`Self::keep`] for one part: what that couldn't write yet stays as it is.
     pub fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
-        let ((before, after, taken), mended) = in_one_step(&self.folder, PARTS, |file| {
+        let ((before, after, taken), mended) = in_one_step(&self.folder, &mut self.wrote, PARTS, |file| {
             let mut parts = object(file, PARTS)?;
             let before = parts.remove(part).unwrap_or_else(|| Value::Object(Map::new()));
             let mut entries = object(before.clone(), part)?;
@@ -282,7 +316,7 @@ pub fn aside(value: &Value) -> Aside {
 fn without_long(value: &Value, files: &mut BTreeMap<String, String>) -> Value {
     match value {
         Value::String(text) if text.len() > LONG => {
-            let name = format!("text-{}.txt", rune_core::blake3::hash(text.as_bytes()).to_hex());
+            let name = format!("text-{}.txt", blake3::hash(text.as_bytes()).to_hex());
             files.insert(name.clone(), text.clone());
             serde_json::json!({ ASIDE: name })
         }
@@ -358,8 +392,14 @@ fn settings_of(file: Map<String, Value>) -> (Settings, Vec<String>) {
 }
 
 /// Makes the change from `before` to `after` in the file `name`, and returns what it holds then, and what [`mend`] says.
-fn change(folder: &Path, name: &str, before: &Value, after: &Value) -> Result<(Value, Option<String>), String> {
-    in_one_step(folder, name, |theirs| {
+fn change(
+    folder: &Path,
+    wrote: &mut Wrote,
+    name: &'static str,
+    before: &Value,
+    after: &Value,
+) -> Result<(Value, Option<String>), String> {
+    in_one_step(folder, wrote, name, |theirs| {
         let merged = merge(before, after, theirs);
         Ok((merged.clone(), merged))
     })
@@ -377,20 +417,27 @@ pub fn lock(folder: &Path) -> io::Result<File> {
 /// says. Other windows wait that long.
 fn in_one_step<T>(
     folder: &Path,
-    name: &str,
+    wrote: &mut Wrote,
+    name: &'static str,
     change: impl FnOnce(Value) -> Result<(Value, T), String>,
 ) -> Result<(T, Option<String>), String> {
     let file = folder.join(name);
     let _lock = lock(folder).map_err(|problem| format!("{} can't be written: {problem}", file.display()))?;
-    let (old, mended) = mend(folder, name)?;
+    let (old, mended) = mend(folder, wrote, name)?;
     let old = Value::Object(old.unwrap_or_default());
     let (new, given) = change(old.clone())?;
     if new != old {
         // This one can be read, so it is there if somebody breaks the next one.
         keep_last(folder, name);
         write(folder, name, &new)?;
+        let Value::Object(all) = new else { unreachable!("the file holds what was in it, by name") };
+        wrote.insert(name, Written { over: hash(&old), all });
     }
     Ok((given, mended))
+}
+
+fn hash(entries: &Value) -> Hash {
+    blake3::hash(entries.to_string().as_bytes())
 }
 
 /// The name of the file from before the last change.
@@ -410,8 +457,8 @@ fn keep_last(folder: &Path, name: &str) {
 type Entries = Map<String, Value>;
 
 /// Reads the file `name`. One that is broken is put aside, where the user finds it, and the one from before the last change
-/// takes its place. Returns what to tell the user then. Only for whoever holds the lock.
-fn mend(folder: &Path, name: &str) -> Result<(Option<Entries>, Option<String>), String> {
+/// takes its place, with that change when this window made it. Returns what to tell the user then. Only for whoever holds the lock.
+fn mend(folder: &Path, wrote: &Wrote, name: &str) -> Result<(Option<Entries>, Option<String>), String> {
     let file = folder.join(name);
     let why = match look(&file)? {
         Read::Nothing => return Ok((None, None)),
@@ -429,22 +476,28 @@ fn mend(folder: &Path, name: &str) -> Result<(Option<Entries>, Option<String>), 
             Err(problem) => return Err(format!("{why}, and it can't be put aside: {problem}")),
         }
     };
-    let older = match look::<Map<String, Value>>(&folder.join(last(name)))? {
-        Read::This(mut older) => {
-            // Its long texts may be gone since.
-            older.retain(|_, part| !names_long(part) || with_long(folder, &mut part.clone()).is_ok());
-            Some(older)
+    let (older, instead) = match (look::<Entries>(&folder.join(last(name)))?, wrote.get(name)) {
+        // Nobody else wrote since. Without an older one nobody knows that, and this is still the most that there is.
+        (Read::This(older), Some(ours)) if hash(&Value::Object(older.clone())) == ours.over => {
+            (Some(ours.all.clone()), "The app uses what it wrote last")
         }
-        Read::Nothing | Read::Broken(_) => None,
+        (Read::Nothing | Read::Broken(_), Some(ours)) => (Some(ours.all.clone()), "The app uses what it wrote last"),
+        (Read::This(older), _) => (Some(older), "The app uses them as they were before the last change"),
+        (Read::Nothing | Read::Broken(_), None) => (None, "The app begins without them"),
     };
-    write(folder, name, older.as_ref().unwrap_or(&Map::new()))?;
+    let older = older.map(|mut older| {
+        // Its long texts may be gone since.
+        older.retain(|_, part| !names_long(part) || with_long(folder, &mut part.clone()).is_ok());
+        older
+    });
+    let aside = folder.join(aside);
+    if let Err(why) = write(folder, name, older.as_ref().unwrap_or(&Map::new())) {
+        // The broken one is still there, and the next try gives it such a name again.
+        fs::remove_file(&aside).ok();
+        return Err(why);
+    }
     let what = if name == SETTINGS { "Your settings" } else { "Your drafts and how the window looked" };
-    let instead = match older.is_some() {
-        true => "The app uses them as they were before the last change",
-        false => "The app begins without them",
-    };
-    let file = folder.join(aside);
-    let said = format!("{what} couldn't be read. {instead}. The broken file is kept: {} ({why}).", file.display());
+    let said = format!("{what} couldn't be read. {instead}. The broken file is kept: {} ({why}).", aside.display());
     Ok((older, Some(said)))
 }
 
@@ -884,6 +937,77 @@ pub mod tests {
         let file: Value = serde_json::from_str(&fs::read_to_string(folder.join(SETTINGS)).unwrap()).unwrap();
         assert_eq!((&file["sounds"], &file["from_later"]), (&json!(false), &json!(7)));
         assert_eq!(file["colors"], "high_contrast");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The parts write only what changed, so nobody would write the last change again.
+    #[test]
+    fn a_window_that_is_open_still_has_its_last_change_when_a_file_breaks() {
+        let folder = nowhere();
+        let holds = |part: &str| Kept::read(folder.clone()).unwrap().part(part).cloned();
+        let mut one = Kept::read(folder.clone()).unwrap();
+        let draft = |kept: &mut Kept, words: &str| {
+            kept.take("text-box", |drafts| drafts.insert("mine".into(), json!(words))).unwrap();
+        };
+        draft(&mut one, "first");
+        draft(&mut one, "last");
+        // Also when it breaks twice, and when there is no older one.
+        for (at, older_goes) in [false, false, true].into_iter().enumerate() {
+            fs::write(folder.join(PARTS), "").unwrap();
+            if older_goes {
+                fs::remove_file(folder.join(last(PARTS))).unwrap();
+            }
+            one.keep("projects", json!({ "looked": at })).unwrap();
+            assert!(one.problem.take().unwrap().contains("what it wrote last"));
+            assert_eq!(holds("text-box"), Some(json!({ "mine": "last" })));
+            assert_eq!(holds("projects"), Some(json!({ "looked": at })));
+        }
+        // Also when nothing is written any more.
+        for name in [SETTINGS, PARTS] {
+            fs::write(folder.join(name), "").unwrap();
+        }
+        one.put_right().unwrap();
+        assert!(one.problem.take().is_some());
+        assert_eq!(holds("text-box"), Some(json!({ "mine": "last" })));
+        let quiet = Settings { sounds: false, ..Settings::default() };
+        one.change_settings(quiet.clone()).unwrap();
+        fs::write(folder.join(SETTINGS), "{").unwrap();
+        one.change_settings(Settings { less_motion: true, ..quiet.clone() }).unwrap();
+        assert!(!Kept::read(folder.clone()).unwrap().settings().sounds);
+
+        // Another window wrote since. Its older state counts, and this window doesn't put its own in its place.
+        let mut two = Kept::read(folder.clone()).unwrap();
+        two.take("text-box", |drafts| drafts.clear()).unwrap();
+        two.keep("projects", json!({ "swapped": false })).unwrap();
+        fs::write(folder.join(PARTS), "").unwrap();
+        one.keep("display", json!(1)).unwrap();
+        assert_eq!(holds("text-box"), Some(json!({})), "what the other one took doesn't come back");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The window tries again every few seconds for as long as the disk is full.
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_file_is_put_aside_once_however_often_the_next_one_can_not_be_written() {
+        let folder = nowhere();
+        let mut kept = Kept::read(folder.clone()).unwrap();
+        kept.keep("projects", json!(1)).unwrap();
+        fs::write(folder.join(PARTS), "").unwrap();
+        let aside = || {
+            let all = fs::read_dir(&folder).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap());
+            all.filter(|name| name.contains(".broken-")).count()
+        };
+        // Where the new one is written first.
+        let block = folder.join(format!("{PARTS}.{}.new", std::process::id()));
+        fs::create_dir(&block).unwrap();
+        for at in 2..6 {
+            assert!(kept.keep("projects", json!(at)).is_err());
+            assert_eq!((aside(), fs::read(folder.join(PARTS)).unwrap().len()), (0, 0), "it is still where it was");
+        }
+        fs::remove_dir(&block).unwrap();
+        kept.again_what_failed();
+        assert_eq!((aside(), kept.failed()), (1, None));
+        assert_eq!(Kept::read(folder.clone()).unwrap().part("projects"), Some(&json!(5)));
         fs::remove_dir_all(folder).unwrap();
     }
 

@@ -162,6 +162,9 @@ enum Asked {
     Fork { from: String },
     /// If the harness refuses, what was written comes back as a message of its own.
     Rewrite { session: String, written: Written },
+    /// Once it isn't in the queue any more, what was written comes back. If the harness refuses, it is where it was, or the
+    /// agent has read it.
+    Withdraw { session: String, written: Written },
     /// If files of the person would be overwritten, they are asked.
     Rewind { session: String, to: String },
 }
@@ -828,7 +831,14 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                 }
             }
         }
-        Update::Done(ticket) => _ = s.text_box_mut().asked.remove(ticket),
+        Update::Done(ticket) => {
+            let state = s.text_box_mut();
+            if let Some(Asked::Withdraw { session, written }) = state.asked.remove(ticket)
+                && let Some(draft) = state.draft_mut(&session)
+            {
+                draft.withdrawn(written);
+            }
+        }
         Update::Refused { ticket, why } => {
             let state = s.text_box_mut();
             if state.found.asked.take_if(|(asked, _, _)| asked == ticket).is_some() {
@@ -845,16 +855,17 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                     draft.into_iter().for_each(|draft| draft.take_back(&message, why));
                 }
                 Some(Asked::Rewind { session, to }) => {
-                    if let types::Refusal::Overwrites { files, unclear, .. } = why {
-                        let (files, unclear) = (files.clone(), unclear.clone());
-                        menu::ask(s, &session, Kind::Overwrites { to, files, unclear });
+                    if let types::Refusal::Overwrites { files, unclear, stays, nothing, .. } = why {
+                        let (files, unclear, stays) = (files.clone(), unclear.clone(), stays.clone());
+                        let kind = Kind::Overwrites { to, files, unclear, stays, nothing: *nothing };
+                        menu::ask(s, &session, kind);
                         // The question waits there, and whoever went elsewhere meanwhile doesn't see it.
                         if s.place() != Place::Session(session.clone()) {
                             s.say(format!("In #{}: {}", s.name(&session), why.words()));
                         }
                     }
                 }
-                Some(Asked::Fork { .. }) | None => {}
+                Some(Asked::Fork { .. } | Asked::Withdraw { .. }) | None => {}
             }
         }
         _ => {}
@@ -878,7 +889,7 @@ fn gone<H: TextBoxHost>(s: &mut H, session: &str) {
             .filter(|(saving, ..)| saving == session)
             .for_each(|(saving, ..)| saving.clone_from(instead));
         for asked in state.asked.values_mut() {
-            if let Asked::Rewrite { session: asked, .. } = asked
+            if let Asked::Rewrite { session: asked, .. } | Asked::Withdraw { session: asked, .. } = asked
                 && asked == session
             {
                 asked.clone_from(instead);
