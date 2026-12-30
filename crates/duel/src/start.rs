@@ -161,7 +161,7 @@ pub fn from_suggestion<H: DuelHost>(s: &mut H, id: &str) {
     let parts = [&record.id, &duel.task].into_iter().chain(&duel.attempts);
     let revisions = parts.filter_map(|id| s.store().records.get(id)).map(|record| record.revision).collect();
     // An agent can write anything into a suggestion.
-    let fits = given.permissions.is_some_and(|asked| far(asked) <= coordinator(s, &project.directory).map_or(0, far));
+    let fits = given.permissions.is_some_and(|asked| fits(s, &project.directory, asked));
     let picked = KINDS.into_iter().find(|kind| duel.kind_of_work.trim().eq_ignore_ascii_case(kind));
     let mut form = Form {
         home: project.directory.clone(),
@@ -185,7 +185,12 @@ pub fn from_suggestion<H: DuelHost>(s: &mut H, id: &str) {
     // What they changed in it the last time, unless the agent suggests something else by now.
     let left = s.duels_mut().left.remove(id).unwrap_or_default();
     let mut form = match s.duels_mut().kept.remove(id) {
-        Some(kept) if kept.given == form.given => kept,
+        Some(kept) if kept.given == form.given => {
+            // What the agent asked for was looked at anew: the Coordinator can have other rights since.
+            let is_own = kept.permissions != kept.first.permissions;
+            let permissions = if is_own { kept.permissions } else { form.permissions };
+            Form { permissions, too_much: form.too_much, first: form.first, ..kept }
+        }
         Some(_) => Form { is_renewed: true, ..form },
         None => form,
     };
@@ -203,6 +208,11 @@ fn far(mode: PermissionMode) -> u8 {
         PermissionMode::AcceptEdits => 1,
         PermissionMode::FullAccess => 2,
     }
+}
+
+/// Whether an agent may preset the rights `asked`: no more than the project's Coordinator has.
+fn fits<H: DuelHost>(s: &H, home: &str, asked: PermissionMode) -> bool {
+    far(asked) <= coordinator(s, home).map_or(0, far)
 }
 
 /// The rights of the project's Coordinator, when it has some of its own.
@@ -256,6 +266,14 @@ fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
         return;
     }
     let Some(form) = s.duels().start.as_ref().filter(|form| missing(form).is_none()) else { return };
+    // The Coordinator may have fewer rights than when the dialog opened. Then it says so, and the user reads it first.
+    let preset = form.first.permissions.filter(|preset| form.permissions == Some(*preset));
+    if let Some(preset) = preset.filter(|preset| !fits(s, &form.home, *preset)) {
+        change(s, |form| (form.permissions, form.first.permissions, form.too_much) = (None, None, Some(preset)));
+        let now = s.clock();
+        s.duels_mut().since.insert(NAME.to_owned(), now);
+        return;
+    }
     if s.store().records.offline.is_some() {
         change(s, |form| form.problem = Some("The duel couldn't be saved, so nothing was started.".into()));
         return;
