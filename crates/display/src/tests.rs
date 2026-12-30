@@ -414,7 +414,8 @@ fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
     assert!(matches!(stage.done.last(), Some(Done::Said(words)) if words.contains("what you typed for it is lost")));
     // Escape and a click elsewhere do it at once.
     show(&mut stage, ROOT, terminal.clone(), Beside::Tab, &mut Tx::default());
-    assert!(!press(&mut stage, &key(rune::Key::Escape), &mut Tx::default()) && !is_opening(&stage));
+    // The Escape is for that, too, and stops no agent.
+    assert!(press(&mut stage, &key(rune::Key::Escape), &mut Tx::default()) && !is_opening(&stage));
     // A file that no editor opens takes no keyboard.
     show(&mut stage, ROOT, a("src/lamp.rs"), Beside::Tab, &mut Tx::default());
     assert!(!is_opening(&stage));
@@ -3042,4 +3043,37 @@ fn new_tabs_that_are_out_of_sight_are_counted_and_lead_there() {
     drawn.set_viewport((3000.0, 860.0), 1.0);
     settle(&mut drawn);
     assert_eq!(says(&mut drawn), None);
+}
+
+/// Enter on an address that leads to no page says so and leaves the field as it is: what is typed next is for it, too.
+#[test]
+fn an_address_that_opens_nothing_stays_in_its_field_with_the_keyboard() {
+    let press = |page: &mut Runtime<Window>, key: rune::Key| {
+        page.key(KeyEvent { key, mods: rune::Mods::NONE });
+        (0..4).for_each(|_| _ = page.frame(1.0 / 60.0));
+    };
+    let mut open = one(Look::dark(), Item::Web { address: "https://example.org/".into(), profile: Profile::Agents });
+    open.part.web.stand_in(PAGE.as_bytes());
+    let mut empty = guide(Look::dark());
+    empties(&mut empty);
+    for (stage, field) in [(open, "address-0"), (empty, "display-address")] {
+        let mut page = drawn(stage, LONE);
+        click(&mut page, field);
+        press(&mut page, rune::Key::Command('a'));
+        for letter in "about:config".chars() {
+            press(&mut page, rune::Key::Text(letter.to_string()));
+        }
+        press(&mut page, rune::Key::Enter);
+        let on = |page: &Runtime<Window>| {
+            page.elements().into_iter().any(|one| one.focused && !one.exiting && one.path.contains(field))
+        };
+        assert!(on(&page) && words(&mut page).contains("can't be opened here"), "{field}: {}", words(&mut page));
+        click(&mut page, field);
+        press(&mut page, rune::Key::End);
+        press(&mut page, rune::Key::Text("x".into()));
+        let tree = page.accessibility_tree();
+        let values: Vec<&str> = tree.nodes.iter().filter_map(|(_, node)| node.value()).collect();
+        assert!(on(&page) && values.iter().any(|value| value.ends_with("about:configx")), "{field}: {values:?}");
+        assert!(!words(&mut page).contains("can't be opened here"), "{field}: it is another one now");
+    }
 }
