@@ -6768,7 +6768,7 @@ fn a_command_that_an_agent_left_running_is_said_and_stopped_with_one_click() {
     assert!(drawn.find(&line).is_none(), "it is another conversation's");
     drawn.update(|s, _| crate::scenes::tell(s, left_running(&session, &["sh_1"])));
     settle(&mut drawn);
-    assert!(shows(&drawn, "Still running:") && shows(&drawn, "serve sh_1 and more"));
+    assert!(shows(&drawn, "Still running:") && shows(&drawn, "serve sh_1⟨U+000A⟩and more"));
     let click = |drawn: &mut Runtime<Window>, key: &str| {
         let (x, y) = drawn.find(key).unwrap_or_else(|| panic!("{key}"));
         drawn.pointer_down(x, y);
@@ -6790,6 +6790,73 @@ fn a_command_that_an_agent_left_running_is_said_and_stopped_with_one_click() {
     drawn.update(|s, _| crate::scenes::tell(s, left_running(&session, &[])));
     settle(&mut drawn);
     assert!(drawn.find(&line).is_none());
+}
+
+/// The rows stand above the text box, so they move down when one of them goes.
+#[test]
+fn a_click_on_stop_never_ends_the_command_that_comes_to_its_place() {
+    let ids = ["sh_1", "sh_2", "sh_3"];
+    for at in 0..3 {
+        let mut stage = project(Look::dark());
+        let Place::Session(session) = stage.place() else { panic!("a conversation is open") };
+        stage.part.background.open(&session, "none");
+        crate::scenes::tell(&mut stage, left_running(&session, &ids));
+        let mut drawn = drawn(stage);
+        settle(&mut drawn);
+        let ends = |drawn: &Runtime<Window>| -> Vec<String> {
+            let ends = drawn.state.done.iter().filter_map(|done| match done {
+                Done::Sent(types::Command::StopBackground { id, .. }) => Some(id.clone()),
+                _ => None,
+            });
+            ends.collect()
+        };
+        let (x, y) = drawn.find(&format!("end-{}", ids[at])).unwrap();
+        let click = |drawn: &mut Runtime<Window>| {
+            drawn.pointer_move(x, y);
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+            drawn.frame(1.0 / 60.0);
+        };
+        click(&mut drawn);
+        assert_eq!(ends(&drawn), [ids[at]]);
+        let left: Vec<&str> = ids.into_iter().filter(|id| *id != ids[at]).collect();
+        drawn.update(|s, _| crate::scenes::tell(s, left_running(&session, &left)));
+        // 200 ms later.
+        (0..12).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        click(&mut drawn);
+        assert_eq!(ends(&drawn), [ids[at]], "the second click of a double click");
+        // The help of the button under the pointer goes away.
+        drawn.pointer_move(5.0, 5.0);
+        settle(&mut drawn);
+        settle(&mut drawn);
+        let (x, y) = drawn.find(&format!("end-{}", left[0])).unwrap();
+        drawn.pointer_move(x, y);
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(ends(&drawn), [ids[at], left[0]], "one that is meant counts");
+    }
+}
+
+/// An agent wrote it, and the user decides by it whether it goes on.
+#[test]
+fn nothing_in_a_command_that_runs_is_hidden() {
+    let mut stage = project(Look::dark());
+    let Place::Session(session) = stage.place() else { panic!("a conversation is open") };
+    let command = types::agents::Background {
+        id: "sh_1".into(),
+        session: session.clone(),
+        command: "ls \u{202e}x # \nrm -rf docs".into(),
+        started: 1,
+    };
+    crate::scenes::tell(&mut stage, Update::Background(vec![command]));
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let line = "ls ⟨U+202E⟩x # ⟨U+000A⟩rm -rf docs";
+    assert!(shows(&drawn, line) && shows(&drawn, &format!("Stop {line}")));
+    drawn.update(|s, _| s.part.background.open(&session, "sh_1"));
+    settle(&mut drawn);
+    assert!(shows(&drawn, "ls ⟨U+202E⟩x # \nrm -rf docs"), "the whole command, line by line");
 }
 
 #[test]

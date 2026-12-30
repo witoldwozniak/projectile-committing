@@ -1129,6 +1129,34 @@ fn a_command_in_the_background_is_told_read_and_stopped() {
     assert_eq!(notices(&live).iter().filter(|text| text.starts_with("You stopped")).count(), 1);
 }
 
+/// OpenCode still lists it as running then, although its process ended with the server.
+#[test]
+fn a_command_in_the_background_that_ended_with_the_server_is_not_said_to_run() {
+    let command = json!({"command": "sleep 600", "description": "Serve", "background": true});
+    let script = json!({"title": "A chat", "rules": [
+        {"said": "Serve it", "turns": [{"tools": [{"name": "shell", "input": command}]}, {"text": "It runs."}]},
+        {"said": "", "turns": [{"text": "All right."}], "again": true},
+    ]});
+    let mut live = start(&script);
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Serve it");
+    until_said(&mut live, &session, "It runs.");
+    let runs = |live: &Live| live.store.background(&session).count();
+    live.until("the command", |live| runs(live) == 1);
+    let id = live.store.background(&session).next().unwrap().id.clone();
+    live.stop_server();
+    live.until("the loss", |live| live.store.offline.is_some());
+    live.start_server();
+    live.until("the server", |live| live.store.offline.is_none());
+    live.until("the end of the line", |live| runs(live) == 0);
+    let listed = live.ask("GET", "/api/experimental/job?kind=shell&status=running", &Value::Null).to_string();
+    assert!(listed.contains(&id), "OpenCode forgets it now, so nobody has to look for its shell any more: {listed}");
+    // An older window can still have the button.
+    live.carry_out(Command::StopBackground { session: session.clone(), id });
+    live.until_quiet(&session);
+    let messages = live.ask("GET", &format!("/api/session/{session}/message"), &Value::Null).to_string();
+    assert!(!messages.contains("The user stops this command"), "{messages}");
+}
+
 /// OpenCode answers before it has read its settings, and then names agents without what is denied to them.
 #[test]
 fn what_one_agent_may_not_do_holds_right_after_the_server_started() {

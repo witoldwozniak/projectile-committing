@@ -653,16 +653,9 @@ impl Opencode {
                 self.file(ticket, files::What::Running { sessions: sessions.into_iter().collect() });
             }
             Command::StopBackground { session, id } => self.file(ticket, files::What::StopBackground { session, id }),
-            Command::BackgroundOutput { session, id } => match self.sessions.get(&session) {
-                Some(info) => {
-                    let directory = info.directory.to_string();
-                    self.file(ticket, files::What::BackgroundOutput { directory, id });
-                }
-                None => {
-                    let why = "The conversation of this command isn't known.";
-                    self.refuse(ticket, Refusal::Failed(why.into()));
-                }
-            },
+            Command::BackgroundOutput { session, id } => {
+                self.file(ticket, files::What::BackgroundOutput { session, id })
+            }
             Command::EndTerminal { terminal } => {
                 let runs_in = self.terminals.iter().find(|(_, terminals)| terminals.contains(&terminal));
                 let session = runs_in.map(|(session, _)| session.clone());

@@ -9,7 +9,7 @@ use rune::{El, ScrollSpec, Tx, col, row};
 use types::agents::Background;
 use types::{Command, Ticket, Update};
 
-use crate::{ProjectsHost, asks, bits};
+use crate::{ProjectsHost, asks, bits, settled};
 
 /// How often the output is read again while it is shown, in seconds.
 const AGAIN: f64 = 2.0;
@@ -127,11 +127,16 @@ pub fn line<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
             let turn = asks::small(look, "running-all", if open { "Hide" } else { "Show" })
                 .label(if open { "Hide the commands" } else { "Show the commands" })
                 .on_press(move |s: &mut H, _: &mut Tx| {
+                    // It comes to the place of the first command when that one goes.
+                    if !settled::settled(s, "running-all") {
+                        return;
+                    }
                     let lists = &mut s.projects_mut().background.lists;
                     if !lists.remove(&of) {
                         lists.insert(of.clone());
                     }
                 });
+            let turn = settled::follow::<H>(turn, "running-all".into());
             let head = row().w_full().gap(space::S).items_center().child(bits::note(look, words).grow(1.0)).child(turn);
             let rows = open.then(|| several.iter().map(|one| command(s, one, "")).collect::<Vec<_>>());
             col().child(head).children(rows.into_iter().flatten())
@@ -146,8 +151,9 @@ fn command<H: ProjectsHost>(s: &H, one: &Background, says: &str) -> El {
     let look = s.look();
     let shown = s.projects().background.outputs.get(&one.id);
     let stops = s.projects().background.stopping.values().any(|id| *id == one.id);
-    let line = bits::flat(&one.command);
-    let words = rune::text(look::plain(&line)).font(text::CODE).color(look.text).truncate().min_w(0.0).shrink();
+    // A second line isn't what the first one says, such as a comment.
+    let line = look::plain(&types::unseen::name(one.command.trim()));
+    let words = rune::text(line.clone()).font(text::CODE).color(look.text).truncate().min_w(0.0).shrink();
     let show = asks::small(look, &format!("show-{}", one.id), if shown.is_some() { "Hide" } else { "Show" });
     let show =
         show.label(format!("{} what it wrote: {line}", if shown.is_some() { "Hide" } else { "Show" })).on_press({
@@ -160,13 +166,18 @@ fn command<H: ProjectsHost>(s: &H, one: &Background, says: &str) -> El {
             }
         });
     let says_stop = if stops { "Stopping\u{2026}" } else { "Stop" };
-    let stop = asks::small(look, &format!("end-{}", one.id), says_stop);
+    let key = format!("end-{}", one.id);
+    let stop = asks::small(look, &key, says_stop);
     let stop = stop.label(format!("{says_stop} {line}")).help("Ends it, and tells the agent that you did").on_press({
-        let (id, session) = (one.id.clone(), one.session.clone());
+        let (id, session, key) = (one.id.clone(), one.session.clone(), key.clone());
         move |s: &mut H, _: &mut Tx| {
             // The second of two clicks.
             if s.projects().background.stopping.values().any(|stopping| *stopping == id) {
                 return;
+            }
+            // Another command stood here a moment ago, and the click may be meant for that one.
+            if !settled::settled(s, &key) {
+                return settled::miss(s, &id, &key);
             }
             if s.store().offline.is_some() {
                 return s.say("The server can't be reached, so nobody can stop the command.".into());
@@ -175,6 +186,8 @@ fn command<H: ProjectsHost>(s: &H, one: &Background, says: &str) -> El {
             s.projects_mut().background.stopping.insert(ticket, id.clone());
         }
     });
+    let stop = settled::follow::<H>(stop, key);
+    let missed = settled::missed(s, &one.id).map(|words| bits::note(look, words).color(look.waits));
     let label = (!says.is_empty()).then(|| bits::note(look, says).nowrap().shrink_by(0.0));
     let line = row().w_full().gap(space::S).items_center().children(label).child(words).child(rune::spacer());
     col()
@@ -182,11 +195,12 @@ fn command<H: ProjectsHost>(s: &H, one: &Background, says: &str) -> El {
         .w_full()
         .gap(space::XS)
         .child(line.child(show).child(stop))
-        .children(shown.map(|output| written(s, &one.id, output)))
+        .children(missed)
+        .children(shown.map(|output| written(s, one, output)))
 }
 
-/// The end of what it wrote.
-fn written<H: ProjectsHost>(s: &H, id: &str, output: &Output) -> El {
+/// The whole command, and the end of what it wrote.
+fn written<H: ProjectsHost>(s: &H, one: &Background, output: &Output) -> El {
     let look = s.look();
     let (words, cut) = match &output.text {
         None => ("Loading", false),
@@ -195,9 +209,12 @@ fn written<H: ProjectsHost>(s: &H, id: &str, output: &Output) -> El {
         Some(Ok((words, cut))) => (words.trim_end(), *cut),
     };
     let cut = cut.then(|| bits::note(look, "The beginning is left out"));
-    let words = rune::text(look::plain(words)).font(text::CODE).color(look.text).selectable(true).wrap_anywhere();
+    let code = |words: &str| {
+        let words = look::plain(&types::unseen::spelled(words));
+        rune::text(words).font(text::CODE).selectable(true).wrap_anywhere().w_full()
+    };
     col()
-        .key(format!("wrote-{id}"))
+        .key(format!("wrote-{}", one.id))
         .label("What the command wrote")
         .w_full()
         .max_h(HIGH)
@@ -207,6 +224,7 @@ fn written<H: ProjectsHost>(s: &H, id: &str, output: &Output) -> El {
         .radius(corner::ROW)
         .fill(look.sunken)
         .border(size::LINE, look.line)
+        .child(code(one.command.trim()).color(look.muted))
         .children(cut)
-        .child(words.w_full())
+        .child(code(words).color(look.text))
 }

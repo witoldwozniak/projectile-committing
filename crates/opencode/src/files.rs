@@ -13,7 +13,7 @@ use types::{Attachment, Change, ChangeKind, Ticket, Time};
 
 use crate::calls::{Heard, refusal, refused};
 use crate::display;
-use crate::guard::{Shared, is_no_file};
+use crate::guard::{Shared, hold, is_no_file};
 use crate::reasons::{note, plain};
 use crate::save::{Saved, save};
 use crate::server::encode;
@@ -78,7 +78,7 @@ pub(crate) enum What {
         id: String,
     },
     BackgroundOutput {
-        directory: String,
+        session: String,
         id: String,
     },
     /// `session` is where it runs, when that is known.
@@ -134,7 +134,7 @@ pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Tick
         }
         What::Background => return background(server, shared, ticket).await,
         What::StopBackground { session, id } => {
-            if let Err(error) = stop_background(server, &session, &id).await {
+            if let Err(error) = stop_background(server, shared, &session, &id).await {
                 return vec![refused(ticket, refusal(&error))];
             }
             let mut heard: Vec<Heard> = ticket.map(|ticket| Heard::Update(Update::Done(ticket))).into_iter().collect();
@@ -262,7 +262,10 @@ async fn read(server: &Server, shared: &Shared, ticket: Ticket, what: What) -> R
         What::Running { sessions } => {
             Update::Running { ticket, programs: crate::running::in_terminals(server, &sessions)? }
         }
-        What::BackgroundOutput { directory, id } => {
+        What::BackgroundOutput { session, id } => {
+            let Some(directory) = shell_folder(server, shared, &session, &id).await.map_err(failed)? else {
+                return Err(Refusal::Failed("The command has ended.".into()));
+            };
             let (text, cut) = written(server, &directory, &id).await.map_err(failed)?;
             Update::BackgroundOutput { ticket, text, cut }
         }
@@ -692,12 +695,12 @@ async fn changed_terminals(
 
 // Commands in the background
 
-/// Those that run now. OpenCode keeps the list also when it is started again.
+/// Those that run, as OpenCode knows them. Those that ended with an earlier server stay in it for good.
 const RUNNING: &str = "/api/experimental/job?kind=shell&status=running";
 /// How much is read of what a command wrote, in bytes from its end.
 const WRITTEN: u64 = 16 * 1024;
 
-async fn running(server: &Server) -> Result<Vec<Background>, WireError> {
+async fn listed(server: &Server) -> Result<Vec<Background>, WireError> {
     let answer = server.get(RUNNING).await?;
     let command = |info: &Value| {
         Some(Background {
@@ -712,9 +715,52 @@ async fn running(server: &Server) -> Result<Vec<Background>, WireError> {
     Ok(found)
 }
 
+fn output(directory: &str, id: &str, cursor: u64, limit: u64) -> String {
+    let place = location_query(Some(directory));
+    format!("/api/shell/{}/output{place}&cursor={cursor}&limit={limit}", encode(id))
+}
+
+/// The folder in which the server runs the command `id`. `None`: it doesn't run it, whatever the list says.
+async fn shell_folder(server: &Server, shared: &Shared, session: &str, id: &str) -> Result<Option<String>, WireError> {
+    let gone = |error: &WireError| error.status() == Some(404);
+    let known = hold(&shared.shells).get(id).cloned();
+    if let Some(folder) = known {
+        match server.get(&output(&folder, id, 0, 1)).await {
+            Ok(_) => return Ok(Some(folder)),
+            Err(error) if gone(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let info = match server.get(&format!("/api/session/{}", encode(session))).await {
+        Ok(info) => info,
+        Err(error) if gone(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let Some(folder) = info["data"]["location"]["directory"].as_str() else { return Ok(None) };
+    match server.get(&output(folder, id, 0, 1)).await {
+        Ok(_) => {
+            hold(&shared.shells).insert(id.to_owned(), folder.to_owned());
+            Ok(Some(folder.to_owned()))
+        }
+        Err(error) if gone(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+async fn running(server: &Server, shared: &Shared) -> Result<Vec<Background>, WireError> {
+    let mut found = Vec::new();
+    for command in listed(server).await? {
+        // One that can't be looked up is said rather than left out.
+        if !matches!(shell_folder(server, shared, &command.session, &command.id).await, Ok(None)) {
+            found.push(command);
+        }
+    }
+    Ok(found)
+}
+
 async fn background(server: &Server, shared: &Shared, ticket: Option<Ticket>) -> Vec<Heard> {
     let look = shared.look();
-    match running(server).await {
+    match running(server, shared).await {
         Ok(commands) => vec![Heard::Background { look, commands }],
         Err(error) => {
             let why = format!("Commands that agents left running may be missing: {}", refusal(&error).words());
@@ -725,9 +771,11 @@ async fn background(server: &Server, shared: &Shared, ticket: Option<Ticket>) ->
 
 /// OpenCode tells the agent only that it was "Cancelled", and wakes it. It could start its server again at once, so it hears first
 /// who did it.
-async fn stop_background(server: &Server, session: &str, id: &str) -> Result<(), WireError> {
-    let Some(command) = running(server).await?.into_iter().find(|one| one.id == id && one.session == session) else {
-        // It has ended by itself.
+async fn stop_background(server: &Server, shared: &Shared, session: &str, id: &str) -> Result<(), WireError> {
+    let command = listed(server).await?.into_iter().find(|one| one.id == id && one.session == session);
+    let runs = shell_folder(server, shared, session, id).await?.is_some();
+    let Some(command) = command.filter(|_| runs) else {
+        // It has ended by itself, or with an earlier server.
         return Ok(());
     };
     let quoted: Vec<String> = command.command.lines().map(|line| format!("> {line}")).collect();
@@ -736,7 +784,11 @@ async fn stop_background(server: &Server, session: &str, id: &str) -> Result<(),
          for it. When something of your work needs it, say so.",
         quoted.join("\n")
     );
-    let line: String = command.command.lines().next().unwrap_or_default().chars().take(80).collect();
+    let whole = types::unseen::name(command.command.trim());
+    let mut line: String = whole.chars().take(80).collect();
+    if line.len() < whole.len() {
+        line.push('…');
+    }
     let body = json!({
         "id": client::message_id(),
         "text": text,
@@ -750,12 +802,9 @@ async fn stop_background(server: &Server, session: &str, id: &str) -> Result<(),
 
 /// The end of what the command `id` wrote, and whether there is more before that.
 async fn written(server: &Server, directory: &str, id: &str) -> Result<(String, bool), WireError> {
-    let place = location_query(Some(directory));
-    let from =
-        |cursor: u64, limit: u64| format!("/api/shell/{}/output{place}&cursor={cursor}&limit={limit}", encode(id));
-    let size = server.get(&from(0, 1)).await?["data"]["size"].as_u64().unwrap_or_default();
+    let size = server.get(&output(directory, id, 0, 1)).await?["data"]["size"].as_u64().unwrap_or_default();
     let begins = size.saturating_sub(WRITTEN);
-    let answer = server.get(&from(begins, WRITTEN)).await?;
+    let answer = server.get(&output(directory, id, begins, WRITTEN)).await?;
     let text = answer["data"]["output"].as_str().unwrap_or_default();
     // It begins in the middle of a line, or of a letter.
     let whole = if begins > 0 { text.split_once('\n').map_or(text, |(_, rest)| rest) } else { text };

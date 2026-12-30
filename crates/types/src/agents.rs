@@ -695,8 +695,7 @@ pub struct Entry {
     pub folder: bool,
 }
 
-/// A command that an agent started in the background, such as a server. It runs on when the agent has ended its turn, and also
-/// when the harness is started again.
+/// A command that an agent started in the background, such as a server. It runs on when the agent has ended its turn.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Background {
     pub id: String,

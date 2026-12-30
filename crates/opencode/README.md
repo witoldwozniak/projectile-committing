@@ -244,7 +244,8 @@ What to know about the rest:
   run commands (`/api/shell`) can't make new files, only change those that are there.
 
 - **`Background`** is OpenCode's list of jobs of the kind "shell" (`/api/experimental/job`), read at every connection and whenever
-  a job begins or ends. OpenCode tells the agent only that a command was "Cancelled", and wakes it. So `StopBackground` first
+  a job begins or ends. A command that ended with an earlier server stays in that list as running for good, so each one counts only
+  when the server also knows its shell (`/api/shell/{id}/output`). OpenCode tells the agent only that a command was "Cancelled", and wakes it. So `StopBackground` first
   leaves a message that the user stops it, which the agent reads with that.
 - **`StartTerminal` with a command** runs it in `sh`, then the person's shell, so the terminal stays.
 
