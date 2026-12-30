@@ -177,4 +177,14 @@ mod tests {
             assert!((there - pages).abs() < 1.2, "{what}: the pages have {there} and not {pages}");
         }
     }
+
+    /// The page is what a narrow bar still says in full.
+    #[test]
+    fn a_narrow_bar_says_the_page_and_leaves_out_the_size() {
+        let says = |pdf, size| host::words(&mut host::draw(window(Look::dark(), pdf), size, draw));
+        let wide = says(link(), SIZE);
+        assert!(wide.contains("Page 1 of ") && wide.contains(" %"), "{wide}");
+        let narrow = says(link_narrow(), NARROW);
+        assert!(narrow.contains("1 of ") && !narrow.contains("Page 1 of ") && !narrow.contains(" %"), "{narrow}");
+    }
 }

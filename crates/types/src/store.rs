@@ -254,7 +254,8 @@ impl Store {
                 self.catalogs.insert(directory, catalog);
             }
             // These answer whoever asked, and are nothing to keep.
-            Update::AllSessions
+            Update::NewestSessions
+            | Update::AllSessions
             | Update::Ended { .. }
             | Update::Problem(_)
             | Update::Done(_)

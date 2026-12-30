@@ -561,6 +561,7 @@ impl Used {
         self.log.say(format!("heard {}", format!("{update:?}").chars().take(140).collect::<String>()));
         self.change(|app, tx| {
             app.store.apply(update.clone());
+            app.arrange();
             app.hear(&update, tx);
         });
     }

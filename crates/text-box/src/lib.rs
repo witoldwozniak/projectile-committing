@@ -237,9 +237,9 @@ pub trait TextBoxHost: Host {
         None
     }
 
-    /// Reads what [`Self::keep_file`] keeps under `name`.
-    fn kept_file(&self, name: &str) -> Result<String, String> {
-        Err(format!("there is no place for {name}"))
+    /// Reads what [`Self::keep_file`] keeps under `name`. `None`: it is lost for good. An error can be over in a moment.
+    fn kept_file(&self, _name: &str) -> Result<Option<String>, String> {
+        Ok(None)
     }
 
     /// Whether the harness has said which conversations there are.
@@ -593,9 +593,15 @@ fn group(look: &Look, key: String) -> El {
     row().key(key).min_h(line(look)).items_center().gap(2.0)
 }
 
+/// A button that does something, such as "Send now".
 fn small_button(look: &Look, key: &str, words: &str) -> El {
     let words = rune::text(words.to_owned()).font(text::SMALL).color(look.text).truncate().min_w(0.0).shrink();
-    pressable(look, key).h(least(look, size::LOW)).px(space::XS).child(words)
+    pressable(look, key)
+        .h(least(look, size::LOW))
+        .px(space::S)
+        .fill(look.raised)
+        .border(size::LINE, look.edge())
+        .child(words)
 }
 
 fn glyph_button(look: &Look, key: &str, says: &str, glyph: &'static Icon, color: Color) -> El {
@@ -729,7 +735,7 @@ fn send_button<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
             (None, When::Queued) => "Queue",
         };
         let send = glyph_button(look, &format!("send-{session}"), says, &icons::ARROW_UP, look.on_fill);
-        let send = send.fill(look.accent).hover(look.accent);
+        let send = look::main(look, send);
         return send.on_press(move |s: &mut H, tx: &mut Tx| submit::submit(s, &session, false, tx));
     }
     if s.store().works(&session) {

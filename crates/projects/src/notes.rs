@@ -119,9 +119,11 @@ pub fn ask_on_home<H: ProjectsHost>(s: &mut H, note: Note) {
     close(s, &key);
 }
 
-/// The notes that are drawn over the window. A question that was closed is on Home only.
+/// The notes that are drawn over the window. A question that was closed is on Home only, and on Home it stands in the list
+/// already: a note would cover what else is there.
 pub fn on_screen<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &Shown> {
-    s.projects().notes.all.iter().filter(|shown| !shown.closed)
+    let home = s.place() == Place::Home;
+    s.projects().notes.all.iter().filter(move |shown| !shown.closed && !(home && shown.note.asks()))
 }
 
 /// How many questions wait for an answer.

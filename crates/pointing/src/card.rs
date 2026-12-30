@@ -47,7 +47,7 @@ pub fn view<H: PointingHost>(s: &H, session: &str) -> Option<El> {
     let notes = notes.into_iter().flatten().map(|note| say(note, look.waits));
     let body = (to == session).then(|| body(s, look, offer, session));
     let go = if to == session {
-        let button = look::button(look, "capture-add", "Add to the message").fill(look.accent).hover(look.accent);
+        let button = look::main(look, look::button(look, "capture-add", "Add to the message"));
         button.on_press(move |s: &mut H, tx: &mut Tx| add(s, &id, &to, tx))
     } else {
         look::button(look, "capture-go", "Go there").on_press(move |s: &mut H, tx: &mut Tx| {
