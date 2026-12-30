@@ -371,6 +371,50 @@ fn many_tasks_that_one_agent_proposes_stand_in_one_row_below_what_somebody_waits
 }
 
 #[test]
+fn what_an_agent_proposes_comes_last_and_counts_for_its_project() {
+    // What the user wrote in a conversation that was deleted is listed behind the tasks.
+    let mut stage = start(Look::dark());
+    stage.drafts.push(types::Draft {
+        session: "ses_instead".into(),
+        directory: folder("Garden"),
+        words: Some("Plant the roses".into()),
+        unsent: false,
+        was_in: Some(types::Deleted { name: Some("rose-bed".into()) }),
+        replaces: true,
+        afresh: false,
+    });
+    crate::scenes::proposes(&mut stage, 2);
+    let all = waits::all(&stage);
+    assert!(matches!(all[all.len() - 2..], [waits::Waiting::Word(..), waits::Waiting::Word(..)]));
+
+    // The same agent proposes for two projects.
+    let mut stage = start(Look::dark());
+    let needs = |s: &Window, home: &str| doing::sums(s, &doing::goings(s))[&folder(home)].waits;
+    let before = ["Lighthouse", "Garden"].map(|home| needs(&stage, home));
+    crate::scenes::proposes(&mut stage, 8);
+    let garden = stage.store.records.iter().find_map(|record| match &record.content {
+        tracker::Content::Project(project) if project.directory == folder("Garden") => Some(record.id.clone()),
+        _ => None,
+    });
+    for at in 4..8 {
+        let mut record = stage.store.records.get(&format!("task_proposed_{at:03}")).unwrap().clone();
+        let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is one") };
+        task.project = garden.clone().unwrap();
+        (record.revision, record.changed_from) = (2, Some(1));
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+    let all = waits::all(&stage).into_iter();
+    let groups: Vec<usize> = all
+        .filter_map(|one| match one {
+            waits::Waiting::Proposals(_, tasks) => Some(tasks.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(groups, [4, 4]);
+    assert_eq!(["Lighthouse", "Garden"].map(|home| needs(&stage, home)), before.map(|count| count + 1));
+}
+
+#[test]
 fn all_that_one_agent_proposes_is_rejected_at_once_and_nothing_that_came_since() {
     let mut stage = start(Look::dark());
     crate::scenes::proposes(&mut stage, 5);
