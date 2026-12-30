@@ -45,11 +45,11 @@ pub mod words;
 mod server;
 
 pub use frame::{File, Keep, Stands};
-pub use new::{FOLDER, buttons, make};
+pub use new::{FOLDER, make, tiles};
 pub use scenes::scenes;
 #[cfg(not(target_arch = "wasm32"))]
 pub use server::Clip;
-pub use temporary::{is_new, notice};
+pub use temporary::{is_new, look_again, notice, trash};
 
 /// Every editor there is.
 pub const EDITORS: &[&dyn Editor] = &[
@@ -68,6 +68,9 @@ pub const EDITORS: &[&dyn Editor] = &[
 pub trait Editor: Sync {
     /// What one of its files is called, such as "document".
     fn name(&self) -> &'static str;
+
+    /// Its icon and its color.
+    fn kind(&self) -> look::Kind;
 
     /// How the names of its files end, such as ".md". A new one gets the first.
     fn endings(&self) -> &'static [&'static str];

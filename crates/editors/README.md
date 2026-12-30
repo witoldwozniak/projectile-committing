@@ -23,7 +23,7 @@ more. A display that isn't loaded may still have it, so until it is, nothing of 
 to one outside of the project isn't opened. Lines that an agent names are marked in a document until the user writes. A
 `.json` file is text first, and a button above it opens a list of objects as a table.
 
-**A new file** comes from a button behind "+". It goes to `.projectile/new/` in the folder of the conversation, because the
+**A new file** comes from a tile under "Make something new", on an empty display or behind "+". It goes to `.projectile/new/` in the folder of the conversation, because the
 server and the display hand out nothing from outside of it. A `.gitignore` in there holds `*`, so Git sees neither the
 folder nor itself: in every clone and worktree, in a folder that becomes a repository later, and without a change to
 anything of the user's. Each worktree is a folder of its own and has its own. When the folder is on this computer, the system

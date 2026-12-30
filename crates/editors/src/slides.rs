@@ -15,6 +15,9 @@ impl Editor for Slides {
     fn name(&self) -> &'static str {
         "presentation"
     }
+    fn kind(&self) -> look::Kind {
+        look::Kind::Slides
+    }
     fn endings(&self) -> &'static [&'static str] {
         &[".slides.html"]
     }
