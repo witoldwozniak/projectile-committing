@@ -108,6 +108,9 @@ pub trait ToolsHost: Host {
     /// Takes over what something else wrote.
     fn keep_it(&mut self);
 
+    /// Leaves the page, to where the user was before it.
+    fn back(&mut self, tx: &mut Tx);
+
     /// Opens a terminal on the display with something in it that only the user can do.
     fn terminal(&mut self, run: Run, tx: &mut Tx);
 
@@ -264,7 +267,7 @@ mod tests {
     use types::tracker::{Change, Content, RuleState};
 
     const HOME: &str = "/work/lighthouse";
-    const SIZE: (f32, f32) = (1100.0, 3000.0);
+    const SIZE: (f32, f32) = (1100.0, 3600.0);
 
     fn page(view: fn(&Window, &mut rune::Cx<Window>) -> rune::El) -> Runtime<Window> {
         draw(stage(Look::dark()), SIZE, view)

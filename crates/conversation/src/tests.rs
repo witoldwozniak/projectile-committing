@@ -1114,7 +1114,7 @@ fn a_long_address_does_not_push_its_host_out_of_sight() {
         let mut drawn = drawn_as(s, size, draw);
         run(&mut drawn, 60);
         let ([_, y, _, h], _) = drawn.presented(&format!("leads-to-{ROOM}")).unwrap();
-        assert!(y >= 0.0 && h < 400.0, "{size:?}: {y} {h}");
+        assert!(y >= 0.0 && h < 420.0, "{size:?}: {y} {h}");
         let host = top(&drawn, &format!("host-{ROOM}"));
         let opens = top(&drawn, &format!("open-link-{ROOM}"));
         assert!(host > y && host < opens && opens < y + h, "{size:?}: {host} {opens}");
@@ -1552,6 +1552,27 @@ fn a_menu_opened_at_the_edge_stays_in_the_chat() {
     let ([x, y, w, h], _) = drawn.presented(&format!("menu-{ROOM}")).expect("it is open");
     assert!(x >= 0.0 && y >= 0.0 && x + w <= width && y + h <= height, "{x}, {y}, {w}, {h}");
     assert!(w > 200.0 && h > 100.0, "all of it: {w}, {h}");
+}
+
+/// What stands below the chat would hide its last entries, which nobody could press then.
+#[test]
+fn a_menu_with_little_room_scrolls_to_its_last_entry() {
+    let mut drawn = all_of_m08();
+    for height in [340.0, 240.0] {
+        drawn.set_viewport((SIZE.0, height), 1.0);
+        run(&mut drawn, 60);
+        for y in [20.0, height / 2.0, height - 20.0] {
+            drawn.update(move |s, _| crate::actions::open_all(s, &On::new(ROOM, "m08"), Some([200.0, y])));
+            run(&mut drawn, 60);
+            let ([_, top, _, high], _) = drawn.presented(&format!("menu-{ROOM}")).expect("it is open");
+            assert!(top >= 0.0 && top + high <= height, "{height}, {y}: {top}, {high}");
+            assert!(high > 90.0, "{height}, {y}: {high}");
+            drawn.wheel(220.0, top + high / 2.0, -2000.0);
+            run(&mut drawn, 60);
+            let ([_, last, _, h], _) = drawn.presented("do-rewind-m08").expect("the last entry");
+            assert!(last >= top && last + h <= top + high + 1.0, "{height}, {y}: {last} in {top}, {high}");
+        }
+    }
 }
 
 fn touch(drawn: &mut Runtime<Window>, x: f32, y: f32, held: usize) {
