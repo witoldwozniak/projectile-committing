@@ -1365,8 +1365,8 @@ fn a_stop_that_is_made_again_is_no_error() {
     ];
     told.borrow_mut().news.push(Update::All(records));
     let shortcut = types::Shortcut {
-        id: "command:update-now".into(),
-        name: "update-now".into(),
+        id: "command:report".into(),
+        name: "report".into(),
         description: String::new(),
         kind: types::ShortcutKind::Command,
         from: types::ShortcutFrom::User,

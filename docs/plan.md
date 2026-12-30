@@ -202,7 +202,7 @@ Besides dictation, a thread can be switched to voice: the user talks and the age
 | Report | Project, time, what happens now, what waits for the user, what is next |
 | Reaction, reply thread, bookmark, reminder, edit | The message it belongs to, who made it, when |
 
-Coordinators report when a project has been idle for 30 to 60 minutes after work, every 30 to 60 minutes during long work, and when the user asks with "Update now".
+Coordinators report when a project has been idle for 30 to 60 minutes after work, every 30 to 60 minutes during long work, and when the user asks with "Ask for a report".
 
 ### Other programs
 
@@ -499,7 +499,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Tasks and messages between agents**
 
 - Problem: the three roles are fixed, all use the coordinator's model, and a coordinator exists only for this repository.
-- Check: with the stand-in model, a task that names a goal, a provider, a model, an effort, a permission mode, a folder or new worktree and a check starts a session with exactly those, shows its state on the home screen, and ends as done, failed or waiting for the user; the same task can be started with several models at once. A coordinator can be started for any project folder, and "Update now" makes it store a report in the tracker. Every start, end, merge, failure and decision is stored as an event with its reason. Asked to undo a merged task, the Coordinator makes a change that takes back exactly its commits. A Worker's post on another project's main channel reaches that Coordinator and shows who sent it. A Worker's message to another Worker of its project wakes that one alone, and the Coordinator finds it in its list of what was settled without it. Two agents that keep writing without any change in files, tasks or answers are stopped, and the Coordinator is told. The existing rules against a bad merge still hold in a test against a stand-in for GitHub.
+- Check: with the stand-in model, a task that names a goal, a provider, a model, an effort, a permission mode, a folder or new worktree and a check starts a session with exactly those, shows its state on the home screen, and ends as done, failed or waiting for the user; the same task can be started with several models at once. A coordinator can be started for any project folder, and "Ask for a report" makes it store a report in the tracker. Every start, end, merge, failure and decision is stored as an event with its reason. Asked to undo a merged task, the Coordinator makes a change that takes back exactly its commits. A Worker's post on another project's main channel reaches that Coordinator and shows who sent it. A Worker's message to another Worker of its project wakes that one alone, and the Coordinator finds it in its list of what was settled without it. Two agents that keep writing without any change in files, tasks or answers are stopped, and the Coordinator is told. The existing rules against a bad merge still hold in a test against a stand-in for GitHub.
 - Scope: the user and the coordinator can create and start tasks. The builder and the reviewer become ready-made tasks that can be changed. Owns `team/`, except the canvas plugin. A report has four parts: what happens now, what waits for the user, what is next, and the time.
 - Pointers: `team/config/agents/`, `team/config/pull-requests/`, `team/start.ts`; T3 Code's `docs/user/subagents.md`.
 - Carries out: how work is given to agents.
