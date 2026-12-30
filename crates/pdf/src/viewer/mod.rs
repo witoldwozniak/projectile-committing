@@ -28,8 +28,9 @@ pub use nav::Spot;
 use search::Search;
 use tiles::{Colors, Plan, Shown, plan, vis_key};
 
+use crate::limits;
 use crate::process::{End, Heard, Process};
-use crate::wire::{Ask, Job, Link, Pick, Say, Tile, To};
+use crate::wire::{Ask, Job, Link, Missing, Pick, Say, Tile, To};
 
 const ZOOM_STEPS: [f32; 15] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 16.0];
 /// How far an arrow key scrolls.
@@ -42,8 +43,29 @@ const AT_ONCE: usize = 24;
 /// What was read of a page on screen.
 struct Read {
     links: Vec<Link>,
-    /// Something on it is too large to be unpacked.
-    cut: bool,
+    missing: Option<Missing>,
+}
+
+/// What is being copied.
+struct Copying {
+    id: u64,
+    /// How many of its pages are read and how many there are, once it takes a while.
+    done: Option<(usize, usize)>,
+    /// Something else was selected since.
+    old: bool,
+    /// What came of it.
+    words: Vec<u8>,
+}
+
+/// What the person is told about a copy that ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Copied {
+    /// It is on the clipboard, but for so many pages that couldn't be read.
+    Without(usize),
+    /// It is more text than is copied at once.
+    TooMuch,
+    /// The process ended while it copied.
+    Lost,
 }
 
 pub struct Viewer {
@@ -86,8 +108,14 @@ pub struct Viewer {
     /// The link under the pointer.
     over_link: Option<Link>,
     history: History,
+    copying: Option<Copying>,
+    /// The number of the last copy.
+    copies: u64,
     /// What the person copies, once the process has said it.
     copied: Option<String>,
+    copy_ended: Option<Copied>,
+    /// How many changes of the selection the process hasn't answered.
+    picking: usize,
 }
 
 fn rects(places: Vec<[f32; 4]>) -> Vec<Rect> {
@@ -124,7 +152,11 @@ impl Viewer {
             panning: None,
             over_link: None,
             history: History::default(),
+            copying: None,
+            copies: 0,
             copied: None,
+            copy_ended: None,
+            picking: 0,
         }
     }
 
@@ -200,7 +232,10 @@ impl Viewer {
         self.drawing.clear();
         self.reading.clear();
         // The selection was in the process.
-        (self.selected, self.selection) = (false, HashMap::new());
+        (self.selected, self.selection, self.picking) = (false, HashMap::new(), 0);
+        if self.copying.take().is_some() {
+            self.copy_ended = Some(Copied::Lost);
+        }
         if self.search.goes_on() {
             let words = self.search.words().to_owned();
             self.search(&words);
@@ -222,7 +257,7 @@ impl Viewer {
         let page_there = |page: usize| (page < pages).then_some(());
         match say {
             // Of a process that was started again.
-            Say::Opened(sizes) => return (sizes.len() == pages).then_some(()),
+            Say::Opened { sizes, .. } => return (sizes.len() == pages).then_some(()),
             Say::Refused(_) | Say::Begins(_) | Say::Ends(_) => return None,
             Say::Failed(job) => {
                 let page = job.page()?;
@@ -249,20 +284,41 @@ impl Viewer {
                 self.useful = true;
                 self.let_go();
             }
-            Say::Page { page, links, picture, cut } => {
+            Say::Page { page, links, picture, missing } => {
                 page_there(page)?;
                 self.pictures.insert(page, picture);
                 // One that was scrolled away in the meantime is read again when it comes back.
                 if self.reading.remove(&page) {
-                    self.read.insert(page, Read { links, cut });
+                    self.read.insert(page, Read { links, missing });
                     self.useful = true;
                 }
             }
             Say::Selected { any, places } => {
+                self.picking = self.picking.saturating_sub(1);
                 self.selected = any;
                 self.selection = places.into_iter().map(|(page, places)| (page, rects(places))).collect();
             }
-            Say::Copied(words) => self.copied = Some(words).filter(|words| !words.is_empty()),
+            Say::Copying { id, done, of } => {
+                (done <= of && of <= pages).then_some(())?;
+                if let Some(copying) = self.copying.as_mut().filter(|copying| copying.id == id) {
+                    copying.done = Some((done, of));
+                }
+            }
+            // One that was stopped may still be on its way.
+            Say::Copied { id, .. } | Say::TooMuch { id } if self.copying.as_ref().is_none_or(|now| now.id != id) => {}
+            Say::Copied { last, without, .. } => {
+                let copying = self.copying.as_mut().expect("it is the one that is awaited");
+                // Without this it could go on for ever.
+                (last || !bytes.is_empty()).then_some(())?;
+                copying.words.extend(bytes);
+                (copying.words.len() <= limits::COPY && without <= pages).then_some(())?;
+                if last {
+                    let words = self.copying.take().expect("it is still there").words;
+                    self.copied = Some(String::from_utf8(words).ok()?).filter(|words| !words.is_empty());
+                    self.copy_ended = (without > 0).then_some(Copied::Without(without));
+                }
+            }
+            Say::TooMuch { .. } => (self.copying, self.copy_ended) = (None, Some(Copied::TooMuch)),
             Say::Found { id, page, count } => {
                 page_there(page)?;
                 let heard = self.search.found(id, page, count)?;
@@ -333,6 +389,16 @@ impl Viewer {
         self.trouble.insert(page, end);
         self.tiles.retain(|tile, _| tile.page != page);
         self.sync();
+    }
+
+    /// As if it copied and were so far, for a picture.
+    pub fn seem_to_copy(&mut self, done: usize, of: usize) {
+        self.copying = Some(Copying { id: 0, done: Some((done, of)), old: false, words: Vec::new() });
+    }
+
+    /// As if the search weren't through, for a picture.
+    pub fn seem_to_search(&mut self) {
+        self.search.seem_to_go_on();
     }
 
     /// As if the pointer were over this link, for a picture.
@@ -559,8 +625,48 @@ impl Viewer {
     }
 
     fn pick(&mut self, pick: Pick) {
+        if pick != Pick::Same {
+            self.copying.iter_mut().for_each(|copying| copying.old = true);
+        }
+        self.picking += 1;
         let seen = (self.view.vis.first, self.view.vis.last);
         self.process.ask(Ask::Select { pick, seen });
+    }
+
+    /// Copies what is selected. Asked again for the same, the copy that goes on stays.
+    fn copy(&mut self) {
+        if self.copying.as_ref().is_some_and(|copying| !copying.old) {
+            return;
+        }
+        self.copies += 1;
+        self.process.ask(Ask::Copy { id: self.copies });
+        self.copying = Some(Copying { id: self.copies, done: None, old: false, words: Vec::new() });
+        self.copy_ended = None;
+    }
+
+    /// Stops copying. What is on the clipboard stays there.
+    pub fn stop_copying(&mut self) {
+        if self.copying.take().is_some() {
+            self.process.ask(Ask::StopCopying);
+        }
+    }
+
+    pub fn is_copying(&self) -> bool {
+        self.copying.is_some()
+    }
+
+    /// How many pages of a copy that takes a while are read, and how many there are.
+    pub fn copying(&self) -> Option<(usize, usize)> {
+        self.copying.as_ref()?.done
+    }
+
+    pub fn copy_ended(&self) -> Option<Copied> {
+        self.copy_ended
+    }
+
+    /// The person is told about a copy that ended like this, or has read about the one before.
+    pub fn tell_of_copy(&mut self, ended: Option<Copied>) {
+        self.copy_ended = ended;
     }
 
     /// Asks for what the view needs, and lets go of the rest. Returns whether the view has to be drawn anew.
@@ -833,7 +939,8 @@ impl Viewer {
                 Some('-' | '_') => self.zoom_out(),
                 Some('0') => self.set_fit(Fit::Width),
                 Some('a') => self.pick(Pick::All),
-                Some('c') if self.selected => self.process.ask(Ask::Copy),
+                // What was selected just now may not be marked yet.
+                Some('c') if self.selected || self.picking > 0 => self.copy(),
                 Some('g') if self.matches().1 > 0 => self.step_match(!e.mods.shift),
                 Some('[') => return self.step_history(true),
                 Some(']') => return self.step_history(false),
@@ -858,6 +965,10 @@ impl Viewer {
             }
             Key::End => {
                 self.go_to(self.pages() - 1);
+                true
+            }
+            Key::Escape if self.is_copying() => {
+                self.stop_copying();
                 true
             }
             Key::Escape if self.selected => {
@@ -962,6 +1073,11 @@ impl Viewer {
         self.selected
     }
 
+    /// Whether the process has answered each change of the selection.
+    pub fn picks_settled(&self) -> bool {
+        self.picking == 0
+    }
+
     /// Where the top left corner of `page` is, from the top left of the pages' place.
     pub fn corner(&self, page: usize) -> (f32, f32) {
         let rect = self.view.layout.page_rect(page);
@@ -996,7 +1112,7 @@ impl Viewer {
 
     /// As if the process said that the page has these links. One that was taken over can say how many it likes.
     pub fn lie(&mut self, page: usize, links: Vec<Link>) {
-        self.read.insert(page, Read { links, cut: false });
+        self.read.insert(page, Read { links, missing: None });
     }
 
     pub fn is_careful(&self) -> bool {
@@ -1097,7 +1213,7 @@ mod tests {
                 viewer.take(say, Vec::new()).unwrap();
             }
             for page in viewer.reading.clone() {
-                viewer.take(Say::Page { page, links: Vec::new(), picture: false, cut: false }, Vec::new()).unwrap();
+                viewer.take(Say::Page { page, links: Vec::new(), picture: false, missing: None }, Vec::new()).unwrap();
             }
             viewer.hear().unwrap();
         };
@@ -1149,5 +1265,40 @@ mod tests {
         }
         assert_eq!(viewer.process.asked.get(), asked);
         assert!(!viewer.search.looks_up());
+    }
+
+    #[test]
+    fn a_copy_is_only_what_was_asked_for_last_and_has_to_fit() {
+        let mut viewer = viewer();
+        let copied = |id, last, without| Say::Copied { id, last, without };
+        viewer.copy();
+        viewer.take(copied(1, false, 0), b"old".to_vec()).unwrap();
+        viewer.stop_copying();
+        viewer.take(copied(1, true, 0), Vec::new()).unwrap();
+        assert_eq!(viewer.copied, None, "it was stopped");
+        viewer.copy();
+        viewer.take(Say::Copying { id: 1, done: 1, of: 2 }, Vec::new()).unwrap();
+        assert_eq!(viewer.copying(), None, "that is the one before");
+        viewer.take(Say::Copying { id: 2, done: 1, of: 2 }, Vec::new()).unwrap();
+        assert_eq!(viewer.copying(), Some((1, 2)));
+        // A letter can be cut in two between the pieces.
+        viewer.take(copied(2, false, 0), vec![0xc5]).unwrap();
+        viewer.take(copied(2, true, 1), vec![0x82]).unwrap();
+        assert_eq!((viewer.copied.take().as_deref(), viewer.copy_ended()), (Some("ł"), Some(Copied::Without(1))));
+        let lies: [(Say, Vec<u8>); 6] = [
+            (copied(3, false, 0), Vec::new()),
+            (Say::Copying { id: 3, done: 3, of: 2 }, Vec::new()),
+            (Say::Copying { id: 3, done: 1, of: 4 }, Vec::new()),
+            (copied(3, true, 4), Vec::new()),
+            (copied(3, true, 0), vec![0xff]),
+            (copied(3, false, 0), vec![b'a'; limits::COPY + 1]),
+        ];
+        for (say, bytes) in lies {
+            let what = format!("{say:?}");
+            viewer.copies = 2;
+            viewer.copying = None;
+            viewer.copy();
+            assert!(viewer.take(say, bytes).is_none(), "{what}");
+        }
     }
 }

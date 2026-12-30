@@ -126,7 +126,7 @@ impl Page {
         let mut before = "";
         let works = to.is_none() && store.works(id);
         let running = if works { running(talk) } else { None };
-        for (at, message) in talk.messages[..until].iter().enumerate() {
+        for (at, message) in talk.messages[..until].iter().enumerate().filter(|(_, message)| !is_left_out(message)) {
             let ends = match message {
                 Message::Reply(_) => {
                     let begin = || (format!("turn-{before}"), Turn::default());
@@ -164,7 +164,7 @@ impl Page {
             page.put(&thread, Row { key: id.to_owned(), what: ends, news: false, day: None });
             before = id;
         }
-        if works && running.is_none() {
+        if works && running.is_none() && !rests(&talk.messages[..until]) {
             let (_, turn) = turn.get_or_insert_with(|| (format!("turn-{before}"), Turn::default()));
             turn.live = true;
         }
@@ -297,7 +297,7 @@ pub(crate) fn is_after(talk: &Talk, id: &str, other: &str) -> bool {
 pub(crate) fn running(talk: &Talk) -> Option<usize> {
     let wrote = |message: &Message| match message {
         Message::User(_) => true,
-        Message::Notice(notice) => !notice.text.is_empty(),
+        Message::Notice(notice) => !notice.text.is_empty() || is_left_out(message),
         Message::Reply(_) | Message::Compaction(_) => false,
     };
     let at = talk.messages.iter().rposition(|message| !wrote(message))?;
@@ -305,11 +305,23 @@ pub(crate) fn running(talk: &Talk) -> Option<usize> {
     matches!(&talk.messages[at], Message::Reply(reply) if open(reply)).then_some(at)
 }
 
+/// Whether nobody has to know of this notice, and it ends nothing: the agent goes on around it.
+pub(crate) fn is_left_out(message: &Message) -> bool {
+    matches!(message, Message::Notice(notice) if notice.text.is_empty() && !notice.ends_turn && notice.failure.is_none())
+}
+
+/// Whether the last turn has ended, and nothing was said since. The harness still calls the session working for a moment
+/// then, in which no other turn begins.
+pub(crate) fn rests(messages: &[Message]) -> bool {
+    let last = messages.iter().rfind(|message| !is_left_out(message));
+    matches!(last, Some(Message::Notice(notice)) if notice.ends_turn)
+}
+
 /// How many messages these are for a person: all replies of a turn are one.
 pub(crate) fn count(messages: &[Message]) -> usize {
     let mut turn = false;
     let mut count = 0;
-    for message in messages {
+    for message in messages.iter().filter(|message| !is_left_out(message)) {
         let reply = matches!(message, Message::Reply(_));
         let silent = matches!(message, Message::Notice(notice) if notice.text.is_empty());
         if !silent && !(reply && turn) {
@@ -466,6 +478,8 @@ impl Turn {
             StepState::Done => Goes::Done,
             StepState::Failed => Goes::Failed,
             StepState::Stopped => Goes::Stopped,
+            StepState::Refused => Goes::Refused,
+            StepState::Denied => Goes::Denied,
             StepState::Waiting | StepState::Running if self.live && self.is_last(talk, reply) => Goes::Runs,
             StepState::Waiting | StepState::Running => Goes::BrokeOff,
         }
@@ -520,6 +534,16 @@ impl Turn {
         })
     }
 
+    /// Whether a single thought is all there is besides the answer.
+    pub fn only_thought(&self, talk: &Talk) -> bool {
+        let parts = || self.replies(talk).flat_map(|reply| reply.parts.iter());
+        let thoughts = parts().filter(|part| matches!(part, Part::Reasoning { text, .. } if !text.trim().is_empty()));
+        let steps = parts().any(|part| matches!(part, Part::Step(_)));
+        let texts = self.replies(talk).filter(|reply| reply.parts.iter().any(is_said) && !is_quiet(reply));
+        let failed = self.replies(talk).any(|reply| reply.failure.is_some() && !self.is_last(talk, reply));
+        thoughts.count() == 1 && !steps && !failed && texts.count() <= 1
+    }
+
     /// A turn in which the agent only decided to stay quiet isn't shown, whatever it thought before.
     fn is_shown(&self, talk: &Talk) -> bool {
         let quiet = |reply: &Reply| is_quiet(reply) && reply.steps().next().is_none() && reply.failure.is_none();
@@ -569,7 +593,11 @@ fn may_change_more(step: &Step) -> bool {
     match step.tool.as_str() {
         "read" | "glob" | "grep" | "list" | "search" | "codesearch" | "webfetch" | "websearch" | "question"
         | "skill" | "todowrite" | "todo" => false,
-        // One that failed may have done a part of it.
+        // The harness says what a patch did before it failed. Any other edit that failed did nothing.
+        "patch" | "apply_patch" if step.state == StepState::Failed => {
+            step.error.as_ref().is_some_and(|error| error.contains("Completed before failure"))
+        }
+        "write" | "edit" | "multiedit" if step.state == StepState::Failed => false,
         "write" | "edit" | "patch" | "apply_patch" | "multiedit" => step.changes.is_empty(),
         _ => true,
     }
@@ -585,6 +613,10 @@ pub(crate) enum Goes {
     BrokeOff,
     /// Somebody stopped it.
     Stopped,
+    /// The person said no, or didn't answer.
+    Refused,
+    /// The agent's role or the settings don't allow it.
+    Denied,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

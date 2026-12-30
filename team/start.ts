@@ -34,7 +34,7 @@ const PLUGINS = ["command-center.pull-requests", "command-center.canvas", "proje
 const ROLES = ["coordinator", "builder", "reviewer"]
 /** What Ctrl+C, signing out and closing the terminal send. */
 const ENDS: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"]
-const USAGE = `bun start           opens the start screen, with the team's project in the taskbar
+const USAGE = `bun start           opens the start screen
 bun start --new     starts a new conversation with the coordinator
 bun start stop      stops the team
 bun start connect   connects a model provider, such as OpenCode Console or Claude Agent`

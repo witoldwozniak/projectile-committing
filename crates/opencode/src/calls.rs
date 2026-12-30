@@ -35,6 +35,7 @@ use crate::files;
 use crate::going_back::{self, Lost};
 use crate::guard::{self, Answers, Loading, Looked, Shared, Stopped, guard};
 use crate::halts::{self, Details, Note};
+use crate::kinds::Kinds;
 use crate::outdated;
 use crate::permissions;
 use crate::reasons::{self, plain, plain_text};
@@ -271,6 +272,10 @@ pub(crate) enum What {
         session: String,
         change: Value,
     },
+    WorkIn {
+        session: String,
+        directory: String,
+    },
     Delete {
         session: String,
     },
@@ -284,6 +289,8 @@ pub(crate) struct Messages {
     pub authors: HashMap<String, Author>,
     /// The session that a program's message is about, by its id.
     pub about: HashMap<String, String>,
+    /// What kind of failure the calls of tools had.
+    pub kinds: Kinds,
     /// Where the messages before them begin, when there are any.
     pub older: Option<String>,
 }
@@ -489,7 +496,8 @@ impl What {
             | What::Guard { session, .. }
             | What::Compact { session, .. }
             | What::Update { session, .. }
-            | What::Delete { session } => Some(session),
+            | What::Delete { session }
+            | What::WorkIn { session, .. } => Some(session),
             // One that takes back a message has to come after it. Any other stop doesn't wait.
             What::Stop { session, on_way, going, .. } if !(on_way.is_empty() && going.is_empty()) => Some(session),
             _ => None,
@@ -727,6 +735,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             }
             let sent = match (answer, decision) {
                 (Answer::RejectWith(words), Some(decision)) => {
+                    let words = format!("{}{words}", translate::REFUSED);
                     let body = json!({"decision": decision, "message": words});
                     server
                         .write("POST", &at(&session, &format!("/permission/{request}/reply")), Some(body))
@@ -893,6 +902,10 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         What::Compact { session, id } => done(ticket, server.compact(&session, &id, None).await),
         What::Update { session, change } => done(ticket, server.write("PATCH", &at(&session, ""), Some(change)).await),
         What::Delete { session } => done(ticket, server.delete_session(&session).await),
+        What::WorkIn { session, directory } => {
+            let body = json!({"directory": directory});
+            done(ticket, server.write("POST", &at(&session, "/move"), Some(body)).await)
+        }
     }
 }
 
@@ -1003,7 +1016,7 @@ async fn messages(server: &Server, path: &str) -> Result<Messages, WireError> {
         rows.iter().enumerate().filter_map(|(at, row)| Some((row["id"].as_str()?, at))).collect();
     let mut list = parse_messages(&page);
     list.sort_by_key(|message| Reverse(places.get(message.id()).copied()));
-    Ok(Messages { list, authors, about, older })
+    Ok(Messages { list, authors, about, kinds: Kinds::of(rows), older })
 }
 
 async fn inbox(server: &Server, session: &str) -> Result<Vec<Value>, WireError> {
@@ -1587,7 +1600,10 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
         Err(error) if error.status() == Some(404) => false,
         Err(error) => return Err(error.into()),
     };
-    if told || inbox(server, session).await?.iter().any(|row| row["id"] == **id) {
+    let rows = inbox(server, session).await?;
+    let waits = |id: &str| rows.iter().any(|row| row["id"] == *id);
+    // Another window can also have had the message read that lay there.
+    if told || waits(id) || waiting.as_ref().is_some_and(|message| !waits(message)) {
         return Ok(());
     }
     if *stop {
@@ -3238,6 +3254,28 @@ pub(crate) mod tests {
             let asked = asked.lock().unwrap();
             let last = |what: &str| asked.iter().rposition(|asked| asked.contains(what)).unwrap();
             assert!(!first || last("/interrupt") > last("/prompt"), "it is stopped once more: {asked:?}");
+        }
+    }
+
+    /// A note that it goes on after a restart would stay, and the conversation would count as cut off.
+    #[test]
+    fn a_session_whose_message_was_read_meanwhile_is_left_alone() {
+        for is_there in [true, false] {
+            let (server, asked) = played(move |_, words| match words {
+                "GET /api/session/s/message/g" => Some((404, json!({"_tag": "NotFound", "message": "No."}))),
+                "GET /api/session/s/inbox" => {
+                    Some((200, json!({"data": if is_there { vec![row("m")] } else { Vec::new() }})))
+                }
+                _ => Some((200, json!({"data": {}}))),
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let note = Note { restart: true, restarts: 1, ..Note::default() };
+            let (id, model, waiting, why) = ("g".into(), None, Some("m".into()), Why::Restart(note.into()));
+            let go_on = GoOn { session: "s".into(), stop: false, id, model, waiting, why, failed: 0 };
+            calls(Call { ticket: None, what: What::GoOn(go_on.into()) });
+            while !matches!(heard.recv_timeout(Duration::from_secs(20)).unwrap(), Heard::WentOn { .. }) {}
+            let wrote = asked.lock().unwrap().iter().any(|asked| !asked.starts_with("GET"));
+            assert_eq!(wrote, is_there, "{:?}", asked.lock().unwrap());
         }
     }
 

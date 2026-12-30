@@ -17,6 +17,7 @@ use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use reader_core::{Document, Selection};
 
@@ -26,6 +27,10 @@ use crate::wire::{self, Ask, Job, MARKS, Pick, Say, Tile, Why};
 pub const ARGUMENT: &str = "--read-a-pdf-for-the-window";
 /// So many tiles are drawn at once, when there are as many processors.
 const DRAWERS: usize = 4;
+/// A copy that takes longer than this says how far it is, and again each time as much has passed.
+const TELLS: Duration = Duration::from_millis(200);
+/// What is copied is sent in pieces of this size.
+const PIECE: usize = 1 << if cfg!(test) { 14 } else { 20 };
 
 /// Whether this program was started to read a PDF for a window. Ask before anything else, and then only call
 /// [`read_for_the_window`].
@@ -115,6 +120,10 @@ struct Asked {
     pages: Vec<usize>,
     /// These change something, so each counts.
     picks: std::collections::VecDeque<Ask>,
+    /// What to copy, once it is known what is selected.
+    copy: Option<(u64, Option<Selection>)>,
+    /// The copy that is wanted, if one is.
+    copying: Option<u64>,
     find: Option<(u64, String, usize)>,
     /// The search that is wanted, if one is.
     finding: Option<u64>,
@@ -128,7 +137,12 @@ impl Todo {
             Ask::Open { .. } => unreachable!("a process opens one document"),
             Ask::Tiles(tiles) => asked.tiles = tiles,
             Ask::Pages(pages) => asked.pages = pages,
-            Ask::Select { .. } | Ask::Copy => asked.picks.push_back(ask),
+            Ask::Select { .. } => asked.picks.push_back(ask),
+            Ask::Copy { id } => {
+                asked.copying = Some(id);
+                asked.picks.push_back(ask);
+            }
+            Ask::StopCopying => (asked.copy, asked.copying) = (None, None),
             Ask::Find { id, words, from } => {
                 (asked.find, asked.finding) = (Some((id, words, from)), Some(id));
                 asked.places.clear();
@@ -182,11 +196,11 @@ impl Engine {
 
     fn open(self, bytes: Vec<u8>) {
         let Some(opened) = self.job(Job::Open, || work::open(bytes)) else { return };
-        let (doc, sizes) = match opened {
+        let (doc, sizes, cut) = match opened {
             Ok(opened) => opened,
             Err(why) => return self.out.say(&Say::Refused(why), &[]),
         };
-        self.out.say(&Say::Opened(sizes), &[]);
+        self.out.say(&Say::Opened { sizes, cut }, &[]);
         let engine = Arc::new(self);
         let processors = std::thread::available_parallelism().map_or(1, usize::from);
         for _ in 0..DRAWERS.min(processors) {
@@ -195,6 +209,8 @@ impl Engine {
         }
         let (finder, book) = (engine.clone(), doc.clone());
         start("find", move || finder.find(&book));
+        let (copier, book) = (engine.clone(), doc.clone());
+        start("copy", move || copier.copy(&book));
         start("read", move || engine.read(&doc));
     }
 
@@ -259,21 +275,60 @@ impl Engine {
                     let any = selection.is_some_and(|selection| !selection.is_empty());
                     self.out.say(&Say::Selected { any, places }, &[]);
                 }
-                Next::Text(Ask::Copy) => {
-                    let pages = selection.map_or(0..0, |selection| {
-                        let (first, last) = selection.range();
-                        first.page..(last.page + 1).min(doc.page_count())
-                    });
-                    let words = pages.filter_map(|page| {
-                        let selection = selection.as_ref().expect("without one there are no pages");
-                        self.job(Job::Copy(page), || work::words(doc, selection, page))
-                    });
-                    let words: Vec<String> = words.filter(|words| !words.is_empty()).collect();
-                    self.out.say(&Say::Copied(words.join("\n")), &[]);
+                Next::Text(Ask::Copy { id }) => {
+                    // The thread that copies takes it from here, and this one goes on with what the person does.
+                    self.todo.with(|asked| asked.copy = (asked.copying == Some(id)).then_some((id, selection)));
+                    self.todo.news.notify_all();
                 }
                 Next::Text(other) => unreachable!("{other:?} isn't about the text"),
             }
         }
+    }
+
+    /// Copies one selection after the other.
+    fn copy(&self, doc: &Document) -> ! {
+        loop {
+            let (id, selection) = self.todo.next(|asked| asked.copy.take());
+            self.copy_one(doc, id, selection);
+        }
+    }
+
+    /// Ends without a word when nobody wants it any more.
+    fn copy_one(&self, doc: &Document, id: u64, selection: Option<Selection>) {
+        let pages = selection.map_or(0..0, |selection| {
+            let (first, last) = selection.range();
+            first.page..(last.page + 1).min(doc.page_count())
+        });
+        let of = pages.len();
+        let (mut all, mut without, mut told) = (String::new(), 0, Instant::now());
+        for (done, page) in pages.enumerate() {
+            if self.todo.with(|asked| asked.copying != Some(id)) {
+                return;
+            }
+            if told.elapsed() > TELLS {
+                self.out.say(&Say::Copying { id, done, of }, &[]);
+                told = Instant::now();
+            }
+            let selection = selection.as_ref().expect("without one there are no pages");
+            match self.job(Job::Copy(page), || work::words(doc, selection, page)) {
+                Some(words) if words.is_empty() => {}
+                Some(words) => {
+                    if !all.is_empty() {
+                        all.push('\n');
+                    }
+                    all.push_str(&words);
+                }
+                None => without += 1,
+            }
+            if all.len() > crate::limits::COPY {
+                return self.out.say(&Say::TooMuch { id }, &[]);
+            }
+        }
+        // The last one is empty, so that there is one also when nothing was read.
+        for piece in all.as_bytes().chunks(PIECE) {
+            self.out.say(&Say::Copied { id, last: false, without }, piece);
+        }
+        self.out.say(&Say::Copied { id, last: true, without }, &[]);
     }
 
     /// Searches, and looks up where matches are.

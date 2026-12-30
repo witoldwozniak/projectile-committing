@@ -1052,6 +1052,7 @@ fn about(command: &Command) -> Option<&String> {
         | Command::Rename { session, .. }
         | Command::Archive { session, .. }
         | Command::Delete { session }
+        | Command::WorkIn { session, .. }
         | Command::Viewed { session, .. } => Some(session),
         _ => None,
     }

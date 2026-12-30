@@ -17,7 +17,7 @@ use crate::actions::{agent_reads, corrected, remove};
 use crate::files::Files;
 use crate::links::Leads;
 use crate::pace::Pace;
-use crate::page::{Page, Source, is_after, is_older, is_quiet, place as place_of, running};
+use crate::page::{Page, Source, is_after, is_left_out, is_older, is_quiet, place as place_of, rests, running};
 use crate::{ConversationHost, offset};
 
 /// How long a fold and a new row are watched after they began to move. Longer than any spring in [`motion`] takes.
@@ -148,6 +148,8 @@ pub(crate) struct Room {
     pub size: (f32, f32),
     /// The message under the pointer.
     pub pointed: Option<String>,
+    /// Whether a mouse did that, and not a finger.
+    pub by_mouse: bool,
     pub older: Older,
     /// The top is close.
     near_top: bool,
@@ -328,6 +330,16 @@ pub(crate) struct Menu {
     pub kind: Kind,
     /// Where it was opened with the other mouse button. The others open out of the bar over the message.
     pub at: Option<[f32; 2]>,
+    pub picked: Picked,
+}
+
+/// What a right click was on.
+#[derive(Default)]
+pub(crate) struct Picked {
+    /// The words that are selected in the message.
+    pub words: Option<String>,
+    /// Where the link under the pointer leads.
+    pub link: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -851,7 +863,8 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
                     edit.into_iter().for_each(|edit| edit.saving = false);
                 }
                 Some(Saving::Note { session, message }) if state.menu.is_none() => {
-                    state.menu = Some(Menu { session, message, kind: Kind::Forward, at: None });
+                    state.menu =
+                        Some(Menu { session, message, kind: Kind::Forward, at: None, picked: Picked::default() });
                 }
                 // Without a clear answer it may still turn up.
                 Some(Saving::Reply { record }) if !matches!(why, Refusal::Unsure(_)) => {
@@ -885,7 +898,7 @@ fn newest(store: &Store, session: &str) -> Option<String> {
 fn before_turn(store: &Store, session: &str, reply: &str) -> Option<String> {
     let messages = &store.talk(session)?.messages;
     let at = messages.iter().rposition(|message| message.id() == reply)?;
-    let before = at.checked_sub(1).map(|before| &messages[before]);
+    let before = messages[..at].iter().rfind(|message| !is_left_out(message));
     match before {
         Some(Message::Reply(_)) => None,
         Some(before) => Some(format!("turn-{}", before.id())),
@@ -896,8 +909,12 @@ fn before_turn(store: &Store, session: &str, reply: &str) -> Option<String> {
 /// The turn that the agent works on, by its key.
 fn live(store: &Store, session: &str) -> Option<String> {
     let talk = store.talk(session).filter(|_| store.works(session))?;
+    if rests(&talk.messages) {
+        return None;
+    }
     let until = running(talk).unwrap_or(talk.messages.len());
-    let before = talk.messages[..until].iter().rfind(|message| !matches!(message, Message::Reply(_)));
+    let ends = |message: &&Message| !matches!(message, Message::Reply(_)) && !is_left_out(message);
+    let before = talk.messages[..until].iter().rfind(ends);
     Some(format!("turn-{}", before.map_or("", Message::id)))
 }
 
