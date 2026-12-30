@@ -188,10 +188,10 @@ impl State {
     /// reading begins anew: whoever goes on clicking while one card follows another reads none of them.
     fn hurried(&mut self, session: &str) {
         let now = self.now();
-        let since = self.places.get_mut(session).and_then(|stands| stands.since.as_mut());
-        // The first frame with it comes later than a click that nobody could mean for it.
-        if let Some(since) = since.filter(|since| now < **since + TOO_SOON) {
-            *since = now;
+        // Before the first frame with it there is nothing to begin anew.
+        if let Some(since) = self.places.get_mut(session).and_then(|stands| stands.since.as_mut()) {
+            let stood = now.saturating_duration_since(*since);
+            look::motion::press_counts(since, now, stood);
         }
     }
 
