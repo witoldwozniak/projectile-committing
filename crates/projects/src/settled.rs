@@ -17,6 +17,8 @@ const SAYS: f64 = 3.0;
 pub struct Settled {
     /// When each button came to its place in the window, by its key and on the window's clock.
     moved: HashMap<String, f64>,
+    /// Which button stood last for each task, by its key.
+    was: HashMap<String, String>,
     /// The revision of each task, and when it got another one.
     revisions: HashMap<String, (u64, Option<f64>)>,
     /// The button under the pointer. It stays there while things above it come and go, so that it can be clicked at all.
@@ -27,6 +29,16 @@ pub struct Settled {
 
 /// Follows where `button` stands. Its key is `key`.
 pub fn follow<H: ProjectsHost>(button: El, key: String) -> El {
+    follows::<H>(button, key, None)
+}
+
+/// The same for one of the buttons that take each other's place in the row of the task `of`. It counts only after twice the
+/// time then: "Stop" where "Start" was does the opposite.
+pub fn follow_as<H: ProjectsHost>(button: El, key: String, of: &str) -> El {
+    follows::<H>(button, key, Some(of.to_owned()))
+}
+
+fn follows<H: ProjectsHost>(button: El, key: String, of: Option<String>) -> El {
     let hovered = key.clone();
     let button = button.on_hover_change(move |s: &mut H, over, tx: &mut Tx| {
         let pointed = &mut s.projects_mut().settled.pointed;
@@ -40,9 +52,11 @@ pub fn follow<H: ProjectsHost>(button: El, key: String) -> El {
     // It hears of the first place, and of each other one.
     button.on_layout_tx(move |s: &mut H, _, tx: &mut Tx| {
         let clock = s.clock();
-        let moved = &mut s.projects_mut().settled.moved;
+        let Settled { moved, was, .. } = &mut s.projects_mut().settled;
+        let other = of.as_ref().and_then(|of| was.insert(of.clone(), key.clone())).is_some_and(|was| was != key);
+        let from = if other { clock + motion::TOO_SOON.as_secs_f64() } else { clock };
         moved.retain(|_, at| clock - *at < motion::TOO_SOON.as_secs_f64());
-        moved.insert(key.clone(), clock);
+        moved.insert(key.clone(), from);
         // Nothing is drawn differently for it.
         tx.live_only();
     })

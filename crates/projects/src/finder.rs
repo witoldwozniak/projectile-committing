@@ -12,7 +12,7 @@ use types::{Message, Time};
 
 use crate::bits;
 use crate::doing::{is_away, rests, whole_words, words};
-use crate::{ProjectsHost, channels, columns, home_open, list, menu, timeline, work};
+use crate::{ProjectsHost, channels, columns, home_open, list, menu, task, timeline, work};
 
 /// The most that is listed of one kind.
 const MOST: usize = 40;
@@ -89,6 +89,8 @@ pub enum Act {
     Press(Shortcut),
     Put(String, bool),
     Mute(String, bool),
+    /// Opens the dialog for a new task.
+    AddTask,
 }
 
 #[derive(Clone)]
@@ -295,6 +297,9 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
         add("New conversation", "/clear", Act::Go(Place::New(home.clone())));
         add(if muted { "Unmute this project" } else { "Mute this project" }, "", Act::Mute(home, !muted));
     }
+    if task::can_add(s) {
+        add("New task", "Something for an agent to do", Act::AddTask);
+    }
     add("Home", "What needs you", Act::Go(Place::Home));
     add("Usage", "/usage", Act::Go(Place::Usage));
     add("Accounts", "Sign in at services with models", Act::Go(Place::Accounts(None)));
@@ -449,6 +454,7 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
         }
         Act::Put(session, away) => channels::put(s, &session, away, tx),
         Act::Mute(home, muted) => menu::mute(s, &home, muted),
+        Act::AddTask => task::add(s, tx),
         Act::Press(keys::SWAP) => columns::swap(s, tx),
         Act::Press(keys::CHANNELS) => crate::toggle_channels(s),
         Act::Press(key) => s.press(key, tx),
