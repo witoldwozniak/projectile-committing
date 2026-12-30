@@ -43,6 +43,9 @@ become in the [plan](plan.md).
 - **Comments on lines.** In a file and in the changes, a plus beside the line under the pointer begins a comment, and so do a click on
   the number of a line and a drag over several. You write it below these lines, and "Add to message" puts it into the text box. What
   you wrote stays there when you press Escape or go elsewhere, until you add it or click "Discard".
+- **Open and discard a change.** Each file in Changes has "Open", and since the last commit also "Discard", which asks first. The
+  file is as in the last commit then, and a new one is gone. What was there goes to the project's trash for a week, and "Undo" or
+  "Temporary files" under "+" brings it back, unless somebody changed the file since.
 - **A folder without Git.** Changes can't be shown there. The app says so, with a button that starts Git in that folder. It commits
   nothing, and without the click nothing happens. While an agent there waits for an answer from you, you answer first.
 - **A repository inside of the project.** Git doesn't look into one. Changes says that it is a repository of its own and how many

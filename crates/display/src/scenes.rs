@@ -300,6 +300,17 @@ fn no_git_yet(look: Look) -> Window {
     stage
 }
 
+/// One file is asked about, and another one was taken back.
+fn discards(look: Look) -> Window {
+    let mut stage = one(look, changes());
+    let id = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    let done = serde_json::json!({ "id": "2099-12-31-0a1b2c3d4e5f" });
+    let about = discard::Ask::Discard { was: ChangeKind::Modified };
+    discard::answered(&mut stage, &id, "docs/night.md", &about, Ok(&done));
+    discard::asks(&mut stage, &id, "src/lamp.rs");
+    stage
+}
+
 /// Three repositories inside: one that is open, one that Git knows at another commit, and one that nobody can look into.
 fn inside(look: Look) -> Window {
     let mut stage = one(look, changes());
@@ -633,6 +644,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/changes-comment", "A comment on a changed line", ONE, noted, draw),
         Scene::new("display/changes-unread", "Changes that Git can't look at, and why", ONE, unread, draw),
         Scene::new("display/changes-git-refused", "Git didn't start there, and why", ONE, no_git_yet, draw),
+        Scene::new("display/changes-discard", "A file is taken back to the last commit", ONE, discards, draw),
         Scene::new("display/changes-inside", "Repositories inside of the project", ONE, inside, draw),
         Scene::new("display/changes-no-git", "A folder without Git, and the way to start it", ONE, no_git, draw),
         Scene::new("display/asked-parts", "The same in two parts, with hidden characters", ONE, asked_in_parts, draw),

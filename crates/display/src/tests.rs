@@ -421,6 +421,73 @@ fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
     assert!(!is_opening(&stage));
 }
 
+/// The words are those of `format/display/discard.json` and `back.json`.
+#[test]
+fn a_file_is_taken_back_only_after_a_second_click_and_undo_brings_it_again() {
+    let example = |name: &str| -> Value {
+        let path = format!("{}/../../format/display/{name}.json", env!("CARGO_MANIFEST_DIR"));
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let sent = |s: &Window, wanted: &str| {
+        let all = s.done.iter().enumerate().filter_map(|(at, done)| match done {
+            Done::Sent(Command::Display { method, input, .. }) if method == wanted => {
+                Some((Ticket(at as u64 + 1), input.clone()))
+            }
+            _ => None,
+        });
+        all.collect::<Vec<_>>()
+    };
+    let answers = |drawn: &mut Runtime<Window>, ticket, answer| {
+        drawn.update(|s, tx| hear(s, &Update::Display { ticket: Some(ticket), session: ROOT.into(), answer }, tx));
+        drawn.frame(1.0 / 60.0);
+    };
+    let looks = |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Changes { .. }))).count();
+    let mut drawn = drawn(shows(Look::dark(), &[&[(changes(), true)]]), LONE);
+    click(&mut drawn, "discard-src/lamp.rs");
+    drawn.frame(1.0 / 60.0);
+    assert!(sent(&drawn.state, "discard").is_empty(), "it asks first");
+    click(&mut drawn, "discard-no");
+    drawn.frame(1.0 / 60.0);
+    assert!(drawn.find("discard-yes-src/lamp.rs").is_none());
+
+    click(&mut drawn, "discard-src/lamp.rs");
+    drawn.frame(1.0 / 60.0);
+    click(&mut drawn, "discard-yes-src/lamp.rs");
+    let [(ticket, input)] = &sent(&drawn.state, "discard")[..] else { panic!("one question") };
+    assert_eq!(*input, example("discard")["request"]["body"]["input"]);
+    let before = looks(&drawn.state);
+    answers(&mut drawn, *ticket, Ok(example("discard")["response"]["body"]["output"].clone()));
+    assert!(words(&mut drawn).contains("src/lamp.rs is as in the last commit again."));
+    drawn.update(|s, tx| _ = poll(s, tx));
+    assert_eq!(looks(&drawn.state), before + 1, "the changes are read again at once");
+
+    click(&mut drawn, "discard-undo");
+    let [(ticket, input)] = &sent(&drawn.state, "back")[..] else { panic!("one question") };
+    assert_eq!(*input, json!({ "session": ROOT, "id": "2099-12-31-0a1b2c3d4e5f" }));
+    let why = "\"src/lamp.rs\" was changed since. What was there before is in /work/lighthouse/.projectile/trash.";
+    answers(&mut drawn, *ticket, Err(types::agents::DisplayRefusal::Refused(why.into())));
+    assert!(words(&mut drawn).contains("was changed since"));
+}
+
+/// Since the main branch a change can be committed, and the project's Git knows nothing of a repository inside.
+#[test]
+fn only_what_is_not_committed_in_the_project_itself_is_discarded() {
+    let change = |path: &str, change| types::Change { path: path.into(), change, added: 0, removed: 0, patch: None };
+    let bell = types::ChangeKind::Repository { changed: Some(1) };
+    let all = [change("bell/", bell), change("gone.md", types::ChangeKind::Deleted)];
+    for since in [Since::LastCommit, Since::MainBranch] {
+        let mut stage = one(Look::dark(), Item::Changes { since });
+        let id = changes::Id::Since("/work/lighthouse".into(), since);
+        changes::came(&mut stage, &id, &all);
+        changes::toggle(&mut stage, &id, "bell/");
+        changes::came_inside(&mut stage, &id, "bell/", Ok(&[change("bell/ring.md", types::ChangeKind::Modified)]));
+        let drawn = drawn(stage, LONE);
+        let there = |key: &str| drawn.find(key).is_some();
+        assert!(there("open-bell/ring.md") && !there("discard-bell/ring.md") && !there("discard-bell/"));
+        assert_eq!((there("discard-gone.md"), there("open-gone.md")), (since == Since::LastCommit, false));
+    }
+}
+
 #[test]
 fn a_click_shows_what_changed_in_a_repository_inside() {
     let sent = |s: &Window, is: fn(&Command) -> bool| {

@@ -11,7 +11,7 @@ use rune_kit::diff::{
 use types::agents::Since;
 use types::{Approval, Change, ChangeKind, Command, Item, Refusal};
 
-use crate::{Asked, DisplayHost, comment, frame, kind, request};
+use crate::{Asked, DisplayHost, comment, discard, frame, kind, request};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Id {
@@ -200,6 +200,12 @@ impl All {
     /// The user opens it, so it is asked for at once.
     pub fn opened(&mut self, id: &Id) {
         self.0.entry(id.clone()).or_default().old = true;
+    }
+
+    /// Something changed in `directory`.
+    pub fn stale(&mut self, directory: &str) {
+        let there = |id: &Id| matches!(id, Id::Since(folder, _) if folder == directory);
+        self.0.iter_mut().filter(|(id, _)| there(id)).for_each(|(_, changes)| changes.old = true);
     }
 
     /// Something may have changed. What a request would do stays the same, and once it's answered nobody can say it again.
@@ -634,9 +640,17 @@ fn repository<'a, H: DisplayHost>(
 }
 
 /// What stands at the end of a file's heading.
-fn at_heading<H: DisplayHost>(s: &H, id: &Id, file: usize) -> El {
+fn at_heading<H: DisplayHost>(s: &H, session: &str, id: &Id, file: usize) -> El {
     let look: &Look = s.look();
-    let Some((change, opened, changed)) = repository(s, id, file) else { return rune::el() };
+    let Some((change, opened, changed)) = repository(s, id, file) else {
+        let changes = s.display().changes.0.get(id);
+        let name = s.display().changes.state(id).files().get(file).map(|file| file.path());
+        let is_it = |change: &&Change| Some(&*change.path) == name;
+        let Some((changes, change)) = changes.and_then(|all| all.last.iter().find(is_it).map(|one| (all, one))) else {
+            return rune::el();
+        };
+        return discard::buttons(s, session, id, change, changes.outside.iter().any(|one| one.path == change.path));
+    };
     // Git tells of one that it knows only when it is at another commit, or something changed in it.
     let is_known = change.patch.as_deref().is_some_and(|patch| patch.contains("\n-Subproject commit "));
     let words = match changed {
@@ -770,7 +784,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         Some(Changes { here: Some(state), .. }) if state.files().is_empty() => frame::note(look, "Nothing changed", ""),
         Some(Changes { here: Some(_), .. }) => {
             let (get, get_mut, commented) = (id.clone(), id.clone(), id.clone());
-            let session = session.to_owned();
+            let (session, of_heading) = (session.to_owned(), session.to_owned());
             DiffView::new(
                 move |s: &H| s.display().changes.state(&get),
                 move |s: &mut H| s.display_mut().changes.state_mut(&get_mut),
@@ -790,8 +804,8 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
                 comment::begin_on(s, &session, &path, (lines.start.line, lines.end.line), old, tx);
             })
             .header_actions({
-                let id = id.clone();
-                move |s: &H, file| at_heading(s, &id, file)
+                let (id, session) = (id.clone(), of_heading);
+                move |s: &H, file| at_heading(s, &session, &id, file)
             })
             .annotation(|s: &H, at: &Annotation| comment::bar(s, &at.id, None).unwrap_or_else(rune::el))
             .build(s, &look.kit())
@@ -804,6 +818,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         .w_full()
         .h_full()
         .child(bar)
+        .children(discard::told(s, session, id))
         .children(changes.filter(|changes| !changes.hidden.is_empty()).map(|changes| {
             frame::warning(look, &format!("Characters that you can't see are on {}.", several(&changes.hidden)))
         }))

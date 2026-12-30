@@ -17,6 +17,7 @@ mod canvas;
 mod changes;
 mod comment;
 pub mod copies;
+mod discard;
 mod files;
 mod folder;
 mod frame;
@@ -71,6 +72,7 @@ pub struct State {
     files: files::Files,
     folders: folder::Folders,
     changes: changes::All,
+    discards: discard::Discards,
     attached: attached::Attached,
     looks: terminals::Looks,
     opened: Option<opened::Opened>,
@@ -128,6 +130,8 @@ enum Asked {
     Changes(changes::Id),
     /// What changed in a repository inside, by its path.
     Within(changes::Id, String),
+    /// What the user does with a file of the changes, by its path.
+    Discard(changes::Id, String, discard::Ask),
     /// Git was started in this folder.
     StartGit(String),
     /// What runs in the terminals of this session.
@@ -691,7 +695,11 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             if state.web.brought(*ticket, answer) {
                 return;
             }
-            let mine = state.asked.remove(ticket) == Some(Asked::Mine(session.clone()));
+            let asked = state.asked.remove(ticket);
+            if let Some(Asked::Discard(id, path, about)) = &asked {
+                return discard::answered(s, id, path, about, answer.as_ref().map_err(discard::why));
+            }
+            let mine = asked == Some(Asked::Mine(session.clone()));
             let problem = state.canvases.answered(*ticket, answer);
             // Newer than this answer, it can be empty again.
             let side = state.canvases.get(session).and_then(|canvas| canvas.sides.get(canvas.front));
@@ -787,7 +795,7 @@ pub fn shows_itself(state: &State, update: &Update) -> bool {
     let Update::Refused { ticket, .. } = update else { return false };
     matches!(
         state.asked.get(ticket),
-        Some(Asked::Changes(_) | Asked::Within(..) | Asked::StartGit(_) | Asked::Terminals(_))
+        Some(Asked::Changes(_) | Asked::Within(..) | Asked::Discard(..) | Asked::StartGit(_) | Asked::Terminals(_))
     )
 }
 
@@ -804,6 +812,9 @@ fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
             state.changes.failed(&id, why);
         }
         Some(Asked::Within(id, path)) => changes::came_inside(s, &id, &path, Err(why)),
+        Some(Asked::Discard(id, path, about)) => {
+            discard::answered(s, &id, &path, &about, Err(why.words().to_owned()));
+        }
         Some(Asked::StartGit(directory)) => state.changes.started(&directory, Some(why)),
         Some(Asked::Mine(_) | Asked::Terminals(_)) | None => {}
     }
