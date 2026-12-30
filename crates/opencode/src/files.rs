@@ -104,7 +104,9 @@ pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Tick
             };
             // It runs all the same.
             let mut heard = terminals(server, shared, None, session).await;
-            heard.push(refused(ticket, terminal_refusal(&error)));
+            let why = terminal_refusal(&error);
+            let why = format!("The terminal runs, but it may lose its name: {}", why.words());
+            heard.push(refused(ticket, Refusal::Failed(why)));
             return heard;
         }
         What::EndTerminal { terminal, session } => {
@@ -472,18 +474,18 @@ pub(crate) fn name_of(info: &Value) -> String {
     info["userTitle"].as_str().or(info["title"].as_str()).unwrap_or_default().to_owned()
 }
 
+fn terminal(info: &Value) -> Terminal {
+    let text = |key: &str| info[key].as_str().unwrap_or_default().to_owned();
+    let runs = info["status"] == "running";
+    let program = info["foregroundProcess"].as_str().filter(|_| runs && !is_shell(info)).map(str::to_owned);
+    Terminal { id: text("id"), name: name_of(info), folder: text("cwd"), program, runs }
+}
+
 async fn terminals(server: &Server, shared: &Shared, ticket: Option<Ticket>, session: String) -> Vec<Heard> {
     let look = shared.look();
     // OpenCode's own list leaves out what runs.
     match server.get(&list_of(&session)).await {
         Ok(list) => {
-            let terminal = |info: &Value| {
-                let text = |key: &str| info[key].as_str().unwrap_or_default().to_owned();
-                let runs = info["status"] != "exited";
-                let program = info["foregroundProcess"].as_str().filter(|_| runs && !is_shell(info));
-                let (id, name, folder) = (text("id"), name_of(info), text("cwd"));
-                Terminal { id, name, folder, program: program.map(str::to_owned), runs }
-            };
             let Some(list) = list["data"].as_array() else {
                 return vec![refused(ticket, Refusal::Failed("OpenCode's list of terminals isn't one.".into()))];
             };
@@ -521,6 +523,25 @@ fn terminal_refusal(error: &WireError) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_says_what_runs_in_it_besides_its_shell() {
+        let info = |status: &str, program: Value| {
+            json!({"id": "pty_1", "title": "keeper@tower:/", "userTitle": "Terminal 1", "cwd": "/work", "status": status,
+                "foregroundProcess": program})
+        };
+        for (status, program, wanted) in [
+            ("running", json!("bun"), (Some("bun"), true)),
+            ("running", json!("-zsh"), (None, true)),
+            ("running", Value::Null, (None, true)),
+            ("exited", json!("bun"), (None, false)),
+            ("odd", json!("bun"), (None, false)),
+        ] {
+            let found = terminal(&info(status, program));
+            assert_eq!((found.program.as_deref(), found.runs), wanted, "{status}");
+            assert_eq!((&*found.id, &*found.name, &*found.folder), ("pty_1", "Terminal 1", "/work"));
+        }
+    }
 
     #[test]
     fn a_file_that_was_not_taken_has_a_reason_without_the_clients_words() {
