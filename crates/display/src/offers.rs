@@ -90,13 +90,6 @@ pub fn is_open<H: DisplayHost>(s: &H, session: &str) -> Option<bool> {
     Some(canvas.tabs().next().is_some() || has_left())
 }
 
-/// Whether the user opened the display of `session` and nothing is on it, so that they can close it.
-pub fn can_close<H: DisplayHost>(s: &H, session: &str) -> bool {
-    let state = s.display();
-    let has_tabs = state.canvases.get(session).is_some_and(|canvas| canvas.tabs().next().is_some());
-    state.asked_for.contains(session) && !has_tabs
-}
-
 /// The user opened it for something, which is there now. Without that it closes again.
 pub fn poll(state: &mut crate::State) {
     let canvases = &state.canvases;
