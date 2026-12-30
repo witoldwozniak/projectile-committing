@@ -102,6 +102,23 @@ test("an agent asks for one thing that is there", async () => {
 	await expect(show({ thread: "ses_gone" })).rejects.toThrow("There is no session")
 })
 
+test("a tab keeps its terminal, whatever another one calls itself", async () => {
+	await window("show", { item: { kind: "terminal", name: "Bank" }, beside: false })
+	await window("terminal", { tab: "1", id: "pty_1" })
+	expect(await shown()).toEqual([{ kind: "terminal", name: "Bank", id: "pty_1" }])
+	// The first answer counts, and an agent that names it means the one that is there.
+	await window("terminal", { tab: "1", id: "pty_2" })
+	await show({ terminal: "Bank" })
+	expect(await shown()).toEqual([{ kind: "terminal", name: "Bank", id: "pty_1" }])
+	await window("show", { item: { kind: "terminal", name: "Bank", id: "pty_2" }, beside: false })
+	expect((await shown()).length).toBe(2)
+	await window("close", { tab: "2" })
+	// It ended, and the user starts another one under its name.
+	await window("show", { item: { kind: "terminal", name: "Bank" }, beside: false })
+	expect(await shown()).toEqual([{ kind: "terminal", name: "Bank" }])
+	await expect(window("terminal", { tab: "7", id: "pty_1" })).rejects.toThrow("There is no tab 7")
+})
+
 test("an agent leaves a chat alone that the user types in", async () => {
 	await show({ thread: THREAD })
 	await window("typing", { tab: "1", until: Date.now() + 60_000 })

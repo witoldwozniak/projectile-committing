@@ -322,6 +322,7 @@ fn busy(look: Look) -> Window {
     let names = [("Terminal 1", None, true), ("Terminal 2", Some("vim"), true), ("Sign-in", None, false)];
     let terminal = |(at, (name, program, runs)): (usize, &(&str, Option<&str>, bool))| Terminal {
         id: format!("pty_{at}"),
+        named: true,
         name: (*name).into(),
         folder: "/work/lighthouse".into(),
         program: program.map(str::to_owned),
@@ -569,7 +570,7 @@ pub fn scenes() -> Vec<Scene> {
             "display/terminal",
             "A terminal",
             ONE,
-            |look| one(look, Item::Terminal { name: "Terminal 1".into() }),
+            |look| one(look, Item::Terminal { name: "Terminal 1".into(), id: None }),
             draw,
         ),
         Scene::new("display/web", "A web page, with a picture in place of the browser", ONE, page, draw),

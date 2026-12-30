@@ -182,7 +182,7 @@ fn a_page_of_the_project_says_that_it_is_alone() {
 
 #[test]
 fn pasting_reaches_the_terminal_and_several_lines_ask_first() {
-    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
     poll(&mut stage, &mut Tx::default());
     let mut drawn = drawn(stage, LONE);
     // The stand-in's program can't tell a paste from keys.
@@ -206,7 +206,7 @@ fn pasting_reaches_the_terminal_and_several_lines_ask_first() {
 
 #[test]
 fn the_terminals_are_asked_for_again_after_the_connection_was_lost() {
-    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
     poll(&mut stage, &mut Tx::default());
     let asks = Done::Sent(Command::Terminals { session: ROOT.into() });
     stage.done.clear();
@@ -328,12 +328,12 @@ fn what_runs_in_a_terminal_is_looked_at_again_while_its_name_is_on_screen() {
     let count = |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Terminals { .. }))).count();
     let answers = |s: &mut Window, program: Option<&str>| {
         let (folder, program) = ("/work/lighthouse".into(), program.map(str::to_owned));
-        let one = Terminal { id: "pty_1".into(), name: "Terminal 1".into(), folder, program, runs: true };
+        let one = Terminal { id: "pty_1".into(), name: "Terminal 1".into(), named: true, folder, program, runs: true };
         let update = Update::Terminals { session: ROOT.into(), terminals: vec![one] };
         s.hear(update.clone());
         hear(s, &update, &mut Tx::default());
     };
-    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
     answers(&mut stage, Some("bun"));
     let mut drawn = drawn(stage, LONE);
     assert!(words(&mut drawn).contains("bun in lighthouse"), "on its tab");
@@ -364,8 +364,13 @@ fn what_runs_in_a_terminal_is_looked_at_again_while_its_name_is_on_screen() {
 #[test]
 fn whoever_opens_a_terminal_and_types_at_once_types_into_it() {
     let mut drawn = drawn(shows(Look::dark(), &[]), LONE);
-    let terminal =
-        |id: &str, name: &str| Terminal { id: id.into(), name: name.into(), runs: true, ..Default::default() };
+    let terminal = |id: &str, name: &str| Terminal {
+        id: id.into(),
+        name: name.into(),
+        named: true,
+        runs: true,
+        ..Default::default()
+    };
     click(&mut drawn, "open-terminal");
     let letters = "abcdefghijklmnopqrst";
     for (at, letter) in letters.chars().enumerate() {
@@ -397,12 +402,62 @@ fn whoever_opens_a_terminal_and_types_at_once_types_into_it() {
     assert!(drawn.elements().iter().any(|one| one.focused && one.path.ends_with("terminal-pty_2")));
 }
 
+/// A program can give its terminal the name of another one, at any time and before or after that in the list.
+#[test]
+fn a_tab_keeps_its_terminal_whatever_a_program_calls_itself() {
+    let terminal = |id: &str, name: &str, named| Terminal {
+        id: id.into(),
+        name: name.into(),
+        named,
+        runs: true,
+        ..Terminal::default()
+    };
+    let bank = |named| terminal("pty_1", "Bank", named);
+    let other = |named| terminal("pty_2", "Bank", named);
+    let tab = |id: Option<&str>| Item::Terminal { name: "Bank".into(), id: id.map(str::to_owned) };
+    let hears = |s: &mut Window, terminals: Vec<Terminal>| {
+        s.hear(Update::Terminals { session: ROOT.into(), terminals });
+        poll(s, &mut Tx::default());
+    };
+    let means = |s: &Window, id: Option<&str>| terminals::find(s, ROOT, "Bank", id).map(|one| one.id.clone());
+    // One from before, by its name only. The server hears once which one it is.
+    let mut old = one(Look::dark(), tab(None));
+    hears(&mut old, vec![bank(false)]);
+    for terminals in [vec![other(false), bank(false)], vec![other(true), bank(false)]] {
+        hears(&mut old, terminals);
+        assert_eq!(means(&old, None), Ok("pty_1".into()));
+    }
+    let told: Vec<_> = asked(&old).into_iter().filter(|(method, _)| method == "terminal").collect();
+    assert_eq!(told, [("terminal".to_owned(), json!({"session": ROOT, "tab": "0", "id": "pty_1"}))]);
+    hears(&mut old, vec![other(true)]);
+    assert_eq!(means(&old, None), Err(0), "it is gone, and the other one isn't it");
+    // Two at the first look: nobody knows, unless only one was named so.
+    let mut two = one(Look::dark(), tab(None));
+    hears(&mut two, vec![other(false), bank(false)]);
+    assert_eq!(means(&two, None), Err(2));
+    assert!(words(&mut drawn(two, LONE)).contains("2 terminals are called Bank"));
+    let mut named = one(Look::dark(), tab(None));
+    hears(&mut named, vec![other(false), bank(true)]);
+    assert_eq!(means(&named, None), Ok("pty_1".into()));
+    // One that was just started isn't the program that says so meanwhile.
+    let mut new = one(Look::dark(), tab(None));
+    show(&mut new, ROOT, tab(None), Beside::Tab, &mut Tx::default());
+    hears(&mut new, vec![other(false)]);
+    assert_eq!(means(&new, None), Err(0));
+    hears(&mut new, vec![other(false), bank(true)]);
+    assert_eq!(means(&new, None), Ok("pty_1".into()));
+    // With its id, the name says nothing.
+    let mut known = one(Look::dark(), tab(Some("pty_1")));
+    hears(&mut known, vec![other(true), terminal("pty_1", "Terminal 1", true)]);
+    assert_eq!(means(&known, Some("pty_1")), Ok("pty_1".into()));
+}
+
 /// What was opened may never come, and then the letters go nowhere else either.
 #[test]
 fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
     let key = |key| KeyEvent { key, mods: rune::Mods::NONE };
     let mut stage = shows(Look::dark(), &[]);
-    let terminal = Item::Terminal { name: "Terminal 9".into() };
+    let terminal = Item::Terminal { name: "Terminal 9".into(), id: None };
     show(&mut stage, ROOT, terminal.clone(), Beside::Tab, &mut Tx::default());
     assert!(press(&mut stage, &key(rune::Key::Text("l".into())), &mut Tx::default()));
     stage.clock += 9.0;
@@ -412,9 +467,11 @@ fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
     poll(&mut stage, &mut Tx::default());
     assert!(!is_opening(&stage));
     assert!(matches!(stage.done.last(), Some(Done::Said(words)) if words.contains("what you typed for it is lost")));
+    assert!(gave_up(&mut stage));
     // Escape and a click elsewhere do it at once.
     show(&mut stage, ROOT, terminal.clone(), Beside::Tab, &mut Tx::default());
-    assert!(!press(&mut stage, &key(rune::Key::Escape), &mut Tx::default()) && !is_opening(&stage));
+    assert!(press(&mut stage, &key(rune::Key::Escape), &mut Tx::default()) && !is_opening(&stage));
+    assert!(gave_up(&mut stage) && !gave_up(&mut stage), "and nothing else gets what they type for it");
     // A file that no editor opens takes no keyboard.
     show(&mut stage, ROOT, a("src/lamp.rs"), Beside::Tab, &mut Tx::default());
     assert!(!is_opening(&stage));
@@ -486,7 +543,7 @@ fn what_the_rows_say_is_asked_once_and_quietly() {
 
 #[test]
 fn a_broken_connection_to_a_terminal_can_be_made_again_by_hand() {
-    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
     poll(&mut stage, &mut Tx::default());
     term::break_off(&mut stage, "pty_1");
     let mut drawn = drawn(stage, LONE);
@@ -1333,7 +1390,7 @@ fn each_kind_of_long_thing_scrolls_to_its_end() {
 /// OpenCode's terminals hold back all input until they were told a size.
 #[test]
 fn a_terminal_is_told_its_size_when_it_opens() {
-    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
     stage.part.terminals = Default::default();
     stage.part.rooms.insert("terminal-pty_1".into(), [1100.0, 700.0]);
     poll(&mut stage, &mut Tx::default());
@@ -1734,7 +1791,7 @@ fn a_page_with_the_users_sign_ins_waits_unless_the_user_opened_it() {
 
 #[test]
 fn a_terminal_shows_what_its_program_printed() {
-    let mut drawn = drawn(one(Look::dark(), Item::Terminal { name: "Terminal 1".into() }), LONE);
+    let mut drawn = drawn(one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None }), LONE);
     let words = words(&mut drawn);
     assert!(words.contains("test result") || words.contains("running 3 tests"), "{words}");
     assert!(words.contains("żółta łódź"));
@@ -1746,7 +1803,7 @@ fn a_terminal_shows_what_its_program_printed() {
 fn a_click_anywhere_in_a_terminal_gives_it_the_keyboard() {
     let insert = KeyEvent { key: rune::Key::Insert, mods: rune::Mods { shift: true, ..rune::Mods::NONE } };
     for part in 0..10 {
-        let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+        let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
         poll(&mut stage, &mut Tx::default());
         let mut drawn = drawn(stage, LONE);
         let all = drawn.elements();
@@ -1765,7 +1822,7 @@ fn a_click_anywhere_in_a_terminal_gives_it_the_keyboard() {
 /// The harness has a conversation only after its first message.
 #[test]
 fn a_terminal_of_a_new_conversation_opens_at_once_and_stays() {
-    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
     let talk = stage.store.session(ROOT).unwrap().clone();
     let terminals = stage.store.talk(ROOT).unwrap().terminals.clone();
     let (session, directory) = (ROOT.to_owned(), talk.directory.clone());
@@ -2895,7 +2952,7 @@ fn agents_leave_the_tab_alone_that_the_user_is_in() {
     told(&mut file);
     assert_eq!(hold(&mut file, there, false, 0), [90_000]);
     // A terminal that they opened is theirs before it is ready.
-    let item = Item::Terminal { name: "Terminal 1".into() };
+    let item = Item::Terminal { name: "Terminal 1".into(), id: None };
     let mut opening = one(Look::dark(), item.clone());
     opened::by_user(&mut opening, ROOT, &item);
     told(&mut opening);

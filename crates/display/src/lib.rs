@@ -73,6 +73,8 @@ pub struct State {
     changes: changes::All,
     attached: attached::Attached,
     looks: terminals::Looks,
+    /// Which terminal each name on a tab means.
+    names: terminals::Names,
     opened: Option<opened::Opened>,
     /// A terminal that the user opened never got the keyboard.
     gave_up: bool,
@@ -813,6 +815,7 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     offers::need(s, tx);
     terminals::look(s, tx);
     let seen = seen(s);
+    terminals::keep(s, &seen);
     let mut unmarked = false;
     for seen in &seen {
         unmarked |= seen.tab.as_ref().is_some_and(|tab| s.display_mut().canvases.sees(&seen.session, tab));

@@ -75,8 +75,6 @@ struct Gone {
 
 /// So many letters of a conversation's name stand in a line about it.
 const NAMED: usize = 24;
-/// The end of the line about a chat that was deleted while somebody wrote in it.
-const GOES_HERE: &str = " What you type now goes in here.";
 
 pub struct App {
     /// Whatever runs the agents. It is named here and in `launch.rs` only, and by OpenCode's own views in `parts/`.
@@ -946,9 +944,7 @@ impl App {
             }
             format!(" Your words there are in \u{201c}{short}\u{201d}.")
         });
-        let kept = format!("The chat on the display was deleted.{}", kept.unwrap_or_default());
-        let line = if self.writes() { format!("{kept}{GOES_HERE}") } else { kept };
-        host::Host::say(self, line);
+        host::Host::say(self, format!("The chat on the display was deleted.{}", kept.unwrap_or_default()));
     }
 
     /// The folder for the words of a conversation that nobody knows any more: its own when that is in a project, otherwise
@@ -969,7 +965,7 @@ impl App {
     fn leave_deleted(&mut self, tx: &mut Tx) {
         let Some(instead) = self.instead.take() else { return };
         let gone = self.open.clone();
-        let in_screen = keyboard::is_in_screen(self, tx);
+        let on_display = keyboard::is_on_display(self, tx);
         keyboard::surprises(self, tx);
         if self.page != Page::Talk {
             // Nobody looked at it, so its project opens on whatever is the latest there.
@@ -984,7 +980,7 @@ impl App {
                 self.problem = Some("This thread was deleted.".into());
             }
         }
-        if in_screen {
+        if on_display {
             keyboard::cast_adrift(self, tx);
         }
         self.let_go(&gone);
@@ -992,10 +988,6 @@ impl App {
 
     /// Something else is under the pointer now, so a click on its way isn't meant for it.
     fn moved(&mut self, tx: &mut Tx) {
-        // It was true where they were.
-        if let Some(kept) = self.problem.as_ref().and_then(|line| line.strip_suffix(GOES_HERE)) {
-            self.problem = Some(kept.to_owned());
-        }
         if (self.page != Page::Talk || !self.writes()) && !::projects::searches(self) {
             tx.blur();
         }

@@ -324,7 +324,7 @@ fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item)
         Item::Folder { path } => folder::view(s, session, &(directory, path.clone())),
         Item::Changes { since } => changes::view(s, session, &changes::Id::Since(directory, *since)),
         Item::Web { address, profile } => web::view(s, session, tab.unwrap_or("over"), address, *profile),
-        Item::Terminal { name } => term::view(s, session, name),
+        Item::Terminal { name, id } => term::view(s, session, name, id.as_deref()),
         Item::Chat { session } => s.chat(session),
         Item::Duel { duel } => s.duel(duel),
         Item::Attached { .. } => attached::view(s, item),
@@ -350,8 +350,10 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
             let host = address.split("://").last().unwrap_or(address);
             host.trim_end_matches('/').to_owned()
         }
-        Item::Terminal { name } => {
-            let called = terminals::called(s, session).into_iter().find(|(one, _)| one.name == *name);
+        Item::Terminal { name, id } => {
+            let found = terminals::find(s, session, name, id.as_deref()).ok();
+            let mut called = terminals::called(s, session).into_iter();
+            let called = called.find(|(one, _)| found.is_some_and(|found| found.id == one.id));
             called.map_or_else(|| name.clone(), |(_, called)| called)
         }
         Item::Chat { session } => format!("# {}", s.name(session)),

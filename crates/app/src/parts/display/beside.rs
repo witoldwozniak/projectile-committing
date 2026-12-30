@@ -1550,52 +1550,21 @@ fn an_answer_that_nobody_needs_stays_in_the_thread_where_it_was_written() {
     assert_eq!(written[0].0, THREAD);
 }
 
-/// An agent covers the chat that somebody types in, before it can know that. The next letters go into the main message, and an
-/// Enter right after them sends that nowhere.
+/// An agent covers the chat that somebody types in, before it can know that. What they type then goes nowhere: the main message is
+/// for somebody else.
 #[test]
-fn enter_sends_nothing_right_after_the_keyboard_moved_by_itself() {
-    let covered = || {
-        let mut drawn = as_it_runs(THERE);
-        clicks(&mut drawn, &in_text_box(THERE));
-        types(&mut drawn, "Hel");
-        let tab = |id: &str, session: &str| json!({"id": id, "item": {"kind": "chat", "session": session}, "by": "agent", "shown": 2});
-        let sides = json!([{"open": "2", "tabs": [tab("1", THERE), tab("2", THREAD)]}]);
-        let canvas = json!({"revision": 2, "next": 3, "front": 0, "ratio": 0.5, "sides": sides});
-        let data = json!({"session": HERE, "canvas": canvas});
-        says(&mut drawn, HERE, "rpc.command-center.canvas.changed", data);
-        (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
-        drawn
-    };
-    let press = |drawn: &mut Runtime<App>, key: Key| {
-        drawn.key(KeyEvent { key: key.clone(), mods: Mods::NONE });
-        drawn.key_up(KeyEvent { key, mods: Mods::NONE });
-        (0..6).for_each(|_| _ = drawn.frame(1.0 / 60.0));
-    };
-    let letters = |drawn: &mut Runtime<App>| ["l", "o"].into_iter().for_each(|one| press(drawn, Key::Text(one.into())));
-    let mut drawn = covered();
-    letters(&mut drawn);
+fn what_is_typed_for_a_covered_chat_is_no_message_to_another() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(THERE));
+    types(&mut drawn, "Hel");
+    let tab = |id: &str, session: &str| json!({"id": id, "item": {"kind": "chat", "session": session}, "by": "agent", "shown": 2});
+    canvas(&mut drawn, 2, json!([{"open": "2", "tabs": [tab("1", THERE), tab("2", THREAD)]}]));
+    ["l", "o"].into_iter().for_each(|letter| types(&mut drawn, letter));
     press(&mut drawn, Key::Enter);
-    press(&mut drawn, Key::Enter);
-    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("lo\n\n".into(), "Hel".into()));
-    let mut drawn = covered();
-    letters(&mut drawn);
-    press(&mut drawn, Key::Enter);
-    // They stop for a moment, click, or go back a letter: now they know where they are.
-    (0..40).for_each(|_| _ = drawn.frame(1.0 / 60.0));
-    press(&mut drawn, Key::Enter);
-    assert_eq!(text(&drawn, HERE), "", "it is sent");
-    for knows in [Key::Left, Key::Home] {
-        let mut drawn = covered();
-        letters(&mut drawn);
-        press(&mut drawn, knows);
-        press(&mut drawn, Key::Enter);
-        assert_eq!(text(&drawn, HERE), "");
-    }
-    let mut drawn = covered();
-    letters(&mut drawn);
-    host::click(&mut drawn, &in_text_box(HERE));
-    press(&mut drawn, Key::Enter);
-    assert_eq!(text(&drawn, HERE), "");
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hel".into()));
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "Go");
+    assert_eq!(text(&drawn, HERE), "Go");
 }
 
 /// Whoever closes the tab knows what they do.
@@ -1617,19 +1586,22 @@ fn whoever_closes_what_they_typed_in_sends_with_the_first_enter() {
 
 /// The chat on the display, in which they type, is deleted in another window.
 #[test]
-fn whoever_types_on_when_their_chat_is_deleted_loses_nothing() {
+fn whoever_types_on_when_their_chat_is_deleted_writes_to_nobody_else() {
     let mut drawn = as_it_runs(THERE);
     clicks(&mut drawn, &in_text_box(THERE));
     types(&mut drawn, "one");
     hears(&mut drawn, THERE, "session.deleted", json!({}));
     types(&mut drawn, "two");
-    assert_eq!(text(&drawn, HERE), "two");
+    assert_eq!(text(&drawn, HERE), "");
+    let all: String = drawn.state.text_box.state.drafts().map(|draft| draft.unarrived_text()).collect();
+    assert_eq!(all, "one", "what they had written is in a new conversation");
+    assert!(host::words(&mut drawn).contains(crate::view::ADRIFT));
 }
 
 /// The open conversation and the one that the app would show instead are deleted at the same time, while somebody types on the
-/// display. The next letters go into the message of the new one, and an Enter sends it nowhere yet.
+/// display. The next letters go nowhere, and an Enter sends nothing.
 #[test]
-fn whoever_types_on_when_all_is_deleted_loses_nothing_and_sends_nothing() {
+fn whoever_types_on_when_all_is_deleted_sends_nothing() {
     for field in ["address", "own", "chat"] {
         let mut drawn = as_it_runs(if field == "chat" { THERE } else { THREAD });
         if field == "chat" {
@@ -1649,7 +1621,8 @@ fn whoever_types_on_when_all_is_deleted_loses_nothing_and_sends_nothing() {
         drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
         frames(&mut drawn);
         let written = text(&drawn, &new);
-        assert!(written.ends_with("two\n"), "{field}: {written:?} in {new}, {:?}", has_keyboard(&drawn));
+        assert!(!written.contains("two"), "{field}: {written:?} in {new}, {:?}", has_keyboard(&drawn));
+        assert!(has_keyboard(&drawn).is_none() && host::words(&mut drawn).contains(crate::view::ADRIFT), "{field}");
     }
 }
 
@@ -1687,7 +1660,7 @@ fn the_last_letter_of_an_answer_is_not_lost_when_its_question_goes() {
 
 /// A narrow window shows only the display. What they type in there goes, and there is no other chat in it.
 #[test]
-fn a_narrow_window_shows_the_chat_when_what_somebody_types_in_goes() {
+fn a_narrow_window_says_it_too_when_what_somebody_types_in_goes() {
     for (all, card) in [(false, false), (true, false), (true, true)] {
         let mut drawn = as_it_runs(THERE);
         clicks(&mut drawn, &in_text_box(THERE));
@@ -1708,7 +1681,8 @@ fn a_narrow_window_shows_the_chat_when_what_somebody_types_in_goes() {
         }
         types(&mut drawn, "two");
         let here = drawn.state.here().to_owned();
-        assert_eq!(text(&drawn, &here), "two", "all: {all}, card: {card}, {:?}", has_keyboard(&drawn));
+        assert!(!text(&drawn, &here).contains("two"), "all: {all}, card: {card}, {:?}", has_keyboard(&drawn));
+        assert!(host::words(&mut drawn).contains(crate::view::ADRIFT), "all: {all}, card: {card}");
     }
 }
 
@@ -1888,7 +1862,7 @@ fn the_last_letter_of_an_answer_goes_where_its_words_go() {
 
 /// The window has room for the display only, so the new conversation's text box isn't drawn.
 #[test]
-fn whoever_types_on_the_display_of_a_narrow_window_loses_nothing_when_its_conversation_is_deleted() {
+fn whoever_types_on_the_display_of_a_narrow_window_writes_to_nobody_when_its_conversation_is_deleted() {
     let mut drawn = as_it_runs(THERE);
     drawn.set_viewport((700.0, 800.0), 1.0);
     frames(&mut drawn);
@@ -1898,7 +1872,8 @@ fn whoever_types_on_the_display_of_a_narrow_window_loses_nothing_when_its_conver
     hears(&mut drawn, HERE, "session.deleted", json!({}));
     types(&mut drawn, "two");
     let written: String = drawn.state.text_box.state.drafts().map(|draft| draft.unarrived_text()).collect();
-    assert!(written.contains("two"), "{written:?}");
+    assert!(written.contains("one") && !written.contains("two"), "{written:?}");
+    assert!(host::words(&mut drawn).contains(crate::view::ADRIFT));
 }
 
 /// A request comes behind the dialog in which they describe a duel. It leaves them the keyboard, and after Escape a key presses
@@ -2240,8 +2215,7 @@ fn an_answer_is_not_lost_with_the_conversation() {
     assert!(written.contains("on the roof") || said.contains("on the roof"), "{said}");
 }
 
-/// They hear where their words are when the chat on the display is deleted, and what they type next isn't glued to a word of the
-/// message that gets it.
+/// They hear where their words are when the chat on the display is deleted, and what they type next is in no other message.
 #[test]
 fn whoever_loses_their_chat_on_the_display_hears_where_their_words_are() {
     for card in [false, true] {
@@ -2254,28 +2228,16 @@ fn whoever_loses_their_chat_on_the_display_hears_where_their_words_are() {
             hears(&mut drawn, HERE, "permission.asked", approval(HERE));
         }
         hears(&mut drawn, THERE, "session.deleted", json!({}));
-        let said = drawn.state.problem.clone().unwrap_or_default();
-        let line = "The chat on the display was deleted. Your words there are in “blu, and as wide as it w…”. What you type now \
-                    goes in here.";
-        assert_eq!(said, line);
+        let line = "The chat on the display was deleted. Your words there are in “blu, and as wide as it w…”.";
+        assert_eq!(drawn.state.problem.as_deref(), Some(line));
         // They were about to take back a letter there.
-        for key in [Key::Backspace, Key::Delete] {
+        for key in [Key::Backspace, Key::Delete, Key::Text("e".into())] {
             drawn.key(KeyEvent { key: key.clone(), mods: Mods::NONE });
             drawn.key_up(KeyEvent { key, mods: Mods::NONE });
             frames(&mut drawn);
         }
         assert_eq!(text(&drawn, HERE), "Half a", "card: {card}");
-        ["e", " sky"].into_iter().for_each(|words| types(&mut drawn, words));
-        assert_eq!(text(&drawn, HERE), "Half a\ne sky", "card: {card}");
-        // From now on it is their message.
-        drawn.key(KeyEvent { key: Key::Backspace, mods: Mods::NONE });
-        frames(&mut drawn);
-        assert_eq!(text(&drawn, HERE), "Half a\ne sk", "card: {card}");
-        // Elsewhere that would be wrong, and where their words are still helps.
-        drawn.update(|s, tx| s.open_start(tx));
-        frames(&mut drawn);
-        let line = "The chat on the display was deleted. Your words there are in “blu, and as wide as it w…”.";
-        assert_eq!(drawn.state.problem.as_deref(), Some(line));
+        assert!(host::words(&mut drawn).contains(crate::view::ADRIFT), "card: {card}");
     }
 }
 
@@ -2344,23 +2306,6 @@ fn words_over_a_card_of_a_thread_are_not_lost_when_it_goes_on() {
     ["d", " roof"].into_iter().for_each(|words| types(&mut drawn, words));
     let written: String = drawn.state.text_box.state.drafts().map(|draft| draft.unarrived_text()).collect();
     assert_eq!(written, "Red roof");
-}
-
-/// Whoever has read that their chat is gone corrects the message that they see.
-#[test]
-fn backspace_works_again_when_they_noticed_that_their_chat_is_gone() {
-    let mut drawn = as_it_runs(THERE);
-    clicks(&mut drawn, &in_text_box(HERE));
-    types(&mut drawn, "Half a");
-    clicks(&mut drawn, &in_text_box(THERE));
-    types(&mut drawn, "blu");
-    hears(&mut drawn, THERE, "session.deleted", json!({}));
-    for (waits, left) in [(5, "Half a"), (40, "Half ")] {
-        (0..waits).for_each(|_| _ = drawn.frame(1.0 / 60.0));
-        drawn.key(KeyEvent { key: Key::Backspace, mods: Mods::NONE });
-        drawn.frame(1.0 / 60.0);
-        assert_eq!(text(&drawn, HERE), left);
-    }
 }
 
 /// A request waits in the chat while they close something with a click. It has nothing to do with that: Tab goes on where they
@@ -2468,8 +2413,13 @@ fn a_command_for_a_new_terminal_is_no_message_to_the_agent() {
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("draft".into(), String::new()));
     let tab = json!({"id": "7", "item": {"kind": "terminal", "name": "Terminal 1"}, "by": "user", "shown": 8});
     canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [tab]}]));
-    let one =
-        types::agents::Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true, ..Default::default() };
+    let one = types::agents::Terminal {
+        id: "pty_1".into(),
+        name: "Terminal 1".into(),
+        named: true,
+        runs: true,
+        ..Default::default()
+    };
     let update = types::Update::Terminals { session: HERE.into(), terminals: vec![one] };
     drawn.update(|s, tx| {
         s.store.apply(update.clone());
@@ -2496,8 +2446,13 @@ fn what_an_agent_opens_never_takes_the_keyboard() {
     let mut drawn = as_it_runs(THERE);
     clicks(&mut drawn, &in_text_box(HERE));
     types(&mut drawn, "one");
-    let one =
-        types::agents::Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true, ..Default::default() };
+    let one = types::agents::Terminal {
+        id: "pty_1".into(),
+        name: "Terminal 1".into(),
+        named: true,
+        runs: true,
+        ..Default::default()
+    };
     let update = types::Update::Terminals { session: HERE.into(), terminals: vec![one] };
     drawn.update(|s, tx| {
         s.store.apply(update.clone());
@@ -2618,6 +2573,28 @@ fn what_is_typed_for_a_terminal_never_goes_to_the_agent() {
             goes(&mut drawn);
             goes_nowhere(&mut drawn, &asked, how);
         }
+    }
+}
+
+/// The server never starts it. Whoever types on types for the terminal.
+#[test]
+fn what_is_typed_for_a_terminal_that_never_opens_goes_to_nobody() {
+    for escapes in [false, true] {
+        let (mut drawn, asked) = window(THERE, "/work");
+        drawn.on_key = Some(crate::on_key);
+        drawn.poll = Some(App::poll);
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "draft");
+        hears(&mut drawn, HERE, "session.execution.started", json!({}));
+        clicks(&mut drawn, "display-plus");
+        clicks(&mut drawn, "open-terminal");
+        types(&mut drawn, "ssh");
+        if escapes {
+            press(&mut drawn, Key::Escape);
+        }
+        (0..12).for_each(|_| _ = drawn.frame(1.0));
+        frames(&mut drawn);
+        goes_nowhere(&mut drawn, &asked, if escapes { "Escape" } else { "it takes too long" });
     }
 }
 

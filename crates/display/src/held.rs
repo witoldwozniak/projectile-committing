@@ -8,7 +8,7 @@ use rune::Tx;
 use types::{Item, Time};
 
 use crate::canvas::Ask;
-use crate::{DisplayHost, frame, offers, opened};
+use crate::{DisplayHost, frame, offers, opened, terminals};
 
 /// So long after the last letter agents leave the tab alone, when the keyboard is elsewhere since.
 const QUIET: Time = 30_000;
@@ -57,7 +57,7 @@ fn tab_at<H: DisplayHost>(s: &H, path: &str) -> Option<(String, String, Option<S
 /// The tab with what the user just opened, which gets the keyboard as soon as it is ready.
 fn opening<H: DisplayHost>(s: &H) -> Option<(String, String, Option<String>)> {
     let (session, item) = opened::opening(s)?;
-    let tab = s.display().canvases.get(session)?.tabs().find(|tab| tab.item == *item)?;
+    let tab = s.display().canvases.get(session)?.tabs().find(|tab| terminals::is_same(&tab.item, item))?;
     Some((session.clone(), tab.id.clone(), None))
 }
 

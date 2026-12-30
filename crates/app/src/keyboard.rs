@@ -8,8 +8,8 @@
 //! box. On a page without a chat, and in a dialog, nothing has it then: a space presses nothing, and Tab begins
 //! again. After a button that is gone, Tab goes on in what it stood in.
 //!
-//! What is typed into a terminal or a web page can be a password, and nothing there shows it. So when one of those goes, nothing
-//! has the keyboard until the person goes somewhere themselves, and a line says so.
+//! What is typed on the display isn't for the agent: it can be a password in a terminal. So when what they type in there goes,
+//! whatever took it away, nothing has the keyboard until the person goes somewhere themselves, and a line says so.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -46,8 +46,8 @@ pub struct Keyboard {
     /// They wrote in this thread, which works again, so its text box is gone and nothing has the keyboard. The rest goes there, too:
     /// its chat shows what it keeps for the next time that the thread asks.
     writes_on: Option<String>,
-    /// The terminal or the web page that they typed in is gone, or something stands before it. Nothing gets the keyboard or a
-    /// letter until they go somewhere themselves.
+    /// What they typed in on the display is gone, or something stands before it. Nothing gets the keyboard or a letter until they go
+    /// somewhere themselves.
     adrift: bool,
     /// So many frames the field of an answer was looked for since then.
     looked: u8,
@@ -67,8 +67,6 @@ pub struct Keyboard {
     /// They look for the next button with Tab, and the last one is gone: the keys of what it stood in, the nearest one last, and
     /// whether they go backward.
     looks: Option<(Vec<String>, bool)>,
-    /// What they type next has nothing to do with what stands in the message that gets it, so it begins on a line of its own.
-    begins_a_line: bool,
     /// They wrote a message on a card since the last frame.
     on_card: bool,
     /// They wrote something since the last frame.
@@ -99,7 +97,6 @@ pub fn heard(window: El) -> El {
             (s.keyboard.clicked, s.keyboard.presses, s.keyboard.looks) = (Some(in_foot), None, None);
             // What had the keyboard before says nothing about where they are now. A quick click is over before the next look.
             s.keyboard.last = None;
-            s.keyboard.begins_a_line = false;
             s.keyboard.clicked_in = parts(s).into_iter().filter(|part| tx.is_hovered(part)).collect();
             (s.keyboard.moved, s.keyboard.pressed, s.keyboard.waits_for_a_letter) = (None, None, None);
             (s.keyboard.is_gone, s.keyboard.writes_on, s.keyboard.adrift) = (false, None, false);
@@ -113,16 +110,13 @@ pub fn heard(window: El) -> El {
             if hits_enter_again(s, pressed, tx) || hits_enter_unaware(s, pressed, tx) {
                 return true;
             }
-            if begins_line(s, pressed, tx) {
-                return true;
-            }
             if pressed.key == Key::Tab {
                 // To see where the keyboard is then, for the ring of a link.
                 tx.wake_after(Duration::from_millis(16));
             }
             s.keyboard.presses =
                 tx.focused_path().filter(|_| presses(pressed, tx)).map(|path| (path.to_owned(), tx.clock()));
-            s.keyboard.writes |= matches!(pressed.key, Key::Text(_) | Key::Backspace | Key::Delete | Key::Enter);
+            s.keyboard.writes |= approvals::types_words(pressed);
             false
         })
         .on_focus_within_change(|s: &mut App, has, _: &mut Tx| {
@@ -157,24 +151,14 @@ impl Keyboard {
         self.acts.set(false);
     }
 
-    /// Whether what they type goes nowhere, because the terminal or the web page that they typed in is gone.
+    /// Whether what they type goes nowhere, because what they typed in on the display is gone.
     pub fn is_adrift(&self) -> bool {
         self.adrift
-    }
-
-    /// The same, also in the moment before the window noticed.
-    pub fn is_for_nobody(&self) -> bool {
-        self.adrift || self.lost && self.was_in_screen()
     }
 
     /// They went somewhere else.
     pub fn goes_elsewhere(&mut self) {
         self.adrift = false;
-    }
-
-    /// Whether they typed into a terminal or a web page in the last frame.
-    fn was_in_screen(&self) -> bool {
-        self.last.as_ref().is_some_and(|(path, _)| ::display::takes_words(path))
     }
 
     /// Whether they may not have seen yet that what they typed in is gone.
@@ -191,6 +175,26 @@ impl Keyboard {
     /// The person writes in a chat although the keyboard is on its card, so that is their place now.
     pub fn writes_in_chat(&mut self) {
         self.on_card = true;
+    }
+}
+
+impl App {
+    /// Whether they typed into something on the display in the last frame. A chat that is still there keeps them, whatever stands in
+    /// its text box's place.
+    fn was_on_display(&self) -> bool {
+        let on_place = |(path, is_place): &&(String, bool)| *is_place || ::approvals::is_card(path);
+        let Some((path, _)) = self.keyboard.last.as_ref().filter(on_place) else { return false };
+        let is_there = |chat: &String| {
+            // One that was deleted may still be there to say so.
+            path.split('/').any(|part| part == beside_key(chat)) && self.text_box.state.draft(chat).is_some()
+        };
+        ::projects::is_in_display(path) && !self.chats().iter().any(is_there)
+    }
+
+    /// Whether what they type is for something on the display that is gone, also in the moment before the window noticed, or that
+    /// isn't there yet.
+    pub fn types_for_nobody(&self) -> bool {
+        self.keyboard.adrift || ::display::is_opening(self) || self.keyboard.lost && self.was_on_display()
     }
 }
 
@@ -270,7 +274,7 @@ fn parts(s: &App) -> Vec<String> {
     columns.chain(::display::parts(s)).collect()
 }
 
-/// The terminal or the web page that they typed in is gone, whatever took it away: what they type next isn't for an agent.
+/// What they typed in on the display is gone, whatever took it away: what they type next isn't for an agent.
 pub fn cast_adrift(s: &mut App, tx: &mut Tx) {
     keep_text_boxes_off(s);
     if tx.focused_path().is_some() {
@@ -289,15 +293,16 @@ fn keep_text_boxes_off(s: &mut App) {
     }
 }
 
-/// Whether the key was for a terminal or a web page that is gone. The keys of the window itself go on working.
+/// Whether the key was for something on the display that is gone. The keys of the window itself go on working.
 fn goes_nowhere(s: &App, pressed: &KeyEvent, tx: &Tx) -> bool {
     let is_command = pressed.mods.ctrl || pressed.mods.cmd || matches!(pressed.key, Key::Function(_));
-    s.keyboard.is_for_nobody() && tx.focused_path().is_none() && (!is_command || pressed.key == Key::Enter)
+    s.types_for_nobody() && tx.focused_path().is_none() && (!is_command || pressed.key == Key::Enter)
 }
 
-/// The open conversation goes. Whether they typed into a terminal or a web page beside it, or opened one just now.
-pub fn is_in_screen(s: &App, tx: &Tx) -> bool {
-    s.keyboard.adrift || ::display::is_opening(s) || tx.focused_path().is_some_and(::display::takes_words)
+/// Whether they type into something on the display, or opened it just now.
+pub fn is_on_display(s: &App, tx: &Tx) -> bool {
+    let on_display = |path: &str| ::projects::is_in_display(path) && is_place(path, tx);
+    s.keyboard.adrift || ::display::is_opening(s) || tx.focused_path().is_some_and(on_display)
 }
 
 /// Asks for the next button in the nearest thing that is still there. Whether there is one shows with the next frame.
@@ -385,7 +390,7 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
         keep_text_boxes_off(s);
         return false;
     }
-    if lost && s.keyboard.was_in_screen() {
+    if lost && s.was_on_display() {
         cast_adrift(s, tx);
         return true;
     }
@@ -406,16 +411,6 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     let (here, mut chats) = (s.talks_in().to_owned(), s.chats());
     chats.retain(|chat| s.text_box.state.draft(chat).is_some());
     let chat = if chats.contains(&here) { Some(here) } else { chats.into_iter().next() };
-    let display = |place: &Place| !place.answers && ::projects::is_in_display(&place.path);
-    let typed = s.keyboard.place.as_ref().is_some_and(display) && s.keyboard.clicked.is_none();
-    if chat.is_none() && lost && typed {
-        // A narrow window shows only the display, where what they typed in is gone.
-        s.projects.canvas_first = false;
-        surprises(s, tx);
-        let here = s.here().to_owned();
-        to_text_box(s, &here, tx);
-        return true;
-    }
     // They let go of the keyboard, and nothing changed where they would type.
     let idle = tx.focused_path().is_none() && !lost;
     let chat = chat.filter(|chat| !idle || swapped.contains(chat));
@@ -508,12 +503,6 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => Some(s.talks_in().to_owned()).filter(|chat| s.writes_in(chat)),
     };
     let Some(chat) = chat else { return false };
-    if s.keyboard.begins_a_line && s.keyboard.is_unaware() && takes_back(ev) {
-        return true;
-    }
-    if std::mem::take(&mut s.keyboard.begins_a_line) && matches!(ev.key, Key::Text(_)) {
-        end_line(s, &chat);
-    }
     approvals::writes_on(s, &chat, ev)
 }
 
@@ -564,11 +553,6 @@ pub fn surprises(s: &mut App, tx: &Tx) {
     // It can happen again before they notice, such as when the question goes first and its conversation after it.
     if (s.keyboard.place.is_some() || s.keyboard.is_unaware()) && s.keyboard.clicked.is_none() {
         s.keyboard.moved = Some(tx.clock());
-        // Words for a question are in the message by then. Whoever closed the search goes on with their message.
-        if let Some(place) = &s.keyboard.place {
-            let answers = ::approvals::answer_field(&place.path).is_some();
-            s.keyboard.begins_a_line = ::projects::is_in_display(&place.path) && !answers;
-        }
     }
 }
 
@@ -576,37 +560,6 @@ pub fn surprises(s: &mut App, tx: &Tx) {
 pub fn writes_beside(s: &App, session: &str) -> bool {
     let within = |place: &&Place| place.path.split('/').any(|part| part == beside_key(session));
     s.keyboard.place.as_ref().filter(within).is_some_and(|place| !place.answers)
-}
-
-/// The first key in a text box that got the keyboard by itself. A letter begins a line there. What takes a letter back was meant
-/// for one that is gone, and changes nothing until they noticed. Returns whether the key is done with that.
-fn begins_line(s: &mut App, pressed: &KeyEvent, tx: &Tx) -> bool {
-    if !s.keyboard.begins_a_line {
-        return false;
-    }
-    let in_foot = |chat: &String| tx.focus_within(&foot_key(chat));
-    let chat = s.chats().into_iter().find(in_foot);
-    if takes_back(pressed) && s.keyboard.is_unaware() {
-        return chat.is_some();
-    }
-    s.keyboard.begins_a_line = false;
-    if let Some(chat) = chat.filter(|_| matches!(pressed.key, Key::Text(_))) {
-        end_line(s, &chat);
-    }
-    false
-}
-
-fn takes_back(pressed: &KeyEvent) -> bool {
-    matches!(pressed.key, Key::Backspace | Key::Delete)
-}
-
-fn end_line(s: &mut App, chat: &str) {
-    let Some(draft) = s.text_box.state.draft_mut(chat) else { return };
-    let edit = &mut draft.edit;
-    if !edit.text.is_empty() && !edit.text.ends_with('\n') {
-        edit.set_caret(edit.text.len());
-        edit.insert_user("\n");
-    }
 }
 
 /// Gives the keyboard to what waits in `chat`, or else to where the person typed or read before they answered, or else to

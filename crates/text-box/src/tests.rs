@@ -1519,7 +1519,7 @@ fn commands_do_what_they_say() {
         ("/fork", Done::Sent(Ask::Fork { session: here(), before: None })),
         ("/clear", Done::Went(Place::New("/work/lighthouse".into()))),
         ("/usage", Done::Went(Place::Usage)),
-        ("/open terminal", Done::Showed(Item::Terminal { name: "terminal".into() }, Beside::Tab)),
+        ("/open terminal", Done::Showed(Item::Terminal { name: "terminal".into(), id: None }, Beside::Tab)),
         ("/open mend", Done::Showed(Item::Chat { session: "ses_stairs".into() }, Beside::Tab)),
         (
             "/open https://example.org/Lamp",

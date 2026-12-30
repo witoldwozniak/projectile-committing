@@ -7,7 +7,8 @@ export type Item =
 	| { kind: "changes"; since: "last_commit" | "main_branch" }
 	/** With `user`, the address is only a name for it, `page-…`: which page it is, the window alone knows. */
 	| { kind: "web"; address: string; profile?: "user" }
-	| { kind: "terminal"; name: string }
+	/** Agents name it, and the window knows its `id`, which no other terminal can take. */
+	| { kind: "terminal"; name: string; id?: string }
 	| { kind: "chat"; session: string }
 	/** Only the user opens it. */
 	| { kind: "duel"; duel: string }
@@ -61,6 +62,7 @@ export function tabs(canvas: Canvas): Tab[] {
 
 /** Whether two items are the same thing, at other lines maybe. */
 function same(a: Item, b: Item): boolean {
+	if (a.kind === "terminal" && b.kind === "terminal") return a.name === b.name && (a.id === undefined || b.id === undefined || a.id === b.id)
 	const name = (item: Item) => JSON.stringify(item.kind === "file" ? [item.kind, item.path] : [item.kind, Object.entries(item).sort()])
 	return name(a) === name(b)
 }
@@ -74,7 +76,9 @@ export function show(canvas: Canvas, item: Item, beside: boolean, change: Change
 	if (!there && change.by === "agent" && tabs(canvas).filter((tab) => tab.by === "agent").length >= change.limit)
 		throw new Refusal(`You have ${change.limit} tabs open, and that is the most. Close one first. ${describe(canvas)}`)
 	const revision = canvas.revision + 1
-	const tab: Tab = { id: there?.id ?? String(canvas.next), item, by: there?.by ?? change.by, shown: revision }
+	// An agent means the one that is there. The user starts a new one under a name that is free again.
+	const known = change.by === "agent" && item.kind === "terminal" && there ? there.item : item
+	const tab: Tab = { id: there?.id ?? String(canvas.next), item: known, by: there?.by ?? change.by, shown: revision }
 	const from = canvas.sides.findIndex((side) => side.tabs.some(({ id }) => id === tab.id))
 	// An agent doesn't move the tab either.
 	const stays = from >= 0 && (!beside || (change.by === "agent" && change.typed.has(tab.id)))
@@ -122,6 +126,13 @@ export function close(canvas: Canvas, id: string | undefined, change: Change): C
 export function resize(canvas: Canvas, ratio: number): Canvas {
 	if (canvas.sides.length < 2) throw new Refusal("Nothing stands side by side on this display any more.")
 	return { ...canvas, revision: canvas.revision + 1, ratio }
+}
+
+/** The window found out which terminal the tab `id` means, which had only its name. It keeps that one. */
+export function found(canvas: Canvas, id: string, terminal: string): Canvas {
+	sideOf(canvas, id)
+	const find = (tab: Tab): Tab => (tab.id === id && tab.item.kind === "terminal" && tab.item.id === undefined ? { ...tab, item: { ...tab.item, id: terminal } } : tab)
+	return { ...canvas, revision: canvas.revision + 1, sides: canvas.sides.map((side) => ({ ...side, tabs: side.tabs.map(find) })) }
 }
 
 /** The file `from` has another name now. Its tab stays where it is. */

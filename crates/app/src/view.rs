@@ -200,7 +200,7 @@ fn notes(s: &App, session: &str, has_bar: bool) -> Option<El> {
     Some(line.gap(::look::space::S).px(24.0).py(4.0).child(words).children(goes))
 }
 
-/// Where what they type goes when the terminal or the web page that they typed in is gone.
+/// Where what they type goes when what they typed in on the display is gone.
 pub const ADRIFT: &str =
     "What you typed in isn't in front any more, so what you type now goes nowhere. Click where you want to go on.";
 

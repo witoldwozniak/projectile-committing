@@ -32,7 +32,7 @@ impl TextBoxHost for App {
     }
     fn chat_with_keyboard(&self) -> Option<String> {
         // Escape that was for a program in a terminal would stop the agent.
-        (self.page == Page::Talk && !self.keyboard.is_for_nobody()).then(|| self.talks_in().to_owned())
+        (self.page == Page::Talk && !self.types_for_nobody()).then(|| self.talks_in().to_owned())
     }
     fn answers_to(&self, session: &str) -> Option<El> {
         ::projects::asked_here(self, session)
