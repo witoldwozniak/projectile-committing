@@ -2102,6 +2102,22 @@ fn a_conversation_that_is_not_on_the_list_is_looked_up() {
     assert!(asked.has(&code, "lookup ses_older"));
 }
 
+/// The server forgets the questions of a folder when it starts Git there.
+#[test]
+fn git_does_not_start_while_an_agent_waits_there() {
+    let mut code = new();
+    exists(&mut code);
+    code.hear_info(session("ses_waits", None, "/other", 2));
+    event(&mut code, "permission.asked", approval("ses_waits"));
+    code.poll();
+    let ticket = code.send(Command::StartGit { directory: "/other".into() });
+    let refused = |update: &Update| matches!(update, Update::Refused { ticket: about, .. } if *about == ticket);
+    assert!(code.poll().iter().any(refused));
+    let elsewhere = code.send(Command::StartGit { directory: "/work".into() });
+    let refused = |update: &Update| matches!(update, Update::Refused { ticket, .. } if *ticket == elsewhere);
+    assert!(!code.poll().iter().any(refused));
+}
+
 /// The window asks for it when it opens it, and for a draft in it too.
 #[test]
 fn one_that_is_gone_is_gone_at_the_first_answer_also_when_it_was_asked_about_twice() {
