@@ -12,7 +12,7 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   each change to them. "Always allow" for another file doesn't free them there. A conversation without a mode lets an agent
   change them, and an edit tells whether the text that it replaces is in them. Whoever has secrets in such a file picks a mode.
 - Before an agent changes what Git or OpenCode takes programs, settings or skills from, such as `.git/config`, you are asked each time,
-  but not in "full access". Other files that can run something once somebody uses them, such as `package.json` or a `justfile`, and
+  but not in "full access". Also through a link, but not through a hard link, which can't be told from the file. Other files that can run something once somebody uses them, such as `package.json` or a `justfile`, and
   instructions such as `AGENTS.md` count as any other file ([more](../team/config/links/README.md#what-an-always-doesnt-free)).
 - What agents may use is changed only in the window. When a program changes the file while the app is off, the app asks at the next start,
   and the stricter of both counts until then. A program that also changes OpenCode's database while the app is off isn't noticed.
@@ -53,12 +53,24 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
 - A page in the built-in browser can't be told that it has lost the keyboard, so it may go on drawing its cursor. What you type
   then goes nowhere, and the window says so in yellow above the text box. A click into the page gives it the keyboard.
+- Each window that is open at the same time has a browser of its own, so what you sign in to in the first isn't signed in in the
+  second. The first keeps your sign-ins, and the second its own, for the next time that there are two.
+- The addresses of the pages that you have open with your sign-ins stand in `window.json` in the app's folder, which only you can
+  read, so that they come back after a crash. They leave it when you close the tab. One with something in it that
+  is named like a code or a password isn't kept, so its page doesn't come back. Anything long that is given with an address
+  is left out of it.
+- A page that another one opened can't answer it: the engine hands over only its address. Where a site signs you in with such a
+  window ("Sign in with …"), the site doesn't hear of it. Open it in your own browser.
 - A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
   button over it changes that. With scripts one small way out is still open to it (names that WebRTC looks up), so don't
   type a secret into such a page.
 - A pane of code starts at its first line again after you looked at another conversation.
 - When the connection breaks while an editor saves, and somebody else changes the same file before it is back, a line can
   end up with an older text if the lines next to it say the same. It is rare, and nothing says so.
+- In a sheet, a formula over several sheets such as `=SUM(Q1:Q4!B2)` is never calculated again: it keeps the result that the file
+  has, also after a cell in it has changed. With the names in quotes, `=SUM('Q1:Q4'!B2)`, it is calculated.
+- A sheet shows an error where it can't calculate a formula, such as one that only another program knows. The file keeps the
+  result that it has for as long as everything that the formula names is the same.
 
 ## The server
 

@@ -226,7 +226,7 @@ pub struct Opencode {
     contexts: Flights<String>,
     /// The files that are watched, by folder and path, and since when.
     watched: HashMap<(String, String), Instant>,
-    halts: Halts,
+    pub(crate) halts: Halts,
     guards: Guards,
     /// The folders that the server is still loading, and how many messages wait for each.
     loading: HashMap<String, usize>,

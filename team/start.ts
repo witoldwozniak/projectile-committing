@@ -1,7 +1,7 @@
 // Starts the team: an OpenCode server of its own, with the roles and tools in ./config, and the window on it.
 // How to set it up and use it is in README.md.
 
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { connect as reach, createServer } from "node:net"
 import { join } from "node:path"
 import { given as forTests, setApart } from "./apart.ts"
@@ -13,10 +13,12 @@ import { HOME as home, moveOldHome, narrow, OLD_HOME, ownTemporary } from "./hom
 import { endCommands } from "./left.ts"
 import { Problem } from "./problem.ts"
 import { REPOSITORY } from "./repository.ts"
+import { inWords, room, SOME } from "./room.ts"
 import { watchRules, type Rules } from "./rules.ts"
 import { author as readAuthor } from "./setup/git.ts"
 import { lacks } from "./setup/rows.ts"
 import { here } from "./setup/run.ts"
+import { Starting } from "./starting.ts"
 import { inTerminals } from "./terminals.ts"
 import { endFirstStart, finishChange, intoMenu, isInstalled, lives, places, putInPlace, readNote, startsAnew, WATCHED, writeNote, type Returned } from "./versions.ts"
 
@@ -73,8 +75,13 @@ const STAYS_MS = 3000
 const SURE_MS = 60_000
 /** How long the server may take to say what is at work, before the question comes without that. */
 const TELLS_MS = 3000
-/** How long Proton Pass may take from the app menu, where nobody sees it wait. It may ask to unlock the wallet. */
-const PASS_MS = 120_000
+/** How long Proton Pass may take from the app menu, for both of what is asked there. It may ask to unlock the wallet. The tests
+ * don't wait as long. */
+const PASS_MS = Number(process.env.PROJECTILE_COMMITTING_PASS_MS ?? 120_000)
+/** How long it takes at most to find out whether GitHub can be reached. */
+const REACH_MS = 10_000
+/** A connection that brings nothing for so many seconds is given up. */
+const STALLS_S = 30
 /** How long the start waits for the day on which the agents' token ends. Only the page needs it. */
 const DAY_MS = 5000
 /** How long the server may take for an answer while it starts. */
@@ -116,6 +123,7 @@ async function main(args: string[]) {
 		throw new Problem((await busy(control)) ? "The team is already stopping." : "The team isn't running.")
 	}
 	await moveOldHome()
+	leads(home)
 	mkdirSync(home, { recursive: true, mode: 0o700 })
 	if (command === "connect") await connect()
 	else await team({ kind: "open", fresh: command === "--new", token: process.env.XDG_ACTIVATION_TOKEN })
@@ -138,6 +146,7 @@ async function connect() {
 		await ended(control)
 	}
 	try {
+		writable()
 		const { launch, env, password } = await start()
 			const server = launch()
 		try {
@@ -160,26 +169,30 @@ const setup = JSON.stringify([process.execPath, ...PLAIN, join(import.meta.dir, 
 
 /** Starts the server for the team, or for connecting a provider. `signal` ends what the start is doing, and `before` is done
  * right before the server can start. `launch` starts one, also in the place of one that ended. */
-async function start(signal?: AbortSignal, before?: (password: string) => Promise<void>) {
+async function start(signal?: AbortSignal, before?: (password: string) => Promise<void>, starting?: Starting) {
 	needOpenCode()
 	need("git", "Install it with `sudo dnf install git`.")
 	need("gh", "Install it with `sudo dnf install gh`.")
 	const author = await gitAuthor()
 	const password = crypto.randomUUID()
-	const { found: gitHubToken, says: noGitHub } = await token(signal)
+	const patience = new Patience(signal, starting?.step("Proton Pass is asked for what the agents sign in with. It may be waiting for you to unlock it.", true, "Go on without it"))
+	const { found: gitHubToken, says: noGitHub } = await token(patience)
 	const env = await environment(gitHubToken, password, author)
 	const narrowed = narrow()
 	if (narrowed) console.error(narrowed)
-	const { found: agentsPass, agents, says: missing } = await passToken(signal)
+	const { found: agentsPass, agents, says: missing } = await passToken(patience)
 	const says = [narrowed, missing].filter(Boolean).join(" ") || undefined
+	leads(project)
 	if (!existsSync(project)) {
 		console.log(`Getting a working copy of ${REPOSITORY} for the team`)
+		starting?.step("The app gets its first project from GitHub. That needs the internet, and happens once.", true)
 		// Under its own name only when it's complete.
 		const partial = `${project}.new`
 		rmSync(partial, { recursive: true, force: true })
-		await run(["git", "clone", "--quiet", `https://github.com/${REPOSITORY}.git`, partial], { env: { ...env, OPENCODE_SERVER_PASSWORD: undefined }, signal, group: true })
+		await clone(partial, env, signal)
 		renameSync(partial, project)
 	}
+	starting?.step("The agents get ready.", false)
 	await free(signal)
 	await before?.(password)
 	const pass = agentsPass === undefined ? undefined : { token: agentsPass, ...(agents !== undefined && { agents }) }
@@ -187,11 +200,55 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	return { launch, env, password, says, noGitHub, pass }
 }
 
+/** How long Proton Pass is waited for. `signal`: the start is over. `without`: the user goes on without it. */
+class Patience {
+	readonly signal: AbortSignal
+	constructor(
+		readonly over?: AbortSignal,
+		readonly without?: AbortSignal,
+	) {
+		this.signal = AbortSignal.any([over, without, desktop ? AbortSignal.timeout(PASS_MS) : undefined].filter((one) => one !== undefined))
+	}
+
+	/** Why nothing came. A `problem` that has nothing to do with it goes on. */
+	why(problem: unknown) {
+		if (this.over?.aborted) throw problem
+		if (this.without?.aborted) return "you went on without Proton Pass."
+		if (this.signal.aborted) return "Proton Pass didn't answer in time. It may be locked."
+		if (problem instanceof Problem || problem instanceof SetupProblem) return problem.message
+		throw problem
+	}
+}
+
+/** Gets the first project. Git itself says nothing for minutes when there is no connection. */
+async function clone(into: string, env: Env, signal?: AbortSignal) {
+	const address = `https://github.com/${REPOSITORY}.git`
+	const away = new AbortController()
+	/** Set when GitHub can't be reached, which is what is wrong then, whatever Git says. */
+	let why: Problem | undefined
+	const reach = fetch("https://github.com", { method: "HEAD", signal: AbortSignal.timeout(REACH_MS) }).catch(() => {
+		why = new Problem("The first start needs the internet once, to get a project from GitHub, and github.com can't be reached. Connect this computer, then try again. After that, the app also opens without the internet.")
+		away.abort()
+	})
+	try {
+		await run(["git", "clone", "--quiet", address, into], {
+			env: { ...env, OPENCODE_SERVER_PASSWORD: undefined, GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: String(STALLS_S) },
+			signal: AbortSignal.any([away.signal, ...(signal ? [signal] : [])]),
+			group: true,
+		})
+	} catch (problem) {
+		if (signal?.aborted) throw problem
+		await reach
+		throw why ?? problem
+	}
+}
+
 /** Opens a window of the team that runs already, or starts the team and stays until it's stopped. */
 async function team(request: Request) {
 	need("projectile-committing", "Install it with `cargo install --path . --locked` in the folder above.")
 	need("projectile-committing-delivery", "Install it with `cargo install --path crates/delivery --locked` in the folder above.")
 	const running = new Team()
+	const stop = () => running.stop()
 	const claimed = await claim(control, request, (request) => running.take(request), () => running.works(), (window) => running.endsWith(window))
 	if (!claimed) {
 		console.log("The team runs already. Its window opens.")
@@ -220,7 +277,7 @@ async function team(request: Request) {
 			return startsAnew(args)
 		}
 		if (!first && (await makesWay(args))) return
-		for (const signal of ENDS) process.on(signal, () => running.stop())
+		for (const signal of ENDS) process.on(signal, stop)
 		if (first) {
 			const late = setTimeout(() => first && void notify("The new version starts", "The first time can take a few minutes, because it may have to bring your data along."), FIRST_SAYS_MS)
 			late.unref()
@@ -233,8 +290,9 @@ async function team(request: Request) {
 		release()
 		startsAnew()
 	} finally {
-		// Before a problem is shown, so that the next start doesn't wait for that window.
+		// Before a problem is shown, so that the next start doesn't wait for that window, and a signal ends that one.
 		release()
+		for (const signal of ENDS) process.off(signal, stop)
 	}
 }
 
@@ -277,8 +335,12 @@ class Team {
 	readonly #windows = new Set<Bun.Subprocess>()
 	/** When a window was told that it isn't the last one, and closes. */
 	readonly #leaving = new WeakMap<Bun.Subprocess, number>()
-	/** What was asked for before the server was ready. */
-	readonly #early: Request[] = []
+	/** The window that was asked for before the server was ready. However often that was, it is one. */
+	#early: (Request & { kind: "open" }) | undefined
+	/** Says what the start waits for. */
+	#starting: Starting | undefined
+	/** The window that sets up what is missing. */
+	#setup: Bun.Subprocess<"pipe", "ignore", "inherit"> | undefined
 	#server: Bun.Subprocess | undefined
 	#rules: Rules | undefined
 	/** The server isn't started again until the user wants that. */
@@ -296,8 +358,6 @@ class Team {
 	/** That there is no place for the windows' logs was said. */
 	#logless = false
 	#ending = false
-	/** The window that sets up what is missing is open. The one of the team comes after it. */
-	#settingUp = false
 	/** The window that asks whether the team may stop. */
 	#question: Bun.Subprocess | undefined
 	/** Until then, a stop doesn't ask: that didn't work. */
@@ -319,8 +379,11 @@ class Team {
 		}
 		// Nobody needs an answer once the server is there.
 		else if (request.kind !== "open") request.kind === "again" ? this.#gaveUp?.again() : this.#gaveUp?.show()
-		else if (this.#settingUp) return
-		else if (this.#password === undefined) this.#early.push(request)
+		else if (this.#setup) front(this.#setup)
+		else if (this.#password === undefined) {
+			this.#early = { ...request, fresh: request.fresh || this.#early?.fresh === true }
+			this.#starting?.front()
+		}
 		// Without a server, a new window would show nothing.
 		else if (this.#gaveUp) this.#gaveUp.show(request.token)
 		else this.#window(request, this.#password).catch(this.#end.reject)
@@ -345,25 +408,46 @@ class Team {
 			for (const window of open) window.kill()
 			this.#question?.kill()
 			this.#asksAgain?.kill()
+			this.#starting?.end()
 			// The end of the one that delivers is the tracker's end too, so it comes after the last window's.
 			this.#ending = true
 			await Promise.all([end(this.#server), ...[...this.#beside.values()].map(end)])
 		}
 	}
 
+	/** From the app menu, a start that takes long says so. */
+	#starts(signal: AbortSignal) {
+		if (!desktop || signal.aborted) return
+		const closed = () => {
+			// A new version that is stopped in its first start would count as one that doesn't work.
+			if (!first) this.stop()
+		}
+		this.#starting = new Starting(closed, (says) => void notify("Projectile Committing starts", says))
+	}
+
 	/** The user sets up what is missing in a window, before anything starts. Returns whether the team goes on. */
 	async #setUp(signal: AbortSignal) {
 		if (!(await lacks(here))) return true
-		this.#settingUp = true
+		this.#starting?.end()
 		// This window says nothing about whether the team starts, so a new version hasn't started yet.
-		const code = await codeOf(["projectile-committing", "--setup"], signal)
-		this.#settingUp = false
+		let code: number | string
+		try {
+			this.#setup = Bun.spawn(["projectile-committing", "--setup"], { stdio: ["pipe", "ignore", "inherit"], signal, env: { ...process.env, PROJECTILE_COMMITTING_SETUP: setup } })
+			code = await this.#setup.exited
+		} catch (problem) {
+			code = (problem as Error).message
+		} finally {
+			this.#setup = undefined
+		}
+		this.#starts(signal)
 		// 0: the user closed it. It ends otherwise when they start the team there (`crates/app/src/setting_up.rs`), and also when it
 		// can't open. Then the start says in its own words what is missing.
 		return code !== 0
 	}
 
 	async #start(signal: AbortSignal) {
+		writable()
+		this.#starts(signal)
 		if (!(await this.#setUp(signal))) return this.stop()
 		needOpenCode()
 		// One for as long as the team runs, from before its first server reads them.
@@ -371,7 +455,7 @@ class Team {
 		const { launch, password, says, noGitHub, pass } = await start(signal, async (password) => {
 			void this.#keep(["projectile-committing-delivery"], deliveryLog, password, true).catch(this.#end.reject)
 			if (!(await tracked(signal))) console.error(NO_TRACKER)
-		})
+		}, this.#starting)
 		const get = async (server: Bun.Subprocess) => {
 			this.#server = server
 			const works = ready(server, password, signal).then(() => pass && handOver(pass, password, signal))
@@ -388,7 +472,8 @@ class Team {
 			else this.say("The phone can't connect, because its program isn't installed. `bun run install-app --phone` installs it.")
 		}
 		this.#password = password
-		for (const request of this.#early.splice(0)) this.take(request)
+		if (this.#early) this.take(this.#early)
+		this.#early = undefined
 		if (!desktop) this.#typed().catch(this.#end.reject)
 		const again = async () => {
 			await free(signal)
@@ -591,6 +676,7 @@ class Team {
 			tellPassword(child, password)
 			this.#says = undefined
 			this.#windows.add(child)
+			this.#starting?.end()
 			const stays = setTimeout(hasStarted, STAYS_MS)
 			code = await child.exited
 			clearTimeout(stays)
@@ -783,12 +869,30 @@ function needOpenCode() {
 	if (!existsSync(opencode)) throw new Problem("OpenCode isn't installed here. Run `bun install` in this folder first.")
 }
 
+/** Brings a window to the front that hears on its input that the user clicked on the icon again. */
+function front(window: Bun.Subprocess<"pipe", "ignore", "inherit">) {
+	window.stdin.write('"front"\n')
+	window.stdin.flush()
+}
+
+/** A link to a disk that isn't connected looks like nothing, and nothing could be put there. */
+function leads(path: string) {
+	if (!existsSync(path) && lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink())
+		throw new Problem(`${path} leads to ${readlinkSync(path)}, and that isn't there. Connect its disk, then try again.`)
+}
+
+/** Fails in words when nothing can be written where the app and its server write. */
+function writable(bytes?: number) {
+	room(home, bytes)
+	room(ownTemporary(), bytes)
+}
+
 function need(program: string, advice: string) {
 	if (!Bun.which(program)) throw new Problem(`\`${program}\` isn't installed. ${advice}`)
 }
 
 /** The team's own GitHub token, never the one that `gh` is signed in with. Without one the team works, and nobody can push or merge. */
-async function token(signal?: AbortSignal): Promise<{ found?: string; says?: string }> {
+async function token(patience: Patience): Promise<{ found?: string; says?: string }> {
 	const given = process.env.PROJECTILE_COMMITTING_GITHUB_TOKEN
 	if (given) return { found: given }
 	const without = (why: string) => {
@@ -798,11 +902,10 @@ async function token(signal?: AbortSignal): Promise<{ found?: string; says?: str
 	}
 	if (!Bun.which("pass-cli")) return without("the token for GitHub is read from Proton Pass with `pass-cli`, and that isn't installed.")
 	try {
-		const found = (await run(["pass-cli", "item", "view", TOKEN], { capture: true, limit: desktop ? PASS_MS : undefined, signal })).trim()
+		const found = (await run(["pass-cli", "item", "view", TOKEN], { capture: true, signal: patience.signal })).trim()
 		return /^(github_pat|ghp|ghs)_\w+$/.test(found) ? { found } : without(`${TOKEN} doesn't hold a GitHub token.`)
 	} catch (problem) {
-		if (!(problem instanceof Problem) || signal?.aborted) throw problem
-		return without(`the token for GitHub can't be read. ${problem.message}`)
+		return without(`the token for GitHub can't be read. ${patience.why(problem)}`)
 	}
 }
 
@@ -810,7 +913,7 @@ async function token(signal?: AbortSignal): Promise<{ found?: string; says?: str
  * the team works, and a project with secrets says what is missing (config/setups/secrets.ts). `agents` is what Proton Pass lists of
  * all agents, with the days on which their tokens end: only the user's own sign-in can ask for that, and it is used for nothing
  * else than what stands here and in `Secrets.check`. */
-async function passToken(signal?: AbortSignal): Promise<{ found?: string; agents?: string; says?: string }> {
+async function passToken(patience: Patience): Promise<{ found?: string; agents?: string; says?: string }> {
 	const given = process.env.PROJECTILE_COMMITTING_PASS_TOKEN
 	if (given) return { found: given }
 	if (!Bun.which("pass-cli")) return {}
@@ -825,10 +928,10 @@ async function passToken(signal?: AbortSignal): Promise<{ found?: string; agents
 		const { agents_token: place, general, projects } = new SetupFile().setups()
 		needed = [general, ...Object.values(projects)].some(({ secrets }) => Object.keys(secrets).length > 0)
 		// The page for all projects says where it is.
-		const found = (await run(["pass-cli", "item", "view", place], { capture: true, limit: desktop ? PASS_MS : undefined, signal })).trim()
+		const found = (await run(["pass-cli", "item", "view", place], { capture: true, signal: patience.signal })).trim()
 		if (/^(PROTON_PASS_PERSONAL_ACCESS_TOKEN=)?pst_\S+$/.test(found)) {
-			const agents = await run(["pass-cli", "agent", "list", "--output", "human"], { capture: true, limit: DAY_MS, signal }).catch((problem) => {
-				if (signal?.aborted) throw problem
+			const agents = await run(["pass-cli", "agent", "list", "--output", "human"], { capture: true, limit: DAY_MS, signal: patience.signal }).catch((problem) => {
+				if (patience.over?.aborted) throw problem
 				// Only the page needs it, and says when the day isn't known.
 				return undefined
 			})
@@ -836,8 +939,7 @@ async function passToken(signal?: AbortSignal): Promise<{ found?: string; agents
 		}
 		return without(`${place} doesn't hold a token of \`pass-cli agent create\`.`)
 	} catch (problem) {
-		if (!(problem instanceof Problem || problem instanceof SetupProblem) || signal?.aborted) throw problem
-		return without(`their token for Proton Pass can't be read. ${problem.message}`)
+		return without(`their token for Proton Pass can't be read. ${patience.why(problem)}`)
 	}
 }
 
@@ -922,9 +1024,10 @@ async function sayServer(server: "ended" | "back" | "given_up" | "fails") {
 /** Gives a server that was started again the tokens that the user saved since the start. */
 async function renew(password: string, signal: AbortSignal) {
 	try {
-		const { found: github } = await token(signal)
+		const patience = new Patience(signal)
+		const { found: github } = await token(patience)
 		if (github) await giveToken("take_github_token", { token: github }, password, signal)
-		const { found, agents } = await passToken(signal)
+		const { found, agents } = await passToken(patience)
 		if (found) await handOver({ token: found, ...(agents !== undefined && { agents }) }, password, signal)
 	} catch (problem) {
 		if (!signal.aborted) console.error(`Tokens that were saved since the start may be missing: ${(problem as Error).message}`)
@@ -1076,8 +1179,14 @@ async function hasGitHub(password: string) {
 async function ready(server: Bun.Subprocess, password: string, signal?: AbortSignal) {
 	const end = Date.now() + READY_MS
 	let last: unknown
+	let looked = Date.now()
 	while (Date.now() < end) {
 		signal?.throwIfAborted()
+		if (Date.now() - looked > 2000) {
+			// It would never be, and only its log would say why.
+			writable(SOME)
+			looked = Date.now()
+		}
 		const patience = AbortSignal.any([AbortSignal.timeout(ANSWER_MS), ...(signal ? [signal] : [])])
 		if (server.exitCode !== null) throw stopped()
 		try {
@@ -1152,14 +1261,17 @@ async function output(stream: ReadableStream<Uint8Array>) {
 	return Bun.stripANSI(end).trim()
 }
 
-/** Shows a message where the person looks: in the terminal, or in a window of its own. */
-async function tell(message: string) {
+/** Shows a message where the person looks: in the terminal, or in a window of its own. With `again`, that one has a button to try
+ * it again. Returns whether the user wants that. */
+async function tell(message: string, again = false) {
 	console.error(message)
 	// The version before says it, and nobody waits for a window here.
-	if (!desktop || first) return
-	const shown = (await codeOf(["projectile-committing", "--problem", message])) === 0
+	if (!desktop || first) return false
+	const code = await codeOf(["projectile-committing", "--problem", message, ...(again ? ["--again"] : [])])
+	if (again && code === TRIES) return true
 	// What keeps the team's window from opening may keep this one from opening too.
-	if (!shown) await notify("Projectile Committing has a problem", message, "--urgency=critical")
+	if (code !== 0) await notify("Projectile Committing has a problem", message, "--urgency=critical")
+	return false
 }
 
 async function notify(title: string, text: string, ...options: string[]) {
@@ -1177,13 +1289,14 @@ async function codeOf(command: string[], signal?: AbortSignal) {
 	}
 }
 
-try {
-	await main(process.argv.slice(2))
-	process.exit(0)
-} catch (problem) {
-	if (problem instanceof Problem) await tell(problem.message)
-	else if ((problem as NodeJS.ErrnoException).code === "ENOSPC") await tell(`The disk is full, so the team can't start or go on. Its data is in ${home}. Make room there, then open the app again.`)
-	else if (desktop) await tell(`Something went wrong that this app didn't expect.\n\n${(problem as Error).stack ?? problem}`)
-	else throw problem
-	process.exit(1)
+while (true) {
+	try {
+		await main(process.argv.slice(2))
+		process.exit(0)
+	} catch (problem) {
+		const words = inWords(problem, home) ?? (problem instanceof Problem ? problem.message : undefined)
+		if (words === undefined && !desktop) throw problem
+		const asksToOpen = !["stop", "connect"].some((command) => process.argv.includes(command))
+		if (!(await tell(words ?? `Something went wrong that this app didn't expect.\n\n${(problem as Error).stack ?? problem}`, asksToOpen))) process.exit(1)
+	}
 }

@@ -49,7 +49,7 @@ pub use new::{FOLDER, make, tiles};
 pub use scenes::scenes;
 #[cfg(not(target_arch = "wasm32"))]
 pub use server::Clip;
-pub use temporary::{is_new, look_again, notice, trash};
+pub use temporary::{is_new, is_unsaved, look_again, notice, trash};
 
 /// Every editor there is.
 pub const EDITORS: &[&dyn Editor] = &[

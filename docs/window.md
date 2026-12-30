@@ -11,8 +11,10 @@ become in the [plan](plan.md).
   While the [work tracker](../format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
   "Ask for a report" has a project's coordinator write one. Both need the team's plugin for tasks, and the window says so
   when the server doesn't have it. A task that gives an agent more than the coordinator may give has to be started twice:
-  the second time stands under "Waits for you" beside what it gives. "Stop" ends the work on a task at once and removes
-  nothing. For a day after a task was stopped or failed, "Start again" gives it back to the same agent.
+  the second time stands under "Needs you" beside what it gives. "Stop" ends the work on a task at once and removes
+  nothing. For a day after a task was stopped or failed, "Start again" gives it back to the same agent. "New task" adds one. A row
+  shows more after a click on "Start…" or in its menu (the other mouse button, or "…"): where the agent works, with which
+  permissions, and when the task is done. A task that the user hasn't seen like that yet shows it before it can be started.
 - **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
   put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
   conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it
@@ -49,6 +51,11 @@ become in the [plan](plan.md).
 - **Comments on lines.** In a file and in the changes, a plus beside the line under the pointer begins a comment, and so do a click on
   the number of a line and a drag over several. You write it below these lines, and "Add to message" puts it into the text box. What
   you wrote stays there when you press Escape or go elsewhere, until you add it or click "Discard".
+- **Files.** The tree stays as a column beside the file that you open from it, where there is room, and the arrow keys go on from the
+  row that you clicked. You can drag its edge (a double-click brings the first width back) and fold it with the button in the row of
+  tabs. The field above it finds files by their names: arrow down goes into what it found, and Escape shows all files again.
+  The right mouse button renames a file or folder, makes new ones, copies the path and moves something to the trash, from where "Undo"
+  restores it. Open tabs go along with a new name, and a file that isn't saved yet keeps its name until it is.
 - **Open and discard a change.** Each file in Changes has "Open", and since the last commit also "Discard", which asks first. The
   file is as in the last commit then, and a new one is gone. What was there goes to the project's trash for a week, and "Undo" or
   "Temporary files" under "+" brings it back, unless somebody changed the file since.

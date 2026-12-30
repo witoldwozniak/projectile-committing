@@ -17,7 +17,7 @@ use types::{
 use crate::actions::{self, On};
 use crate::bounds;
 use crate::links::{self, Leads};
-use crate::page::{Goes, Page, Row, Turn, What, is_quiet, said, when};
+use crate::page::{Goes, Page, Row, Turn, What, is_quiet, place, said, when};
 use crate::state::{Asks, Kind, Older, Room, Step, Way, Writing};
 use crate::steps::{self, dots, files, lines, step};
 use crate::{ConversationHost, dense, icons, offset, state};
@@ -45,6 +45,11 @@ pub(crate) struct Drawing {
     agent: String,
     /// From [`host::Host::focused_link`].
     link: Option<(String, String)>,
+}
+
+/// The key of the list of the rows in the chat of `session`.
+pub(crate) fn rows_key(session: &str) -> String {
+    format!("rows-{session}")
 }
 
 pub fn view_key(session: &str) -> String {
@@ -76,9 +81,9 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
     });
     let (keys, rows, count) = (Rc::clone(&d), Rc::clone(&d), d.page.rows.len());
     let (near, tail, chosen) = (session.to_owned(), session.to_owned(), list_key(session));
-    let sized = session.to_owned();
+    let (sized, scrolled) = (session.to_owned(), session.to_owned());
     let list = col()
-        .key(format!("rows-{session}"))
+        .key(rows_key(session))
         .w_full()
         .pb(space::L)
         .selection_group(true)
@@ -95,6 +100,8 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
                 tx.release_stick_bottom(chosen.clone());
             }
         });
+    let new =
+        room.seen.as_deref().zip(s.store().talk(session)).map_or(0, |(seen, talk)| new_since(&d.page, talk, seen));
     let scrolls = col()
         .key(list_key(session))
         .label("Messages")
@@ -111,6 +118,7 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         .on_scroll_tail_gap_if(BEHIND, move |s: &mut H, is| {
             std::mem::replace(&mut s.conversation_mut().room_mut(&tail).behind, is) != is
         })
+        .on_scroll_offset_state(move |_: &mut H, _, tx: &mut Tx| state::note_top::<H>(&scrolled, tx))
         .on_layout_tx(move |s: &mut H, [_, _, w, h], tx: &mut Tx| {
             s.conversation_mut().room_mut(&sized).size = (w, h);
             tx.live_only();
@@ -127,7 +135,7 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         .child(scrolls)
         .children(room.asks.as_ref().map(|asks| overwrites::<H>(s, asks)))
         .children(hidden::<H>(s, session, &d.page).filter(|_| room.asks.is_none()))
-        .children(room.behind.then(|| to_the_end::<H>(s, session)))
+        .children(room.behind.then(|| to_the_end::<H>(s, session, new)))
         .children(room.leads_to.as_ref().map(|to| leads_to::<H>(s, session, to)))
         .children(actions::menu(s, session, &kit))
 }
@@ -302,13 +310,26 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
         .child(panel.w_full().child(head(title)).children(why).child(choices).child(files))
 }
 
-fn to_the_end<H: ConversationHost>(s: &H, session: &str) -> El {
+/// `new`: how many answers came since the newest messages were in sight.
+fn to_the_end<H: ConversationHost>(s: &H, session: &str, new: usize) -> El {
     let list = list_key(session);
-    let button = look::button(s.look(), &format!("to-the-end-{session}"), "Jump to the newest");
+    let says = if new == 0 { "Jump to the newest".to_owned() } else { format!("Jump to the newest ({new} new)") };
+    let button = look::button(s.look(), &format!("to-the-end-{session}"), &says);
     let button = button.border(size::LINE, s.look().line).press_scale(motion::PRESSED);
+    // It lies over code as well, which has about the same color.
+    let button = button.shadow(2.0, 10.0, rune::Color::BLACK.alpha(0.4));
     let button = button.on_press(move |_: &mut H, tx: &mut Tx| tx.scroll_to_bottom(list.clone()));
     let button = button.pin(None, None, Some(space::L), Some(space::M));
     button.transition(motion::arrive())
+}
+
+/// How many answers stand below the message `seen`.
+fn new_since(page: &Page, talk: &Talk, seen: &str) -> usize {
+    // By their places, because the message can be one that no row shows.
+    let seen = place(talk, seen);
+    let is_new =
+        |row: &&Row| matches!(&row.what, What::Turn(turn) if turn.replies.first().is_some_and(|at| *at > seen));
+    page.rows.iter().filter(is_new).count()
 }
 
 /// How high an address can be before it scrolls.
@@ -1311,8 +1332,7 @@ fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, labe
             s.conversation_mut().room_mut(&session).toggle(&toggled, now);
         });
     let inside = room.draws(key).then(|| {
-        let words =
-            rune::text(look::unpiled(words.trim()).into_owned()).font(text::SMALL).color(look.muted).selectable(true);
+        let words = rune::text(bounds::plain(words.trim())).font(text::SMALL).color(look.muted).selectable(true);
         row()
             .w_full()
             .pl(space::XS + size::SMALL_SIGN + space::S)

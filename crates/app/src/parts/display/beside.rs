@@ -468,15 +468,84 @@ fn a_request_stands_once_also_when_the_thread_is_the_main_chat() {
     assert!(host::words(&mut drawn).contains("needs you, in its own chat"));
 }
 
-/// Whether the card of the thread's request stands in the main chat, and in its own.
+/// The line above the text box of the main chat that says the thread waits. A click opens its request.
+fn line() -> String {
+    format!("thread-waits-{HERE}-{THREAD}")
+}
+
+/// Whether the thread's request has a line in the main chat, and its card in its own.
 fn foots(drawn: &Runtime<App>) -> [bool; 2] {
-    let card = format!("request-per_{THREAD}");
     let all: Vec<String> = drawn.elements().into_iter().map(|one| one.path).collect();
-    let stands = |foot: &str| {
+    let stands = |foot: &str, what: String| {
         let foot = crate::view::foot_key(foot);
-        all.iter().any(|path| path.contains(&foot) && path.contains(&card))
+        all.iter().any(|path| path.contains(&foot) && path.contains(&what))
     };
-    [HERE, THREAD].map(stands)
+    [stands(HERE, line()), stands(THREAD, format!("request-per_{THREAD}"))]
+}
+
+/// The card of a thread stands above the text box, and what stands below it can get lower at any time: a message that goes, or the
+/// conversation's own card that was answered. A click that was meant for what lay there must not allow anything.
+#[test]
+fn a_card_that_moves_under_the_pointer_takes_no_click_for_half_a_second() {
+    let once = format!("once-per_{THREAD}");
+    let opened = |own: bool| {
+        let (mut drawn, _) = window(THERE, "/work");
+        click(&mut drawn, &in_text_box(HERE));
+        drawn.paste("one\ntwo\nthree\nfour");
+        event(&mut drawn, THREAD, "permission.asked", approval(THREAD));
+        if own {
+            event(&mut drawn, HERE, "permission.asked", approval(HERE));
+        }
+        click(&mut drawn, &line());
+        drawn
+    };
+    for own in [false, true] {
+        let falls = |drawn: &mut Runtime<App>| {
+            drawn.update(|s, _| {
+                if own {
+                    s.store.apply(types::Update::Answered(format!("per_{HERE}")));
+                }
+                s.text_box.state.draft_mut(HERE).expect("it is open").edit = rune::TextEdit::new("");
+            });
+            (0..30).for_each(|_| frame(drawn));
+        };
+        // Where its button will be.
+        let mut before = opened(own);
+        let from = before.find(&once).expect("it is open");
+        falls(&mut before);
+        let to = before.find(&once).expect("it is still open");
+        assert!((from.1 - to.1).abs() > 10.0, "it moved from {from:?} to {to:?}");
+
+        let mut drawn = opened(own);
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        falls(&mut drawn);
+        for (x, y) in [to, to] {
+            drawn.pointer_move(x, y);
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+            frame(&mut drawn);
+        }
+        assert!(!drawn.state.store.answering(&format!("per_{THREAD}")), "own: {own}");
+        // It is read there, too.
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        click(&mut drawn, &once);
+        assert!(drawn.state.store.answering(&format!("per_{THREAD}")));
+    }
+}
+
+/// Whoever looks at what a thread wants goes on in their message.
+#[test]
+fn a_look_at_a_request_leaves_the_keyboard_in_the_text_box() {
+    let (mut drawn, _) = window(THERE, "/work");
+    click(&mut drawn, &in_text_box(HERE));
+    write(&mut drawn, "ab");
+    event(&mut drawn, THREAD, "permission.asked", approval(THREAD));
+    for more in ["cd", " ", "ef"] {
+        click(&mut drawn, &line());
+        write(&mut drawn, more);
+    }
+    assert_eq!(text(&drawn, HERE), "abcd ef");
+    assert!(drawn.find(&format!("once-per_{THREAD}")).is_some(), "three clicks, and no space closed it");
 }
 
 /// It is never out of sight: a tab that is in front isn't enough.
@@ -527,7 +596,11 @@ fn a_threads_request_stands_in_its_own_chat_and_leaves_the_main_one_free() {
     // Its tab makes way for another one, so nothing of it would be on screen.
     show_chat(&mut drawn, THERE);
     assert_eq!(foots(&drawn), [true, false]);
-    assert!(drawn.find("waits-beside").is_none(), "the card says it itself");
+    assert!(drawn.find("waits-beside").is_none(), "the line says it itself");
+    write(&mut drawn, " now");
+    assert_eq!(text(&drawn, HERE), "Go on now", "nor does it take the text box here");
+    assert!(drawn.find(&once).is_none());
+    click(&mut drawn, &line());
     click(&mut drawn, &once);
     assert!(!drawn.state.store.answering("per_ses_thread"), "it has only just come here");
     drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
@@ -814,7 +887,8 @@ fn two_chats_hold_whatever_comes_when() {
     let number = |name: &str, or: u64| std::env::var(name).map_or(or, |it| it.parse().expect("a number"));
     let first = number("FROM", 1);
     // In the tenth, letters for a thread without a text box went into the message of its conversation.
-    for seed in (first..first + number("RUNS", 2)).chain([10]) {
+    // In the 90th, whoever clicked on a request goes back to the chat where they wrote.
+    for seed in (first..first + number("RUNS", 2)).chain([10, 90]) {
         Trial::new(seed).run();
     }
 }
@@ -919,7 +993,15 @@ impl Trial {
     fn step(&mut self, step: usize) -> bool {
         self.asked.take(&self.drawn.state.agents);
         let main = self.drawn.state.here().to_owned();
-        match self.below(16) {
+        match self.below(17) {
+            16 => {
+                let line = format!("thread-waits-{main}-{THREAD}");
+                if self.drawn.find(&line).is_some() {
+                    self.log.push(format!("{step}: opens or closes the line of the thread"));
+                    host::click(&mut self.drawn, &line);
+                    self.user = Some(ALL.into_iter().find(|id| *id == main).unwrap());
+                }
+            }
             0..=2 => {
                 let chat = self.one(&[Some(THERE), Some(THREAD), Some(THREAD), Some(HERE), None]);
                 self.log.push(format!("{step}: the display of {main} shows {chat:?}"));
@@ -994,6 +1076,10 @@ impl Trial {
         self.waits.retain(|one| *one != who);
         let data = json!({"requestID": format!("per_{who}"), "sessionID": who});
         self.drawn.state.agents.hear_event("permission.replied", &data);
+        // Whoever clicked on it goes back to where they wrote before, which can be the other chat.
+        if self.user.is_some_and(|user| !self.drawn.state.writes_in(user)) {
+            self.user = None;
+        }
     }
 
     fn allow(&mut self, step: usize) {
@@ -1010,6 +1096,13 @@ impl Trial {
         let was = self.drawn.state.store.answering(&request);
         let [x, y, width, height] = self.drawn.elements().into_iter().find(|one| one.path == path).unwrap().rect;
         let (x, y) = (x + width / 2.0, y + height / 2.0);
+        // In a very low window the text box can stand where a button of the card above it would be, if one scrolled there.
+        let text_box = format!("writing-{chat}");
+        let covers =
+            |[left, top, wide, high]: [f32; 4]| (left..left + wide).contains(&x) && (top..top + high).contains(&y);
+        if self.drawn.elements().into_iter().any(|one| one.path.ends_with(&text_box) && covers(one.rect)) {
+            return;
+        }
         self.drawn.pointer_move(x, y);
         self.drawn.pointer_down(x, y);
         self.drawn.pointer_up(x, y);
@@ -1442,6 +1535,7 @@ fn the_last_letter_is_not_lost_when_the_text_box_of_a_thread_goes() {
 fn an_answer_goes_on_when_its_question_moves_to_the_display() {
     let mut drawn = as_it_runs(THERE);
     hears(&mut drawn, THREAD, "form.created", question());
+    clicks(&mut drawn, &line());
     clicks(&mut drawn, "own-frm_1-k");
     types(&mut drawn, "on the ");
     show_chat(&mut drawn, THREAD);
@@ -1473,6 +1567,7 @@ fn no_letter_is_lost_when_a_card_moves_to_the_display() {
 fn no_letter_of_an_answer_is_lost_while_its_question_moves() {
     let mut drawn = as_it_runs(THERE);
     hears(&mut drawn, THREAD, "form.created", question());
+    clicks(&mut drawn, &line());
     clicks(&mut drawn, "own-frm_1-k");
     let mut written = String::new();
     for (revision, letter) in (0..200).zip(('a'..='z').cycle()) {
@@ -1831,8 +1926,8 @@ fn an_enter_after_a_button_that_goes_sends_no_message() {
             frames(&mut drawn);
         }
         assert_eq!(text(&drawn, HERE), "Half a", "step {step}");
-        if step > 2 {
-            // The button was on the display, so what they type then isn't for a message by itself.
+        if step == 3 {
+            // Whoever went to the button with a key had left the message.
             types(&mut drawn, "x");
             clicks(&mut drawn, &in_text_box(HERE));
         }
@@ -2075,14 +2170,14 @@ fn the_last_letter_on_a_card_that_goes_is_in_the_message() {
     hears(&mut drawn, THERE, "form.created", question());
     let mut other = question();
     other["id"] = "frm_2".into();
-    hears(&mut drawn, THREAD, "form.created", other);
+    hears(&mut drawn, HERE, "form.created", other);
     clicks(&mut drawn, "own-frm_1-k");
     types(&mut drawn, "one");
     clicks(&mut drawn, "send-frm_2");
     assert!(has_keyboard(&drawn).is_some_and(|(path, _)| path.ends_with("request-frm_2")));
     types(&mut drawn, "a");
     drawn.key(KeyEvent { key: Key::Text("b".into()), mods: Mods::NONE });
-    hears(&mut drawn, THREAD, "form.replied", json!({"id": "frm_2", "answer": {}}));
+    hears(&mut drawn, HERE, "form.replied", json!({"id": "frm_2", "answer": {}}));
     assert_eq!(text(&drawn, HERE), "ab");
 }
 
@@ -2214,12 +2309,14 @@ fn a_request_that_comes_back_takes_no_place_from_an_answer() {
         [tab("1", json!({"kind": "chat", "session": THREAD})), tab("2", json!({"kind": "file", "path": "notes.md"}))];
     let canvas = json!({"revision": 9, "next": 9, "sides": [{"open": "2", "tabs": tabs}], "front": 0, "ratio": 0.5});
     hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
-    assert!(host::words(&mut drawn).contains("1 more"), "the request waits in the main chat now");
+    assert!(drawn.find(&line()).is_some(), "the request waits in the main chat now");
     types(&mut drawn, "two");
     let tree = drawn.accessibility_tree();
     assert!(tree.nodes.iter().any(|(_, node)| node.value() == Some("onetwo")), "{:?}", has_keyboard(&drawn));
     hears(&mut drawn, HERE, "form.replied", json!({"id": "frm_1", "answer": {}}));
-    assert!(drawn.find(&format!("once-per_{THREAD}")).is_some(), "then it is its turn");
+    assert!(drawn.find(&in_text_box(HERE)).is_some() && drawn.find(&format!("once-per_{THREAD}")).is_none());
+    clicks(&mut drawn, &line());
+    assert!(drawn.find(&format!("once-per_{THREAD}")).is_some());
 }
 
 /// They answer in the main chat and go on writing there, while a card stands where they typed before. That card goes later.
@@ -2757,6 +2854,99 @@ fn goes_nowhere(drawn: &mut Runtime<App>, asked: &Asked, how: &str) {
         assert!(text(drawn, &here).ends_with("zz"), "{how}: {}", text(drawn, &here));
         assert!(!host::words(drawn).contains(crate::keyboard::NOWHERE), "{how}: it still says it");
     }
+}
+
+/// A message is half written, and they look at another tab or close one.
+#[test]
+fn whoever_was_in_a_message_goes_on_in_it_after_a_click_on_a_tab() {
+    let tab =
+        |id: &str, path: &str| json!({"id": id, "item": {"kind": "file", "path": path}, "by": "user", "shown": 8});
+    let (first, second) = (tab("7", "notes.rs"), tab("9", "lamp.rs"));
+    for (clicks_on, left) in
+        [("tab-9", json!([first, second])), ("close-7", json!([second])), ("close-9", json!([first]))]
+    {
+        let (mut drawn, _asked) = window(THERE, "/work");
+        drawn.on_key = Some(crate::on_key);
+        drawn.poll = Some(App::poll);
+        canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [first, second]}]));
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "Half a");
+        clicks(&mut drawn, clicks_on);
+        // This one is for the button once more.
+        press(&mut drawn, Key::Enter);
+        assert_eq!(text(&drawn, HERE), "Half a", "{clicks_on}");
+        types(&mut drawn, "nd");
+        let open = left[0]["id"].as_str().unwrap();
+        canvas(&mut drawn, 9, json!([{"open": open, "tabs": left}]));
+        types(&mut drawn, " more");
+        assert_eq!(text(&drawn, HERE), "Half and more", "{clicks_on}");
+        clicks(&mut drawn, &format!("tab-{open}"));
+        clicks(&mut drawn, &format!("tab-{open}"));
+        types(&mut drawn, "!");
+        assert_eq!(text(&drawn, HERE), "Half and more!", "{clicks_on}, through several tabs");
+    }
+}
+
+/// What comes to the front can show a cursor, such as a page that asks for a password. They may mean that, and Enter would send
+/// it to the agent.
+#[test]
+fn whoever_was_in_a_message_is_nowhere_when_something_to_write_in_comes_to_the_front() {
+    let tab = |id: &str, item: Value| json!({"id": id, "item": item, "by": "user", "shown": 8});
+    let file = tab("7", json!({"kind": "file", "path": "notes.rs"}));
+    let other = tab("8", json!({"kind": "file", "path": "lamp.rs"}));
+    for item in [
+        json!({"kind": "web", "address": "https://example.org/login", "profile": "agents"}),
+        json!({"kind": "terminal", "name": "Terminal 1"}),
+        json!({"kind": "file", "path": "guide.md"}),
+    ] {
+        // Behind what they close with a click or a key, and shown by an agent a moment later.
+        for (is_later, with_key) in [(false, false), (false, true), (true, false)] {
+            let behind = tab("9", item.clone());
+            let (mut drawn, asked) = window(THERE, "/work");
+            drawn.on_key = Some(crate::on_key);
+            drawn.poll = Some(App::poll);
+            let next = if is_later { &other } else { &behind };
+            canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [next, file]}]));
+            clicks(&mut drawn, &in_text_box(HERE));
+            types(&mut drawn, "Half a");
+            if with_key {
+                drawn.key(KeyEvent { key: Key::Command('w'), mods: Mods::CTRL });
+                frames(&mut drawn);
+            } else {
+                clicks(&mut drawn, "close-7");
+            }
+            canvas(&mut drawn, 9, json!([{"open": next["id"], "tabs": [next]}]));
+            if is_later {
+                canvas(&mut drawn, 10, json!([{"open": "9", "tabs": [other, behind]}]));
+            }
+            asked.take(&drawn.state.agents);
+            "hunter1".chars().for_each(|letter| types(&mut drawn, &letter.to_string()));
+            press(&mut drawn, Key::Enter);
+            assert_eq!(text(&drawn, HERE), "Half a", "{item}, later: {is_later}");
+            let went = asked.take(&drawn.state.agents);
+            assert!(!went.iter().any(|one| one.starts_with("send")), "{item}, later: {is_later}: {went:?}");
+            assert!(host::words(&mut drawn).contains(crate::keyboard::NOWHERE), "{item}, later: {is_later}");
+        }
+    }
+}
+
+/// They left the text box with the keys.
+#[test]
+fn whoever_types_on_a_tab_is_told_that_it_goes_nowhere() {
+    let says = "What you type goes nowhere. Click where you want to type.";
+    let (mut drawn, _asked) = window(THERE, "/work");
+    drawn.on_key = Some(crate::on_key);
+    drawn.poll = Some(App::poll);
+    let tab =
+        |id: &str, path: &str| json!({"id": id, "item": {"kind": "file", "path": path}, "by": "user", "shown": 8});
+    canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [tab("7", "notes.rs"), tab("9", "lamp.rs")]}]));
+    goes_to(&mut drawn, "tab-9");
+    assert!(!host::words(&mut drawn).contains(says), "nothing is lost yet");
+    types(&mut drawn, "x");
+    assert_eq!(text(&drawn, HERE), "");
+    assert!(host::words(&mut drawn).contains(says), "{:?}", has_keyboard(&drawn));
+    clicks(&mut drawn, &in_text_box(HERE));
+    assert!(!host::words(&mut drawn).contains(says));
 }
 
 #[test]

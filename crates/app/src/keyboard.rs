@@ -34,6 +34,12 @@ pub struct Keyboard {
     last: Option<(String, bool)>,
     /// The last that they did was a click: whether that was under the messages of a chat.
     clicked: Option<bool>,
+    /// They wrote in the message of this chat when they clicked last.
+    wrote_in: Option<String>,
+    /// What they could write in on the display then.
+    saw: Vec<::display::Writable>,
+    /// They closed a tab from within a message. Until then, what comes to the front is there because of that.
+    closed: Option<f64>,
     /// The parts of the window in which they clicked last, by their keys, the smallest one last.
     clicked_in: Vec<String>,
     /// They pressed a button, and it is gone. The first letter goes into the message of this chat, and nothing else does.
@@ -43,7 +49,8 @@ pub struct Keyboard {
     /// They wrote in this thread, which works again, so its text box is gone and nothing has the keyboard. The rest goes there, too:
     /// its chat shows what it keeps for the next time that the thread asks.
     writes_on: Option<String>,
-    /// A field, a page or a terminal on the display had the keyboard and is gone. What they type on was meant for that, so it goes nowhere until they give the keyboard to something themselves.
+    /// A field, a page or a terminal on the display had the keyboard and is gone. What they type on was meant for that, so it
+    /// goes nowhere until they give the keyboard to something themselves.
     was_on_display: bool,
     /// The conversation that opens now is instead of a deleted one, beside which they were in something on the display. So it
     /// doesn't get the keyboard.
@@ -52,8 +59,15 @@ pub struct Keyboard {
     went: u8,
     /// Nobody asked for the conversation that opens now.
     pub by_itself: bool,
-    /// They were told that, because they typed on.
+    /// A letter of theirs went nowhere, so the window says so.
     told: bool,
+    /// What they typed before the page was there is lost, and until then the window says so. In a field for a password nobody
+    /// sees that letters are missing.
+    missed: Option<f64>,
+    /// They typed something before the page is there that they opened.
+    too_early: bool,
+    /// The line about that came or went, and isn't drawn yet.
+    says_other: bool,
     /// Something that they opened is on its way to the keyboard.
     opens: bool,
     /// So many frames the field of an answer was looked for since then.
@@ -104,12 +118,17 @@ pub fn heard(window: El) -> El {
             ::display::let_go(s);
             let in_foot = s.chats().iter().any(|chat| tx.is_hovered(&foot_key(chat)));
             (s.keyboard.clicked, s.keyboard.presses, s.keyboard.looks) = (Some(in_foot), None, None);
+            (s.keyboard.saw, s.keyboard.closed) = (::display::writable(s), None);
+            // Also when they click through several tabs.
+            let waits = s.keyboard.waits_for_a_letter.take();
+            s.keyboard.wrote_in = s.keyboard.place.as_ref().and_then(message_of).or(waits);
             // What had the keyboard before says nothing about where they are now. A quick click is over before the next look.
             s.keyboard.last = None;
             s.keyboard.begins_a_line = false;
             s.keyboard.clicked_in = parts(s).into_iter().filter(|part| tx.is_hovered(part)).collect();
             (s.keyboard.moved, s.keyboard.pressed, s.keyboard.waits_for_a_letter) = (None, None, None);
             (s.keyboard.is_gone, s.keyboard.writes_on, s.keyboard.was_on_display) = (false, None, false);
+            (s.keyboard.told, s.keyboard.missed) = (false, None);
         })
         .on_key_preview(|s: &mut App, pressed, tx: &mut Tx| {
             s.keyboard.acts.set(true);
@@ -117,9 +136,11 @@ pub fn heard(window: El) -> El {
                 return true;
             }
             if !covered(s) && ::display::press(s, pressed, tx) {
+                too_early(s, pressed);
                 return true;
             }
-            (s.keyboard.clicked, s.keyboard.looks) = (None, None);
+            s.keyboard.told = false;
+            (s.keyboard.clicked, s.keyboard.looks, s.keyboard.wrote_in) = (None, None, None);
             if hits_enter_again(s, pressed, tx) || hits_enter_unaware(s, pressed, tx) {
                 return true;
             }
@@ -127,6 +148,8 @@ pub fn heard(window: El) -> El {
                 return true;
             }
             if pressed.key == Key::Tab {
+                // They leave the button on which they clicked, and with it the message before.
+                s.keyboard.waits_for_a_letter = None;
                 // To see where the keyboard is then, for the ring of a link.
                 tx.wake_after(Duration::from_millis(16));
             }
@@ -139,12 +162,12 @@ pub fn heard(window: El) -> El {
             s.keyboard.lost = !has && !s.keyboard.acts.get();
             if has {
                 (s.keyboard.waits_for_a_letter, s.keyboard.writes_on) = (None, None);
-                (s.keyboard.is_gone, s.keyboard.was_on_display) = (false, false);
+                (s.keyboard.is_gone, s.keyboard.was_on_display, s.keyboard.told) = (false, false, false);
             }
         })
 }
 
-/// Notes which link has the keyboard. Returns whether that is another one now.
+/// Notes which link has the keyboard. Returns whether that is another one now, or the window has something else to say.
 pub fn link(s: &mut App, tx: &Tx) -> bool {
     let own = |path: &str| path.rsplit('/').next().map(key_of);
     let link = tx.focused_path().zip(tx.focused()).filter(|(path, key)| {
@@ -152,7 +175,7 @@ pub fn link(s: &mut App, tx: &Tx) -> bool {
         tx.focus_visible() && own(path).as_deref() != Some(key)
     });
     let link = link.map(|(path, to)| (path.to_owned(), to.to_owned()));
-    let changed = s.keyboard.link != link;
+    let changed = s.keyboard.link != link || std::mem::take(&mut s.keyboard.says_other);
     s.keyboard.link = link;
     changed
 }
@@ -161,15 +184,29 @@ impl Keyboard {
     pub fn link(&self) -> Option<(&str, &str)> {
         self.link.as_ref().map(|(path, to)| (&**path, &**to))
     }
-
     /// The window is about to be drawn.
     pub fn draws(&self) {
         self.acts.set(false);
     }
 
-    /// Whether the window says that what they type goes nowhere.
-    pub fn says_nowhere(&self) -> bool {
-        self.was_on_display && self.told
+    /// What the window says about where the letters go. `opens_page`: a page is on its way, and gets none that come before it.
+    pub fn says_nowhere(&self, opens_page: bool) -> Option<&'static str> {
+        if self.missed.is_some() {
+            return Some(MISSED);
+        }
+        let opening = "The page is still opening. What you type goes nowhere until it is there.";
+        let words = match (self.was_on_display, opens_page, self.opens) {
+            (false, true, _) => opening,
+            // A terminal and an editor get what is typed for them once they are there.
+            (false, _, true) => return None,
+            _ => NOWHERE,
+        };
+        self.told.then_some(words)
+    }
+
+    /// Nothing took a letter that they typed.
+    pub fn loses_letter(&mut self) {
+        self.told = true;
     }
 
     /// Whether they may not have seen yet that what they typed in is gone.
@@ -340,6 +377,22 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
         s.keyboard.place = None;
     }
     hold(s, tx);
+    if let Some(leaves) = ::display::leaves_keyboard(s) {
+        stays_in_message(s, leaves);
+    }
+    if let Some(saw) = ::display::closed_over(s) {
+        let in_message = s.keyboard.place.as_ref().and_then(message_of).is_some() && tx.text_focused();
+        s.keyboard.closed = in_message.then(|| tx.clock() + ANSWERS);
+        s.keyboard.saw = saw;
+    }
+    s.keyboard.closed.take_if(|until| tx.clock() >= *until);
+    if (s.keyboard.waits_for_a_letter.is_some() || s.keyboard.closed.is_some())
+        && ::display::writable(s).iter().any(|one| !s.keyboard.saw.contains(one))
+    {
+        // Something came to the front that may be what they type for, such as a page with its cursor in a field for a password.
+        goes_nowhere(s, tx);
+        (s.keyboard.waits_for_a_letter, s.keyboard.closed) = (None, None);
+    }
     if ::display::is_opening(s) && !covered(s) {
         // What they opened gets it, and until then nothing else does.
         s.keyboard.opens = true;
@@ -355,9 +408,21 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
         s.keyboard.is_gone |= lost && !covered(s);
         return false;
     }
+    if s.keyboard.missed.take_if(|until| tx.clock() >= *until).is_some() {
+        s.keyboard.says_other = true;
+    }
+    let opened = std::mem::take(&mut s.keyboard.opens);
+    if opened && std::mem::take(&mut s.keyboard.too_early) && tx.focused_path().is_some_and(::display::is_page) {
+        s.keyboard.told = false;
+        s.keyboard.missed = Some(tx.clock() + SAYS);
+        s.keyboard.says_other = true;
+        tx.wake_after(Duration::from_secs_f64(SAYS));
+    }
     // What they opened didn't take the keyboard.
-    let opened_nothing = std::mem::take(&mut s.keyboard.opens) && tx.focused_path().is_none();
-    if opened_nothing || lost && was_in_display(s, last.as_ref()) {
+    let opened_nothing = opened && tx.focused_path().is_none();
+    // Whoever was in a message before the click on a button of the display goes on in that.
+    let goes_on = s.keyboard.waits_for_a_letter.is_some();
+    if !goes_on && (opened_nothing || lost && was_in_display(s, last.as_ref())) {
         goes_nowhere(s, tx);
     }
     if s.keyboard.was_on_display && tx.focused_path().is_none() {
@@ -399,7 +464,7 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
 }
 
 /// Stands above the text box from the first letter that went nowhere, until something has the keyboard.
-pub const NOWHERE: &str = "Nothing has the keyboard, because what you were in is gone. Click where you want to type.";
+pub const NOWHERE: &str = "What you type goes nowhere. Click where you want to type.";
 
 /// Whether they are in something on the display that isn't a chat there.
 pub fn is_in_display(s: &App) -> bool {
@@ -442,7 +507,7 @@ pub fn goes_nowhere(s: &mut App, tx: &mut Tx) {
 pub fn goes_on(s: &mut App) {
     // Where they were has nothing to do with what they type now.
     (s.keyboard.was_on_display, s.keyboard.place, s.keyboard.moved) = (false, None, None);
-    s.keyboard.went = 2;
+    (s.keyboard.went, s.keyboard.told) = (2, false);
 }
 
 /// Whether they pressed a button that is gone now, and `last` had the keyboard before. Whoever did may press Enter again: for a
@@ -466,6 +531,13 @@ fn wakes(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     writes
 }
 
+/// They pressed `ev` while something opens that they opened.
+fn too_early(s: &mut App, ev: &KeyEvent) {
+    let is_lost = approvals::types_words(ev);
+    s.keyboard.told |= is_lost;
+    s.keyboard.too_early |= is_lost && ::display::opens_page(s);
+}
+
 /// A key that nothing took. Of what is gone since the last look here, a word may still be on its way: it goes on in the
 /// message that it was meant for.
 pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -473,6 +545,7 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if ::display::press(s, ev, tx) {
+        too_early(s, ev);
         return true;
     }
     if tx.focused_path().is_none() {
@@ -558,6 +631,29 @@ fn hold(s: &mut App, tx: &mut Tx) {
     let path = tx.focused_path().filter(|path| is_place(path, tx) || ::approvals::is_card(path)).map(str::to_owned);
     let writes = std::mem::take(&mut s.keyboard.writes);
     ::display::hold(s, path.as_deref(), writes, tx);
+}
+
+/// Stands there for so many seconds once the page has the keyboard.
+pub const MISSED: &str = "The page is open now. What you typed before is missing.";
+const SAYS: f64 = 5.0;
+
+/// So many seconds the display may take to close a tab.
+const ANSWERS: f64 = 3.0;
+
+/// The chat in whose message `place` is.
+fn message_of(place: &Place) -> Option<String> {
+    let is_message = !place.answers && !place.written && ::approvals::answer_field(&place.path).is_none();
+    let mut parts = place.path.split('/').filter(|_| is_message);
+    parts.find_map(|part| part.strip_prefix(&foot_key(""))).map(str::to_owned)
+}
+
+/// They looked at something else on the display, or closed it, in the middle of a message. They go on in that with the first
+/// letter. An Enter before it may be for the button once more, and sends nothing.
+fn stays_in_message(s: &mut App, leaves: ::display::Leaves) {
+    let Some(chat) = s.keyboard.wrote_in.take() else { return };
+    if s.chats().contains(&chat) && (leaves == ::display::Leaves::ToAnyChat || chat == s.here()) {
+        s.keyboard.waits_for_a_letter = Some(chat);
+    }
 }
 
 /// Whether the keyboard stays where it is although something came or went in the chats `swapped`: where one types or reads,

@@ -32,24 +32,99 @@ const ELSEWHERE = /\b(ROWS?|COLUMNS?|CELL|INDIRECT|OFFSET|SHEETS?|FORMULATEXT|IS
 
 const columnOf = (letters: string) => [...letters.toUpperCase()].reduce((sum, letter) => sum * 26 + letter.charCodeAt(0) - 64, 0) - 1
 
-/** The same short text for the same long one: an area can be a whole column. Two FNV-1a sums with different factors. */
-function short(text: string) {
-  if (text.length < 40) return text
+/** Two sums of a text: FNV-1a with different factors, mixed once more so that every bit of them counts. */
+function sums(text: string): [number, number] {
   let [one, other] = [2166136261, 2166136261]
   for (let at = 0; at < text.length; at++) {
     one = Math.imul(one ^ text.charCodeAt(at), 16777619)
     other = Math.imul(other ^ text.charCodeAt(at), 1000003)
   }
-  return `${text.length} ${one >>> 0} ${other >>> 0}`
+  const mixed = (sum: number) => {
+    sum = Math.imul(sum ^ (sum >>> 16), 0x45d9f3b)
+    return sum ^ (sum >>> 16)
+  }
+  return [mixed(one), mixed(other)]
 }
+/** The same short text for the same long one. */
+const short = (text: string) => (text.length < 40 ? text : `${text.length} ${sums(text).join(" ")}`)
+
+/** Counts the row of a cell in, so that the same values further down in an area make another sum. */
+const FACTOR = 1664525
+/** What takes it out again: their product is 1 in 32 bits. */
+const BACK = (() => {
+  let back = 1
+  for (let turn = 0; turn < 5; turn++) back = Math.imul(back, 2 - Math.imul(FACTOR, back))
+  return back
+})()
+const powers = [[1], [1]] as [number[], number[]]
+/** `FACTOR` or `BACK` as often as `times` says. */
+function power(which: 0 | 1, times: number) {
+  const all = powers[which]
+  while (all.length <= times) all.push(Math.imul(all.at(-1)!, which ? BACK : FACTOR))
+  return all[times]!
+}
+
+/** The rows of a column added up, in the order in which they are put in, so that any part of it is the difference of two sums.
+ * Running totals name ten thousand parts of the same column. */
+class Column {
+  private readonly one = [0]
+  private readonly other = [0]
+  private readonly count = [0]
+  private readonly unknown = [0]
+  adds = false
+
+  get length() {
+    return this.count.length - 1
+  }
+
+  put(value: unknown, row: number) {
+    const last = this.length
+    const has = value !== undefined && value !== null
+    const [one, other] = has ? sums(JSON.stringify(value)) : [0, 0]
+    this.one.push((this.one[last]! + Math.imul(one, power(0, row))) | 0)
+    this.other.push((this.other[last]! + Math.imul(other, power(0, row))) | 0)
+    this.count.push(this.count[last]! + Number(has))
+    this.unknown.push(this.unknown[last]! + Number(value === undefined))
+  }
+
+  /** Those from number `from` up to `to` that were put in, whose first row is `row`. */
+  part(from: number, to: number, row: number) {
+    if (this.unknown[to]! > this.unknown[from]!) return undefined
+    const between = (sum: number[]) => Math.imul((sum[to]! - sum[from]!) | 0, power(1, row))
+    return [this.count[to]! - this.count[from]!, between(this.one), between(this.other)]
+  }
+}
+
+interface Place {
+  sheet: string
+  row: number
+  column: number
+}
+const nameOf = ({ sheet, row, column }: Place) => `${sheet} ${row} ${column}`
+/** One formula needs the next, and so on, further than functions can call each other. This cell has to be worked out first. */
+class Deep extends Error {
+  /** `path` leads there. */
+  constructor(
+    readonly place: Place,
+    readonly path: string[],
+  ) {
+    super("too deep")
+  }
+}
+const DEEPEST = 100
 
 /** Reads one version of the file. */
 class Reader {
   private readonly byName: Map<string, string>
   private readonly shared = new Map<string, { f: string; row: number; column: number }>()
-  private readonly known = new Map<string, string>()
   private readonly open = new Set<string>()
-  private readonly rows = new Map<string, number[]>()
+  /** What waits for another cell to be worked out first. */
+  private readonly waiting = new Set<string>()
+  /** The results in place of lost values. `undefined`: nobody knows it. */
+  private readonly results = new Map<string, unknown>()
+  private readonly columns = new Map<string, Column>()
+  /** How many rows a sheet has, and in which columns something is. */
+  private readonly sizes = new Map<string, { rows: number; columns: number[] }>()
 
   /** `instead` says what a cell with a lost value has instead, if anybody knows. */
   constructor(
@@ -69,6 +144,22 @@ class Reader {
 
   /** What stands for the result: the formula, and what is in all cells that it names. `undefined`: that can't be told. */
   key(sheet: string, row: number, column: number, cell: Cell): string | undefined {
+    const waits: Deep[] = []
+    for (;;) {
+      const first = waits.at(-1)
+      try {
+        if (!first) return this.keyOf(sheet, row, column, cell)
+        this.result(first.place)
+        waits.pop()!.path.forEach((name) => this.waiting.delete(name))
+      } catch (deep) {
+        if (!(deep instanceof Deep)) throw deep
+        waits.push(deep)
+        deep.path.forEach((name) => this.waiting.add(name))
+      }
+    }
+  }
+
+  private keyOf(sheet: string, row: number, column: number, cell: Cell): string | undefined {
     const at = `${sheet} ${row} ${column}`
     // It is calculated from itself.
     if (this.open.has(at)) return undefined
@@ -112,39 +203,99 @@ class Reader {
     }
   }
 
-  /** What the cells of an area have, row by row. `undefined`: one of them is an error that can't be told apart. */
+  /** What the cells of an area have. `undefined`: one of them is an error that can't be told apart. */
   private values(sheet: string, [y1, x1, y2, x2]: [number, number, number, number]): string | undefined {
-    const name = `${sheet} ${y1} ${x1} ${y2} ${x2}`
-    const known = this.known.get(name)
-    if (known !== undefined) return known
-    const data = this.book.sheets[sheet]!.cellData ?? {}
-    // A column can have a hundred thousand rows, and most formulas name single cells.
-    const sorted = (keys: object | null | undefined) => Object.keys(keys ?? {}).map(Number).sort((a, b) => a - b)
-    const inside = (keys: () => number[], from: number, to: number) =>
-      from === to ? [from] : keys().filter((at) => at >= Math.min(from, to) && at <= Math.max(from, to))
-    const rows = () => {
-      if (!this.rows.has(sheet)) this.rows.set(sheet, sorted(data))
-      return this.rows.get(sheet)!
+    const [top, bottom, left, right] = [Math.min(y1, y2), Math.max(y1, y2), Math.min(x1, x2), Math.max(x1, x2)]
+    if (top === bottom && left === right) {
+      const value = this.value(sheet, top, left)
+      return value === undefined ? undefined : short(JSON.stringify(value))
     }
+    const { rows, columns } = this.size(sheet)
+    const to = Math.min(bottom + 1, rows)
     const all: unknown[] = []
-    for (const row of inside(rows, y1, y2))
-      for (const column of inside(() => sorted(data[row]), x1, x2)) {
-        const cell = data[row]?.[column]
-        const value = this.value(sheet, row, column, cell)
-        if (value === undefined) return undefined
-        if (value !== null) all.push([row - Math.min(y1, y2), column - Math.min(x1, x2), value])
+    for (const column of columns) {
+      if (column < left || column > right || top >= to) continue
+      const part = this.part(sheet, column, top, to)
+      if (!part) return undefined
+      if (part[0]) all.push([column - left, ...part])
+    }
+    return short(JSON.stringify(all))
+  }
+
+  private size(sheet: string) {
+    if (!this.sizes.has(sheet)) {
+      const [columns, rows] = [new Set<number>(), Object.entries(this.book.sheets[sheet]!.cellData ?? {})]
+      for (const [, cells] of rows) for (const column in cells) columns.add(Number(column))
+      const last = rows.reduce((last, [row]) => Math.max(last, Number(row)), -1)
+      this.sizes.set(sheet, { rows: last + 1, columns: [...columns].sort((a, b) => a - b) })
+    }
+    return this.sizes.get(sheet)!
+  }
+
+  /** The rows from `from` up to `to` of a column. */
+  private part(sheet: string, column: number, from: number, to: number) {
+    const { rows } = this.size(sheet)
+    // From the top, or from the bottom when a cell above is being worked out from these.
+    const down = this.added(sheet, column, "down", to, (at) => at, from, to)
+    if (down) return down.part(from, to, from)
+    const up = this.added(sheet, column, "up", rows - from, (at) => rows - 1 - at, from, to)
+    if (up) return up.part(rows - to, rows - from, from)
+    const alone = new Column()
+    for (let row = from; row < to; row++) {
+      const value = this.value(sheet, row, column)
+      if (value === undefined) return undefined
+      alone.put(value, row)
+    }
+    return alone.part(0, to - from, from)
+  }
+
+  /** The sums of a column with the first `count` of its rows, in the order of `rowOf`, for those from `from` up to `to`.
+   * `undefined`: one of them isn't worked out yet, and can't be now. */
+  private added(sheet: string, at: number, way: string, count: number, rowOf: (at: number) => number, from: number, to: number) {
+    const name = `${sheet} ${at} ${way}`
+    let column = this.columns.get(name)
+    if (!column) this.columns.set(name, (column = new Column()))
+    if (column.length < count && !column.adds) {
+      column.adds = true
+      try {
+        while (column.length < count) {
+          const row = rowOf(column.length)
+          const cell = `${sheet} ${row} ${at}`
+          const [has, isOpen] = [this.cellAt(sheet, row, at), this.open.has(cell) || this.waiting.has(cell)]
+          // One that isn't asked for may need the very cell that this is for.
+          if (isFormula(has) && isLost(has!.v) && !this.results.has(cell) && (isOpen || row < from || row >= to)) break
+          column.put(this.value(sheet, row, at), row)
+        }
+      } finally {
+        column.adds = false
       }
-    const values = short(JSON.stringify(all))
-    this.known.set(name, values)
-    return values
+    }
+    return column.length >= count ? column : undefined
+  }
+
+  private cellAt(sheet: string, row: number, column: number) {
+    return this.book.sheets[sheet]!.cellData?.[row]?.[column]
   }
 
   /** `null` for an empty cell, `undefined` for a result that nobody knows. */
-  private value(sheet: string, row: number, column: number, cell: Cell | null | undefined): unknown {
+  private value(sheet: string, row: number, column: number): unknown {
+    const cell = this.cellAt(sheet, row, column)
     if (!isFormula(cell)) return cell?.p?.body?.dataStream?.trimEnd() ?? cell?.v ?? null
-    if (!isLost(cell!.v)) return cell!.v
-    const key = this.key(sheet, row, column, cell!)
-    return key === undefined ? undefined : this.instead(key, `${sheet} ${row} ${column}`)?.v
+    return isLost(cell!.v) ? this.result({ sheet, row, column }) : cell!.v
+  }
+
+  /** What belongs in a cell with a lost value. */
+  private result(place: Place): unknown {
+    const name = nameOf(place)
+    if (this.results.has(name)) return this.results.get(name)
+    // It is calculated from itself.
+    if (this.open.has(name) || this.waiting.has(name)) return undefined
+    if (this.open.size > DEEPEST) throw new Deep(place, [...this.open])
+    const { sheet, row, column } = place
+    const key = this.keyOf(sheet, row, column, this.cellAt(sheet, row, column)!)
+    const result = key === undefined ? undefined : this.instead(key, name)?.v
+    this.results.set(name, result)
+    return result
   }
 }
 

@@ -25,17 +25,19 @@ mod settings;
 mod settled;
 mod steady;
 mod strip;
+mod task;
 #[cfg(test)]
 mod tests;
 mod timeline;
+mod travel;
 mod usage;
 mod waits;
 mod work;
 
 use host::keys::{self, Shortcut};
 use host::{Host, Place, Scene};
-use look::size;
-use rune::{El, Key, KeyEvent, Tx, row};
+use look::{motion, size};
+use rune::{El, Key, KeyEvent, Tx, col, row};
 use types::{Command, Update, tracker};
 
 pub use asks::{
@@ -85,10 +87,14 @@ pub struct State {
     usage: usage::State,
     versions: settings::Versions,
     settings: settings::Page,
+    travel: travel::Travel,
     notes: notes::Notes,
     asks: asks::Asks,
     settled: settled::Settled,
     steady: steady::Steady,
+    tasks: task::Tasks,
+    /// Where a letter goes whose field was closed just then.
+    nowhere: rune::TextEdit,
     pictures: icons::Pictures,
     /// The column in the center while the line is dragged.
     share: Option<f32>,
@@ -335,6 +341,22 @@ impl Places {
     }
 }
 
+/// The window shows something else now: see [`comes`]. It has to call this each time, once [`Host::place`] says where.
+pub use travel::went;
+
+/// Lets `page` come into sight from the side where its button lies on the strip.
+pub fn comes<H: ProjectsHost>(s: &H, page: El) -> El {
+    motion::comes(page, travel::now(s).and_then(|travel| travel.from))
+}
+
+/// The same for the messages of a conversation, when another one of the same project was there before.
+pub fn messages_come<H: ProjectsHost>(s: &H, messages: El) -> El {
+    match travel::now(s) {
+        Some(travel) if travel.within => motion::comes(messages, travel.from),
+        _ => messages,
+    }
+}
+
 /// The page that is open when no session is: home, or the ones for usage and settings.
 pub fn page<H: ProjectsHost>(s: &H) -> Place {
     match s.projects().page {
@@ -399,6 +421,7 @@ pub fn beside<H: ProjectsHost>(s: &H, width: f32) -> f32 {
 
 /// Hides the channels beside the session, or shows them again. Without room for them there, they come and go over it.
 fn toggle_channels<H: ProjectsHost>(s: &mut H) {
+    rename::ends_in_the_list(s);
     let place = s.place();
     let state = s.projects_mut();
     if state.hidden || !state.narrow.get() {
@@ -421,7 +444,11 @@ pub fn side<H: ProjectsHost>(s: &H) -> El {
     let look = s.look();
     let mut side = row().h_full().shrink_by(0.0).child(strip::view(s)).child(look::line_down(look));
     if open(s).is_some() && !s.projects().narrow.get() {
-        side = side.child(channels::view(s)).child(look::line_down(look));
+        // Its ground is there at once, or it would lie over the strip while it glides.
+        let list =
+            motion::comes(col().key("channels-come").h_full().child(channels::view(s)), Some(motion::From::Left));
+        let ground = col().key("channels-side").h_full().shrink_by(0.0).fill(look.side).clip_x();
+        side = side.child(ground.child(list)).child(look::line_down(look));
     }
     with_layers(s, side)
 }
@@ -434,7 +461,7 @@ pub fn covers<H: ProjectsHost>(s: &H) -> bool {
 /// Whether the folded channels, the palette or a menu is open, so that nobody reads or presses what is behind it. A note in
 /// the corner leaves the rest as it was.
 pub fn is_open<H: ProjectsHost>(s: &H) -> bool {
-    channels_over(s) || s.projects().finder.is_some() || s.projects().menu.is_some()
+    channels_over(s) || s.projects().finder.is_some() || s.projects().menu.is_some() || task::is_open(s)
 }
 
 /// Whether the search or the palette is open. It has the keyboard then.
@@ -447,7 +474,7 @@ pub const LAYER: &str = "over-the-window";
 
 /// Hangs the menus, the palette and the notes on `on`, over the whole window.
 pub fn with_layers<H: ProjectsHost>(s: &H, on: El) -> El {
-    let over = [channels::over(s), menu::view(s), finder::view(s), notes::view(s)];
+    let over = [channels::over(s), task::layer(s), menu::view(s), finder::view(s), notes::view(s)];
     over.into_iter().flatten().fold(on, |on, layer| on.portal(LAYER, layer))
 }
 
@@ -528,11 +555,13 @@ pub fn shows_itself<H: ProjectsHost>(s: &H, update: &Update) -> bool {
 /// Takes in what the tracker says about a change of this part. New records are in the store already.
 pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &tracker::Update, _: &mut Tx) {
     asks::hear_tracker(s, update);
+    task::hear_tracker(s, update);
     finder::stirred(s);
 }
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
+    travel::poll(s);
     let mut changed = false;
     if s.projects().read.is_none() {
         changed = true;
@@ -552,6 +581,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     usage::poll(s, tx);
     changed |= settings::poll(s, tx) | settings::poll_page(s, tx);
     changed |= asks::poll(s, tx);
+    changed |= task::poll(s);
     changed |= read_thread(s);
     changed |= notes::poll(s, tx);
     changed |= steady::poll(s, tx);
@@ -608,6 +638,9 @@ fn read_thread<H: ProjectsHost>(s: &mut H) -> bool {
 pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let talks = matches!(s.place(), Place::Session(_));
     // What is behind the palette or a menu doesn't move.
+    if task::is_open(s) {
+        return false;
+    }
     let covered = s.projects().finder.is_some() || s.projects().menu.is_some();
     let is = |keys: &[Shortcut]| keys.iter().any(|key| key.is(ev, tx));
     let (commands, searches) = (is(&[keys::PALETTE, keys::HELP, keys::COMMANDS]), is(&[keys::SEARCH, keys::GO_TO]));
