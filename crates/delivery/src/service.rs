@@ -466,7 +466,13 @@ impl Service {
             };
             format!("{letters}, because OpenCode hasn't told yet which conversations there are.")
         });
-        let parts = self.problems.iter().map(|(part, words)| (about(part), words.clone()));
+        // One that doesn't run can't be reached either.
+        let runs = !self.problems.contains_key(TRACKER);
+        let parts = self
+            .problems
+            .iter()
+            .filter(|(part, _)| runs || **part != "tracker")
+            .map(|(part, words)| (about(part), words.clone()));
         let asked = asked.map(|words| (About::Held, words.clone()));
         let letters = lost.cloned().chain(unclear).chain(unlisted).map(|words| (About::Letters, words));
         parts.chain(asked).chain(letters).map(|(about, words)| Problem { about, words }).collect()
@@ -672,7 +678,7 @@ impl Service {
         let notice = Notice {
             key: KEY.into(),
             kind: Kind::Failure,
-            title: "The tracker doesn't run".into(),
+            title: "Tasks, reactions and reminders don't work right now".into(),
             text: why.to_owned(),
             text_when_locked: String::new(),
             opens: Opens::Home,
@@ -2255,7 +2261,8 @@ fn in_both_ways(problems: Vec<Problem>) -> [Told; 2] {
 fn about(part: &str) -> About {
     match part {
         "harness" => About::Agents,
-        TRACKER | "tracker" => About::Tracker,
+        TRACKER => About::NoTracker,
+        "tracker" => About::Tracker,
         "desktop" => About::Notifications,
         "sounds" => About::Sounds,
         "awake" => About::Sleep,

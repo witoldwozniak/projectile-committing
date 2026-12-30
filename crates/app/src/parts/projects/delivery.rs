@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
+use delivery::files::last_line;
 use delivery::notices::{Kind, Notice, Opens};
 use delivery::windows::{About, Connection, Problem, Said, Told};
 use host::{Host as _, Place};
@@ -41,8 +42,12 @@ enum News {
     There,
     Told(Told),
     Gone,
-    /// Nothing was heard of it for a while, and why.
-    Away(String),
+    /// Nothing was heard of it for a while, and why. One that doesn't run was started several times by then, and `last` is
+    /// the last line of its log.
+    Away {
+        why: String,
+        last: Option<String>,
+    },
     /// This answer to a note didn't get through.
     NotSaid(String),
 }
@@ -58,6 +63,8 @@ pub struct Link {
     problems: Vec<Problem>,
     /// Nothing is heard of it, and why.
     away: Option<String>,
+    /// The last line of its log, when it doesn't run.
+    last: Option<String>,
 }
 
 impl Link {
@@ -79,6 +86,11 @@ impl Link {
     #[cfg(test)]
     pub fn is_away(&mut self, why: &str) {
         self.away = Some(why.into());
+    }
+
+    #[cfg(test)]
+    pub fn does_not_start(&mut self, last: &str) {
+        (self.away, self.last) = (Some("isn't running".into()), Some(last.into()));
     }
 
     pub fn say(&self, said: Said) {
@@ -187,7 +199,8 @@ fn keep_connected(
                 Err(RecvTimeoutError::Timeout) => {
                     if silent.is_some_and(|since| since.elapsed() >= patience) {
                         silent = None;
-                        if !news(News::Away(why.clone())) {
+                        let last = (!there).then(|| last_line(&folder.join("delivery.log"))).flatten();
+                        if !news(News::Away { why: why.clone(), last }) {
                             return;
                         }
                     }
@@ -242,7 +255,7 @@ fn hear(s: &mut App, news: News, tx: &mut Tx) {
     match news {
         News::There => {
             s.projects.delivery.told_versions = false;
-            s.projects.delivery.away = None;
+            (s.projects.delivery.away, s.projects.delivery.last) = (None, None);
             projects::delivers(s, true);
         }
         News::Gone => {
@@ -252,7 +265,9 @@ fn hear(s: &mut App, news: News, tx: &mut Tx) {
             // It asks its questions again when it is back. Until then nobody would hear the answer.
             projects::questions_gone(s);
         }
-        News::Away(why) => s.projects.delivery.away = Some(why),
+        News::Away { why, last } => {
+            (s.projects.delivery.away, s.projects.delivery.last) = (Some(why), last);
+        }
         News::NotSaid(key) => {
             projects::not_passed_on(s, &key);
             s.say("Your answer didn't get through, because the program that delivers to agents isn't running.".into());
@@ -288,12 +303,24 @@ pub fn away(s: &App) -> Option<&str> {
     s.projects.delivery.away.as_deref()
 }
 
+/// Why the program that delivers doesn't start, in its own words.
+pub fn fails(s: &App) -> Option<String> {
+    let last = s.projects.delivery.last.as_ref()?;
+    Some(format!("What passes them on stops right after each start. It says: {last}"))
+}
+
+/// Why the tracker doesn't start, once it was tried several times.
+pub fn tracker_fails(s: &App) -> Option<&str> {
+    let problems = &s.projects.delivery.problems;
+    problems.iter().find(|problem| problem.about == About::NoTracker).map(|problem| &*problem.words)
+}
+
 /// What is wrong with what is done with messages. What the window says about itself isn't said again.
 /// `no_tracker`: it says already that the tracker is away.
 pub fn trouble(s: &App, no_tracker: bool) -> Vec<String> {
     let link = &s.projects.delivery;
     let same = |problem: &&Problem| {
-        s.store.offline.as_ref() == Some(&problem.words) || no_tracker && problem.about == About::Tracker
+        s.store.offline.as_ref() == Some(&problem.words) || no_tracker && matches!(problem.about, About::Tracker | About::NoTracker)
             // Its note says it in the same words, and can be answered.
             || problem.about == About::Held && projects::asks_in_a_note(s, &problem.words)
     };
@@ -301,7 +328,7 @@ pub fn trouble(s: &App, no_tracker: bool) -> Vec<String> {
     let words = |problem: &Problem| {
         // What it couldn't pass on says so itself.
         let about = match problem.about {
-            About::Agents | About::Tracker => "Reactions and replies may not reach the agents. ",
+            About::Agents | About::Tracker | About::NoTracker => "Reactions and replies may not reach the agents. ",
             _ => "",
         };
         format!("{about}The program that delivers to agents says: {}", problem.words)
@@ -393,10 +420,14 @@ mod tests {
             link.connect(folder.clone(), Duration::from_millis(50), std::sync::Arc::new(|| {}));
             link
         };
-        let away = |why: &str| News::Away(why.into());
+        let away = |why: &str| News::Away { why: why.into(), last: None };
         assert_eq!(next(&connected()), away("isn't running"));
         drop(UnixListener::bind(&socket).unwrap());
         assert_eq!(next(&connected()), away("isn't running"));
+        std::fs::write(folder.join("delivery.log"), "The disk is full.\n").unwrap();
+        let last = Some("The disk is full.".into());
+        assert_eq!(next(&connected()), News::Away { why: "isn't running".into(), last });
+        std::fs::remove_file(folder.join("delivery.log")).unwrap();
         std::fs::remove_file(&socket).unwrap();
         let hangs = UnixListener::bind(&socket).unwrap();
         let link = connected();
