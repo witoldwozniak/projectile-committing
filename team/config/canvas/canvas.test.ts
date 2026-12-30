@@ -259,13 +259,28 @@ describe("store", () => {
 		expect(storage.kept.size).toBe(0)
 	})
 
-	test("conversations deleted while nobody listened are forgotten, and no others", async () => {
+	test("conversations deleted while nobody listened are forgotten after a week, and no others", async () => {
 		const storage = slow()
 		for (const key of ["ses_1", "ses_2", "ses_3", "ses_4"]) storage.kept.set(key, EMPTY)
-		const store = new Store(storage, async () => {})
-		await store.forgetUnless(async (session) => session === "ses_3")
-		expect([...storage.kept.keys()]).toEqual(["ses_3"])
-		await expect(store.forgetUnless(() => Promise.reject(new Error("no answer")))).rejects.toThrow("no answer")
-		expect(storage.kept.size).toBe(1)
+		const day = 24 * 60 * 60_000
+		/** The server starts on that day, and knows these. */
+		const starts = async (at: number, ...known: string[]) => {
+			const store = new Store(storage, async () => {})
+			await store.forgetUnless(async (session) => known.includes(session), at * day)
+			return store
+		}
+		const left = () => [...storage.kept.keys()].filter((key) => key.startsWith("ses_"))
+		// None is sent yet in 1, 2 and 4: their displays stay.
+		const store = await starts(1, "ses_3")
+		expect(left()).toEqual(["ses_1", "ses_2", "ses_3", "ses_4"])
+		// 1 gets a message, and 2 another tab.
+		await store.change("ses_2", (canvas) => show(canvas, file("a"), false, user))
+		await starts(5, "ses_1", "ses_3")
+		await starts(8, "ses_1", "ses_3")
+		expect(left()).toEqual(["ses_1", "ses_2", "ses_3"])
+		await starts(12, "ses_1", "ses_3")
+		expect([...storage.kept.keys()]).toEqual(["ses_1", "ses_3"])
+		await expect(new Store(storage, async () => {}).forgetUnless(() => Promise.reject(new Error("no answer")))).rejects.toThrow("no answer")
+		expect(storage.kept.size).toBe(2)
 	})
 })
