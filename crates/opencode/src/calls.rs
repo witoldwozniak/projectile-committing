@@ -1600,7 +1600,10 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
         Err(error) if error.status() == Some(404) => false,
         Err(error) => return Err(error.into()),
     };
-    if told || inbox(server, session).await?.iter().any(|row| row["id"] == **id) {
+    let rows = inbox(server, session).await?;
+    let waits = |id: &str| rows.iter().any(|row| row["id"] == *id);
+    // Another window can also have had the message read that lay there.
+    if told || waits(id) || waiting.as_ref().is_some_and(|message| !waits(message)) {
         return Ok(());
     }
     if *stop {
@@ -3251,6 +3254,28 @@ pub(crate) mod tests {
             let asked = asked.lock().unwrap();
             let last = |what: &str| asked.iter().rposition(|asked| asked.contains(what)).unwrap();
             assert!(!first || last("/interrupt") > last("/prompt"), "it is stopped once more: {asked:?}");
+        }
+    }
+
+    /// A note that it goes on after a restart would stay, and the conversation would count as cut off.
+    #[test]
+    fn a_session_whose_message_was_read_meanwhile_is_left_alone() {
+        for is_there in [true, false] {
+            let (server, asked) = played(move |_, words| match words {
+                "GET /api/session/s/message/g" => Some((404, json!({"_tag": "NotFound", "message": "No."}))),
+                "GET /api/session/s/inbox" => {
+                    Some((200, json!({"data": if is_there { vec![row("m")] } else { Vec::new() }})))
+                }
+                _ => Some((200, json!({"data": {}}))),
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let note = Note { restart: true, restarts: 1, ..Note::default() };
+            let (id, model, waiting, why) = ("g".into(), None, Some("m".into()), Why::Restart(note.into()));
+            let go_on = GoOn { session: "s".into(), stop: false, id, model, waiting, why, failed: 0 };
+            calls(Call { ticket: None, what: What::GoOn(go_on.into()) });
+            while !matches!(heard.recv_timeout(Duration::from_secs(20)).unwrap(), Heard::WentOn { .. }) {}
+            let wrote = asked.lock().unwrap().iter().any(|asked| !asked.starts_with("GET"));
+            assert_eq!(wrote, is_there, "{:?}", asked.lock().unwrap());
         }
     }
 

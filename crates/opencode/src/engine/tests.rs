@@ -1812,6 +1812,26 @@ fn a_message_that_another_window_took_back_or_had_read_is_not_waited_for() {
     }
 }
 
+/// Which messages were left is asked of one conversation after the other, so the answer can be older than an event.
+#[test]
+fn a_message_that_was_read_before_the_answer_about_it_came_is_not_waited_for() {
+    let at = now();
+    for (message, waits) in [("msg_a", false), ("msg_b", true)] {
+        let (mut code, asked) = asking();
+        let mut window = Window::default();
+        code.send(Command::GoOnAfterRestart(true));
+        comes_back(&mut code, vec![ran("ses_a", at - 9, Some(at - 5), json!({}))]);
+        event(&mut code, "session.inbox.delivered", json!({"sessionID": "ses_a", "inboxID": message}));
+        event(&mut code, "session.execution.started", json!({"sessionID": "ses_a"}));
+        event(&mut code, "session.execution.succeeded", json!({"sessionID": "ses_a"}));
+        code.hear_info(theirs::parse_session(&ran("ses_a", at - 3, Some(at - 2), json!({}))));
+        asked.take(&code);
+        code.hear_call(Heard::Unread { left: vec![("ses_a".into(), "msg_a".into())] });
+        assert_eq!(halt(window.hear(&mut code), "ses_a").is_some(), waits, "{message}");
+        assert_eq!(asked.has(&code, "go on ses_a"), waits, "{message}");
+    }
+}
+
 #[test]
 fn a_server_that_goes_on_by_itself_is_stopped_when_the_person_does_not_want_that() {
     for go_on in [true, false] {
