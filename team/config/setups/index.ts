@@ -18,6 +18,7 @@ import { judge, reaches } from "./judge.ts"
 import { kept as setupThatCounts } from "./kept.ts"
 import { loses } from "./made.ts"
 import { forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
+import { Pauses } from "./pauses.ts"
 import { type Env, hidden, hiddenIn, run } from "./run.ts"
 import { own as ownPass, Secrets } from "./secrets.ts"
 import { Problem } from "./setup.ts"
@@ -25,6 +26,7 @@ import { Settings } from "./settings.ts"
 import { first, kept, shells as sharedShells } from "./shells.ts"
 import { refusing, stopping } from "./shims.ts"
 import { look, type Tool } from "./tools.ts"
+import { repository } from "./repository.ts"
 import { refused, type Thread } from "./threads.ts"
 import { Tracker } from "./tracker.ts"
 import { worktrees } from "./worktree.ts"
@@ -67,6 +69,7 @@ const RPC = {
 		take_sign_in: { input: { type: "object", properties: { token: text, agents: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		take_github_token: { input: { type: "object", properties: { token: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
+		repository: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object", properties: { state: text, says: maybe }, required: ["state", "says"], additionalProperties: false } },
 		take_setups: { input: { type: "object", properties: { before: answer, setups: answer }, required: ["before", "setups"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		leave_setups: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		allow_envrc: { input: { type: "object", properties: { file: text, mark: text }, required: ["file", "mark"], additionalProperties: false }, output: answer, errors: { refused: answer } },
@@ -177,6 +180,7 @@ const plugin: Plugin.Plugin = {
 					throw problem instanceof Problem ? error("refused", hidden(problem.message, hiding()), {}) : problem
 				}
 			},
+			repository: async () => (await repository(directory, process.env)) as any,
 			version: async () => ({ version: VERSION, github: gitHub() !== undefined, agents: secrets.told }) as any,
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})
@@ -536,12 +540,20 @@ const plugin: Plugin.Plugin = {
 			}
 			/** Tells the user in the timeline, once for each token, that it ends soon. */
 			let toldOf: string | undefined
+			const pauses = new Pauses()
 			const endsSoon = async (sessionID: string) => {
 				const ends = secrets.endsSoon()
 				if (ends === undefined || ends === toldOf || Object.keys(file.of(home).all.secrets).length === 0) return
+				if (pauses.waits(ends)) return
 				const project = await tracker.project(sessionID, home)
 				if (!project) return
-				await tracker.asked(sessionID, `event_pass_${ends}`, { project, text: `The agents' sign-in at Proton Pass ends on ${ends}. Renew it on the page "What agents have to work with"`, why: "After that, no command of an agent runs in a project that has secrets.", at: Date.now() })
+				const text = `The agents' sign-in at Proton Pass ends on ${ends}. Renew it on the page "What agents have to work with"`
+				try {
+					await tracker.asked(sessionID, ["pass", ends], { project, text, why: "After that, no command of an agent runs in a project that has secrets.", at: Date.now() })
+				} catch (problem) {
+					pauses.tries(ends)
+					throw problem
+				}
 				toldOf = ends
 			}
 			keep(await ctx.session.hook("prompt", async ({ sessionID }) => {

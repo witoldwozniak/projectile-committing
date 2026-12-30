@@ -298,7 +298,12 @@ impl Listener {
         self.harness.folders.write().expect("nobody panics while holding it").extend(folders);
         let mut read = false;
         for update in updates {
-            read |= self.limits_in(&update);
+            if self.limits_in(&update) {
+                // They are for the phone. In the store they would tell when a used-up limit renews, and a notification that was
+                // sent without that would be sent again.
+                read = true;
+                continue;
+            }
             self.blind.hear(update).into_iter().for_each(|update| self.store.apply(update));
         }
         if read {
@@ -408,6 +413,27 @@ mod tests {
             questions: Arc::default(),
             chosen: Chosen::read(&folder.join("settings.json")).unwrap(),
         }
+    }
+
+    /// A notification about a used-up limit is known by when that renews, as the provider's refusal said it.
+    #[test]
+    fn a_limit_that_the_phone_asked_for_changes_no_notification() {
+        let folder = Folder::new();
+        let mut listener = listener(&folder.0);
+        let used_up = types::UsedUp { provider: "pond".into(), limit: Some("Week".into()), renews: None };
+        let halted = Some(types::Halted { why: types::Halt::UsedUp(used_up), until: None });
+        listener.hear(vec![Update::Session(Box::new(Session { id: "ses_a".into(), halted, ..Session::default() }))]);
+        let about = |listener: &Listener| {
+            let all = notes::wanted(&listener.store, &types::Settings::default(), 0, 1);
+            all.into_iter().map(|note| note.about).collect::<Vec<_>>()
+        };
+        let before = about(&listener);
+        assert_eq!(before.len(), 1);
+        let limit = types::Limit { name: "Week".into(), used_up: true, renews: Some(9), ..types::Limit::default() };
+        let plan = types::Plan { provider: "pond".into(), limits: vec![limit], ..types::Plan::default() };
+        listener.hear(vec![Update::Limits(vec![plan])]);
+        assert_eq!(about(&listener), before);
+        assert_eq!(listener.limits().limits.plans.len(), 1, "the phone gets them");
     }
 
     #[test]
