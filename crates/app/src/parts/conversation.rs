@@ -59,6 +59,8 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// The messages of `session`, under `header`.
 pub fn view(s: &App, session: &str, header: Option<El>) -> El {
     let messages = ::conversation::view(s, session);
+    // On the display they come with their tab.
+    let messages = if header.is_some() { ::projects::messages_come(s, messages) } else { messages };
     col()
         .key(format!("chat-of-{session}"))
         .grow(1.0)
