@@ -90,17 +90,24 @@ fn without_a_result_there_is_no_tie() {
     assert_eq!(offered([TaskState::Failed, TaskState::Done, TaskState::Failed]), [true, true]);
 }
 
-/// The winner's task goes on after the choice. What it said as an attempt stays, and the rest stands for itself.
+/// The winner's task goes on after the choice. What it said as an attempt stays, and the rest stands for itself. The events of
+/// that are made as the program for tasks makes them, in the name of the Worker and of the Coordinator.
 #[test]
 fn what_becomes_of_the_winner_is_said_apart_from_its_attempt() {
     use TaskState::{Done, Failed, NeedsUser, Working};
-    type Goes<'a> = &'a [(TaskState, Option<Happened>)];
-    let shown = |goes: Goes| {
+    let (worker, lead) = (crate::scenes::session("lamp", 0), "ses_coordinator".to_owned());
+    let long = "Make the lamp turn once every ten seconds. ".repeat(9);
+    type Says<'a> = Option<(&'a String, Happened)>;
+    type Goes<'a> = &'a [(TaskState, Says<'a>)];
+    let shown = |goal: &str, goes: Goes| {
         let mut window = decided(Look::dark());
         for (now, says) in goes {
-            state(&mut window, "lamp", 0, "Make the lamp turn", *now);
-            if let Some(what) = says {
-                crate::scenes::says(&mut window, "lamp", 0, *what, "It went on.", Some("The branch is protected."));
+            state(&mut window, "lamp", 0, goal, *now);
+            if let Some((by, what)) = says {
+                let cut: String = goal.chars().take(120).collect();
+                let goal = if cut == goal { cut } else { format!("{}…", cut.trim_end()) };
+                let text = format!("{goal}: The branch is protected.");
+                crate::scenes::says_as(&mut window, by, "lamp", 0, *what, &text, None);
             }
         }
         let mut drawn = draw(window, SIZE, one);
@@ -109,23 +116,57 @@ fn what_becomes_of_the_winner_is_said_apart_from_its_attempt() {
         assert_eq!(shown.matches("says it is done").count(), 2, "{goes:?}\n{shown}");
         (shown, drawn.find("duel-next").is_some())
     };
-    let cases: [(Goes, &str, bool); 6] = [
+    let done = (Done, Some((&worker, Happened::Finished)));
+    let review = "the work waits for the review and the merge.";
+    let failed = "But its agent couldn't bring the work to the review: The branch is protected.";
+    let cases: [(Goes, &str, bool); 9] = [
         (&[], "You chose A. Its work goes on to review.", false),
         (&[(Working, None)], "You chose A. Its agent prepares the work for the review now.", false),
         (&[(NeedsUser, None)], "prepares the work for the review and needs you.", true),
-        (&[(Failed, Some(Happened::Failed))], "couldn't bring the work to the review: The branch is protected.", true),
-        (&[(Done, Some(Happened::Finished))], "the work waits for the review and the merge.", false),
+        (&[(Failed, Some((&worker, Happened::Failed)))], failed, true),
+        (&[done], review, false),
+        (&[done, (Done, Some((&lead, Happened::Merged)))], "You chose A. Its work is merged.", false),
         (
-            &[(Done, Some(Happened::Finished)), (Done, Some(Happened::Merged))],
-            "You chose A. Its work is merged.",
+            &[done, (Done, Some((&lead, Happened::Merged))), (Done, Some((&lead, Happened::Undone)))],
+            "taken back",
             false,
         ),
+        // Every agent can write that, and only the Coordinator merges.
+        (&[done, (Done, Some((&worker, Happened::Merged)))], review, false),
+        (&[(Done, Some((&"ses_other".to_owned(), Happened::Finished)))], "Its work goes on to review.", false),
     ];
-    for (goes, wanted, leads) in cases {
-        let (shown, next) = shown(goes);
-        assert!(shown.contains(wanted), "{wanted}: {shown}");
-        assert_eq!(next, leads, "{wanted}");
+    for goal in ["Make the lamp turn", &long] {
+        for (goes, wanted, leads) in cases {
+            let (shown, next) = shown(goal, goes);
+            assert!(shown.contains(wanted), "{wanted}: {shown}");
+            assert_eq!(next, leads, "{wanted}");
+        }
     }
+}
+
+/// Another attempt is picked while the question about the first one stands there.
+#[test]
+fn a_changed_mind_can_be_confirmed() {
+    let mut drawn = draw(waits(Look::dark()), SIZE, one);
+    read(&mut drawn);
+    for best in ["duel-best-A", "duel-best-C"] {
+        click(&mut drawn, best);
+        look(&mut drawn);
+    }
+    click(&mut drawn, "duel-sure");
+    assert_eq!(choices(&drawn.state), [], "it had just appeared");
+    read(&mut drawn);
+    click(&mut drawn, "duel-sure");
+    assert_eq!(choices(&drawn.state), [Verdict::Winner(attempt("lamp", 2))]);
+}
+
+/// No note comes for it while the duel is on screen.
+#[test]
+fn an_attempt_that_needs_the_user_says_so_when_it_is_out_of_sight() {
+    let mut drawn = draw(runs(Look::dark()), (620.0, 760.0), one);
+    look(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(said.contains("Go to attempt C needs you") && !said.contains("attempt A needs you"), "{said}");
 }
 
 #[test]

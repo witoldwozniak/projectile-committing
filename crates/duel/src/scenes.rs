@@ -103,6 +103,9 @@ pub(crate) fn empty(look: Look) -> Window {
         types::Project { id: "p".into(), name: "lighthouse".into(), directory: HOME.into(), ..Default::default() };
     hear(&mut window, Update::Projects(vec![project]));
     window.store.arrange(&[HOME.to_owned()]);
+    let coordinator =
+        types::Session { id: "ses_coordinator".into(), directory: HOME.into(), ..types::Session::default() };
+    hear(&mut window, Update::Session(Box::new(coordinator)));
     let project = Project { name: "lighthouse".into(), directory: HOME.into(), state: ProjectState::Active };
     record(&mut window, PROJECT, Author::User, Content::Project(project));
     let provider = |id: &str, name: &str, subscription| Provider {
@@ -218,6 +221,19 @@ pub(crate) fn state(window: &mut Window, name: &str, at: usize, goal: &str, stat
 }
 
 pub(crate) fn says(window: &mut Window, name: &str, at: usize, what: Happened, text: &str, why: Option<&str>) {
+    says_as(window, "tasks", name, at, what, text, why);
+}
+
+/// The same, made by the conversation `by`. After the choice the program for tasks doesn't sign any more.
+pub(crate) fn says_as(
+    window: &mut Window,
+    by: &str,
+    name: &str,
+    at: usize,
+    what: Happened,
+    text: &str,
+    why: Option<&str>,
+) {
     let event = Event {
         project: PROJECT.into(),
         task: Some(attempt(name, at)),
@@ -230,10 +246,10 @@ pub(crate) fn says(window: &mut Window, name: &str, at: usize, what: Happened, t
         at: BEGAN + 50 * MINUTE,
     };
     let id = format!("event_{name}_{at}_{}", window.part.revision);
-    record(window, &id, Author::Agent("tasks".into()), Content::Event(event));
+    record(window, &id, Author::Agent(by.into()), Content::Event(event));
 }
 
-const GOAL: &str = "Make the lamp turn once every ten seconds, and stop it when the door is open.";
+pub(crate) const GOAL: &str = "Make the lamp turn once every ten seconds, and stop it when the door is open.";
 
 /// All three are through, and one of them failed.
 pub(crate) fn through(window: &mut Window, name: &str, goal: &str) {
@@ -345,8 +361,8 @@ pub(crate) fn stuck(look: Look) -> Window {
     };
     let task = Task { state: TaskState::Failed, ..*task };
     record(&mut window, &id, Author::Agent("tasks".into()), Content::Task(Box::new(task)));
-    let why = "The server refuses the branch, because it is protected.";
-    says(&mut window, "lamp", 0, Happened::Failed, "The pull request couldn't be opened.", Some(why));
+    let words = format!("{GOAL}: The server refuses the branch, because it is protected.");
+    says_as(&mut window, &session("lamp", 0), "lamp", 0, Happened::Failed, &words, None);
     window
 }
 

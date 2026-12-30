@@ -6,7 +6,7 @@ use rune::{El, TextEdit, Tx, col, row, spacer};
 use rune_kit::TextArea;
 use rune_kit::diff::DiffView;
 use types::blind::is_open;
-use types::tracker::{self, Content, Duel, Happened, Task, TaskState, Verdict};
+use types::tracker::{self, Author, Content, Duel, Happened, Record, Task, TaskState, Verdict};
 
 use crate::{Changes, DuelHost, bits, event, stands, task, was_read};
 
@@ -62,7 +62,7 @@ pub fn view<H: DuelHost>(s: &H, id: &str) -> El {
     let columns = row().key(format!("duel-columns-{id}")).w_full().grow(1.0).min_h(0.0).scroll_x().children(columns);
     let foot = if open { choice(s, id, duel, through) } else { verdict(s, duel) };
     let needs = NARROW * duel.attempts.len() as f32;
-    let all = s.duels().wide.get(id).filter(|wide| **wide < needs).map(|_| leads::<H>(look, id, duel));
+    let all = s.duels().wide.get(id).filter(|wide| **wide < needs).map(|_| leads(s, id, duel, open));
     let wanted = id.to_owned();
     col()
         .key(format!("duel-{id}"))
@@ -83,12 +83,18 @@ pub fn view<H: DuelHost>(s: &H, id: &str) -> El {
 }
 
 /// How many attempts there are and a way to each, where not all of them fit side by side.
-fn leads<H: DuelHost>(look: &Look, id: &str, duel: &Duel) -> El {
-    let to = (0..duel.attempts.len()).map(|at| {
+/// One that needs the user says so here, because it may be out of sight.
+fn leads<H: DuelHost>(s: &H, id: &str, duel: &Duel, open: bool) -> El {
+    let look = s.look();
+    let to = duel.attempts.iter().enumerate().map(|(at, attempt)| {
         let letter = bits::letter(at);
+        let waits = open && task(s, attempt).is_some_and(|(_, task)| task.state == TaskState::NeedsUser);
+        let words = if waits { format!("{letter} needs you") } else { letter.to_string() };
         let columns = format!("duel-columns-{id}");
-        look::button(look, &format!("duel-to-{letter}"), &letter.to_string())
-            .label(format!("Go to attempt {letter}"))
+        let button = look::button(look, &format!("duel-to-{letter}"), &words);
+        let button = if waits { button.border(size::LINE, look.waits) } else { button };
+        button
+            .label(format!("Go to attempt {words}"))
             // Each is as narrow as it gets, because they don't fit.
             .on_press(move |_: &mut H, tx: &mut Tx| tx.scroll_to_x(columns.clone(), NARROW * at as f32))
     });
@@ -374,9 +380,18 @@ fn choice<H: DuelHost>(s: &H, id: &str, duel: &Duel, through: bool) -> El {
 /// pressed, and so it gets the keyboard, on what changes nothing.
 fn asks<H: DuelHost>(s: &mut H, id: &str, verdict: Verdict, tx: &mut Tx) {
     let state = s.duels_mut();
-    state.since.remove(&format!("sure-{id}"));
+    state.since.remove(&sure_name(id, &verdict));
     state.chooses.insert(id.to_owned(), verdict);
     tx.focus_in(format!("duel-{id}"), "duel-back", tx.by_keys());
+}
+
+/// The name of the question. Another one can take its place while it stands there.
+fn sure_name(id: &str, verdict: &Verdict) -> String {
+    match verdict {
+        Verdict::Winner(winner) => format!("sure-{id}-{winner}"),
+        Verdict::Tie => format!("sure-{id}-tie"),
+        Verdict::None => format!("sure-{id}-none"),
+    }
 }
 
 fn sure<H: DuelHost>(s: &H, id: &str, duel: &Duel, verdict: &Verdict) -> El {
@@ -392,7 +407,7 @@ fn sure<H: DuelHost>(s: &H, id: &str, duel: &Duel, verdict: &Verdict) -> El {
         Verdict::None => ("Nobody's work goes on.".to_owned(), "Yes, none".to_owned()),
     };
     let words = format!("{words} Then you see whose each one is, so you can't change it afterwards.");
-    let name = format!("sure-{id}");
+    let name = sure_name(id, verdict);
     let (chosen, seen, verdict) = (id.to_owned(), name.clone(), verdict.clone());
     let yes = look::button(look, "duel-sure", &yes).fill(look.accent).on_press(move |s: &mut H, _: &mut Tx| {
         if was_read(s, &seen) {
@@ -418,27 +433,57 @@ fn sure<H: DuelHost>(s: &H, id: &str, duel: &Duel, verdict: &Verdict) -> El {
     stands::<H>(foot(look).role("alert").child(words).child(back).child(yes), name)
 }
 
-/// What became of the winner's work after the choice.
+/// Whether `author` leads the project of the winner's `task`: only the Coordinator's conversation merges. Every agent can
+/// write an event that says so, but none in another one's name.
+fn leads_project<H: DuelHost>(s: &H, author: &Author, task: &Task) -> bool {
+    let Author::Agent(session) = author else { return false };
+    let Some(info) = s.store().session(session).filter(|info| info.parent.is_none()) else { return false };
+    // A Worker that the user started without a Coordinator stands under none either.
+    let works =
+        |record: &Record| matches!(&record.content, Content::Task(task) if task.session.as_ref() == Some(session));
+    if types::blind::is_attempt(session) || s.store().records.iter().any(works) {
+        return false;
+    }
+    s.store().records.project_at(s.store().projects.home(info)).is_some_and(|project| project.id == task.project)
+}
+
+/// What became of the winner's work after the choice. Its task is one like any other then, so its events are signed by whoever
+/// made them, and no more by the program for tasks.
 fn went<H: DuelHost>(s: &H, winner: &str) -> String {
     let goes_on = "Its work goes on to review.".to_owned();
-    if event(s, winner, |event| event.what == Happened::Undone).is_some() {
-        return "Its work was merged, and taken back later.".into();
-    }
-    if event(s, winner, |event| event.what == Happened::Merged).is_some() {
-        return "Its work is merged.".into();
+    let (Some((_, task)), Some(first)) = (task(s, winner), first_end(s, winner)) else { return goes_on };
+    let events = s.store().records.iter().filter_map(|record| match &record.content {
+        Content::Event(event) if event.task.as_deref() == Some(winner) => Some((record, event)),
+        _ => None,
+    });
+    let mut events: Vec<(&Record, &tracker::Event)> = events.filter(|(_, event)| *event != first).collect();
+    events.sort_by_key(|(record, _)| record.revision);
+    let led = events.iter().rev().find(|(record, event)| {
+        matches!(event.what, Happened::Merged | Happened::Undone) && leads_project(s, &record.made.by, task)
+    });
+    match led.map(|(_, event)| event.what) {
+        Some(Happened::Undone) => return "Its work was merged, and taken back later.".into(),
+        Some(_) => return "Its work is merged.".into(),
+        None => {}
     }
     // Until the program for tasks has told its Worker, the task still stands as the attempt ended it.
-    let again = event(s, winner, ends).filter(|last| first_end(s, winner).is_some_and(|first| *last != first));
-    match (task(s, winner).map(|(_, task)| task.state), again) {
-        (Some(TaskState::Working), _) => "Its agent prepares the work for the review now.".into(),
-        (Some(TaskState::NeedsUser), _) => "Its agent prepares the work for the review and needs you.".into(),
-        (Some(TaskState::Failed), Some(last)) => {
-            format!("But its agent couldn't bring the work to the review: {}", last.why.as_ref().unwrap_or(&last.text))
+    let again = events.iter().rev().find(|(record, event)| {
+        let own = matches!(&record.made.by, Author::Agent(by) if task.session.as_ref() == Some(by));
+        ends(event) && (own || record.made.by == Author::User || types::blind::is_told(record))
+    });
+    match (task.state, again) {
+        (TaskState::Working, _) => "Its agent prepares the work for the review now.".into(),
+        (TaskState::NeedsUser, _) => "Its agent prepares the work for the review and needs you.".into(),
+        (TaskState::Failed, Some((record, _))) if record.made.by == Author::User => {
+            "Then you stopped its agent, so the work isn't at the review.".into()
         }
-        (Some(TaskState::Failed), None) => "But its agent couldn't bring the work to the review.".into(),
-        (Some(TaskState::Done), Some(_)) => {
-            "Its agent is done, and the work waits for the review and the merge.".into()
+        (TaskState::Failed, Some((_, last))) => {
+            let words = [Some(bits::without_goal(&last.text, &task.goal)), last.why.clone()];
+            let words = words.into_iter().flatten().filter(|words| !words.is_empty()).collect::<Vec<_>>().join(" ");
+            format!("But its agent couldn't bring the work to the review: {words}")
         }
+        (TaskState::Failed, None) => "But its agent couldn't bring the work to the review.".into(),
+        (TaskState::Done, Some(_)) => "Its agent is done, and the work waits for the review and the merge.".into(),
         _ => goes_on,
     }
 }

@@ -264,6 +264,28 @@ mod tests {
         assert!(wide(&drawn).is_none() && drawn.state.page == Page::Start);
     }
 
+    /// The tab behind the page has the same duel. The keyboard and what each has room for belong to the one in sight.
+    #[test]
+    fn a_duel_on_the_whole_page_is_not_drawn_a_second_time_behind_it() {
+        let (mut drawn, _) = window("done");
+        let leads = |drawn: &Runtime<App>| drawn.find("duel-to-A").is_some();
+        assert!(leads(&drawn), "not all fit into the tab");
+        host::click(&mut drawn, "duel-whole");
+        frames(&mut drawn);
+        assert!(!leads(&drawn));
+        drawn.update(|_, tx| tx.focus("duel-tie", true));
+        frames(&mut drawn);
+        press(&mut drawn, Key::Enter);
+        frames(&mut drawn);
+        assert_eq!(on(&drawn), "duel-back");
+        press(&mut drawn, Key::Enter);
+        frames(&mut drawn);
+        assert!(wide(&drawn).is_some(), "it only takes the question back");
+        press(&mut drawn, Key::Escape);
+        frames(&mut drawn);
+        assert!(wide(&drawn).is_none() && leads(&drawn));
+    }
+
     /// There is nothing to compare yet, and it would cover everything for as long as they work.
     #[test]
     fn while_the_attempts_work_a_duel_stands_beside_the_chat() {

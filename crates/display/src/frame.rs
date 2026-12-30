@@ -327,6 +327,8 @@ fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item)
         Item::Web { address, profile } => web::view(s, session, tab.unwrap_or("over"), address, *profile),
         Item::Terminal { name } => term::view(s, session, name),
         Item::Chat { session } => s.chat(session),
+        // The page over it shows the same one. Twice under one name, the keyboard and what each has room for would be mixed up.
+        Item::Duel { duel } if tab.is_some() && s.display().shows_whole(duel) => col().w_full().h_full(),
         Item::Duel { duel } => s.duel(duel),
         Item::Attached { .. } => attached::view(s, item),
         Item::Asked { request, path } => changes::view(s, session, &changes::Id::Asked(request.clone(), path.clone())),
