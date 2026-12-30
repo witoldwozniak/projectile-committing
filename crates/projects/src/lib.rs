@@ -44,9 +44,7 @@ pub use asks::{
     wanted as wanted_reports, without_record,
 };
 pub use channels::view as channels;
-pub use columns::{
-    BOTH, COLUMNS, ToDisplay, alone, heading, is_in_display, one, swap, typing_in_display, view as columns,
-};
+pub use columns::{BOTH, COLUMNS, alone, heading, is_in_display, one, swap, typing_in_display, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, Offered, open as open_finder};
 pub use general::{may_begin, may_begin_afresh, starts_as};
@@ -409,10 +407,10 @@ pub fn open<H: ProjectsHost>(s: &H) -> Option<String> {
 use open as home_open;
 
 /// What a window that is `width` wide has beside [`side`]. Without room there for the chat and the display, the channels
-/// fold, and a button in the heading lays them over the session.
+/// fold, and a button in the heading lays them over the session. While a name is written in them they stay as they are.
 pub fn beside<H: ProjectsHost>(s: &H, width: f32) -> f32 {
     let room = width - STRIP - CHANNELS;
-    let narrow = s.projects().hidden || room < BOTH;
+    let narrow = if rename::holds_the_list(s) { s.projects().narrow.get() } else { s.projects().hidden || room < BOTH };
     s.projects().narrow.set(narrow);
     if narrow { width - STRIP } else { room }
 }

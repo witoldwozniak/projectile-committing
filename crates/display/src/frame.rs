@@ -3,7 +3,7 @@
 
 use look::{Look, corner, motion, size, space, text};
 use rune::memo::layout_size;
-use rune::{El, Key, KeyEvent, Mods, Tx, col, el, row};
+use rune::{El, Key, KeyEvent, Mods, Tx, col, row};
 use rune_core::time::Instant;
 use rune_kit::{MinApplies, SplitAxis, SplitPane};
 use rune_theme_opencode::icons;
@@ -11,7 +11,7 @@ use types::Item;
 use types::tracker::{Content, Record};
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
-use crate::{DisplayHost, State, attached, changes, files, folder, offers, shortcuts, shown, term, terminals, web};
+use crate::{DisplayHost, State, attached, changes, files, folder, offers, shown, tabs, term, terminals, web};
 
 /// The least width in which two things stand beside each other.
 const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
@@ -20,9 +20,14 @@ pub fn key(session: &str) -> String {
     format!("display-{session}")
 }
 
+/// Whether two sides have room beside each other.
+pub fn has_room(state: &State, session: &str) -> bool {
+    state.rooms.get(&key(session)).is_some_and(|[width, _]| *width >= BOTH)
+}
+
 /// The tabs that are on screen: the one in front of each side, or without room only where something was opened last.
 pub fn fronts<'a>(state: &State, canvas: &'a Canvas, session: &str) -> Vec<&'a Tab> {
-    if state.rooms.get(&key(session)).is_some_and(|[width, _]| *width >= BOTH) {
+    if has_room(state, session) {
         return canvas.sides.iter().map(Side::front).collect();
     }
     canvas.sides.get(canvas.front).map(Side::front).into_iter().collect()
@@ -36,8 +41,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str) -> El {
         (_, Some(Missing::NoPlugin)) => note(
             look,
             "Nothing can show here",
-            "The chat works, but this OpenCode server runs without the app's plugin, which the app brings along when you \
-             open it from its icon.",
+            "The chat works. For files, pages and terminals beside it, close the app and open it from its icon.",
         ),
         (None, Some(Missing::Failed(why))) => note(look, "The display didn't load. It tries again by itself.", why),
         (None, None) => col(),
@@ -50,7 +54,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str) -> El {
 fn sides<H: DisplayHost>(s: &H, session: &str, canvas: &Canvas) -> El {
     let look: &Look = s.look();
     // In the same place as with another beside it, so that nothing fades when that one comes or goes.
-    let alone = |side: El| col().w_full().h_full().child(side.key("side-0"));
+    let alone = |side: El| col().w_full().h_full().child(side.key("side-0")).children(tabs::half(s, session));
     let (Some(first), second) = (canvas.sides.first(), canvas.sides.get(1)) else {
         return alone(side(s, session, 0, &[], None, false));
     };
@@ -133,10 +137,13 @@ pub fn parts<H: DisplayHost>(s: &H) -> Vec<String> {
     parts.collect()
 }
 
+/// How wide the edge of the row of tabs fades where more of them are behind it.
+const FADE: f32 = 20.0;
+
 /// Tabs, and under them what is in front.
 fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Option<&str>, split: bool) -> El {
     let look: &Look = s.look();
-    let strip = tabs.iter().map(|tab| self::tab(s, session, tab, Some(&*tab.id) == open));
+    let strip = tabs.iter().map(|tab| tabs::tab(s, session, tab, Some(&*tab.id) == open));
     let plus = look::icon_button(
         look,
         if at == 0 { "display-plus" } else { "display-plus-right" },
@@ -161,7 +168,7 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
     });
     let front = tabs.iter().find(|tab| Some(&*tab.id) == open);
     let over = front.filter(|_| tabs.len() > 1 || split).map(|tab| {
-        let words = if split { "Move to the other side" } else { "Show beside the others" };
+        let words = if split { tabs::MOVE } else { tabs::BESIDE };
         let (session, item) = (session.to_owned(), tab.item.clone());
         look::icon_button(look, "display-beside", words, &icons::LAYOUT_RIGHT).on_press(
             move |s: &mut H, tx: &mut Tx| {
@@ -171,7 +178,13 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
     });
     // The tabs scroll when they need more room than there is, and what is beside them stays.
     let scrolled = row().key(strip_key(session, at)).h_full().shrink_by(1.0).min_w(0.0).scroll_x().scroll_x_wheel(true);
-    let scrolled = scrolled.children(strip);
+    // What is cut there goes on.
+    let scrolled = scrolled.scroll_edge_fade(FADE);
+    let all = row().h_full().shrink_by(0.0).children(strip);
+    let scrolled = scrolled.child(crate::measured::<H>(all, tabs::all_key(session, at)));
+    let scrolled =
+        crate::measured::<H>(row().h_full().shrink_by(1.0).min_w(0.0).child(scrolled), tabs::room_key(session, at));
+    let list = tabs::list(s, session, at, tabs, open);
     // What an agent showed and nobody can see.
     let is_beyond = |tab: &&&Tab| {
         let looks = s.display().beyond.get(&(session.to_owned(), tab.id.clone()));
@@ -204,9 +217,12 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .fill(look.side)
         .child(scrolled)
         .children(beyond)
+        .children(list)
         .child(row().key("plus").shrink_by(0.0).px(space::XS).child(plus))
-        .child(rune::spacer())
-        .children(over.map(|over| row().key("beside").shrink_by(0.0).pr(space::XS).child(over)));
+        .child(tabs::end(s, session, at))
+        .children(over.map(|over| row().key("beside").shrink_by(0.0).pr(space::XS).child(over)))
+        // Of two sides, the right one is at the edge.
+        .children((!split || at == 1).then(|| row().key("corner").shrink_by(0.0).pr(space::XS).children(s.corner())));
     let empty = tabs.is_empty();
     let is_offering = empty || s.display().plus.get(session) == Some(&at);
     let sheet = is_offering.then(|| {
@@ -233,74 +249,6 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .children((!empty && is_offering).then(|| look::line_across(look)))
         .children(content)
         .children((at == 0).then(|| s.notice(session)).flatten())
-}
-
-/// That nobody has seen it yet.
-fn dot(look: &Look) -> El {
-    el().size(space::S, space::S).radius(space::S / 2.0).fill(look.text).shrink_by(0.0)
-}
-
-fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
-    let look: &Look = s.look();
-    let (color, line, ground) =
-        if open { (look.text, look.accent, look.chat) } else { (look.muted, look.side, look.side) };
-    let name = title(s, session, &tab.item);
-    // An agent showed it behind what the user looked at.
-    let is_new = !open && s.display().canvases.is_unseen(session, &tab.id);
-    let mark = is_new.then(|| {
-        let tab = (session.to_owned(), tab.id.clone());
-        dot(look).key("new").on_visible(move |s: &mut H, is, _: &mut Tx| {
-            let marks = &mut s.display_mut().marks;
-            _ = if is { marks.insert(tab.clone()) } else { marks.remove(&tab) };
-        })
-    });
-    let close = {
-        let (session, id, item) = (session.to_owned(), tab.id.clone(), tab.item.clone());
-        let close =
-            look::icon_button(look, &format!("close-{}", tab.id), &format!("Close {name}"), &icons::CLOSE_SMALL);
-        close
-            .size(look.icon, look.icon)
-            .on_press(move |s: &mut H, _: &mut Tx| shortcuts::close(s, &session, &id, &item))
-    };
-    let label = row()
-        .grow(1.0)
-        .w_full()
-        .min_h(0.0)
-        .items_center()
-        .gap(space::XS)
-        .pl(space::M)
-        .pr(space::XS)
-        .children(mark)
-        .child(
-            rune::text(name.clone())
-                .font(text::BODY)
-                .color(if is_new { look.text } else { color })
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0),
-        )
-        .child(close);
-    let (session, id, item) = (session.to_owned(), tab.id.clone(), tab.item.clone());
-    row()
-        .key(format!("tab-{}", tab.id))
-        .role("tab")
-        .label(if is_new { format!("{name}, new") } else { name })
-        .a11y_selected(open)
-        .focusable(true)
-        .no_focus_ring()
-        .h_full()
-        .shrink_by(0.0)
-        .max_w(230.0)
-        .min_w(64.0)
-        .fill(ground)
-        .hover(if open { look.chat } else { look.selected })
-        .matched(name_of(&tab.item))
-        .matched_motion(motion::TURN)
-        .transition(motion::arrive())
-        .child(col().h_full().grow(1.0).min_w(0.0).child(row().w_full().h(2.0).shrink_by(0.0).fill(line)).child(label))
-        .child(look::line_down(look))
-        .child(look::ring_over(look, &format!("tab-{}", tab.id)))
-        .on_press(move |s: &mut H, _: &mut Tx| shortcuts::open(s, &session, &id, &item))
 }
 
 /// What a card in the chat and the tab of the same thing share, so that one turns into the other (`El::matched`).
@@ -340,7 +288,7 @@ fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item)
 }
 
 /// What stands on the tab of `item`.
-fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
+pub fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
     let last = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
     match item {
         Item::File { path, .. } => last(path),
@@ -352,6 +300,11 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
             counts.map_or_else(|| "Changes".to_owned(), |(more, less)| format!("Changes +{more} −{less}"))
         }
         Item::Web { address, .. } => {
+            let tabs = s.display().canvases.get(session).into_iter().flat_map(|canvas| canvas.tabs());
+            let tab = tabs.into_iter().find(|tab| tab.item == *item);
+            if let Some(title) = tab.and_then(|tab| web::title(s, session, &tab.id)) {
+                return title;
+            }
             let Some(address) = s.display().mine.address(address) else { return "A page of yours".to_owned() };
             let host = address.split("://").last().unwrap_or(address);
             host.trim_end_matches('/').to_owned()

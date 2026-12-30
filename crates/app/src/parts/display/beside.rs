@@ -791,12 +791,12 @@ fn an_empty_display_is_closed_until_something_opens() {
     shows(&mut drawn, 3, json!([{"open": "1", "tabs": [file.clone()]}]));
     let (chat, display) = (width(&drawn, "chat-column").unwrap(), width(&drawn, "display-column").unwrap());
     assert!(display > 300.0 && (chat + display - whole).abs() < 2.0, "{chat}, {display}, {whole}");
-    assert!(drawn.find("show-display").is_none(), "there is nothing to turn");
+    assert!(drawn.find("show-display").is_none(), "it is there");
     shows(&mut drawn, 4, json!([]));
     assert_eq!((width(&drawn, "display-column"), width(&drawn, "chat-column")), (None, Some(whole)));
     // The user opens it to look what there is, and closes it.
-    for is_open in [true, false, true] {
-        clicks(&mut drawn, "show-display");
+    for (is_open, button) in [(true, "show-display"), (false, "display-hide"), (true, "show-display")] {
+        clicks(&mut drawn, button);
         assert_eq!(width(&drawn, "display-column").is_some(), is_open);
     }
     // What they opened it for is on it now. Without that it closes.
@@ -2964,6 +2964,11 @@ fn the_keys_of_the_window_write_nothing() {
         "{:?}",
         has_keyboard(&drawn)
     );
+    // Nobody closes a tab that they don't see.
+    clicks(&mut drawn, "display-hide");
+    assert_eq!(says(&asked, &mut drawn, keys::CLOSE), Vec::<String>::new());
+    clicks(&mut drawn, "show-display");
+    assert!(says(&asked, &mut drawn, keys::CLOSE).iter().any(|one| one.contains(" close ")));
     // On Home there is no display, and nothing is taken from anybody.
     drawn.update(|s, tx| s.open_start(tx));
     frames(&mut drawn);
@@ -2981,4 +2986,32 @@ fn the_keys_are_written_down() {
         let shown = key.shown();
         assert!(docs.contains(&format!("`{shown}`")) || docs.contains(&format!("``{shown} ``")), "{shown} ({says})");
     }
+}
+
+/// The display gets the whole window or goes, and comes back beside the chat. Nothing on it is lost, and no letter.
+#[test]
+fn the_display_takes_all_the_room_and_goes() {
+    let mut drawn = as_it_runs(THERE);
+    let shows = |drawn: &Runtime<App>| (drawn.find("chat").is_some(), drawn.find("tab-1").is_some());
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "one");
+    assert_eq!(shows(&drawn), (true, true));
+    clicks(&mut drawn, "display-whole");
+    assert_eq!(shows(&drawn), (false, true));
+    clicks(&mut drawn, "show-chat");
+    assert_eq!(shows(&drawn), (true, true));
+    clicks(&mut drawn, "display-hide");
+    assert_eq!(shows(&drawn), (true, false));
+    types(&mut drawn, "two");
+    assert_eq!(text(&drawn, HERE), "onetwo", "{:?}", has_keyboard(&drawn));
+    clicks(&mut drawn, "show-display");
+    assert_eq!(shows(&drawn), (true, true));
+    // What the user opens brings it back.
+    clicks(&mut drawn, "display-hide");
+    shortcut(&mut drawn, host::keys::FILES);
+    assert_eq!(shows(&drawn), (true, true));
+    // A narrow window has its own button.
+    drawn.set_viewport((700.0, 900.0), 1.0);
+    frames(&mut drawn);
+    assert!(drawn.find("display-whole").is_none());
 }

@@ -111,6 +111,12 @@ pub enum Ask {
     Resize {
         ratio: f32,
     },
+    /// Puts the tab on the side `side`, before another one or at the end.
+    Move {
+        tab: String,
+        side: usize,
+        before: Option<String>,
+    },
     /// The user types in this file: agents wait until then.
     Typing {
         path: String,
@@ -146,6 +152,10 @@ impl Question {
             Ask::Close { tab } => ("close", json!({"session": session, "tab": tab})),
             Ask::Resize { ratio } => ("resize", json!({"session": session, "ratio": ratio})),
             Ask::Typing { path, until } => ("typing", json!({"session": session, "path": path, "until": until})),
+            Ask::Move { tab, side, before: Some(before) } => {
+                ("move", json!({"session": session, "tab": tab, "side": side, "before": before}))
+            }
+            Ask::Move { tab, side, before: None } => ("move", json!({"session": session, "tab": tab, "side": side})),
             Ask::Terminal { tab, id } => ("terminal", json!({"session": session, "tab": tab, "id": id})),
             Ask::TypingIn { tab, until } => ("typing", json!({"session": session, "tab": tab, "until": until})),
         };
@@ -264,6 +274,16 @@ impl Canvases {
             // Unless it moved again in the meantime.
             self.moved.take_if(|moved| moved.sent && moved.session == session);
         }
+        // It is about a file of any folder, and says nothing about the display that it was asked for.
+        if let Ask::Typing { path, .. } = &ask {
+            let why = match answer.as_ref().err()? {
+                DisplayRefusal::NoPlugin => {
+                    "Agents may change it while you type. Open the app from its icon, then they wait."
+                }
+                DisplayRefusal::Refused(why) | DisplayRefusal::Failed(why) => why,
+            };
+            return Some(format!("{path}: {why}"));
+        }
         let words = match answer.as_ref().map(Canvas::parse) {
             Ok(Ok(canvas)) => {
                 self.arrived(&session, canvas);
@@ -271,7 +291,7 @@ impl Canvases {
             }
             Err(DisplayRefusal::NoPlugin) => {
                 self.missing.insert(session, Missing::NoPlugin);
-                let words = "The canvas didn't change: this OpenCode server doesn't have its plugin.";
+                let words = "The display didn't change. It works when you open the app from its icon.";
                 return (!matches!(ask, Ask::Read | Ask::Terminal { .. })).then(|| words.to_owned());
             }
             Err(DisplayRefusal::Refused(words) | DisplayRefusal::Failed(words)) => words.clone(),
@@ -424,6 +444,7 @@ mod tests {
             ("close", Ask::Close { tab: "3".into() }, vec!["1"]),
             ("show-terminal", show(Item::Terminal { name: "Terminal 1".into(), id: None }, false), vec!["4"]),
             ("terminal", Ask::Terminal { tab: "4".into(), id: "pty_lamps".into() }, vec!["4"]),
+            ("move", Ask::Move { tab: "4".into(), side: 0, before: Some("1".into()) }, vec!["4"]),
         ];
         for (name, ask, front) in asks {
             let path = format!("{}/../../format/display/{name}.json", env!("CARGO_MANIFEST_DIR"));
@@ -552,6 +573,25 @@ mod tests {
         let failed = Err(DisplayRefusal::Refused("The canvas can't be read.".into()));
         assert_eq!(canvases.answered(read, &failed), None);
         assert_eq!(canvases.missing(ID), Some(&Missing::Failed("The canvas can't be read.".into())));
+    }
+
+    /// The user can still have something unsaved in a file of another project, whose folder can be gone.
+    #[test]
+    fn a_file_of_another_folder_says_nothing_about_the_display_that_is_open() {
+        for refusal in [
+            DisplayRefusal::NoPlugin,
+            DisplayRefusal::Refused("The folder /gone isn't there any more.".into()),
+            DisplayRefusal::Failed("It broke.".into()),
+        ] {
+            let mut canvases = Canvases::default();
+            event(&mut canvases, canvas(1, sides(0.5, &["a.md"])));
+            let typing = canvases.ask(ID, "/gone", Ask::Typing { path: "notes.md".into(), until: 9 });
+            let typing = put(&mut canvases, typing);
+            let said = canvases.answered(typing, &Err(refusal)).expect("nothing that fails is kept from the user");
+            assert!(said.starts_with("notes.md: "), "{said}");
+            assert_eq!(canvases.missing(ID), None);
+            assert_eq!(files(&canvases), ["a.md"]);
+        }
     }
 
     #[test]

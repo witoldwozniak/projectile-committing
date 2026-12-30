@@ -49,12 +49,14 @@ pub fn view<H: ProjectsHost>(s: &H, room: f32, chat: El, display: El) -> El {
         column.motion(motion::GLIDE)
     };
     let chat = place(column(s, CHAT, chat), !kept.swapped);
-    let display = place(column(s, DISPLAY, display), kept.swapped);
-    // It opens from its side of the window. With the whole page it comes as a part of that.
+    // It opens from its side of the window. With the whole page it comes as a part of that. Its ground is there at once, or
+    // the end of the chat would shine through until that has made room.
     let display = match travel::now(s) {
         Some(_) => display,
         None => motion::comes(display, Some(if kept.swapped { From::Left } else { From::Right })),
     };
+    let ground = column(s, DISPLAY, display).clip_x().transition(rune::Transition::none());
+    let display = place(ground, kept.swapped);
     let (first, second) = if kept.swapped { (display, chat) } else { (chat, display) };
     let grip = el()
         .key("divider")
@@ -65,6 +67,8 @@ pub fn view<H: ProjectsHost>(s: &H, room: f32, chat: El, display: El) -> El {
         .pin(Some(-3.0), Some(0.0), None, Some(0.0))
         .w(7.0)
         .cursor(Cursor::ResizeColumn)
+        .hover(look.accent)
+        .press(look.accent)
         .on_drag(move |s: &mut H, drag, tx: &mut Tx| {
             match drag.phase {
                 Phase::Down if drag.clicks == 2 => {
@@ -165,16 +169,10 @@ pub fn alone<H: ProjectsHost>(s: &H, session: &str, to_chat: fn(&mut H, &mut Tx)
     col().w_full().shrink_by(0.0).child(bar).child(look::line_across(look))
 }
 
-/// The button in the heading of a chat that opens the display or closes it.
-pub struct ToDisplay<H> {
-    pub does: fn(&mut H, &mut Tx),
-    pub closes: bool,
-}
-
-/// The heading of the chat of `session`. `to_display` is there while the display isn't, or while it can be closed. `alone`:
-/// the window has no room for both.
-pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<ToDisplay<H>>, alone: bool) -> El {
-    let is_beside = to_display.as_ref().is_none_or(|to| to.closes);
+/// The heading of the chat of `session`. `to_display` is there while the display isn't, and shows it. `roomy`: the window has
+/// room for both.
+pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut H, &mut Tx)>, roomy: bool) -> El {
+    let alone = to_display.is_some();
     let look = s.look();
     let root = s.store().root(session).to_owned();
     // A thread says whose it is, and that leads there.
@@ -188,25 +186,24 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<ToDispl
             .child(words)
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(root.clone()), tx))
     });
-    let to_display = to_display.map(|to| {
-        let says = if to.closes { "Close the display" } else { "Open the display" };
-        look::icon_button(look, "show-display", says, &bits::DISPLAY)
-            .on_press(move |s: &mut H, tx: &mut Tx| (to.does)(s, tx))
+    let to_display = to_display.map(|show| {
+        look::icon_button(look, "show-display", "Show the display", &bits::DISPLAY)
+            .on_press(move |s: &mut H, tx: &mut Tx| show(s, tx))
     });
-    let swap = (!alone && is_beside).then(|| {
+    let swap = (!alone).then(|| {
         look::icon_button(look, "swap", &format!("Swap the chat and the display ({})", keys::SWAP.shown()), &bits::SWAP)
             .on_press(|s: &mut H, tx: &mut Tx| swap(s, tx))
     });
     let search = bits::pressable(look, "search", format!("Search ({})", keys::SEARCH.shown()))
         .h(bits::low(look, size::LOW))
-        .w(if alone { size::LOW } else { 150.0 })
+        .w(if roomy { 150.0 } else { size::LOW })
         .shrink_by(0.0)
         .px(6.0)
         .gap(space::S)
         .fill(look.side)
         .border(size::LINE, look.line)
         .child(bits::glyph(look, &bits::SEARCH, size::SMALL_SIGN))
-        .children((!alone).then(|| bits::note(look, "Search")))
+        .children(roomy.then(|| bits::note(look, "Search")))
         .on_press(|s: &mut H, tx: &mut Tx| finder::open(s, Mode::Search, tx));
     // An agent changes the files of this folder, whatever the project beside it is called.
     let works_in = s.store().session(session).map(|info| &*info.directory).or_else(|| s.folder(session));

@@ -755,8 +755,8 @@ pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
                 }
             };
             let alone = room < BOTH;
-            let to_display = alone.then_some(ToDisplay { does: |_, _| {}, closes: false });
-            let chat = col().child(heading(s, &session, to_display, alone)).child(empty("The chat")).child(foot);
+            let to_display = alone.then_some((|_, _| {}) as fn(&mut Window, &mut Tx));
+            let chat = col().child(heading(s, &session, to_display, !alone)).child(empty("The chat")).child(foot);
             let chat = chat.h_full();
             if alone { chat } else { columns(s, room, chat, empty("The display")) }
         }

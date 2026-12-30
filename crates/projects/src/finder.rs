@@ -281,13 +281,14 @@ pub fn found<H: ProjectsHost>(s: &H, mode: Mode, query: &str) -> Vec<Found> {
 }
 
 /// The keys whose work stands in the palette while a conversation is open.
-const KEYS: [Shortcut; 8] = [
+const KEYS: [Shortcut; 9] = [
     keys::CHANGES,
     keys::FILES,
     keys::ADDRESS,
     keys::TERMINAL,
     keys::NEW_TERMINAL,
     keys::CLOSE,
+    keys::REOPEN,
     keys::CHANNELS,
     keys::SWAP,
 ];
