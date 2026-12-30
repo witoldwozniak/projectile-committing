@@ -1673,6 +1673,59 @@ fn a_limit_that_nobody_knows_the_end_of_is_never_waited_for_unasked() {
 }
 
 #[test]
+fn a_limit_can_wait_and_the_text_box_comes_back() {
+    let mut drawn = drawn(used_up_here(Look::dark()));
+    let Place::Session(here) = drawn.state.place.clone() else { panic!("a conversation") };
+    assert!(crate::card(&drawn.state, &here, FOLDER).is_some());
+    host::click(&mut drawn, &format!("later-{LIMIT}"));
+    assert_eq!(drawn.state.done, [], "nothing is decided");
+    assert!(crate::card(&drawn.state, &here, FOLDER).is_none(), "the text box is there");
+    show(&mut drawn);
+    // The line above it opens the card again. There it needs no second way to put it away.
+    host::click(&mut drawn, &format!("thread-waits-{here}-{LIMIT}"));
+    show(&mut drawn);
+    drawn.state.part.shown_for(TOO_SOON);
+    drawn.frame(FRAME);
+    assert!(drawn.find(&format!("later-{LIMIT}")).is_none());
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    assert_eq!(went_on(&drawn).len(), 1);
+}
+
+#[test]
+fn three_models_stand_there_until_somebody_wants_more() {
+    let mut drawn = drawn(used_up_here(Look::dark()));
+    let ways = |drawn: &mut Runtime<Window>| {
+        host::words(drawn).lines().filter(|line| line.starts_with("Continue now")).count()
+    };
+    let first = ways(&mut drawn);
+    assert!(host::words(&mut drawn).contains("Other models ("));
+    host::click(&mut drawn, &format!("more-{LIMIT}"));
+    settle(&mut drawn);
+    assert!(ways(&mut drawn) > first && !host::words(&mut drawn).contains("Other models ("));
+}
+
+#[test]
+fn with_one_way_there_is_one_button_that_says_it() {
+    for (renews, says) in [(true, "Continue automatically today at"), (false, "Try again")] {
+        let mut stage = used_up_here(Look::dark());
+        let mut session = stage.store.used_up()[0].sessions[0].clone();
+        stage.hear(Update::Catalog { directory: session.directory.clone(), catalog: Ok(Catalog::default()) });
+        if !renews {
+            let Some(types::Halted { why: types::Halt::UsedUp(used_up), .. }) = &mut session.halted else { panic!() };
+            used_up.renews = None;
+            stage.store.plans = None;
+            stage.hear(Update::Session(Box::new(session)));
+        }
+        let mut drawn = drawn(ready(stage));
+        let words = host::words(&mut drawn);
+        assert!(words.contains(says), "{says} isn't in:\n{words}");
+        assert!(drawn.find(&format!("way-{LIMIT}-wait")).is_none(), "{words}");
+        host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+        assert_eq!(went_on(&drawn).len(), 1, "{says}");
+    }
+}
+
+#[test]
 fn a_banked_reset_is_mentioned() {
     let mut stage = used_up(Look::dark());
     let until = stage.now + 1_000_000_000;

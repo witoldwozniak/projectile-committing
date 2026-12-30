@@ -8,11 +8,11 @@ use rune::{El, Tx, col, row, spacer};
 use types::{BankedReset, Catalog, Command, Model, ModelChoice, Session, UsedUp, UsedUpBy};
 
 use crate::card::{self, Card, Pick};
-use crate::{ApprovalsHost, meant, named, time};
+use crate::{ApprovalsHost, meant, named, session_of, time};
 
 /// How many threads there are before they scroll, and how tall the choices get.
 const THREADS: f32 = 5.2;
-const CHOICES: f32 = 224.0;
+const CHOICES: f32 = 244.0;
 
 /// How a thread goes on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,7 +31,14 @@ pub struct Plan {
     each: HashMap<String, Way>,
     /// The thread that the choices are for now. `None`: all.
     picked: Option<String>,
+    /// Whether all models stand there, and not only the first ones.
+    more: bool,
+    /// The person said "Not now". It stands as a line above the text box since.
+    pub later: bool,
 }
+
+/// So many models stand there at first.
+const FIRST: usize = 3;
 
 impl Plan {
     fn way(&self, session: &str, used_up: &UsedUp) -> Option<Way> {
@@ -44,6 +51,11 @@ impl Plan {
         self.each.retain(|session, _| stopped.contains(session));
         self.picked = self.picked.take().filter(|session| stopped.contains(session));
     }
+}
+
+/// How `session` goes on when the button is pressed now.
+fn way(plan: &Plan, session: &str, by: &UsedUpBy, has_one_way: bool) -> Option<Way> {
+    plan.way(session, by.used_up).or_else(|| has_one_way.then_some(Way::Wait))
 }
 
 /// Names a limit.
@@ -71,6 +83,15 @@ fn free<H: ApprovalsHost>(s: &H, used_up: &UsedUp, model: &Model) -> bool {
     (model.provider != used_up.provider || told) && !limits.iter().any(|limit| limit.used_up && counts(&limit.models))
 }
 
+/// Whether nothing can be chosen: no other model can go on. Then to wait, or to try again, needs no choice before the button.
+fn has_one_way<H: ApprovalsHost>(s: &H, by: &UsedUpBy) -> bool {
+    let none = |session: &&Session| match catalog(s, by, Some(&session.id)) {
+        Some(Ok(catalog)) => !catalog.models.iter().any(|model| free(s, by.used_up, model)),
+        Some(Err(_)) | None => false,
+    };
+    by.sessions.iter().all(none)
+}
+
 /// What going on with it costs, and whether that is money.
 fn cost(catalog: &Catalog, provider: &str) -> (&'static str, bool) {
     match catalog.providers.iter().find(|known| known.id == provider) {
@@ -88,6 +109,8 @@ fn banked<H: ApprovalsHost>(s: &H, provider: &str) -> Vec<BankedReset> {
     resets
 }
 
+const MONEY: &str = ", costs money";
+
 /// How a choice reads at the end of a thread's row, and whether it costs money.
 fn told<H: ApprovalsHost>(s: &H, by: &UsedUpBy, session: &str, way: Option<&Way>) -> (String, bool) {
     match way {
@@ -100,7 +123,7 @@ fn told<H: ApprovalsHost>(s: &H, by: &UsedUpBy, session: &str, way: Option<&Way>
             let choice = ModelChoice { provider: provider.clone(), id: id.clone(), effort: None };
             let name = known.and_then(|catalog| catalog.model(&choice)).map_or(id, |model| &model.name);
             let costs = known.is_none_or(|catalog| cost(catalog, provider).1);
-            (if costs { format!("{name}, costs money") } else { name.clone() }, costs)
+            (if costs { format!("{name}{MONEY}") } else { name.clone() }, costs)
         }
     }
 }
@@ -216,7 +239,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
         Some(renews) => choice(
             "wait".into(),
             "Wait until it resets",
-            &format!("Continues by itself {renews}. Costs nothing"),
+            &format!("Continues automatically {renews}. Costs nothing"),
             Way::Wait,
         ),
         None => choice("wait".into(), "Try again now", "With the same model. Costs nothing", Way::Wait),
@@ -228,24 +251,47 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
             let mut models: Vec<&Model> = catalog.models.iter().filter(|model| free(s, used_up, model)).collect();
             // What costs nothing more comes first. Otherwise they stay as the harness has them.
             models.sort_by_key(|model| cost(catalog, &model.provider).1);
-            if models.is_empty() { Err("No other model can be used now".to_owned()) } else { Ok((catalog, models)) }
+            if models.is_empty() { Err("No other model is available now".to_owned()) } else { Ok((catalog, models)) }
         }
     };
+    let mut others = 0;
     match models {
         Err(why) => choices.push(card::note(look, why).px(space::S)),
-        Ok((catalog, models)) => choices.extend(models.into_iter().map(|model| {
-            let label = format!("Continue now with {}", model.name);
-            let about = format!("{} · {}", model.provider_name, cost(catalog, &model.provider).0);
-            let way = Way::Model { provider: model.provider.clone(), id: model.id.clone() };
-            choice(format!("{}/{}", model.provider, model.id), &label, &about, way)
-        })),
+        Ok((catalog, models)) => {
+            let way = |model: &Model| Way::Model { provider: model.provider.clone(), id: model.id.clone() };
+            // What was picked is never out of sight.
+            let first = |(at, model): &(usize, &Model)| *at < FIRST || plan.more || now.as_ref() == Some(&way(model));
+            let count = models.len();
+            let models: Vec<&Model> = models.into_iter().enumerate().filter(first).map(|(_, model)| model).collect();
+            others = count - models.len();
+            choices.extend(models.into_iter().map(|model| {
+                let label = format!("Continue now with {}", model.name);
+                let about = format!("{} · {}", model.provider_name, cost(catalog, &model.provider).0);
+                choice(format!("{}/{}", model.provider, model.id), &label, &about, way(model))
+            }));
+        }
     }
-    let about = format!("{} choices in all", choices.len());
+    let has_one_way = has_one_way(s, by);
+    let about = format!("{} choices in all", choices.len() + others);
+    choices.extend((others > 0).then(|| {
+        let which = id.clone();
+        let press = move |s: &mut H, _: &mut Tx| {
+            s.approvals_mut().plans.entry(which.clone()).or_default().more = true;
+        };
+        let button =
+            card::button(look, format!("more-{id}"), &format!("Other models ({others})"), live.then_some(press));
+        row().w_full().shrink_by(0.0).py(space::XS).child(button)
+    }));
     let choices = col().w_full().shrink_by(0.0).gap(2.0).children(choices);
-    card.long(s, "ways", CHOICES, &about, choices);
+    // When there is only one way, the button says it.
+    if has_one_way {
+        card.add(card::note(look, "No other model is available now").shrink_by(0.0));
+    } else {
+        card.long(s, "ways", CHOICES, &about, choices);
+    }
 
     // What the button does, in words.
-    let ways: Vec<Option<Way>> = by.sessions.iter().map(|session| plan.way(&session.id, used_up)).collect();
+    let ways: Vec<Option<Way>> = by.sessions.iter().map(|session| way(plan, &session.id, by, has_one_way)).collect();
     let costs = by.sessions.iter().zip(&ways).filter(|(session, way)| told(s, by, &session.id, way.as_ref()).1).count();
     let ready = ways.iter().all(Option::is_some);
     let waits = ways.iter().filter(|way| **way == Some(Way::Wait)).count();
@@ -263,13 +309,42 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
         }
         (true, _) => format!("{} now", threads(count, "continues", "continue")),
     };
-    let money = if costs > 0 { format!("{says}. {} money", threads(costs, "costs", "cost")) } else { says };
+    // When all go on in one way, the button says it.
+    let same = ways.first().filter(|first| ways.iter().all(|way| way == *first)).and_then(Option::as_ref);
+    let says = same.is_none().then_some(says);
+    let money = (costs > 0).then(|| format!("{} money", threads(costs, "costs", "cost")));
+    let says: Vec<String> = says.into_iter().chain(money).collect();
     let color = if costs > 0 { look.waits } else { look.muted };
-    card.add(card::note(look, money).color(color).shrink_by(0.0));
-    let (place, which) = (place.to_owned(), id.clone());
-    let press = move |s: &mut H, tx: &mut Tx| go_on(s, &place, &which, tx);
-    let button = card::button(look, format!("go-on-{id}"), "Confirm", (live && ready).then_some(press));
-    card.view::<H>(vec![card::main(look, button)])
+    if !says.is_empty() {
+        card.add(card::note(look, says.join(". ")).color(color).shrink_by(0.0));
+    }
+    let does = match (same, &renews) {
+        (Some(Way::Wait), Some(renews)) => {
+            format!("Continue automatically {renews}")
+        }
+        (Some(Way::Wait), None) => "Try again".to_owned(),
+        (Some(way @ Way::Model { .. }), _) => {
+            let name = told(s, by, &by.sessions[0].id, Some(way)).0;
+            format!("Continue with {}", name.trim_end_matches(MONEY))
+        }
+        (None, _) => "Confirm".to_owned(),
+    };
+    let button = |key: &str, says: &str, press: fn(&mut H, &str, &str, &mut Tx), can: bool| {
+        let (place, which) = (place.to_owned(), id.clone());
+        let press = move |s: &mut H, tx: &mut Tx| press(s, &place, &which, tx);
+        card::button(look, format!("{key}-{id}"), says, can.then_some(press))
+    };
+    let go_on = card::main(look, button("go-on", &does, go_on, live && ready));
+    // Above the text box, its line puts it away.
+    let later = (!session_of(place).1).then(|| button("later", "Not now", later, live));
+    card.view::<H>(later.into_iter().chain([go_on]).collect())
+}
+
+/// Gives the text box back. What stopped goes on waiting, and a line above the text box says so.
+fn later<H: ApprovalsHost>(s: &mut H, place: &str, id: &str, tx: &mut Tx) {
+    if meant(s, place, tx) {
+        s.approvals_mut().plans.entry(id.to_owned()).or_default().later = true;
+    }
 }
 
 fn threads(count: usize, one: &str, more: &str) -> String {
@@ -291,8 +366,9 @@ fn go_on<H: ApprovalsHost>(s: &mut H, place: &str, id: &str, tx: &mut Tx) {
         }
         let none = Plan::default();
         let plan = s.approvals().plans.get(id).unwrap_or(&none);
+        let has_one_way = has_one_way(s, by);
         let command = |session: &&Session| {
-            let (model, at) = match plan.way(&session.id, by.used_up)? {
+            let (model, at) = match way(plan, &session.id, by, has_one_way)? {
                 Way::Wait => (None, by.used_up.renews),
                 Way::Model { provider, id } => {
                     let mut choice = ModelChoice { provider, id, effort: None };

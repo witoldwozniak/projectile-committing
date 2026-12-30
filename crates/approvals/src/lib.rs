@@ -360,13 +360,20 @@ fn all_used_up<'a, H: ApprovalsHost>(s: &'a H, session: &str) -> Vec<UsedUpBy<'a
     found
 }
 
+/// Whether the card about a limit stands in the text box's place in `session`: when it stopped that one itself, until the person
+/// says "Not now".
+fn takes_the_place<H: ApprovalsHost>(s: &H, session: &str, by: &UsedUpBy) -> bool {
+    let later = s.approvals().plans.get(&used_up::id(by.used_up)).is_some_and(|plan| plan.later);
+    !later && by.sessions.iter().any(|stopped| stopped.id == session)
+}
+
 /// Those of them that stand in `place`, as for [`waiting`].
 fn used_up<'a, H: ApprovalsHost>(s: &'a H, place: &str) -> Vec<UsedUpBy<'a>> {
     let (session, is_above) = session_of(place);
     let opened = s.approvals().opened.get(session);
     let mut found = all_used_up(s, session);
     found.retain(|by| {
-        let own = by.sessions.iter().any(|stopped| stopped.id == session);
+        let own = takes_the_place(s, session, by);
         if is_above { !own && opened.is_some_and(|opened| *opened == used_up::id(by.used_up)) } else { own }
     });
     found
@@ -457,12 +464,14 @@ pub fn threads<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Optio
         lines.push((thread.to_owned(), name, first.words(), its.count()));
     }
     for by in all_used_up(s, session) {
-        if !by.sessions.iter().any(|stopped| stopped.id == session) {
+        if !takes_the_place(s, session, &by) {
             let words = match by.sessions.len() {
                 1 => "stopped, because a limit is used up".to_owned(),
                 count => format!("and {} more stopped, because a limit is used up", count - 1),
             };
-            lines.push((used_up::id(by.used_up), format!("# {}", s.name(&by.sessions[0].id)), words, 0));
+            let is_own = by.sessions.iter().any(|stopped| stopped.id == session);
+            let name = if is_own { session } else { &by.sessions[0].id };
+            lines.push((used_up::id(by.used_up), format!("# {}", s.name(name)), words, 0));
         }
     }
     if lines.is_empty() {
