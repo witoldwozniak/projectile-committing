@@ -1785,6 +1785,71 @@ fn rewinding_gives_back_the_files_of_the_message_with_its_words() {
     assert!(matches!(&done[..], [Done::Said(says)] if says.contains("lost.png")), "{done:?}");
 }
 
+/// Otherwise they stand in the conversation and in the text box, and are sent twice.
+#[test]
+fn what_a_rewind_gave_back_goes_when_the_messages_come_back() {
+    let words = |text: &str| host::Insert::Text(text.into());
+    let given = words("We changed the map format today. Your map view reads the old one.");
+    for sent in [false, true] {
+        let mut drawn = all_of_m08();
+        click(&mut drawn, "do-rewind-m08");
+        run(&mut drawn, 60);
+        click(&mut drawn, "rewind-files");
+        drawn.update(|s, tx| tell(s, Update::Done(Ticket(1)), tx));
+        assert_eq!(drawn.state.done.last(), Some(&Done::Inserted(ROOM.into(), given.clone())));
+        if sent {
+            // What stood in the text box is gone, and what is written there since is something else.
+            drawn.update(|s, tx| tell(s, Update::Sent { session: ROOM.into(), message: "msg_new".into() }, tx));
+        }
+        drawn.state.done.clear();
+        drawn.update(|s, tx| {
+            crate::actions::undo_rewind(s, ROOM);
+            assert!(!s.done.iter().any(|done| matches!(done, Done::TookOut(..))), "the harness may refuse it");
+            tell(s, Update::Done(Ticket(s.done.len() as u64)), tx);
+        });
+        let took = drawn.state.done.iter().any(|done| *done == Done::TookOut(ROOM.into(), given.clone()));
+        assert_eq!(took, !sent, "{:?}", drawn.state.done);
+    }
+}
+
+/// Another window, or the phone, sends a message: then what was hidden is gone, and the words here are the only ones.
+#[test]
+fn what_a_rewind_gave_back_stays_when_its_message_went_for_good() {
+    let rewound = |s: &mut Window, to: Option<&str>, tx: &mut Tx| {
+        let known = s.store().session(ROOM).unwrap().clone();
+        tell(s, Update::Session(Box::new(types::Session { rewound_to: to.map(str::to_owned), ..known })), tx);
+    };
+    // Whether the news that nothing is hidden any more comes before the own step is done, after it, or from another window.
+    for case in ["before", "after", "elsewhere", "refused"] {
+        let mut drawn = all_of_m08();
+        click(&mut drawn, "do-rewind-m08");
+        run(&mut drawn, 60);
+        click(&mut drawn, "rewind-files");
+        drawn.update(|s, tx| {
+            tell(s, Update::Done(Ticket(1)), tx);
+            // One that is late says how it was before.
+            rewound(s, None, tx);
+            rewound(s, Some("m08"), tx);
+            if case == "elsewhere" {
+                rewound(s, None, tx);
+            }
+            s.done.clear();
+            crate::actions::undo_rewind(s, ROOM);
+            let ticket = Ticket(s.done.len() as u64);
+            if case == "before" || case == "refused" {
+                rewound(s, None, tx);
+            }
+            if case == "refused" {
+                tell(s, Update::Refused { ticket, why: Refusal::Failed("Gone.".into()) }, tx);
+                crate::actions::undo_rewind(s, ROOM);
+            }
+            tell(s, Update::Done(Ticket(s.done.len() as u64)), tx);
+        });
+        let took = drawn.state.done.iter().any(|done| matches!(done, Done::TookOut(..)));
+        assert_eq!(took, ["before", "after"].contains(&case), "{case}: {:?}", drawn.state.done);
+    }
+}
+
 /// Refuses the last command, because it would overwrite files.
 fn overwrites(drawn: &mut Runtime<Window>, files: &[&str], unclear: &[&str]) {
     let own = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
@@ -1922,7 +1987,8 @@ fn files_are_overwritten_only_after_a_yes() {
 
 #[test]
 fn a_question_about_files_that_goes_unanswered_is_said() {
-    let said = |drawn: &Runtime<Window>| drawn.state.done.last() == Some(&Done::Said("Files.".into()));
+    let says = |drawn: &Runtime<Window>, wanted: &str| matches!(drawn.state.done.last(), Some(Done::Said(says)) if says == wanted);
+    let said = |drawn: &Runtime<Window>| says(drawn, "Files.");
     let refused = |ticket| {
         let why = Refusal::Overwrites {
             why: "Files.".into(),
@@ -1945,7 +2011,8 @@ fn a_question_about_files_that_goes_unanswered_is_said() {
         s.place = Place::Home;
         poll(s, tx);
     });
-    assert!(said(&drawn));
+    let name = drawn.state.name(ROOM);
+    assert!(says(&drawn, &format!("In #{name}: Files.")), "nobody there would know what it is about");
 
     // They were elsewhere before the answer came. Then the window has to say it, and there is no question.
     let mut drawn = all_of_m08();

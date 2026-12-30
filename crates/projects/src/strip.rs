@@ -12,7 +12,7 @@ use crate::doing::{Sum, goings, sums};
 use crate::finder;
 use crate::kept::{Dragged, Folder, Item, Target};
 use crate::menu::{self, Of};
-use crate::{OnDisk, ProjectsHost, icons, keep, open};
+use crate::{OnDisk, ProjectsHost, icons, keep, open, travel};
 
 /// The height that each icon has for itself.
 const SLOT: f32 = size::PROJECT + space::S;
@@ -182,7 +182,11 @@ impl<H: ProjectsHost> Strip<'_, H> {
         } else {
             0.0
         };
-        let name = if says_too.news && !here { "news" } else { "bar" };
+        let name = match (here, says_too.news) {
+            (true, _) => "here",
+            (false, true) => "news",
+            (false, false) => "bar",
+        };
         let mark = el()
             .key(format!("{key}-{name}"))
             .w(4.0)
@@ -190,6 +194,11 @@ impl<H: ProjectsHost> Strip<'_, H> {
             .corners([0.0, 3.0, 3.0, 0.0])
             .fill(look.text)
             .motion(motion::TOUCH);
+        // It glides here from the button before.
+        let mark = match travel::now(self.s).filter(|_| here).and_then(|travel| travel.bar) {
+            Some(far) => motion::moves(mark, -far),
+            None => mark,
+        };
         let mark = col().absolute(0.0, 0.0).h(SLOT).justify_center().child(mark);
         let slot = row()
             .key(key.to_owned())
@@ -349,6 +358,29 @@ fn aimed<H: ProjectsHost>(s: &H, mut y: f32) -> Option<Target> {
 pub(crate) fn land<H: ProjectsHost>(s: &mut H, what: &Dragged, target: &Target) {
     let (known, id) = (s.store().projects.order().to_vec(), s.now() as u64);
     keep(s, |kept| kept.put(&known, what, target, id));
+}
+
+/// How far down the icon of the project `home` stands in the list, or that of its folder when that is closed.
+pub fn lies<H: ProjectsHost>(s: &H, home: &str) -> Option<f32> {
+    let mut top = 0.0;
+    for spot in shown(s) {
+        match &spot {
+            Item::Project(one) if one == home => return Some(top),
+            Item::Folder(folder) => {
+                if let Some(at) = folder.projects.iter().position(|one| one == home) {
+                    return Some(if folder.open { top + SLOT * (at + 1) as f32 } else { top });
+                }
+            }
+            Item::Project(_) => {}
+        }
+        top += height(&spot);
+    }
+    None
+}
+
+/// The same for the icon of Home, which stands above the list and doesn't scroll with it.
+pub fn home_lies<H: ProjectsHost>(s: &H) -> f32 {
+    s.projects().strip_at.map_or(0.0, |at| at.top) - SLOT - size::LINE - 2.0 * space::XS
 }
 
 fn height(spot: &Item) -> f32 {
