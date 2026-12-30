@@ -280,7 +280,9 @@ fn carry_out(bus: &Connection, asked: Asked, shown: &mut Shown, marks_up: bool, 
             ]);
             let old = shown.kept.numbers.get(&key).copied().unwrap_or(0);
             let mut actions = vec!["default", "Open"];
-            actions.extend(choices.iter().flat_map(|choice| [&*choice.id, &*choice.label]));
+            // The answer is matched by the id, so that one stays as it is.
+            let labels: Vec<String> = choices.iter().map(|choice| seen(&choice.label)).collect();
+            actions.extend(choices.iter().zip(&labels).flat_map(|(choice, label)| [&*choice.id, &**label]));
             let body = (NAME, old, APP, title.as_str(), text.as_str(), actions, hints, -1_i32);
             let (to, path, interface, member) = call("Notify");
             match bus.call::<_, u32>(to, path, interface, &member, &body, CALL) {
@@ -440,6 +442,21 @@ mod tests {
     #[test]
     fn letters_that_nobody_sees_turn_nothing_around() {
         assert_eq!(seen("rm \u{202e}txt.exe\u{202c}\u{200b}\u{7}\nLook 👩\u{200d}🚀"), "rm txt.exe\nLook 👩\u{200d}🚀");
+    }
+
+    #[test]
+    fn a_button_reads_as_what_it_does_and_keeps_its_id() {
+        let (daemon, folder) = (Daemon::start(), nowhere());
+        let (_server, got) = serve_on(&daemon.1, true);
+        let mut desktop = connect(Some(daemon.1.clone()), folder.join("shown.json"), |_| {}).unwrap();
+        // The answer is matched by the id, so even one with such letters arrives as it is.
+        let id = "al\u{200b}low\u{202e}";
+        let choice = Choice { id: id.into(), label: "Al\u{200b}low \u{202e}txt.exe\u{202c}".into() };
+        desktop.show("a", "Waits", "", &[choice]);
+        let Ok(Got::Shown { actions, .. }) = got.recv_timeout(LONG) else { panic!("it is shown") };
+        assert_eq!(actions, ["default", "Open", id, "Allow txt.exe"]);
+        // The thread goes on until the test ends, and may write there.
+        std::fs::remove_dir_all(folder).ok();
     }
 
     #[test]
