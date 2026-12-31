@@ -55,7 +55,8 @@ function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = t
 	}
 	const at: At = {
 		home: "/data",
-		computer: { ...computer, which: (program) => `/usr/bin/${program}` },
+		// No program says its version: the real ones would be started at every look, Claude Code and Clang among them.
+		computer: { ...computer, which: (program) => `/usr/bin/${program}`, version: () => "", complains: () => "" },
 		read: () => undefined,
 		real: (path) => path,
 		write: () => {},
