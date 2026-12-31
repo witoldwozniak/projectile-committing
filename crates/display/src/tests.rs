@@ -1862,6 +1862,40 @@ fn several_pictures_of_a_message_can_be_gone_through() {
     assert_eq!(at(&page), 2);
 }
 
+/// It is in the text box and in no message, so nobody is asked for it, and no tab can have it.
+#[test]
+fn a_picture_that_is_not_sent_shows_in_the_dialog_alone() {
+    let mut page = drawn(drafted(Look::dark(), 0), (1240.0, 760.0));
+    let asked = page.state.done.len();
+    let look = |page: &mut Runtime<Window>| {
+        page.update(|s, tx| _ = poll(s, tx));
+        page.state.part.attached.wait();
+        page.update(|s, tx| _ = poll(s, tx));
+        page.frame(1.0 / 60.0);
+        words(page)
+    };
+    let shown = look(&mut page);
+    assert!(shown.contains("lamp.png") && shown.contains("1 of 3"), "{shown}");
+    let ([_, _, width, height], _) = page.presented("picture").expect("it is drawn");
+    assert_eq!((width, height), (192.0, 192.0), "no larger than it is");
+    assert!(page.find("over-close").is_some() && page.find("over-move").is_none());
+    let press = |page: &mut Runtime<Window>, key| page.key(KeyEvent { key, mods: rune::Mods::NONE });
+    press(&mut page, rune::Key::Right);
+    let shown = look(&mut page);
+    assert!(shown.contains("Plan of the harbor.svg") && shown.contains("2 of 3"), "{shown}");
+    click(&mut page, "picture-next");
+    let shown = look(&mut page);
+    assert!(shown.contains("pier.png") && shown.contains("can't be read"), "it only says that it is one: {shown}");
+    assert_eq!(page.state.done.len(), asked, "nothing is asked for");
+    press(&mut page, rune::Key::Escape);
+    (0..60).for_each(|_| _ = look(&mut page));
+    assert!(page.state.part.over.is_none() && page.state.part.attached.is_empty() && page.find("over").is_none());
+
+    // Another one than the first four isn't there.
+    let shown = words(&mut drawn(drafted(Look::dark(), 4), (1240.0, 760.0)));
+    assert!(shown.contains("isn't in the text box any more"), "{shown}");
+}
+
 /// It is in the message, so nothing is saved and nobody is asked for it.
 #[test]
 fn text_of_a_message_is_read_and_not_changed_and_a_pdf_goes_to_its_view() {

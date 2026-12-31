@@ -30,6 +30,20 @@ impl DisplayHost for Window {
     fn open_outside(&mut self, address: &str, _: &mut Tx) {
         self.done.push(host::Done::Followed(address.to_owned(), true));
     }
+    /// What waits in the text box of the main chat: pictures, of which one is none, and another file.
+    fn drafted(&self, session: &str) -> Vec<&Attachment> {
+        static FILES: std::sync::LazyLock<[Attachment; 4]> = std::sync::LazyLock::new(|| {
+            let icon = kind::base64(include_bytes!("../../phone/page/icon-192.png"));
+            let file = |name: &str, mime: &str, data| Attachment { name: name.into(), mime: mime.into(), data };
+            [
+                file("lamp.png", "image/png", Some(icon)),
+                file("notes.txt", "text/plain", Some(kind::base64(b"The lamp"))),
+                file("Plan of the harbor.svg", "image/svg+xml", Some(map())),
+                file("pier.png", "image/png", Some(kind::base64(b"no picture"))),
+            ]
+        });
+        if session == ROOT { FILES.iter().collect() } else { Vec::new() }
+    }
     fn window(&self) -> Option<[f32; 2]> {
         Some([1000.0, 800.0])
     }
@@ -530,6 +544,15 @@ pub(crate) fn attached(look: Look, data: Option<String>) -> Window {
     stage
 }
 
+/// The picture `at` of the message that isn't sent yet, over the window.
+pub(crate) fn drafted(look: Look, at: usize) -> Window {
+    let mut stage = guide(look);
+    crate::show_drafted(&mut stage, ROOT, at, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    stage.part.attached.wait();
+    stage
+}
+
 /// One of three, beside another file.
 pub(crate) fn several(look: Look) -> Window {
     let mut stage = attached(look, Some(map()));
@@ -692,6 +715,13 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/table", "A table", ONE, |look| one(look, a("docs/rooms.csv")), draw),
         Scene::new("display/picture", "A picture", ONE, picture, draw),
         Scene::new("display/attached", "One of the pictures that came with a message", TWO, several, draw),
+        Scene::new(
+            "display/drafted",
+            "A picture that waits in the text box, shown large",
+            TWO,
+            |look| drafted(look, 0),
+            draw,
+        ),
         Scene::new("display/attached-lost", "The messages that it is in didn't load", TWO, lost, draw),
         Scene::new("display/attached-text", "Text that came with a message", TWO, notes, draw),
         Scene::new("display/folder", "The files of the project", ONE, folder, draw),
