@@ -1,7 +1,7 @@
 // What has to be true before a pull request is approved or merged. The roles decide what to do; this decides what they
 // can't skip.
 
-import { type Commit, type GitHub, GitHubRefused, type LineComment, type Pull } from "./github.ts"
+import { type Commit, type GitHub, GitHubRefused, type LineComment, type Pull, Unanswered } from "./github.ts"
 
 export interface Policy {
 	/** The branch that pull requests go into. */
@@ -52,6 +52,9 @@ export interface Book {
 	 * know about it. */
 	after(merge: Merge, outcome: { commit: string } | "refused" | "unsure"): Promise<string>
 	judged(caller: Caller, pull: Pull, approved: boolean, summary: string): Promise<void>
+	/** Fails with the reason when the user doesn't want the work of these sessions merged any more. It is asked right before
+	 * the merge, after everything that takes time. */
+	wanted?(makers: string[]): Promise<void>
 }
 
 export interface Caller {
@@ -68,11 +71,13 @@ export interface Waiting {
 	start: number
 	/** For a check to finish. */
 	finish: number
-	/** For GitHub to answer again. */
+	/** For GitHub to answer again, in tries without an answer and the pauses between them, */
 	silent: number
+	/** and for its answers to one try, with all its calls. */
+	answer: number
 }
 
-export const patience: Waiting = { every: 30_000, start: 120_000, finish: 45 * 60_000, silent: 15 * 60_000 }
+export const patience: Waiting = { every: 30_000, start: 120_000, finish: 45 * 60_000, silent: 15 * 60_000, answer: 60_000 }
 
 /** A merge that was asked for before, and waits for its checks since. */
 export interface Asked {
@@ -228,6 +233,8 @@ export async function merge(
 	if (now.head.sha !== head) throw new Error(`The newest commit is ${now.head.sha} by now, not ${head}. It needs a new review.`)
 	mustNotConflict(now, policy)
 	const reviewer = await approval()
+	await book?.wanted?.(by)
+	caller.signal.throwIfAborted()
 
 	const lines = [
 		...commits.map((maker) => signature(maker.role, maker.session)),
@@ -251,6 +258,8 @@ export async function merge(
 	let merged: { sha: string }
 	try {
 		merged = await github.merge(input.pull, head, title, [...new Set(lines)].join("\n"), caller.signal)
+		// An answer that doesn't name the commit says nothing either.
+		if (typeof merged?.sha !== "string") throw new Unanswered(`GitHub's answer to the merge of pull request ${input.pull} doesn't say what became of it.`)
 	} catch (problem) {
 		if (problem instanceof GitHubRefused) await book?.after(merging, "refused")
 		else await book?.after(merging, "unsure")
@@ -277,6 +286,8 @@ async function checked(github: GitHub, policy: Policy, pull: Pull, signal: Abort
 		// One check that failed is enough: the others can't make it good, so nobody waits for them. Only to say it sooner and by
 		// name: without this answer the run itself says it at its end.
 		const jobs = await github.jobs(run.id, signal).catch(() => [])
+		// Whoever stopped the call gets no answer about the checks.
+		signal.throwIfAborted()
 		const failed = jobs.filter((job) => job.status === "completed" && FAILED.includes(job.conclusion ?? ""))
 		const names = failed.map((job) => `"${job.name}" (${job.html_url})`).join(", ")
 		if (run.status === "completed")

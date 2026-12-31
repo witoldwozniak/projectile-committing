@@ -204,9 +204,15 @@ What ends the waiting without a merge, with a message that says why:
 - a new commit, also one that the reviewer approved, a review that asks for changes, or a conflict;
 - a test that failed. It is named, with the address of its run, as soon as it has failed, while the others still run. One
   that the workflow allows to fail (`continue-on-error`) counts as failed too;
-- your word: you stop the task that made the commits, remove it, or close the pull request;
+- your word. The task that made the commits is mostly done by then, and the window has no "Stop" for a task that is done.
+  So delete that task, close the pull request on GitHub, or tell the coordinator to call the merge off. A task that is
+  still open can be stopped or put back, which ends the waiting too;
 - the coordinator calls it off, or its conversation is gone;
-- tests that didn't begin within 2 minutes or end within 45, and a GitHub that didn't answer for 15.
+- tests that didn't begin within 2 minutes or end within 45, and a GitHub that didn't answer in 15 minutes of trying. Time
+  in which the computer slept doesn't count. Once GitHub was asked to merge and didn't say what became of it, it is asked
+  on until it answers, because nobody can say "not merged" then.
+
+When several conversations of the coordinator ask for the same merge, the one that asked last hears of it.
 
 A merge that waits survives a restart, and is done once at most ([config/tasks/](config/tasks/README.md), "How everything
 happens once"). `task_list` shows those that wait.

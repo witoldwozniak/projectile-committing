@@ -30,9 +30,6 @@ function patienceOf({ patience_seconds: given }: { readonly [name: string]: unkn
 	return Object.fromEntries(names.map((name) => [name, (seconds[name] as number) * 1000])) as unknown as Waiting
 }
 
-/** How long GitHub may take for one try to merge, with all its calls. */
-const TRY_MS = 60_000
-
 const words = (problem: unknown) => (problem instanceof Error ? problem.message : String(problem))
 
 const plugin: Plugin.Plugin = {
@@ -62,9 +59,11 @@ const plugin: Plugin.Plugin = {
 		const book = (home: string, asked?: Asked): Book => ({
 			makers: async (commits, pull) => {
 				const by = await manager.makers(commits.map(({ sha, commit }) => ({ sha, sessions: signedBy(commit.message).map(({ session }) => session) })), pull.html_url)
+				// Looked at here too, so that the user's word ends the waiting while the checks still run.
 				if (asked) await manager.stillWanted(by, asked.at)
 				return by
 			},
+			...(asked && { wanted: (by: string[]) => manager.stillWanted(by, asked.at) }),
 			before: (one) => manager.landing({ ...one, home }),
 			after: async (one, outcome) => {
 				try {
@@ -91,7 +90,7 @@ const plugin: Plugin.Plugin = {
 				const token = gitHub()
 				if (!token) return { later: WITHOUT_GITHUB }
 				const at = new GitHub(wait.repository, token, process.env.PROJECTILE_COMMITTING_GITHUB_API)
-				const signal = AbortSignal.timeout(TRY_MS)
+				const signal = AbortSignal.timeout(waiting.answer)
 				const asked = { at: wait.at, head: wait.head }
 				try {
 					return { merged: await merge(at, rules(at), ledger, { pull: wait.pull, ...(wait.why && { why: wait.why }) }, { agent: wait.agent, session: wait.coordinator, signal }, waiting, book(wait.home, asked), asked) }
@@ -179,6 +178,8 @@ const plugin: Plugin.Plugin = {
 								throw problem
 							}
 							const { pull, run } = problem
+							// A call that was stopped leaves nothing behind that happens later.
+							context.signal.throwIfAborted()
 							await manager.wait({ repository: at.repository, pull: pull.number, url: pull.html_url, title: pull.title, head: pull.head.sha, home, coordinator: caller.session, agent: caller.agent, ...(asked.why && { why: asked.why }), at: since, ...(run && { run }) })
 							return `Not merged yet: the reviewer approved ${pull.head.sha.slice(0, 7)}, and ${rules(at).check} ${run ? `still runs on it (${run})` : "hasn't begun on it yet"}. It is merged by itself once that has passed, if everything else still holds then. A new commit, a review that asks for changes, or a stop by the user ends the waiting.\nEnd your turn: a message says when it is merged, or what stands in the way. To take it back, call this with \`call_off\`.`
 						}

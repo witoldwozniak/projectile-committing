@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { until, World } from "./stand-ins.ts"
 
 /** The pace of the waiting, in seconds, so that a test doesn't take minutes. */
-export const QUICK = { every: 0.4, start: 3, finish: 12, silent: 4 }
+export const QUICK = { every: 0.4, start: 3, finish: 12, silent: 4, answer: 3 }
 
 export const heard = async (world: World, session: string) => (await world.messages(session)).flatMap(({ type, text }) => (type !== "assistant" && text ? [String(text)] : []))
 

@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { GitHub, repositoryOf, Unanswered } from "./github.ts"
-import { merge, Pending, review, signedBy, type Ledger, type Policy, type Standing, type Waiting } from "./rules.ts"
+import { type Book, merge, Pending, review, signedBy, type Ledger, type Policy, type Standing, type Waiting } from "./rules.ts"
 
 const FIRST = "a".repeat(40)
 const SECOND = "b".repeat(40)
 const policy: Policy = { base: "main", check: "check.yml", rounds: 3 }
-const quick: Waiting = { every: 1, start: 20, finish: 60, silent: 60 }
+const quick: Waiting = { every: 1, start: 20, finish: 60, silent: 60, answer: 1000 }
 const signed = (session: string) => `Do a thing\n\nWhy it matters.\n\nRole: builder\nSession: ${session}`
 const signal = new AbortController().signal
 const reviewer = { agent: "reviewer", session: "ses_reviewer", signal }
@@ -33,6 +33,9 @@ function fakeGitHub() {
 		/** The checks of the run, or nothing when GitHub doesn't tell them. */
 		jobs: undefined as { name: string; status: string; conclusion: string | null; html_url: string }[] | undefined,
 		refuseReviews: false,
+		/** The answer to a merge breaks off in the middle. */
+		breakMerge: false,
+		onJobs: undefined as (() => unknown) | undefined,
 		onRun: undefined as (() => Promise<unknown>) | undefined,
 		reviews: [] as any[],
 		merges: [] as any[],
@@ -53,6 +56,7 @@ function fakeGitHub() {
 				const run = state.runs.length > 1 ? state.runs.shift() : state.runs[0]
 				return Response.json({ workflow_runs: run ? [run] : [] })
 			}
+			if (path.startsWith("GET actions/runs/")) state.onJobs?.()
 			if (path.startsWith("GET actions/runs/") && state.jobs) return Response.json({ jobs: state.jobs })
 			if (path === "POST pulls/7/reviews") {
 				if (state.refuseReviews) return new Response("line isn't part of the diff", { status: 422 })
@@ -61,6 +65,7 @@ function fakeGitHub() {
 			}
 			if (path === "PUT pulls/7/merge") {
 				state.merges.push(await request.json())
+				if (state.breakMerge) return new Response(new ReadableStream({ start: (stream) => stream.enqueue(new TextEncoder().encode('{"sha": "')), pull: (stream) => stream.error(new Error("broken")) }))
 				return Response.json({ sha: "c".repeat(40) })
 			}
 			return new Response("not found", { status: 404 })
@@ -257,6 +262,48 @@ describe("merge", () => {
 		fake.state.onRun = async () => stop.abort(new Error("stopped"))
 		await expect(merge(fake.github, policy, ledger, { pull: 7 }, { ...coordinator, signal: stop.signal }, quick)).rejects.toThrow("stopped")
 		expect(fake.state.merges).toEqual([])
+	})
+
+	test("stopping the agent while the checks are read ends the call, and nothing waits", async () => {
+		await judge("approved")
+		fake.state.runs = [{ id: 5, status: "in_progress", conclusion: null, html_url: "https://github.test/run" }]
+		const stop = new AbortController()
+		fake.state.onJobs = () => stop.abort(new Error("stopped"))
+		const said = await merge(fake.github, policy, ledger, { pull: 7 }, { ...coordinator, signal: stop.signal }, quick).catch((problem) => problem)
+		expect(said).not.toBeInstanceOf(Pending)
+		expect(said.message).toBe("stopped")
+	})
+
+	test("the user's word is asked for right before the merge, after everything that takes time", async () => {
+		await judge("approved")
+		let stopped = false
+		const asked: string[][] = []
+		const book: Book = {
+			makers: async () => ["ses_builder"],
+			before: async () => {},
+			after: async () => "",
+			judged: async () => {},
+			wanted: async (makers) => {
+				asked.push(makers)
+				if (stopped) throw new Error("The user stopped it.")
+			},
+		}
+		// While GitHub is asked about the checks, which comes after the look at who made the commits.
+		fake.state.onRun = async () => void (stopped = true)
+		await expect(merge(fake.github, policy, ledger, { pull: 7 }, coordinator, quick, book, { at: Date.now(), head: FIRST })).rejects.toThrow("The user stopped it.")
+		expect(asked).toEqual([["ses_builder"]])
+		expect(fake.state.merges).toEqual([])
+	})
+
+	test("an answer to the merge that breaks off is no refusal: what became of it isn't known", async () => {
+		await judge("approved")
+		fake.state.breakMerge = true
+		const outcomes: unknown[] = []
+		const book: Book = { makers: async () => ["ses_builder"], before: async () => {}, after: async (_, outcome) => (outcomes.push(outcome), ""), judged: async () => {} }
+		const said = await merge(fake.github, policy, ledger, { pull: 7 }, coordinator, quick, book).catch((problem) => problem)
+		expect(said).toBeInstanceOf(Unanswered)
+		expect(outcomes).toEqual(["unsure"])
+		expect(fake.state.merges).toHaveLength(1)
 	})
 
 	test("a GitHub that is down or asked too often is told apart from one that says no", async () => {

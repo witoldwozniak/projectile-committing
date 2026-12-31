@@ -114,14 +114,20 @@ export class GitHub {
 			if (signal.aborted) throw problem
 			throw new Unanswered(`GitHub can't be reached for ${method} ${path}: ${problem instanceof Error ? problem.message : problem}`)
 		})
+		// The head of an answer can be there and the rest never come. Nothing is known then, also after a merge.
+		const all = async <Body>(read: Promise<Body>) =>
+			read.catch((problem) => {
+				if (signal.aborted) throw problem
+				throw new Unanswered(`GitHub's answer to ${method} ${path} broke off: ${problem instanceof Error ? problem.message : problem}`)
+			})
 		if (!response.ok) {
-			const why = `GitHub answered ${response.status} to ${method} ${path}: ${await response.text()}`
+			const why = `GitHub answered ${response.status} to ${method} ${path}: ${await all(response.text())}`
 			// Its limits: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
 			const tooOften = response.status === 429 || (response.status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after")))
 			// What went wrong on its side may be done all the same.
 			throw response.status < 500 && !tooOften ? new GitHubRefused(why) : new Unanswered(why)
 		}
-		return (await response.json()) as T
+		return all(response.json() as Promise<T>)
 	}
 }
 

@@ -7,16 +7,18 @@ import { type Lamps, lamps, QUICK, told } from "./merge-waits.ts"
 import { until, World } from "./stand-ins.ts"
 
 const LIMIT = 60_000
+/** The last of them is the new commit of another one. */
+const PULLS = 20
 let world: World
 let there: Lamps
 beforeAll(async () => {
 	world = await World.start({ starts_an_hour: 1000, check_every_seconds: 1, look_every_seconds: 0.3 }, { patience_seconds: QUICK })
 	world.quiet()
-	there = await lamps(world, 12)
+	there = await lamps(world, PULLS)
 }, 120_000)
 afterAll(() => world?.stop())
 beforeEach(() => {
-	Object.assign(world.github, { check: { status: "in_progress", conclusion: null }, jobs: [], down: false })
+	Object.assign(world.github, { check: { status: "in_progress", conclusion: null }, jobs: [], down: false, silent: false, broken: false })
 })
 
 const passes = () => void (world.github.check = { status: "completed", conclusion: "success" })
@@ -24,10 +26,10 @@ const mergesOf = (pull: number) => world.github.merges.filter((merge) => merge.n
 const list = async () => String(JSON.parse(await world.use(there.coordinator, "task_list", {})).content[0].text)
 
 /** The Coordinator asks for the merge while the checks run, and is told that it waits. */
-async function waiting() {
+async function waiting(coordinator = there.coordinator) {
 	const { pull, head } = await there.next()
 	const began = Date.now()
-	const said = await world.use(there.coordinator, "merge_pull", { pull, why: "It was dark." })
+	const said = await world.use(coordinator, "merge_pull", { pull, why: "It was dark." })
 	expect(said).toContain(`Not merged yet: the reviewer approved ${head.slice(0, 7)}, and check.yml still runs on it (https://github.test/run)`)
 	expect(said).toContain("End your turn")
 	// The model's stand-in takes a moment too. GitHub's checks take a quarter of an hour.
@@ -99,7 +101,7 @@ test("a check that fails is told at once with its name, while the others still r
 
 test("a new commit ends the waiting, also one that a reviewer approved", async () => {
 	const { pull, head } = await waiting()
-	const newer = world.git(join(world.home, "lamps.git"), "rev-parse", "change-12")
+	const newer = world.git(join(world.home, "lamps.git"), "rev-parse", `change-${PULLS}`)
 	const there_ = world.github.pulls.get(pull)!
 	there_.commits.push({ sha: newer, commit: { message: world.git(join(world.home, "lamps.git"), "show", "-s", "--format=%B", newer) } })
 	there_.head = { sha: newer }
@@ -156,7 +158,7 @@ test("checks that don't end, and a GitHub that doesn't answer, are told after a 
 	expect(world.github.asked - before).toBeLessThan(5)
 	await until("word about it", async () => (await told(world, there.coordinator, silent.pull)).length > 0, 30_000)
 	world.github.down = false
-	await notMerged(silent.pull, /> Nothing answered for \d+ minutes, so it isn't known whether its checks passed\. The last answer: GitHub answered 502/)
+	await notMerged(silent.pull, /> Nothing answered for \d+ minutes of trying, so it isn't known whether its checks passed\. The last answer: GitHub answered 502/)
 }, LIMIT)
 
 test("a pull request whose checks never begin goes to the user", async () => {
@@ -171,4 +173,50 @@ test("a pull request whose checks never begin goes to the user", async () => {
 		world.github.check = runs
 	}
 	await notMerged(pull, `> check.yml didn't run on ${head}.`)
+}, LIMIT)
+
+/** GitHub merged it once, and the Coordinator was told so once, and never anything else. */
+async function mergedOnce(pull: number, coordinator = there.coordinator) {
+	await until(`word that pull request ${pull} is merged`, async () => (await told(world, coordinator, pull)).length > 0, 40_000)
+	await Bun.sleep(1500)
+	const heard = await told(world, coordinator, pull)
+	expect(heard).toHaveLength(1)
+	expect(heard[0]).toMatch(new RegExp(`Pull request ${pull} is merged: .*\\n> Merged as [0-9a-f]{40}\\.`))
+	expect(mergesOf(pull)).toHaveLength(1)
+}
+
+test("two merges that wait at once are both done when their checks have passed", async () => {
+	const [first, second] = [await waiting(), await waiting()]
+	expect(await list()).toMatch(new RegExp(`- Pull request ${first.pull},.*\\n- Pull request ${second.pull},`))
+	passes()
+	await mergedOnce(first.pull)
+	await mergedOnce(second.pull)
+}, LIMIT)
+
+test("a merge whose answer breaks off or never comes is told as merged, also when GitHub is silent for long afterwards", async () => {
+	const broken = await waiting()
+	world.github.broken = true
+	passes()
+	await mergedOnce(broken.pull)
+
+	Object.assign(world.github, { check: { status: "in_progress", conclusion: null }, broken: false })
+	const lost = await waiting()
+	world.github.silent = true
+	passes()
+	await until("the merge", () => mergesOf(lost.pull).length === 1)
+	world.github.down = true
+	// Longer than a silent GitHub is waited for before the merge was sent.
+	await Bun.sleep(QUICK.silent * 1000 + 6000)
+	expect(await told(world, there.coordinator, lost.pull)).toEqual([])
+	Object.assign(world.github, { down: false, silent: false })
+	await mergedOnce(lost.pull)
+}, 90_000)
+
+test("the Coordinator conversation that asked last for a waiting merge hears what became of it", async () => {
+	const { pull } = await waiting()
+	const newer = await world.session(there.folder)
+	expect(await world.use(newer, "merge_pull", { pull, why: "It was dark." })).toContain("a message says when it is merged")
+	passes()
+	await mergedOnce(pull, newer)
+	expect(await told(world, there.coordinator, pull)).toEqual([])
 }, LIMIT)

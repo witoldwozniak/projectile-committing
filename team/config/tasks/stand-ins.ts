@@ -180,6 +180,8 @@ export class GitHubStandIn {
 	merges: any[] = []
 	/** Merges and then says nothing, as when the connection breaks. */
 	silent = false
+	/** Merges and then breaks off in the middle of its answer. */
+	broken = false
 	readonly #server: Bun.Server<undefined>
 
 	constructor(readonly merge: (pull: any) => string) {
@@ -206,6 +208,7 @@ export class GitHubStandIn {
 				this.merges.push({ number: Number(number), ...body })
 				Object.assign(pull, { state: "closed", merged: true, merge_commit_sha: this.merge(pull) })
 				if (this.silent) return new Promise<Response>(() => {})
+				if (this.broken) return new Response(new ReadableStream({ start: (stream) => stream.enqueue(new TextEncoder().encode('{"sha": "')), pull: (stream) => stream.error(new Error("The connection broke.")) }), { headers: { "content-type": "application/json" } })
 				return Response.json({ sha: pull.merge_commit_sha })
 			},
 		})
