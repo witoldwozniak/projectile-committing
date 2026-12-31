@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use types::tracker::{self, Author, Content, Happened, MessageRef, RuleState, TaskState};
+use types::tracker::{self, Asks, Author, Content, Happened, MessageRef, RuleState, Task, TaskState};
 use types::{Change, Failure, Message, Part, Reply, Step, StepState, Store, Talk, Time, blind};
 
 use crate::state::Room;
@@ -78,10 +78,24 @@ pub(crate) enum News {
         /// The conversation of its Worker, if it got one.
         thread: Option<String>,
         goal: String,
+        /// Words of an agent, as far as anybody can tell.
         why: String,
+        /// No Worker began with it.
+        unstarted: bool,
         /// Nobody took it up again since.
         still: bool,
     },
+    /// A task of this conversation waits for a word of the user.
+    Asks {
+        task: String,
+        thread: String,
+        goal: String,
+        /// What its Worker wants to know, or why it stands still, and whether it is a question. Once the agent here has said something to the user, it is their turn to ask, and the
+        /// question doesn't stand there twice.
+        words: Option<(String, bool)>,
+    },
+    /// Tasks that start once the user agrees, by their goals.
+    Proposed(Vec<String>),
     /// The user passed a message on to the agent. The harness only says that it was one.
     Passed { on: MessageRef, words: String },
 }
@@ -95,6 +109,8 @@ pub(crate) struct Turn {
     pub live: bool,
     /// How it ended, when that is told apart from the replies.
     pub failure: Option<Failure>,
+    /// The place of the entry that says so.
+    pub ended: Option<usize>,
 }
 
 /// What belongs to one message.
@@ -180,7 +196,13 @@ impl Page {
         let mut before = "";
         let works = to.is_none() && store.works(id);
         let running = if works { running(talk) } else { None };
-        let mut told = if let Sight::Words(_) = sight { told(source, talk) } else { Vec::new() }.into_iter().peekable();
+        // They are put in order each time, so they are asked for once.
+        let is_told = |record: &&tracker::Record| matches!(record.content, Content::Event(_) | Content::Forward(_));
+        let records: Vec<_> = match sight {
+            Sight::Words(_) => store.records.iter().filter(is_told).collect(),
+            Sight::Work => Vec::new(),
+        };
+        let mut told = told(source, talk, &records).into_iter().peekable();
         if let Some(to) = talk.messages.get(until).and_then(when) {
             told = told.filter(|told| told.at < to).collect::<Vec<_>>().into_iter().peekable();
         }
@@ -204,6 +226,7 @@ impl Page {
                     }
                     if let Some((_, turn)) = &mut turn {
                         turn.failure = notice.failure.clone();
+                        turn.ended = Some(at);
                     }
                     page.end(talk, &mut roots, &thread, turn.take());
                     before = &notice.id;
@@ -235,6 +258,10 @@ impl Page {
         }
         page.end(talk, &mut roots, &thread, turn);
         told.for_each(|told| page.tell(told));
+        // At the end they stay in sight, whatever is said after them.
+        if let Sight::Words(_) = sight {
+            asked(source, talk, &records).into_iter().for_each(|told| page.tell(told));
+        }
         if let Sight::Words(room) = sight {
             page.leave_out(source, talk, room, works);
         }
@@ -246,6 +273,8 @@ impl Page {
         let key = match &told.news {
             News::Failed { thread, .. } => format!("failed-{}-{}", thread.as_deref().unwrap_or_default(), told.at),
             News::Passed { on, .. } => format!("passed-{}-{}", on.message, told.at),
+            News::Asks { task, .. } => format!("asks-{task}"),
+            News::Proposed(_) => "proposed".to_owned(),
         };
         self.put(&None, Row { key, what: What::Told(told), news: false, day: None });
     }
@@ -269,7 +298,7 @@ impl Page {
                     matches!(source.author(message), Some(Author::User) | None) || holds(message.id())
                 }
                 What::Notice(at) => match &talk.messages[*at] {
-                    Message::Notice(notice) => notice.failed || notice.failure.is_some(),
+                    Message::Notice(notice) => notice.failed || notice.for_user || notice.failure.is_some(),
                     _ => false,
                 },
                 What::Compaction(at) => match &talk.messages[*at] {
@@ -329,7 +358,7 @@ impl Page {
         let mut news = news.map(|news| place(talk, news));
         for row in &mut self.rows {
             // The first new message can stand in a reply thread. Then the line is above the next one here.
-            let newest = if let What::Turn(turn) = &row.what { turn.newest(talk, sight) } else { None };
+            let newest = if let What::Turn(turn) = &row.what { turn.reaches(talk, sight) } else { None };
             if news.is_some_and(|news| newest.is_some_and(|newest| newest >= news)) {
                 row.news = true;
                 news = None;
@@ -453,50 +482,170 @@ pub(crate) fn count(messages: &[Message]) -> usize {
 
 /// What the tracker knows of this conversation and the messages don't say, the oldest first: which tasks failed, and what
 /// the user passed on to the agent.
-fn told(source: &Source, talk: &Talk) -> Vec<Told> {
+fn told(source: &Source, talk: &Talk, records: &[&tracker::Record]) -> Vec<Told> {
     let (store, here) = (source.store, source.session);
     // What is older than the messages comes with them.
     let from = if talk.older { talk.messages.iter().find_map(when).unwrap_or(Time::MAX) } else { Time::MIN };
     let mut duels = None;
-    let mut all: Vec<Told> = Vec::new();
-    for record in store.records.iter() {
+    let mut all: Vec<(Told, Option<(&str, Time)>)> = Vec::new();
+    // Tasks about which something was written down since they failed.
+    let mut later: HashMap<&str, Time> = HashMap::new();
+    for record in records {
         let (at, news) = match &record.content {
-            // The user knows what they stopped themselves.
-            Content::Event(event) if event.what == Happened::Failed && record.made.by != Author::User => {
-                let Some((id, Content::Task(task))) =
-                    event.task.as_ref().and_then(|id| Some((id, &store.records.get(id)?.content)))
-                else {
-                    continue;
-                };
-                let is_here = match &task.session {
-                    Some(thread) => store.family.parent(thread) == Some(here),
-                    None => event.who == Author::Agent(here.to_owned()),
-                };
-                // Those of a duel are compared elsewhere.
-                if !is_here || duels.get_or_insert_with(|| blind::parts(&store.records)).contains_key(id.as_str()) {
+            Content::Event(event) => {
+                let Some((id, task)) = of_here(source, record, event) else { continue };
+                if event.what != Happened::Failed {
+                    later.insert(id, record.made.at);
                     continue;
                 }
-                let goal = task.goal.lines().next().unwrap_or_default().trim().to_owned();
-                let says =
-                    event.text.strip_prefix(&*goal).map_or(&*event.text, |rest| rest.trim_start_matches([':', ' ']));
-                let reason = event.why.as_deref().and_then(|why| why.lines().next());
-                let why = std::iter::once(says).chain(reason).collect::<Vec<_>>().join(". ");
+                // The user knows what they stopped themselves. Those of a duel are compared elsewhere.
+                if record.made.by == Author::User
+                    || duels.get_or_insert_with(|| blind::parts(&store.records)).contains_key(id)
+                {
+                    continue;
+                }
+                let goal = in_one_line(&task.goal);
+                let (unstarted, says) = match event.text.strip_prefix("Couldn't start: ") {
+                    Some(rest) => (true, rest),
+                    None => (false, &*event.text),
+                };
+                let says = without_goal(says, &goal);
+                let reason = event.why.as_deref().and_then(|why| why.lines().next()).unwrap_or_default();
+                let parts = [says, reason].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>();
                 let still = task.state == TaskState::Failed;
-                (event.at, News::Failed { thread: task.session.clone(), goal, why, still })
+                let thread = task.session.clone().filter(|_| !unstarted);
+                let news = News::Failed { thread, goal, why: parts.join(". "), unstarted, still };
+                (event.at, (news, Some((id, record.made.at))))
             }
             Content::Forward(forward) if forward.to == here && record.made.by == Author::User => {
                 let note = Some(forward.note.trim()).filter(|note| !note.is_empty());
                 let words = note.into_iter().chain([forward.text.trim()]).collect::<Vec<_>>().join(" ");
-                (record.made.at, News::Passed { on: forward.on.clone(), words })
+                (record.made.at, (News::Passed { on: forward.on.clone(), words }, None))
             }
             _ => continue,
         };
         if at >= from {
-            all.push(Told { at, news });
+            all.push((Told { at, news: news.0 }, news.1));
         }
     }
+    // A task that isn't failed and that nobody took up again never was: only an event says so, and an agent can write that.
+    all.retain(|(told, of)| match (&told.news, of) {
+        (News::Failed { still: false, .. }, Some((id, at))) => later.get(id).is_some_and(|later| later >= at),
+        _ => true,
+    });
+    let mut all: Vec<Told> = all.into_iter().map(|(told, _)| told).collect();
     all.sort_by_key(|told| told.at);
     all
+}
+
+/// The task that an event is about, with its id, when this conversation gave that task to an agent. The program that runs the
+/// tasks writes such an event in the name of the task's Worker, or of the conversation that gave the task. Any other agent can
+/// write one too, and then it doesn't count. `who` is only what the writer claims.
+fn of_here<'a>(
+    source: &Source<'a>,
+    record: &tracker::Record,
+    event: &'a tracker::Event,
+) -> Option<(&'a str, &'a Task)> {
+    let (store, here) = (source.store, source.session);
+    let id = event.task.as_deref()?;
+    let Content::Task(task) = &store.records.get(id)?.content else { return None };
+    let is_worker =
+        |session: &str| task.session.as_deref() == Some(session) && store.family.parent(session) == Some(here);
+    let counts = match &record.made.by {
+        Author::Agent(session) => {
+            // An agent that started nothing here can't speak for the task of another conversation.
+            let is_here = task.session.as_deref().is_none_or(is_worker);
+            is_worker(session) || session == here && is_here
+        }
+        // Only the user can write in their name.
+        Author::User => true,
+        Author::Program(_) => false,
+    };
+    counts.then_some((id, task))
+}
+
+/// The tasks of this conversation that wait for a word of the user, each once. What a line above the text box says already isn't
+/// among them: a request of a Worker, and a limit that is used up.
+fn asked(source: &Source, talk: &Talk, records: &[&tracker::Record]) -> Vec<Told> {
+    let store = source.store;
+    let mut newest: Vec<(&str, &Task, &tracker::Record, &tracker::Event)> = Vec::new();
+    for record in records {
+        let Content::Event(event) = &record.content else { continue };
+        if event.what != Happened::Asked || record.made.by == Author::User {
+            continue;
+        }
+        let Some((id, task)) = of_here(source, record, event) else { continue };
+        let waits = match task.state {
+            TaskState::NeedsUser => true,
+            TaskState::Failed => store.records.asks_user(&record.id),
+            _ => false,
+        };
+        newest.retain(|(known, ..)| *known != id);
+        if waits {
+            newest.push((id, task, record, event));
+        }
+    }
+    if newest.is_empty() {
+        return Vec::new();
+    }
+    let duels = blind::parts(&store.records);
+    newest.retain(|(id, ..)| !duels.contains_key(id));
+    let said_since = |at: Time| {
+        let said = |message: &Message| matches!(message, Message::Reply(reply) if reply.created > at && reply.completed.is_some() && reply.speaks());
+        talk.messages.iter().rev().take_while(|message| when(message).is_none_or(|when| when > at)).any(said)
+    };
+    let (mut all, mut proposed) = (Vec::new(), Vec::new());
+    let mut since = 0;
+    for (id, task, record, event) in newest {
+        let goal = in_one_line(&task.goal);
+        // One that failed asks whether it may start once more, also when it had a Worker.
+        let Some(thread) = task.session.clone().filter(|_| task.state == TaskState::NeedsUser) else {
+            since = record.made.at;
+            proposed.push(goal);
+            continue;
+        };
+        let asks = |request: &types::Request| {
+            request.session.as_deref().is_some_and(|session| store.family.descends(session, &thread))
+        };
+        let used_up = store.session(&thread).and_then(|session| session.halted.as_ref());
+        let used_up = used_up.is_some_and(|halted| matches!(halted.why, types::Halt::UsedUp(_)));
+        // One that works was answered, and the tracker hears of that later.
+        if store.works(&thread) || store.is_gone(&thread) || used_up || store.requests().iter().any(asks) {
+            continue;
+        }
+        let says = without_goal(&event.text, &goal);
+        let is_question = event.asks == Some(Asks::Answer);
+        let why = event.why.as_deref().filter(|_| !is_question).unwrap_or_default();
+        let words = [says, why].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(". ");
+        let words = Some(words).filter(|words| !words.is_empty() && !said_since(record.made.at));
+        let words = words.map(|words| (words, is_question));
+        all.push(Told { at: record.made.at, news: News::Asks { task: id.to_owned(), thread, goal, words } });
+    }
+    if !proposed.is_empty() {
+        all.push(Told { at: since, news: News::Proposed(proposed) });
+    }
+    all
+}
+
+/// `goal` as the program that runs the tasks puts it in front of what it writes down: `line` in `team/config/tasks/words.ts`.
+fn in_one_line(goal: &str) -> String {
+    /// In characters.
+    const MOST: usize = 120;
+    let breaks = |c: char| {
+        matches!(c, '\0'..='\u{8}' | '\n'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}'
+            | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    let one = goal.split(breaks).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    match one.char_indices().nth(MOST) {
+        Some((end, _)) => format!("{}…", one[..end].trim_end()),
+        None => one,
+    }
+}
+
+/// What an event says besides the goal of its task.
+fn without_goal<'a>(says: &'a str, goal: &str) -> &'a str {
+    let rest = says.strip_prefix(goal).filter(|rest| rest.is_empty() || rest.starts_with(':'));
+    rest.map_or(says, |rest| rest.trim_start_matches(':')).trim()
 }
 
 fn marks(source: &Source, talk: &Talk, links: &mut HashMap<String, (Author, String)>) -> HashMap<String, Marks> {
@@ -598,6 +747,8 @@ impl Row {
         match &self.what {
             What::User(at) | What::Notice(at) | What::Compaction(at) => talk.messages.get(*at).and_then(when),
             What::Turn(turn) => turn.began(talk, sight),
+            // What still waits stands at the end, and not at its time.
+            What::Told(Told { news: News::Asks { .. } | News::Proposed(_), .. }) => None,
             What::Told(told) => Some(told.at),
         }
     }
@@ -643,6 +794,16 @@ impl Turn {
         let speaks = |at: &&usize| matches!(&talk.messages[**at], Message::Reply(reply) if reply.speaks());
         let said = if let Sight::Words(_) = sight { self.replies.iter().rev().find(speaks) } else { None };
         said.or(self.replies.last()).copied()
+    }
+
+    /// The place of the last thing in it that the user sees, which can be how it ended.
+    fn reaches(&self, talk: &Talk, sight: Sight) -> Option<usize> {
+        let went_wrong = self.replies(talk).next_back().is_some_and(|last| last.failure.is_some())
+            || self.broke_off(talk)
+            || !self.live && !self.failed_after(talk).is_empty();
+        let ended = self.ended.filter(|_| self.failure.is_some());
+        let last = || if went_wrong { self.replies.last().copied() } else { self.newest(talk, sight) };
+        ended.or_else(last)
     }
 
     /// The place of the first reply that shows.

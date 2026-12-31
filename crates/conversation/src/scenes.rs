@@ -532,7 +532,17 @@ pub(crate) fn event(name: &str, minute: i64, what: tracker::Happened, words: &st
         leads_to: Some(tracker::LeadsTo::Session(session.clone())),
         at: START + minute * MINUTE,
     };
-    record(&format!("event_{name}"), Author::Agent(session), Content::Event(event))
+    let at = event.at;
+    tracker::sample(&format!("event_{name}"), Author::Agent(session), at, Content::Event(event))
+}
+
+/// The question with which a Worker ended its turn.
+pub(crate) fn asks(name: &str, minute: i64, words: &str) -> tracker::Record {
+    let mut record = event(name, minute, tracker::Happened::Asked, words);
+    if let Content::Event(event) = &mut record.content {
+        event.asks = Some(tracker::Asks::Answer);
+    }
+    record
 }
 
 pub(crate) fn notice(id: &str, words: &str) -> Message {
@@ -701,6 +711,8 @@ pub(crate) fn needs(look: Look) -> Window {
     let records = vec![
         task("sky", "Paint the night sky", tracker::TaskState::Failed),
         event("sky", 5, tracker::Happened::Failed, sky),
+        task("guide", "Write the guide for players", tracker::TaskState::NeedsUser),
+        asks("guide", 9, "Write the guide for players: Is it for children too?"),
     ];
     let mut s = with(look, messages, records);
     let asks =

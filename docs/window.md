@@ -44,8 +44,8 @@ become in the [plan](plan.md).
 - **Only the messages show:** what you wrote, and what the agent says to you, also between two steps. Its steps and thoughts, the
   files it changed, what programs and Workers tell it, and turns that end without words for you stay out of sight. A quiet line at the end
   says that it is working, and a click on it shows what it does. What needs you is always there: a request, a question and your
-  answer to it, an error, a used-up limit and a task that failed. "Show work" in the menu of a message opens the steps behind it
-  in their place, and "Hide work" closes them. "Show all work" in the menu of a channel or thread shows everything there until the
+  answer to it, an error, a used-up limit, a task that failed, and one that waits for you, with the question of its Worker.
+  "Show work" in the menu of a message opens the steps behind it in their place, and "Hide work" closes them. "Show all work" in the menu of a channel or thread shows everything there until the
   window closes, with one line for the work of each turn, and "Show the agents' work in every chat" in the settings does so
   everywhere. The search finds words in the work too, and opens the step they stand in.
 - **A picture, PDF or text** in a message, attached by you or made by a tool, opens with a click, where links to files

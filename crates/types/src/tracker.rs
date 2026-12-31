@@ -600,7 +600,7 @@ impl Records {
     /// Whether the event `id` waits for a word of the user about its task, and nothing else tells them so: its Worker asked and
     /// ended its turn, or the task starts once they agree. An approval is a request of the harness, and a session that was cut
     /// off or has used up its limit says that itself.
-    fn asks_user(&self, id: &str) -> bool {
+    pub fn asks_user(&self, id: &str) -> bool {
         let Some(Record { content: Content::Event(event), made, .. }) = self.get(id) else { return false };
         let task = event.task.as_ref().and_then(|task| Some((task, &self.get(task)?.content)));
         let (Happened::Asked, Some((id, Content::Task(task)))) = (event.what, task) else { return false };

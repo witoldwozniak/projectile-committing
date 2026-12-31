@@ -507,7 +507,8 @@ fn message<H: ConversationHost>(s: &H, d: &Rc<Drawing>, one: &Row, room: &Frame)
         (What::Told(told), _) => told_row(s, d, &one.key, told),
         (_, Some(Message::User(message))) => user_row(s, d, talk, message, room),
         (_, Some(Message::Notice(notice))) => {
-            aside(s, &notice.id, &notice.text, notice.failed, notice.about.as_deref())
+            let kind = if notice.failed { Aside::Failed } else { Aside::Quiet };
+            aside(s, &notice.id, &notice.text, kind, notice.about.clone().map(Place::Session))
         }
         (_, Some(Message::Compaction(compaction))) => compaction_row(s, d, compaction),
         _ => el(),
@@ -1590,12 +1591,22 @@ fn works<H: ConversationHost>(s: &H, d: &Drawing) -> El {
     let Some(live) = &d.page.live else { return place };
     let waits = s.store().state(&d.session, None) == Doing::Waits;
     let (mark, words) = if waits { (Mark::Waits, "Needs you") } else { (Mark::Works, "Working") };
-    let open = s.conversation().room(&d.session).is_open(&live.key);
+    let room = s.conversation().room(&d.session);
+    // In a reply thread that is closed nobody sees it.
+    let thread = live.thread.clone().filter(|root| !room.is_open(&state::thread_fold(root)));
+    let open = room.is_open(&live.key) && thread.is_none();
     let toggle = {
         let (session, key) = (Rc::clone(&d.session), live.key.clone());
         move |s: &mut H| {
             let now = s.clock();
-            s.conversation_mut().room_mut(&session).toggle(&key, now);
+            let room = s.conversation_mut().room_mut(&session);
+            if open || !room.is_open(&key) {
+                room.toggle(&key, now);
+            }
+            if let Some(root) = &thread {
+                room.open.insert(state::thread_fold(root));
+                room.drafts.entry(root.clone()).or_default();
+            }
         }
     };
     let right = toggle.clone();
@@ -1816,12 +1827,27 @@ fn changed<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, one: &Row, turn
 
 // What nobody said
 
+/// How much a line between the messages asks of the user.
+#[derive(Clone, Copy)]
+enum Aside {
+    Quiet,
+    Waits,
+    Failed,
+}
+
 /// `about`: the session that a click opens.
-fn aside<H: ConversationHost>(s: &H, id: &str, words: &str, failed: bool, about: Option<&str>) -> El {
+fn aside<H: ConversationHost>(s: &H, id: &str, words: &str, kind: Aside, about: Option<Place>) -> El {
     let look = s.look();
-    let (color, glyph) = if failed { (look.failed, &shared::CIRCLE_EXCLAMATION) } else { (look.muted, &shared::INFO) };
-    let leads = about.filter(|session| s.store().session(session).is_some()).map(str::to_owned);
-    let label = format!("{words} Open its thread");
+    let (color, glyph) = match kind {
+        Aside::Quiet => (look.muted, &shared::INFO),
+        Aside::Waits => (look.waits, &shared::CIRCLE_EXCLAMATION),
+        Aside::Failed => (look.failed, &shared::CIRCLE_EXCLAMATION),
+    };
+    let leads = about.filter(|to| !matches!(to, Place::Session(session) if s.store().session(session).is_none()));
+    let label = match &leads {
+        Some(Place::Home) => format!("{words} Open Home"),
+        _ => format!("{words} Open its thread"),
+    };
     let words = rune::text(words.to_owned()).font(text::SMALL).color(color).selectable(true).wrap_anywhere();
     row()
         .key(format!("message-{id}"))
@@ -1832,30 +1858,64 @@ fn aside<H: ConversationHost>(s: &H, id: &str, words: &str, failed: bool, about:
         .items_center()
         .child(row().w(size::PICTURE).shrink_by(0.0).justify_center().child(icon(glyph, size::SMALL_SIGN).color(color)))
         .child(read(words).shrink().min_w(0.0))
-        .children(leads.map(|session| {
+        .children(leads.map(|to| {
             small_button(look, &format!("about-{id}"), "Open")
                 .label(label)
-                .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(session.clone()), tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| s.go(to.clone(), tx))
         }))
 }
 
-/// What the tracker knows and no message says.
+/// What the tracker knows and no message says. The words of an agent stand in quotation marks, because the rest is what this
+/// app says.
 fn told_row<H: ConversationHost>(s: &H, d: &Drawing, key: &str, told: &Told) -> El {
     let time = crate::when::clock(told.at, d.offset);
     match &told.news {
-        News::Failed { thread, goal, why, still } => {
-            let why = if why.is_empty() { String::new() } else { format!(" {}", look::plain(why)) };
-            let goal = look::plain(goal);
-            let words = match still {
-                true => format!("{time} A task failed: {goal}.{why}"),
-                false => format!("{time} A task failed and was taken up again: {goal}.{why}"),
-            };
-            aside(s, key, &words, *still, thread.as_deref())
+        News::Failed { thread, goal, why, unstarted, still } => {
+            let what = if *unstarted { "couldn't start" } else { "failed" };
+            let again = if *still { "" } else { " and was taken up again" };
+            let why = if why.is_empty() { String::new() } else { format!(" The reason given: {}", quoted(why)) };
+            let words = format!("{time} A task {what}{again}: {}.{why}", quoted(goal));
+            let kind = if *still { Aside::Failed } else { Aside::Quiet };
+            aside(s, key, &words, kind, thread.clone().map(Place::Session))
         }
         News::Passed { on, words } => {
-            let words = one_line(&naming::shown(words));
-            aside(s, key, &format!("{time} You passed on a message: \u{201c}{words}\u{201d}"), false, Some(&on.session))
+            let words = format!("{time} You passed on a message: {}", quoted(&one_line(&naming::shown(words))));
+            aside(s, key, &words, Aside::Quiet, Some(Place::Session(on.session.clone())))
         }
+        News::Asks { thread, goal, words, .. } => {
+            let says = words.as_ref().map(|(words, is_question)| {
+                let begin = if *is_question { "It asks" } else { "The reason given" };
+                format!(" {begin}: {}", quoted(&start(words)))
+            });
+            let words = format!("{time} A task needs you: {}.{}", quoted(goal), says.unwrap_or_default());
+            aside(s, key, &words, Aside::Waits, Some(Place::Session(thread.clone())))
+        }
+        News::Proposed(goals) => {
+            /// The rest stands on Home, where they are agreed to.
+            const MOST: usize = 3;
+            let named = goals.iter().take(MOST).map(|goal| quoted(goal)).collect::<Vec<_>>().join(", ");
+            let more = goals.len().saturating_sub(MOST);
+            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            let words = match goals.len() {
+                1 => format!("{time} A task starts once you agree: {named}"),
+                count => format!("{time} {count} tasks start once you agree: {named}{more}"),
+            };
+            aside(s, key, &words, Aside::Waits, Some(Place::Home))
+        }
+    }
+}
+
+/// What an agent wrote, in the middle of what this app says. It can't end the quotation itself.
+fn quoted(words: &str) -> String {
+    format!("\u{201c}{}\u{201d}", look::plain(&words.replace(['\u{201c}', '\u{201d}'], "\"")))
+}
+
+/// The start of a long question. All of it stands in the thread.
+fn start(question: &str) -> String {
+    const MOST: usize = 600;
+    match question.char_indices().nth(MOST) {
+        Some((end, _)) => format!("{}…", question[..end].trim_end()),
+        None => question.to_owned(),
     }
 }
 

@@ -463,7 +463,7 @@ fn notice(notice: &theirs::Notice) -> Notice {
         _ => false,
     };
     // The client leaves out what the message is about (talk.rs).
-    Notice { id: notice.id.clone(), text, about: None, ends_turn: notice.is_idle(), failure, failed }
+    Notice { id: notice.id.clone(), text, about: None, ends_turn: notice.is_idle(), failure, failed, for_user: false }
 }
 
 fn ended(outcome: theirs::Outcome) -> &'static str {

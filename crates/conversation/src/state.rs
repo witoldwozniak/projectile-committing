@@ -11,8 +11,9 @@ use look::{motion, size, space, text};
 use rune::{PresentedOutcome, TextEdit, Tx};
 use rune_kit::diff::DiffState;
 use rune_kit::markdown;
+use types::letters::plainly;
 use types::tracker::{self, MessageRef, RuleState};
-use types::{Attachment, Command, Item, Message, Part, Refusal, Reply, Store, Talk, Ticket, Time, Update};
+use types::{Attachment, Command, Item, Message, Part, Refusal, Reply, StepState, Store, Talk, Ticket, Time, Update};
 
 use crate::actions::{self, agent_reads, corrected, remove};
 use crate::files::Files;
@@ -1057,17 +1058,29 @@ fn enter<H: ConversationHost>(s: &mut H, place: Place) {
 fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     let clock = s.clock();
     let live = live(s.store(), session);
+    let idle = s.store().session(session).and_then(|known| known.idle);
     let since = s.conversation().room(session).since;
     let loaded = s.store().talk(session).filter(|talk| talk.loaded);
     let only_messages = matches!(sight(s, session), Sight::Words(_));
     let news = since.zip(loaded).map(|(since, talk)| {
         // Nobody comes to see what isn't shown.
         let says = |reply: &Reply| match only_messages {
-            true => reply.speaks() || reply.failure.is_some(),
+            true => {
+                let fails = |step: &types::Step| matches!(step.state, StepState::Failed | StepState::Denied);
+                let broke_off = reply.completed.is_none() && live.is_none();
+                reply.speaks() || reply.failure.is_some() || broke_off || reply.steps().any(fails)
+            }
             false => !reply.is_quiet(),
         };
         let new = |message: &&Message| matches!(message, Message::Reply(reply) if reply.created > since && says(reply));
-        talk.messages.iter().find(new).map(|message| message.id().to_owned())
+        // How a run ended has no time of its own. The last one ended when the session came to rest.
+        let ended = || {
+            let last = talk.messages.iter().rfind(|message| !crate::page::is_left_out(message));
+            let fails =
+                |last: &&Message| matches!(last, Message::Notice(last) if last.ends_turn && last.failure.is_some());
+            last.filter(fails).filter(|_| idle.is_some_and(|idle| idle > since))
+        };
+        talk.messages.iter().find(new).or_else(ended).map(|message| message.id().to_owned())
     });
     let newest = loaded.and_then(|talk| talk.messages.last()).map(|message| message.id().to_owned());
     // Before the first new message stands the last one that was read.
@@ -1213,9 +1226,9 @@ pub(crate) fn found_in(source: &str, words: &[String]) -> Vec<Vec<std::ops::Rang
 
 /// The folds of the steps and thoughts of `reply` that have one of the `words`.
 fn holding(session: &str, reply: &Reply, words: &[String]) -> Vec<String> {
-    let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
+    let words: Vec<String> = words.iter().map(|word| plainly(word)).collect();
     let has = |text: &str| {
-        let text = text.to_lowercase();
+        let text = plainly(text);
         words.iter().any(|word| text.contains(word))
     };
     let folds = reply.parts.iter().enumerate().filter_map(|(at, part)| match part {
@@ -1253,7 +1266,8 @@ fn sought<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
             let reply = turn.replies(talk).find(|reply| reply.id == message);
             let says = actions::words(s, &actions::On::new(session, &message)).unwrap_or_default();
             // What the user looked for can stand in the work behind the words.
-            let is_said = looked_for.iter().all(|word| !found_in(&says, std::slice::from_ref(word)).is_empty());
+            let (plain, stands) = (plainly(&says), |text: &str, word: String| !found_in(text, &[word]).is_empty());
+            let is_said = looked_for.iter().all(|word| stands(&says, word.clone()) || stands(&plain, plainly(word)));
             let reply = reply.filter(|reply| !reply.speaks() || !is_said);
             let inside = reply.map(|reply| (reply.speaks(), holding(session, reply, looked_for)));
             // Words can also stand where nobody sees them, such as in the address of a link.
@@ -1263,8 +1277,11 @@ fn sought<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
                 folds.extend([row.key.clone(), format!("all-{}", row.key)]);
             }
         }
-        // It may have nothing for the user, and shows because they came for it.
-        _ => folds.push(row.key.clone()),
+        // It has nothing for the user, and shows because they came for it.
+        _ => {
+            let shown = Page::new(&source(s, session), sight(s, session), None, offset(s));
+            folds.extend(shown.find(talk, &message).is_none().then(|| row.key.clone()));
+        }
     }
     let key = around.key.clone();
     let flashes = message.clone();

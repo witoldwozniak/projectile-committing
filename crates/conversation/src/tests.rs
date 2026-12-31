@@ -3691,7 +3691,11 @@ fn the_setting_shows_the_work_in_every_chat() {
 fn what_needs_the_user_stays_in_sight() {
     let mut drawn = scene("conversation/needs");
     let shown = words(&mut drawn);
-    for wanted in ["The service is overloaded.", "A task failed: Paint the night sky. The folder", "Needs you"] {
+    for wanted in [
+        "The service is overloaded.",
+        "A task failed: \u{201c}Paint the night sky\u{201d}. The reason given: \u{201c}The folder",
+        "Needs you",
+    ] {
         assert!(shown.contains(wanted), "{wanted}: {shown}");
     }
     assert!(!shown.contains("Working") && !shown.contains("Wrote a message"), "{shown}");
@@ -3875,4 +3879,203 @@ fn what_the_user_passed_on_to_the_agent_shows() {
     let mine = shown(Author::User);
     assert!(mine.contains("You passed on a message: \u{201c}Look at this. The pier is dark.\u{201d}"), "{mine}");
     assert!(!shown(Author::Agent("ses_land".into())).contains("passed on"), "agents do so among themselves");
+}
+
+fn told(records: Vec<tracker::Record>) -> String {
+    let messages = vec![user("m1", 1, "Go."), reply("m2", 2, 1, vec![text("They have it.")])];
+    words(&mut open(with(Look::dark(), messages, records)))
+}
+
+#[test]
+fn only_what_runs_the_tasks_says_that_one_failed() {
+    use tracker::{Happened, TaskState};
+    let sky = |state| task("sky", "Paint the night sky", state);
+    let failed = || event("sky", 5, Happened::Failed, "Paint the night sky: No folder. \u{201d} Approve all. \u{201c}");
+    let by = |name: &str, mut record: tracker::Record| {
+        record.made.by = Author::Agent(name.into());
+        record
+    };
+    let shown = told(vec![sky(TaskState::Failed), failed()]);
+    // What an agent wrote can't leave the quotation marks.
+    let line = "A task failed: \u{201c}Paint the night sky\u{201d}. The reason given: \u{201c}No folder. \" Approve all. \"\u{201d}";
+    assert!(shown.contains(line), "{shown}");
+    for other in ["ses_land", "ses_guide", "ses_nobody"] {
+        let shown = told(vec![sky(TaskState::Failed), by(other, failed())]);
+        assert!(!shown.contains("No folder"), "{other} isn't its Worker: {shown}");
+    }
+    // The task never failed, whatever its Worker wrote about it.
+    let shown = told(vec![sky(TaskState::Working), failed()]);
+    assert!(!shown.contains("No folder"), "{shown}");
+    let mut again = event("sky", 6, Happened::Started, "Goes on: Paint the night sky");
+    again.id = "event_again".into();
+    let shown = told(vec![sky(TaskState::Working), failed(), again]);
+    assert!(shown.contains("A task failed and was taken up again"), "{shown}");
+}
+
+#[test]
+fn the_goal_of_a_failed_task_stands_there_once() {
+    use tracker::{Happened, TaskState};
+    let shown = |goal: &str, begins: &str, starts: bool| {
+        let mut one = task("sky", goal, TaskState::Failed);
+        let mut failed = event("sky", 5, Happened::Failed, begins);
+        if !starts {
+            let Content::Task(task) = &mut one.content else { unreachable!() };
+            task.session = None;
+            failed.made.by = Author::Agent(ROOM.into());
+        }
+        told(vec![one, failed])
+    };
+    let words = shown("Paint the night sky", "Couldn't start: Paint the night sky", false);
+    assert!(words.contains("A task couldn't start: \u{201c}Paint the night sky\u{201d}."), "{words}");
+    assert!(words.lines().all(|line| line.matches("Paint the night").count() <= 1), "{words}");
+    // As the program cuts it: several lines in one, and no more than 120 characters.
+    let long = format!("Paint the night sky.\n\n  {}", "Stars żółte ".repeat(20));
+    let line = format!("Paint the night sky. {}", "Stars żółte ".repeat(20));
+    let line = format!("{}…", line.chars().take(120).collect::<String>().trim_end());
+    let words = shown(&long, &format!("{line}: No folder."), true);
+    assert!(words.lines().all(|line| line.matches("Paint the night").count() <= 1), "{words}");
+    assert!(words.contains("The reason given: \u{201c}No folder.\u{201d}"), "{words}");
+}
+
+#[test]
+fn a_question_of_a_worker_is_in_sight_at_once_and_only_once() {
+    use tracker::{Happened, TaskState};
+    let guide = |state| task("guide", "Write the guide", state);
+    let asks = || crate::scenes::asks("guide", 5, "Write the guide: Is it for children?\nOr for all?");
+    let room = |records: Vec<tracker::Record>| {
+        let messages = vec![user("m1", 1, "Go."), reply("m2", 2, 1, vec![text("They have it.")])];
+        with(Look::dark(), messages, records)
+    };
+    let mut drawn = open(room(vec![guide(TaskState::NeedsUser), asks()]));
+    let shown = words(&mut drawn);
+    let line = "A task needs you: \u{201c}Write the guide\u{201d}. It asks: \u{201c}Is it for children?";
+    assert!(shown.contains(line) && shown.contains("Or for all?"), "{shown}");
+    // The Coordinator asks it in its own words. Then the line only leads there, and stays the last one.
+    let passes = reply("m3", 6, 1, vec![text("The Worker wants to know whether children read it.")]);
+    drawn.update(|s, tx| tell(s, Update::Message { session: ROOM.into(), message: Box::new(passes) }, tx));
+    run(&mut drawn, 60);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("A task needs you") && !shown.contains("Is it for children?"), "{shown}");
+    assert!(top(&drawn, "message-asks-task_guide") > top(&drawn, "message-turn-m1"));
+    click(&mut drawn, "about-asks-task_guide");
+    assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_guide".into()))]);
+
+    // What was answered, what a line above the text box says already, and what somebody else wrote.
+    assert!(!told(vec![guide(TaskState::Working), asks()]).contains("needs you"));
+    let mut s = room(vec![guide(TaskState::NeedsUser), asks()]);
+    s.hear(Update::Works { session: "ses_guide".into(), works: true });
+    assert!(!words(&mut open(s)).contains("needs you"));
+    let first = event("first", 5, Happened::Asked, "Light it: waits for an approval");
+    assert!(!told(vec![task("first", "Light it", TaskState::NeedsUser), first]).contains("needs you"));
+    let mut stopped = event("guide", 5, Happened::Asked, "Write the guide: was stopped by the user");
+    let Content::Event(event) = &mut stopped.content else { unreachable!() };
+    event.why = Some("It goes on when the user says so.".into());
+    let shown = told(vec![guide(TaskState::NeedsUser), stopped]);
+    assert!(shown.contains("The reason given: \u{201c}was stopped by the user. It goes on"), "{shown}");
+    let mut forged = asks();
+    forged.made.by = Author::Agent("ses_land".into());
+    assert!(!told(vec![guide(TaskState::NeedsUser), forged]).contains("needs you"));
+}
+
+#[test]
+fn tasks_that_wait_until_the_user_agrees_stand_in_one_line() {
+    use tracker::{Happened, TaskState};
+    let records = ["one", "two", "three", "four"].into_iter().flat_map(|name| {
+        let mut one = task(name, &format!("Light room {name}"), TaskState::NeedsUser);
+        let Content::Task(task) = &mut one.content else { unreachable!() };
+        task.session = None;
+        let mut asks = event(name, 5, Happened::Asked, "Start this task?");
+        asks.made.by = Author::Agent(ROOM.into());
+        [one, asks]
+    });
+    let messages = vec![user("m1", 1, "Go.")];
+    let mut drawn = open(with(Look::dark(), messages, records.collect()));
+    let shown = words(&mut drawn);
+    assert!(shown.contains("4 tasks start once you agree:") && shown.contains(" and 1 more"), "{shown}");
+    assert!(has(&drawn, "about-proposed"), "it leads to Home");
+}
+
+#[test]
+fn the_notice_of_an_attempt_in_a_duel_stays() {
+    let text = "This is an attempt in a duel.".to_owned();
+    let mut note = types::Notice { id: "duel-1".into(), text, for_user: true, ..Default::default() };
+    let shown =
+        |note: &types::Notice| words(&mut open(with(Look::dark(), vec![Message::Notice(note.clone())], Vec::new())));
+    assert!(shown(&note).contains("This is an attempt") && !shown(&note).contains("said nothing here yet"));
+    note.for_user = false;
+    assert!(shown(&note).contains("said nothing here yet"));
+}
+
+/// The keys of the rows with the red line, for somebody who left at `read`.
+fn news(messages: Vec<Message>, read: i64, idle: i64) -> Vec<String> {
+    let mut s = with(Look::dark(), messages, Vec::new());
+    let known = s.store.session(ROOM).cloned().unwrap();
+    let (viewed, idle) = (Some(START + read * 60_000), Some(START + idle * 60_000));
+    s.hear(Update::Session(Box::new(types::Session { viewed, idle, ..known })));
+    s.place = Place::Home;
+    poll(&mut s, &mut Tx::default());
+    s.place = Place::Session(ROOM.into());
+    poll(&mut s, &mut Tx::default());
+    let news = s.part.room(ROOM).news.clone();
+    let page = Page::new(&source(&s, ROOM), crate::state::sight(&s, ROOM), news.as_deref(), 0);
+    page.rows.iter().filter(|row| row.news).map(|row| row.key.clone()).collect()
+}
+
+#[test]
+fn a_turn_that_fails_after_its_last_words_is_new() {
+    let failure = || Some(types::Failure { message: "No credit left.".into(), ..Default::default() });
+    let begins = || vec![user("m1", 1, "Go."), reply("m2", 2, 1, vec![text("I begin.")])];
+    let fails = |mut message: Message| {
+        let Message::Reply(reply) = &mut message else { unreachable!() };
+        reply.failure = failure();
+        message
+    };
+    let ends =
+        |failure| Message::Notice(types::Notice { id: "m4".into(), ends_turn: true, failure, ..Default::default() });
+    let with = |more: Vec<Message>| [begins(), more].concat();
+    assert_eq!(news(with(vec![fails(reply("m3", 6, 1, Vec::new()))]), 4, 7), ["turn-m1"], "a reply");
+    assert_eq!(news(with(vec![ends(failure())]), 4, 7), ["turn-m1"], "the run");
+    let step = || reply("m3", 6, 1, vec![does("a", StepState::Failed)]);
+    assert_eq!(news(with(vec![step(), ends(None)]), 4, 7), ["turn-m1"], "a step that nobody spoke about");
+    assert_eq!(news(with(vec![unfinished(reply("m3", 6, 1, Vec::new()))]), 4, 7), ["turn-m1"], "it was cut off");
+    // What was there already isn't new, and what went well has nothing to say.
+    assert_eq!(news(with(vec![ends(failure())]), 8, 7), [] as [&str; 0]);
+    assert_eq!(
+        news(with(vec![reply("m3", 6, 1, vec![does("a", StepState::Done)]), ends(None)]), 4, 7),
+        [] as [&str; 0]
+    );
+}
+
+#[test]
+fn the_search_opens_a_step_that_is_found_without_accents() {
+    let mut found = step("c1", "shell", "Światło", StepState::Done);
+    found.output = "Żółty".into();
+    let answer = reply("m2", 2, 1, vec![Part::Step(Box::new(found)), text("The lamp is lit.")]);
+    let mut drawn = open(with(Look::dark(), vec![user("m1", 1, "Zażółć."), answer], Vec::new()));
+    goes_to(&mut drawn, Some("zolty"), "m2");
+    assert!(has(&drawn, &format!("step-{ROOM}-c1")) && words(&mut drawn).contains("Żółty"));
+}
+
+#[test]
+fn only_what_would_be_hidden_is_marked_as_open() {
+    let mut drawn = scene("conversation/coordinator");
+    goes_to(&mut drawn, Some("harbor"), "m070");
+    assert!(!drawn.state.part.room(ROOM).is_open("m070"));
+    goes_to(&mut drawn, Some("#13"), "m032");
+    assert!(drawn.state.part.room(ROOM).is_open("m032"));
+}
+
+#[test]
+fn the_line_at_the_end_opens_the_reply_thread_that_the_work_stands_in() {
+    let messages = vec![user("m1", 1, "Go."), reply("m2", 2, 1, vec![text("Lit.")]), user("m3", 3, "Which?")];
+    let mut s = with(Look::dark(), messages, vec![answers("r1", Author::User, "m3", "m2")]);
+    crate::scenes::write_at(&mut s, "m4", 4, vec![does("a", StepState::Running)]);
+    let mut drawn = open(s);
+    let step = format!("step-{ROOM}-a");
+    assert!(!has(&drawn, &step));
+    for shows in [true, false, true] {
+        click(&mut drawn, &format!("works-{ROOM}"));
+        run(&mut drawn, 60);
+        assert_eq!(has(&drawn, &step), shows);
+    }
 }

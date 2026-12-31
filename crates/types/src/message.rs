@@ -282,6 +282,9 @@ pub struct Notice {
     /// It tells that something went wrong which ran beside the conversation, such as a thread or a command.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
+    /// This app says it to the user, so it isn't part of the agent's work.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub for_user: bool,
 }
 
 /// The harness replaced what was said so far with a summary, to make room.
