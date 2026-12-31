@@ -1579,10 +1579,10 @@ fn the_settings_are_found_by_many_words() {
     // What was found says all about itself.
     write(&mut drawn, "saves power");
     settle(&mut drawn);
-    assert!(words(&mut drawn).contains("Agents continue, and what can wait waits."));
+    assert!(words(&mut drawn).contains("Or while the computer saves power."));
     press(&mut drawn, Key::Escape, Mods::NONE);
     settle(&mut drawn);
-    assert!(!words(&mut drawn).contains("what can wait waits"));
+    assert!(!words(&mut drawn).contains("saves power"));
     // Whoever names a section gets all of it.
     write(&mut drawn, "versions");
     settle(&mut drawn);
@@ -1637,6 +1637,10 @@ fn what_the_search_found_opens_its_section_at_that_line() {
         assert!(shown(&drawn).contains(&"stay-awake".to_owned()), "{size:?}: all of the section");
         let (_, y) = drawn.find("setting-rest").expect("it is drawn");
         assert!((0.0..420.0).contains(&y), "{size:?}: {y}");
+        // Whoever came with the keyboard goes on at that line.
+        let mut has = String::new();
+        drawn.update(|_, tx| has = tx.focused().unwrap_or_default().to_owned());
+        assert_eq!(has, "rest", "{size:?}");
         ctrl(&mut drawn, 'f');
         write(&mut drawn, "merge");
         settle(&mut drawn);
@@ -1719,8 +1723,97 @@ fn every_setting_of_before_is_still_there_and_found() {
         assert!((0.0..900.0).contains(&y), "{}: {y}", hit.key);
     }
     // Nothing is on the page that the palette doesn't find, but for what brings its own words.
-    for key in all.iter().filter(|key| !["versions-refused", "own-version"].contains(&key.as_str())) {
+    // "Usage" is a page that the palette has already, once.
+    let usage = finder::found(&drawn.state, finder::Mode::Commands, "usage");
+    assert_eq!(usage.iter().filter(|found| found.title == "Usage").count(), 1);
+    assert!(all.iter().any(|key| key == "usage"), "the line is on the page");
+    for key in all.iter().filter(|key| !["versions-refused", "own-version", "usage"].contains(&key.as_str())) {
         assert!(hits.iter().any(|hit| hit.key == format!("setting-{key}")), "{key}");
+    }
+}
+
+/// What a switch costs or does when the name doesn't say it stands in sight, also for a finger, without a search. The rest
+/// comes with one quiet switch, which a finger and the keyboard reach.
+#[test]
+fn what_a_setting_costs_is_in_sight_and_the_rest_a_click_away() {
+    let in_sight = [
+        ("agents", "When off, a result that arrived just then waits until a message starts the Coordinator."),
+        ("agents", "A command that was running can run twice."),
+        ("agents", "Agents continue, and what can wait waits."),
+        ("agents", "When off, only when you click."),
+        ("notifications", "Reminders come unless this is off."),
+        ("notifications", "they take the place of the system's notifications."),
+        ("projects", "\"Same as all projects\" is OpenCode's default now."),
+    ];
+    for (touch, size) in [(true, (390.0, 2000.0)), (false, (1300.0, 900.0))] {
+        for (section, says) in in_sight {
+            let look = if touch { Look::dark().for_touch() } else { Look::dark() };
+            let mut stage = crate::scenes::settings(look);
+            settings::open_at(&mut stage, Some(section));
+            let mut drawn = drawn_in(stage, size);
+            settle(&mut drawn);
+            assert!(words(&mut drawn).contains(says), "{touch}: {says}");
+        }
+        // The rest: not in sight at first, so that the page is calm.
+        let look = if touch { Look::dark().for_touch() } else { Look::dark() };
+        let mut stage = crate::scenes::settings(look);
+        settings::open_at(&mut stage, Some("agents"));
+        let mut drawn = drawn_in(stage, size);
+        settle(&mut drawn);
+        let rest =
+            ["The screen may still turn off.", "Or while the computer saves power.", "Each project can have its own."];
+        let said = words(&mut drawn);
+        assert!(!rest.iter().any(|rest| said.contains(rest)), "{touch}");
+        let high = drawn.presented("settings-explain").expect("it is there").0[3];
+        assert!(!touch || high >= look::size::TOUCH, "{high} for a finger");
+        click(&mut drawn, "settings-explain");
+        settle(&mut drawn);
+        let said = words(&mut drawn);
+        assert!(rest.iter().all(|rest| said.contains(rest)) && said.contains("Hide explanations"), "{touch}: {said}");
+        // It holds for the other sections, and the keyboard takes it back.
+        drawn.update(|s, _| settings::open_at(s, Some("general")));
+        settle(&mut drawn);
+        assert!(words(&mut drawn).contains("Ctrl+Enter does the other one."), "{touch}");
+        drawn.update(|_, tx| tx.focus("settings-explain", true));
+        press(&mut drawn, Key::Text(" ".into()), Mods::NONE);
+        settle(&mut drawn);
+        assert!(!words(&mut drawn).contains("Ctrl+Enter does the other one."), "{touch}");
+    }
+}
+
+/// Without room for long headings the table has short ones, so that a line says what its list and its switch are.
+#[test]
+fn the_narrow_table_of_projects_names_its_columns() {
+    for (touch, width, heads) in [
+        // A phone has no strip of projects, which takes 69 points here.
+        (true, 459.0, ["Project", "Model"]),
+        (false, 700.0, ["Project", "Model"]),
+        (false, 1300.0, ["Project", "Model for new channels"]),
+    ] {
+        let look = if touch { Look::dark().for_touch() } else { Look::dark() };
+        let mut stage = crate::scenes::settings(look);
+        settings::open_at(&mut stage, Some("projects"));
+        let mut drawn = drawn_in(stage, (width, 1200.0));
+        settle(&mut drawn);
+        let all = drawn.elements();
+        let at = |words: &str| {
+            // The list of the sections has such a word too, before the table.
+            let one = all.iter().rfind(|one| !one.exiting && one.text.as_deref() == Some(words));
+            one.unwrap_or_else(|| panic!("{width}: {words} is in sight")).rect
+        };
+        let [project, model] = heads.map(at);
+        let key = |key: &str| all.iter().find(|one| one.key.as_deref() == Some(key)).expect("it is drawn").rect;
+        // The word, or a bell where it has no room.
+        let tells = key("notifies-head");
+        let said = words(&mut drawn);
+        assert!(said.contains("Notifications"), "{width}: {said}");
+        let (list, switch) = (key("model-/work/garden"), key("notifies-/work/garden"));
+        assert!((model[0] - list[0]).abs() < 1.0, "{width}: the heading stands over the list");
+        assert!((tells[0] + tells[2] - switch[0] - switch[2]).abs() < 1.0, "{width}: and over the switch");
+        assert!(project[0] >= 0.0 && tells[0] + tells[2] <= width && model[0] + model[2] <= tells[0], "{width}");
+        // The name of a project isn't cut for it.
+        let name = at("Lighthouse");
+        assert!(name[0] + name[2] <= list[0] && name[2] > 80.0, "{width}: {name:?}");
     }
 }
 
@@ -2592,7 +2685,7 @@ fn every_line_has_its_room_in_a_narrow_window() {
             let mut drawn = drawn_in(stage, (width, 4000.0));
             settle(&mut drawn);
             let all = drawn.elements();
-            let on_page = |key: &&str| key.starts_with("setting-") || key.starts_with("notifies-");
+            let on_page = |key: &&str| key.starts_with("setting-") || key.starts_with("notifies-/");
             let controls = ["colors", "size", "enter", "web-links", "file-links", "notifications", "model"];
             let is_control = |key: &&str| controls.contains(key) || key.starts_with("model-");
             let keyed = all.iter().filter(|one| !one.exiting).filter_map(|one| Some((one.key.as_deref()?, one.rect)));
@@ -2603,7 +2696,7 @@ fn every_line_has_its_room_in_a_narrow_window() {
                 if touch && !key.starts_with("setting-") {
                     assert!(high >= look::size::TOUCH, "{key} is {high} high for a finger");
                 }
-                if key.starts_with("notifies-") {
+                if key.starts_with("notifies-/") {
                     ends.push(left + wide);
                 }
             }

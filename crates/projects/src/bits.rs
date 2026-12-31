@@ -37,6 +37,7 @@ icons! {
     DOWN r#"<path d="M4.5 6.3L8 9.8L11.5 6.3"/>"#
     RIGHT r#"<path d="M6.3 4.5L9.8 8L6.3 11.5"/>"#
     LEFT r#"<path d="M9.8 4.5L6.3 8L9.8 11.5"/>"#
+    BELL r#"<path d="M4 11.5V7.3A4 4 0 0 1 12 7.3V11.5L13 12.5H3ZM6.8 14.2H9.2"/>"#
     DONE r#"<path d="M3 8.4L6.4 11.8L13 4.6"/>"#
     ARCHIVE r#"<path d="M2.5 3H13.5V6.2H2.5ZM3.5 6.2V13H12.5V6.2M6.5 9H9.5"/>"#
     RESTORE r#"<path d="M6 3.5L3 6.5L6 9.5M3 6.5H9.5A3.2 3.2 0 0 1 9.5 12.9H6"/>"#

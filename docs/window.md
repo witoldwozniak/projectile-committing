@@ -112,13 +112,16 @@ become in the [plan](plan.md).
   left and its control at the right. In a narrow window and on the phone the list comes first, a name opens its section in
   its place, and "Settings" above it leads back. The page opens on the section that was open last in this window. Lines
   that belong together form a group with room around it. An explanation stands only where a name doesn't say enough, or
-  where it warns, and the rest of it shows under the pointer and below a line that the search found. The projects are a
-  table with a line for each: its model for new channels, and whether it notifies. The pages "AI providers", "Usage",
+  where it says what a choice costs. "Show explanations" beside the heading of a section shows the rest below each line,
+  for a finger and the keyboard too, until it is switched off again. The rest also shows under the pointer, is read by a
+  screen reader with the control, and stands below a line that the search found. The projects are a
+  table with a line for each: its model for new channels, and whether it notifies. A sentence above it says which model
+  "Same as all projects" is now. The pages "AI providers", "Usage",
   "Environment" and "Set up" open from lines under Agents.
   The search on the settings page finds a setting by its name, its explanation, its choices and by other words for it, such
   as "zoom" for "Size", and also what is on the pages that the settings lead to. It looks through all sections, whichever is
-  open. Ctrl+F goes to it, Enter opens the section of what was found first, at that line, and so does the heading above
-  what was found. The palette finds the same settings and opens the section at the line too.
+  open. Ctrl+F goes to it, Enter opens the section of what was found first and puts the keyboard at that line, and the heading
+  above what was found opens its section too. The palette finds the same settings and opens the section at the line too.
   Each section and each line has a name that stays the same (`crates/projects/src/settings/page.rs`, `sections`): the
   sections are `general`, `agents`, `projects`, `notifications`, `voice` and `versions`, and a line is, for example, `size`
   or `go-on`.

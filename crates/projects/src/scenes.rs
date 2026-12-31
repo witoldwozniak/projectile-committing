@@ -221,6 +221,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/old-limits", "Limits that couldn't be read again", (1300.0, 500.0), old_limits, draw),
         Scene::new("projects/settings", "The settings: the list, and the first section", WIDE, settings, draw),
         Scene::new("projects/settings-agents", "The section for agents", WIDE, |look| section(look, "agents"), draw),
+        Scene::new("projects/settings-explained", "The same with its explanations shown", WIDE, explained, draw),
         Scene::new(
             "projects/settings-projects",
             "The projects as a table",
@@ -563,6 +564,12 @@ const PHONE: (f32, f32) = (390.0, 800.0);
 fn section(look: Look, key: &str) -> Window {
     let mut stage = settings(look);
     settings::open_at(&mut stage, Some(key));
+    stage
+}
+
+fn explained(look: Look) -> Window {
+    let mut stage = section(look, "agents");
+    settings::explain(&mut stage);
     stage
 }
 

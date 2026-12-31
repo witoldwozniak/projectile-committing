@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use look::{corner, size, space};
+use look::{Mark, corner, size, space};
 use rune::{El, HasPopup, Side, Tx};
 use types::{Command, Model, ModelChoice, Settings, Ticket, Time, Update};
 
@@ -13,7 +13,7 @@ use crate::{ProjectsHost, bits, keep, work};
 mod page;
 
 pub use page::{More, Page, hits, leave, poll as poll_page, search, show, view};
-pub(crate) use page::{SIZES, look_for, marked, open_at, pick_size, plain, plainly, sought};
+pub(crate) use page::{SIZES, explain, look_for, marked, open_at, pick_size, plain, plainly, sought};
 
 fn change<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Settings)) {
     let mut settings = s.settings().clone();
@@ -183,21 +183,30 @@ fn choice_of(model: &str) -> ModelChoice {
     ModelChoice { provider: provider.into(), id: id.into(), effort: None }
 }
 
-/// What stands behind the name of each program: its version, and whether there is a newer one.
-fn programs<H: ProjectsHost>(s: &H) -> Vec<(String, String, rune::Color)> {
-    let look = s.look();
+/// The color of a state on this page: only what needs the user and what failed has one. `Look::state` takes its place
+/// once all views get the color of a state from there.
+fn state_color(look: &look::Look, state: Mark) -> rune::Color {
+    match state {
+        Mark::Waits => look.waits,
+        Mark::Failed => look.failed,
+        Mark::Works | Mark::Done | Mark::Quiet => look.muted,
+    }
+}
+
+/// What stands behind the name of each program: its version, and whether there is a newer one, which is a state.
+fn programs<H: ProjectsHost>(s: &H) -> Vec<(String, String, Mark)> {
     let programs = s.projects().kept().updates.programs.iter().map(|(name, program)| {
-        let (words, color) = match (&program.installed, &program.newest) {
-            (None, _) => ("not installed".to_owned(), look.muted),
-            (Some(installed), None) => (format!("{installed}, the newest is unknown"), look.muted),
-            (Some(installed), Some(newest)) if installed == newest => (format!("{installed}, up to date"), look.muted),
+        let (words, state) = match (&program.installed, &program.newest) {
+            (None, _) => ("not installed".to_owned(), Mark::Quiet),
+            (Some(installed), None) => (format!("{installed}, the newest is unknown"), Mark::Quiet),
+            (Some(installed), Some(newest)) if installed == newest => (format!("{installed}, up to date"), Mark::Quiet),
             (Some(installed), Some(newest)) => match higher(newest, installed) {
-                Some(true) => (format!("{installed}, {newest} is out"), look.waits),
-                Some(false) => (format!("{installed}, higher than {newest}, the newest for everybody"), look.muted),
-                None => (format!("{installed}, the newest is {newest}"), look.muted),
+                Some(true) => (format!("{installed}, {newest} is out"), Mark::Waits),
+                Some(false) => (format!("{installed}, higher than {newest}, the newest for everybody"), Mark::Quiet),
+                None => (format!("{installed}, the newest is {newest}"), Mark::Quiet),
             },
         };
-        (name.to_string(), words, color)
+        (name.to_string(), words, state)
     });
     programs.collect()
 }
@@ -286,6 +295,11 @@ fn model<H: ProjectsHost>(s: &H, models: &Models, home: Option<&String>, short: 
     button.has_popup(HasPopup::Menu).on_press(move |s: &mut H, tx: &mut Tx| {
         menu::open(s, of.clone(), from.clone(), Side::Bottom, tx);
     })
+}
+
+/// What a project gets that has no model of its own, in words.
+fn for_all<H: ProjectsHost>(s: &H, models: &Models) -> String {
+    s.settings().model.as_ref().map_or(DEFAULT.to_owned(), |all| models.name(all))
 }
 
 /// What the menu of [`Of::Model`] offers: every model with each of its efforts.

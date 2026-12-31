@@ -9,13 +9,14 @@ use rune::{Align, El, HasPopup, Key, Side, Span, TextEdit, Tx, col, el, row};
 use types::agents::When;
 use types::{Colors, Command, FileLinks, Notifications, Settings, Sound, WebLinks};
 
-use super::{Models, change, choice_of, look_for_versions, model, programs};
+use super::{Models, change, choice_of, for_all, look_for_versions, model, programs, state_color};
 use crate::{ProjectsHost, bits, icons, menu};
 
 /// The key of the page.
 const PAGE: &str = "settings";
 const FIELD: &str = "settings-search";
 const BACK: &str = "settings-back";
+const EXPLAINS: &str = "settings-explain";
 /// The list of the sections, beside the page, and the least room of a window that has it. A narrower one shows the list
 /// first, and then the section in its place.
 const LIST: f32 = 232.0;
@@ -28,7 +29,7 @@ const WORDS: f32 = 200.0;
 const HIGH: f32 = 44.0;
 /// A project in the table: its picture, and the columns for its model and its notifications, in a wide and a narrow page.
 const PICTURE: f32 = 28.0;
-const MODEL: [f32; 2] = [240.0, 150.0];
+const MODEL: [f32; 2] = [240.0, 136.0];
 const TELLS: [f32; 2] = [96.0, 42.0];
 /// The least room of a table with headings.
 const TABLE: f32 = 640.0;
@@ -65,6 +66,8 @@ pub struct Page {
     at: Option<String>,
     /// Another section opened, which is read from its top.
     tops: bool,
+    /// Every line says all about itself, because the user asked for it. It stays for as long as the window does.
+    explains: bool,
 }
 
 /// What another part of the window has on this page: a section of its own, or a line in one of ours.
@@ -99,6 +102,8 @@ struct Line {
     control: El,
     /// In front of the words, for a project.
     picture: Option<El>,
+    /// The key of what takes the keyboard in it.
+    focus: String,
     /// It belongs to the line above.
     inset: bool,
     /// A line of a table: the note stands behind the words, and the control never below them.
@@ -109,7 +114,7 @@ struct Line {
 struct Group {
     title: &'static str,
     /// One explanation for all its lines.
-    about: &'static str,
+    about: String,
     /// The headings of a table.
     head: Option<El>,
     lines: Vec<Line>,
@@ -194,8 +199,10 @@ pub(crate) fn marked(look: &Look, words: &str, style: rune::TextStyle, sought: &
 
 impl Line {
     fn new(key: impl Into<String>, words: impl Into<String>, note: impl Into<String>, control: El) -> Line {
+        let key = key.into();
         Line {
-            key: key.into(),
+            focus: key.clone(),
+            key,
             words: words.into(),
             note: note.into(),
             more: "",
@@ -215,6 +222,14 @@ impl Line {
 
     fn more(self, more: &'static str) -> Line {
         Line { more, ..self }
+    }
+
+    fn note(self, note: &str) -> Line {
+        Line { note: note.to_owned(), ..self }
+    }
+
+    fn focus(self, focus: impl Into<String>) -> Line {
+        Line { focus: focus.into(), ..self }
     }
 
     fn offers<'a>(self, offers: impl IntoIterator<Item = &'a str>) -> Line {
@@ -241,16 +256,21 @@ impl Line {
         (text::BODY.line_px() + lines * text::SMALL.line_px()).max(HIGH)
     }
 
-    /// `sought`: what somebody looks for. Such a line says all about itself.
-    fn draw(self, look: &Look, sought: &[String], is_marked: bool) -> El {
-        let says = if sought.is_empty() { self.note.clone() } else { self.says() };
+    /// `sought`: what somebody looks for. Such a line says all about itself, and so does every line with `all`.
+    fn draw(self, look: &Look, sought: &[String], is_marked: bool, all: bool) -> El {
+        let all = all || !sought.is_empty();
+        let says = if all { self.says() } else { self.note.clone() };
         let note = (!says.is_empty()).then(|| marked(look, &says, text::SMALL, sought).color(look.muted));
         let words = marked(look, &self.words, text::BODY, sought).color(look.text);
         // A control that went below the words stays nearer to them than to the next line.
         let around = ((HIGH - look.row) / 2.0).max(space::XS + 2.0);
         let line = row().key(line_key(&self.key)).w_full().min_h(HIGH).py(around).items_center();
         let line = line.gaps(space::XS, space::M).radius(corner::ROW).children(self.picture);
-        let control = self.control.shrink_by(1.0).min_w(0.0).max_w_full();
+        // What isn't in sight is under the pointer, and a screen reader reads it as the description of the control.
+        let hides = !all && !self.more.is_empty();
+        let words = if hides { words.help(self.more.to_owned()) } else { words };
+        let control = if hides { self.control.help(self.more.to_owned()) } else { self.control };
+        let control = control.shrink_by(1.0).min_w(0.0).max_w_full();
         let line = if self.tight {
             let note = note.map(|note| note.truncate().shrink().min_w(0.0));
             let name = row().grow(1.0).flex_basis(0.0).min_w(0.0).items_center().gap(space::S);
@@ -263,8 +283,6 @@ impl Line {
             line.flex_wrap().child(words).child(control)
         };
         let line = if self.inset { line.pl(space::XL) } else { line };
-        // Under the pointer it says the rest. A finger finds it with the search.
-        let line = if sought.is_empty() && !self.more.is_empty() { line.help(self.more.to_owned()) } else { line };
         shines(look, line, is_marked)
     }
 }
@@ -310,7 +328,8 @@ fn picks<H: ProjectsHost, T: Copy + PartialEq + 'static>(
     let choice = bits::choice(s.look(), (key, words), options, picked, move |s: &mut H, value, _| {
         change(s, |settings| pick(settings, value));
     });
-    Line::new(key, words, "", choice).offers(options.iter().map(|(_, words)| *words))
+    let at = options.iter().position(|(value, _)| *value == picked).unwrap_or(0);
+    Line::new(key, words, "", choice).offers(options.iter().map(|(_, words)| *words)).focus(format!("{key}-{at}"))
 }
 
 /// A line that leads to a page of its own.
@@ -318,7 +337,7 @@ fn leads<H: ProjectsHost>(s: &H, (key, words, note): (&'static str, &str, &str),
     let behind = s.stands_on(&to);
     let open = look::button(s.look(), &format!("open-{key}"), "Open").label(format!("Open {words}"));
     let open = open.on_press(move |s: &mut H, tx: &mut Tx| s.go(to.clone(), tx));
-    Line { behind, ..Line::new(key, words, note, open) }
+    Line { behind, ..Line::new(key, words, note, open).focus(format!("open-{key}")) }
 }
 
 /// The button that says how large everything is, and opens the list of the sizes.
@@ -355,7 +374,7 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
     let is = s.settings();
     let look = s.look();
     let models = Models::of(s);
-    let group = |title, about, lines| Group { title, about, head: None, lines };
+    let group = |title, about: &str, lines| Group { title, about: about.to_owned(), head: None, lines };
     let section = |key, title, about, groups| Section { key, title, about, groups, whole: None };
     let looks = vec![
         picks(
@@ -426,21 +445,27 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
         turns(s, "stay-awake", "Keep the computer awake", "", |s| &mut s.stay_awake)
             .more("While an agent is working, and a minute longer. The screen may still turn off.")
             .also("sleep suspend standby power battery"),
-        turns(s, "go-on", "Continue after a restart", "A command that was running can run twice.", |s| &mut s.go_on)
-            .more(
-                "Of the app or the computer. When off, a result that arrived just then waits until you or another \
-                 message starts the Coordinator.",
-            )
-            .also("resume reboot crash go on"),
-        turns(s, "rest", "Rest while the screen is locked", "", |s| &mut s.rest_when_locked)
-            .more("Or while the computer saves power. Agents continue, and what can wait waits.")
-            .also("lock idle sleep power battery"),
+        turns(
+            s,
+            "go-on",
+            "Continue after a restart",
+            "A command that was running can run twice. When off, a result that arrived just then waits until a \
+             message starts the Coordinator.",
+            |s| &mut s.go_on,
+        )
+        .more("Of the app or the computer.")
+        .also("resume reboot crash go on you another"),
+        turns(s, "rest", "Rest while the screen is locked", "Agents continue, and what can wait waits.", |s| {
+            &mut s.rest_when_locked
+        })
+        .more("Or while the computer saves power.")
+        .also("lock idle sleep power battery"),
     ];
     works.extend(s.sums_up().map(|on| {
         let words = "Sum up projects by itself";
         let switch = bits::switch(look, "sums-up", words, on).on_press(move |s: &mut H, _: &mut Tx| s.sum_up(!on));
-        Line::new("sums-up", words, "A model reads the agents' new reports while Home is open.", switch)
-            .more("When off, it does so only when you click.")
+        let note = "A model reads the agents' new reports while Home is open. When off, only when you click.";
+        Line::new("sums-up", words, note, switch)
             .offers(["On", "Off"])
             .also("overview summary summaries automatic automatically cost")
     }));
@@ -456,11 +481,17 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
             is.notifications,
             |settings, level| settings.notifications = level,
         )
-        .more("An agent needs you when it asks for something or fails. Reminders come unless this is off.")
+        .note("Reminders come unless this is off.")
+        .more("An agent needs you when it asks for something or fails.")
         .also("mute alerts quiet do not disturb desktop"),
-        turns(s, "notes", "Small notes in the window", "", |s| &mut s.notes_in_window)
-            .more("While you use the window, they take the place of the system's notifications.")
-            .also("toast popup banner"),
+        turns(
+            s,
+            "notes",
+            "Small notes in the window",
+            "While you use the window, they take the place of the system's notifications.",
+            |s| &mut s.notes_in_window,
+        )
+        .also("toast popup banner"),
     ];
     let mut sounds =
         vec![turns(s, "all-sounds", "Sounds", "", |s| &mut s.sounds).also("mute audio volume silent quiet")];
@@ -492,7 +523,9 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
             });
             continue;
         };
-        let line = Line { behind: more.words, ..Line::new(more.key, more.title, more.about, more.content) };
+        // Its control is a button that opens a page, with a key as those of ours.
+        let line = Line::new(more.key, more.title, more.about, more.content).focus(format!("open-{}", more.key));
+        let line = Line { behind: more.words, ..line };
         // Only this section takes lines of others so far.
         if within == "agents" {
             finds.push(line);
@@ -500,22 +533,12 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
     }
     let wide = s.pages().width(PAGE) - if has_list(s) { LIST } else { 0.0 } >= TABLE;
     let projects = s.store().projects.order().iter().map(|home| project(s, &models, home, wide)).collect();
-    let projects = Group { title: "", about: "", head: wide.then(|| heads(look)), lines: projects };
+    // What a project without a model of its own gets stands in sight once, for all of them.
+    let all_get = format!("\"{}\" is {} now.", super::AS_ALL, for_all(s, &models));
+    let projects = Group { title: "", about: all_get, head: Some(heads(look, wide)), lines: projects };
     let (own, versions) = versions(s, &models);
     let ours = vec![
-        section(
-            "general",
-            "General",
-            "",
-            vec![
-                group("Look", "", looks),
-                group(
-                    "Writing and links",
-                    "Ctrl with Enter, or with a click on a web link, does the other one.",
-                    writing,
-                ),
-            ],
-        ),
+        section("general", "General", "", vec![group("Look", "", looks), group("Writing and links", "", writing)]),
         section(
             "agents",
             "Agents",
@@ -538,12 +561,21 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
     ours.into_iter().chain(all).chain([last]).collect()
 }
 
-/// The headings of the table of the projects.
-fn heads(look: &Look) -> El {
+/// The headings of the table of the projects. A narrow one has short ones, so that a line still says what its list and its
+/// switch are.
+fn heads(look: &Look, wide: bool) -> El {
     let head = |words: &str| bits::note(look, words).nowrap();
+    let at = usize::from(!wide);
+    // Over the switches a bell says it where the word has no room.
+    let (model, tells) = if wide {
+        ("Model for new channels", row().justify_end().child(head("Notifications")))
+    } else {
+        let bell = bits::glyph(look, &bits::BELL, size::SMALL_SIGN);
+        ("Model", row().justify_center().role("img").label("Notifications").child(bell))
+    };
     let ends = row().shrink_by(0.0).gap(space::M);
-    let ends = ends.child(el().w(MODEL[0]).child(head("Model for new channels")));
-    let ends = ends.child(row().w(TELLS[0]).justify_end().child(head("Notifications")));
+    let ends = ends.child(el().w(MODEL[at]).child(head(model)));
+    let ends = ends.child(tells.key("notifies-head").w(TELLS[at]));
     row().w_full().h(look.row.min(size::ROW)).items_center().gap(space::M).child(head("Project").grow(1.0)).child(ends)
 }
 
@@ -561,6 +593,7 @@ fn project<H: ProjectsHost>(s: &H, models: &Models, home: &String, wide: bool) -
     let controls = controls.child(row().w(TELLS[at]).shrink_by(0.0).justify_end().child(tells));
     let note = if wide { short(home) } else { String::new() };
     let line = Line::new(format!("project-{home}"), name, note, controls).also("mute model project notifications");
+    let line = line.focus(format!("model-{home}"));
     let line = line.offers(["Model for new channels", "Notifications"]);
     // The folder is found also where there is no room for it.
     let behind = if wide { String::new() } else { short(home) };
@@ -590,11 +623,12 @@ fn versions<H: ProjectsHost>(s: &H, models: &Models) -> (Vec<Line>, Vec<Line>) {
     };
     let refused = versions.refused.as_ref().map(|why| {
         let words = format!("The versions couldn't be read: {why}");
-        let words = rune::text(words).font(text::SMALL).color(look.failed).wrap().role("alert");
+        let words =
+            rune::text(words).font(text::SMALL).color(state_color(look, look::Mark::Failed)).wrap().role("alert");
         Line::new("versions-refused", "", "", words.w_full())
     });
-    let programs = programs(s).into_iter().map(|(name, words, color)| {
-        let state = rune::text(words.clone()).font(text::BODY).color(color).wrap();
+    let programs = programs(s).into_iter().map(|(name, words, state)| {
+        let state = rune::text(words.clone()).font(text::BODY).color(state_color(look, state)).wrap();
         Line::new(format!("version-{name}"), name, "", state).offers([&*words]).also("version update program")
     });
     let fresh = updates.models.iter().filter(|(_, at)| s.now() - **at < super::NEWS);
@@ -668,17 +702,27 @@ impl Section {
             row().w_full().child(head.on_press(move |s: &mut H, tx: &mut Tx| open(s, to, tx)))
         } else {
             let says = (!self.about.is_empty()).then(|| bits::note(look, self.about).wrap());
+            // One quiet switch for what the lines leave out, for a finger and the keyboard too.
+            let explains = self.lines().any(|line| !line.more.is_empty()).then(|| {
+                let words = if page.explains { "Hide explanations" } else { "Show explanations" };
+                let button = bits::pressable(look, EXPLAINS, words).h(look.row).px(space::S).expanded(page.explains);
+                button.child(bits::note(look, words).nowrap()).on_press(|s: &mut H, _: &mut Tx| {
+                    let page = &mut s.projects_mut().settings;
+                    page.explains = !page.explains;
+                })
+            });
+            let title = row().w_full().items_center().gap(space::M).child(title.grow(1.0)).children(explains);
             col().w_full().gap(space::XS).child(title).children(says)
         };
         let head = shines(look, head.radius(corner::ROW), is_marked(&key));
         let groups = self.groups.into_iter().filter(|group| !group.lines.is_empty()).map(|group| {
             let title = (!found && !group.title.is_empty())
                 .then(|| rune::text(group.title).font(text::NAME).color(look.text).role("heading"));
-            let says = (!found && !group.about.is_empty()).then(|| bits::note(look, group.about).wrap());
+            let says = (!found && !group.about.is_empty()).then(|| bits::note(look, group.about.clone()).wrap());
             let head = group.head.filter(|_| !found);
             let lines = group.lines.into_iter().map(|line| {
                 let is_marked = is_marked(&line_key(&line.key));
-                line.draw(look, sought, is_marked)
+                line.draw(look, sought, is_marked, page.explains)
             });
             let above = (title.is_some() || says.is_some())
                 .then(|| col().w_full().gap(space::XS).pb(space::XS).children(title).children(says));
@@ -700,7 +744,8 @@ pub fn hits<H: ProjectsHost>(s: &H) -> Vec<Hit> {
             all.push(Hit { key: part_key(section.key), words: section.title.into(), section: "", all: all_of });
         }
         for group in &section.groups {
-            for line in group.lines.iter().filter(|line| !line.words.is_empty()) {
+            // The page "Usage" is in the palette already.
+            for line in group.lines.iter().filter(|line| !line.words.is_empty() && line.key != "usage") {
                 let all_of = format!("{} {}", line.all(), plainly(&format!("{} {}", section.title, group.title)));
                 let (key, words) = (line_key(&line.key), line.words.clone());
                 all.push(Hit { key, words, section: section.title, all: all_of });
@@ -753,6 +798,11 @@ pub(crate) fn open_at<H: ProjectsHost>(s: &mut H, key: Option<&str>) {
     s.projects_mut().settings.at = key.map(str::to_owned);
 }
 
+/// Shows what the lines leave out, for a scene.
+pub(crate) fn explain<H: ProjectsHost>(s: &mut H) {
+    s.projects_mut().settings.explains = true;
+}
+
 /// Puts the keyboard into the search. What is typed next takes the place of what stands there.
 pub fn search<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
     let query = &mut s.projects_mut().settings.query;
@@ -764,7 +814,7 @@ pub fn search<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
 /// Another page opens. Whoever comes back finds the section that was open, and nothing of a search.
 pub fn leave<H: ProjectsHost>(s: &mut H) {
     let page = &mut s.projects_mut().settings;
-    *page = Page { at: page.at.take(), ..Page::default() };
+    *page = Page { at: page.at.take(), explains: page.explains, ..Page::default() };
 }
 
 /// Runs before each frame. Returns whether something changed that is drawn.
@@ -790,12 +840,12 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     true
 }
 
-/// The first line that fits what stands in the search, or the first section.
-fn first_found<H: ProjectsHost>(s: &H) -> Option<String> {
+/// The first line that fits what stands in the search, or the first section, and what takes the keyboard there.
+fn first_found<H: ProjectsHost>(s: &H) -> Option<(String, Option<String>)> {
     let sought = sought(&s.projects().settings.query.text);
     let found = sections(s).into_iter().map(|section| section.only(&sought)).find(|section| !section.is_empty())?;
-    let line = found.lines().find(|line| !line.words.is_empty()).map(|line| line_key(&line.key));
-    Some(line.unwrap_or_else(|| part_key(found.key)))
+    let line = found.lines().find(|line| !line.words.is_empty());
+    Some(line.map_or_else(|| (part_key(found.key), None), |line| (line_key(&line.key), Some(line.focus.clone()))))
 }
 
 fn field<H: ProjectsHost>(s: &H) -> El {
@@ -816,9 +866,13 @@ fn field<H: ProjectsHost>(s: &H) -> El {
         .on_input_key(|s: &mut H, pressed, tx: &mut Tx| {
             // Enter opens the section of what was found first, at that line.
             if pressed.key == Key::Enter && !s.projects().settings.query.text.trim().is_empty() {
-                if let Some(key) = first_found(s) {
+                if let Some((key, focus)) = first_found(s) {
                     show(s, key);
-                    tx.blur();
+                    // Whoever came with the keyboard goes on at the line that was found.
+                    match focus {
+                        Some(focus) => tx.focus_when_shown(focus, true),
+                        None => tx.blur(),
+                    }
                 }
                 return true;
             }
