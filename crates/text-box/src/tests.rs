@@ -3208,6 +3208,73 @@ fn without_hex_the_microphone_says_so() {
 }
 
 #[test]
+fn a_failed_dictation_can_be_closed_with_the_mouse_and_the_keyboard() {
+    for by_key in [false, true] {
+        let mut drawn = on(crate::scenes::no_sound(Look::dark()));
+        let close = "deaf-close-ses_lighthouse";
+        type_in(&mut drawn, "!");
+        assert!(words(&mut drawn).contains("no sound"), "nobody misses it because they type");
+        let before = draft(&drawn).written();
+        assert_eq!((&*before.text, before.files.len()), ("Is the lamp lit at dusk?!", 1));
+        let tree = drawn.accessibility_tree();
+        assert!(tree.nodes.iter().any(|(_, node)| node.label() == Some("Close this message")));
+        if by_key {
+            let leads = (0..40).any(|_| {
+                press(&mut drawn, Key::Tab);
+                let mut there = false;
+                drawn.update(|_, tx| there = tx.focused().is_some_and(|at| at.ends_with(close)));
+                there
+            });
+            assert!(leads, "Tab leads to it");
+            press(&mut drawn, Key::Text(" ".into()));
+        } else {
+            click(&mut drawn, close);
+        }
+        drawn.frame(1.0);
+        assert!(!words(&mut drawn).contains("no sound"), "by key: {by_key}");
+        assert!(drawn.find(close).is_none());
+        assert_eq!((draft(&drawn).written(), asked(&drawn)), (before, vec![]));
+        type_in(&mut drawn, "?");
+        assert!(text(&drawn).contains('?'), "the text has the keyboard again");
+    }
+}
+
+#[test]
+fn a_failed_dictation_is_forgotten_with_the_next_one_which_can_fail_too() {
+    let mut drawn = on(crate::scenes::no_sound(Look::dark()));
+    click(&mut drawn, "dictate-ses_lighthouse");
+    hears(&mut drawn, Heard::Ready);
+    let said = words(&mut drawn);
+    assert!(said.contains("Listening.") && !said.contains("no sound"), "{said}");
+    for why in ["Hex couldn't start: lamp-is-out.", "Hex couldn't start: lamp-is-out."] {
+        hears(&mut drawn, Heard::Failed(why.into()));
+        assert!(words(&mut drawn).contains(why));
+        click(&mut drawn, "deaf-close-ses_lighthouse");
+        assert!(!words(&mut drawn).contains(why));
+        click(&mut drawn, "dictate-ses_lighthouse");
+    }
+}
+
+#[test]
+fn a_failed_dictation_is_forgotten_once_a_message_is_sent() {
+    let mut drawn = on(crate::scenes::no_sound(Look::dark()));
+    press(&mut drawn, Key::Enter);
+    let id = sent(&drawn).0.id;
+    assert!(!words(&mut drawn).contains("no sound"));
+    // That the message wasn't sent is still wrong, so it can't be closed.
+    let why = Refusal::Failed("no connection".into());
+    let (session, text) = (SESSION.into(), "Is the lamp lit at dusk?".into());
+    hear(&mut drawn, Update::NotSent { session, message: id, text, files: vec![picture()], why });
+    assert!(words(&mut drawn).contains("no connection"));
+    assert!(drawn.find("deaf-close-ses_lighthouse").is_none());
+    // One about dictation stands in front of it only until it is closed.
+    click(&mut drawn, "dictate-ses_lighthouse");
+    hears(&mut drawn, Heard::Failed("Hex heard nothing.".into()));
+    click(&mut drawn, "deaf-close-ses_lighthouse");
+    assert!(words(&mut drawn).contains("no connection"));
+}
+
+#[test]
 fn a_dictation_that_makes_way_leaves_its_words() {
     let mut drawn = on(with(Look::dark(), SESSION, "Before"));
     // The user may have stopped it already, and wait for the last words.

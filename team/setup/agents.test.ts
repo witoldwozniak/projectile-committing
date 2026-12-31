@@ -92,7 +92,8 @@ function world({ secrets = [LAMP], agents = {} as Record<string, Agent>, token =
 	}
 	const at: At = {
 		home,
-		computer: { ...computer, which: (program) => `/usr/bin/${program}` },
+		// No program says its version: the real ones would be started at every look, Claude Code and Clang among them.
+		computer: { ...computer, which: (program) => `/usr/bin/${program}`, version: () => "", complains: () => "" },
 		read: here.read,
 		real: (path) => path,
 		write: here.write,
