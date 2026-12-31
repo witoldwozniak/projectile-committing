@@ -991,6 +991,28 @@ fn on_harbor_as_set_up() -> Drawn {
     drawn
 }
 
+/// Otherwise the conversation would get the model as its own, and not follow its agent or the default any more.
+#[test]
+fn a_kept_message_takes_no_model_along_that_nobody_chose() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    let known = drawn.state.store.session(HARBOR).unwrap().clone();
+    hear(&mut drawn, Update::Session(Box::new(Session { model: None, ..known })));
+    hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting: Vec::new() });
+    works(&mut drawn);
+    assert!(words(&mut drawn).contains("Large, Harbor Max (default)"));
+    // Other rights wait for the end of the turn.
+    change(&mut drawn, |draft| draft.pick.permissions = Some(PermissionMode::FullAccess));
+    queues(&mut drawn, "kept");
+    let kept = draft(&drawn).later()[0].pick.clone();
+    assert_eq!((kept.model, kept.permissions), (None, Some(PermissionMode::FullAccess)));
+    assert_eq!(draft(&drawn).pick.model, None);
+    assert!(words(&mut drawn).contains("Large, Harbor Max (default)"), "the button goes on saying whose it is");
+    // One that was chosen goes along as before.
+    change(&mut drawn, |draft| draft.pick.model = Some(model("garden", "wide")));
+    queues(&mut drawn, "chosen");
+    assert_eq!(draft(&drawn).later()[1].pick.model, Some(model("garden", "wide")));
+}
+
 /// It would run with the rights of the one that goes out before it now.
 #[test]
 fn a_message_as_set_up_asks_first_when_another_is_moved_before_it() {
@@ -3735,6 +3757,7 @@ fn new_one(mut stage: Window, session: &str) -> Drawn {
         name: name.into(),
         description: "The default agent. Executes tools.".into(),
         for_people: true,
+        model: None,
     };
     catalog.agents.extend([known("build", "Build"), known("plan", "Plan")]);
     stage.hear(Update::Catalog { directory: "/work/lighthouse".into(), catalog: Ok(catalog) });
@@ -3773,6 +3796,117 @@ fn later(drawn: &Drawn, settings: Settings) -> Drawn {
     let mut stage = window(Look::dark(), SESSION);
     (stage.kept, stage.settings) = (drawn.state.kept.clone(), settings);
     new_one(stage, "ses_later")
+}
+
+/// What stands on the button for the model.
+fn model_button(drawn: &mut Drawn) -> String {
+    rest(drawn);
+    let all = words(drawn);
+    let named = all.lines().find_map(|line| line.strip_prefix("Model (")?.split_once("): "));
+    named.unwrap_or_else(|| panic!("no button for the model: {all}")).1.to_owned()
+}
+
+fn hear_catalog(drawn: &mut Drawn, change: impl FnOnce(&mut types::Catalog)) {
+    let mut catalog = drawn.state.store.catalog("/work/lighthouse").unwrap().clone().unwrap();
+    change(&mut catalog);
+    hear(drawn, Update::Catalog { directory: "/work/lighthouse".into(), catalog: Ok(catalog) });
+}
+
+#[test]
+fn without_a_choice_the_button_names_the_model_that_answers() {
+    let mut drawn = on(crate::scenes::model_default(Look::dark()));
+    let standard = |drawn: &Drawn| crate::choice::now(&drawn.state, SESSION).model;
+    // The recording's answers came from a model that isn't there any more, so it is the app's own.
+    assert_eq!(model_button(&mut drawn), "Large, Harbor Max (default)");
+    // It follows when that changes.
+    hear_catalog(&mut drawn, |catalog| catalog.default_model = Some(model("garden", "wide")));
+    assert_eq!(model_button(&mut drawn), "Wide (default)");
+    // The one that answered last here goes on, also when another conversation was used since.
+    hear_catalog(&mut drawn, |catalog| {
+        catalog.models.push(types::Model { provider: "standin".into(), id: "standin".into(), ..<_>::default() });
+        catalog.models.last_mut().unwrap().name = "Stand-in".into();
+    });
+    assert_eq!(model_button(&mut drawn), "Stand-in (default)");
+    // The agent's own comes before both, with its effort.
+    let high = ModelChoice { effort: Some("high".into()), ..model("harbor", "small") };
+    hear_catalog(&mut drawn, |catalog| catalog.agents[0].model = Some(high.clone()));
+    assert_eq!((model_button(&mut drawn), standard(&drawn)), ("Small (default)".into(), Some(high)));
+    // One that no provider has is passed over, as the app does.
+    hear_catalog(&mut drawn, |catalog| catalog.agents[0].model = Some(model("gone", "gone")));
+    assert_eq!(model_button(&mut drawn), "Stand-in (default)");
+    // A choice is no default.
+    picks(&mut drawn, "model", "all:garden/wide");
+    assert_eq!(model_button(&mut drawn), "Wide");
+    // Nothing goes out with a message that only the button showed.
+    let mut drawn = on(crate::scenes::model_default(Look::dark()));
+    type_in(&mut drawn, "Hello");
+    press(&mut drawn, Key::Enter);
+    assert_eq!(sent(&drawn).0.model, None);
+}
+
+/// The name gives way and the mark doesn't: without it nobody sees that the model wasn't chosen.
+#[test]
+fn a_name_that_is_cut_off_keeps_the_mark_of_the_default() {
+    let stage = || {
+        let mut stage = crate::scenes::model_default(Look::dark().for_touch());
+        let mut catalog = crate::scenes::catalog();
+        catalog.models[0].name = "A model with a very long name indeed".into();
+        stage.hear(Update::Catalog { directory: "/work/lighthouse".into(), catalog: Ok(catalog) });
+        stage
+    };
+    let whole = rune::text::measure(crate::choice::DEFAULT_MODEL, &[], look::text::SMALL, None).0;
+    // From a small phone to one that still has no room for the whole name.
+    for width in [320.0, 360.0, 390.0, 430.0] {
+        let mut drawn = draw(stage(), (width, 420.0), crate::scenes::draw);
+        rest(&mut drawn);
+        let [button, mark] = ["model-ses_lighthouse", "model-ses_lighthouse-mark"]
+            .map(|key| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't drawn at {width}")).0);
+        assert!(mark[2] >= whole.floor(), "all of it at {width}: {mark:?}");
+        assert!(mark[0] >= button[0] && mark[0] + mark[2] <= button[0] + button[2], "inside the button at {width}");
+        assert!(button[0] + button[2] <= width, "and the button in the window at {width}: {button:?}");
+        assert!(mark[0] - button[0] > 40.0, "something of the name is left before it at {width}");
+    }
+}
+
+#[test]
+fn a_new_conversation_names_the_model_of_who_answers_there() {
+    let mut drawn = new_one(crate::scenes::model_default(Look::dark()), "ses_new");
+    assert_eq!(model_button(&mut drawn), "Large, Harbor Max (default)");
+    let small = model("harbor", "small");
+    hear_catalog(&mut drawn, |catalog| {
+        catalog.agents.iter_mut().find(|agent| agent.id == "plan").unwrap().model = Some(small);
+    });
+    assert_eq!(model_button(&mut drawn), "Large, Harbor Max (default)", "another agent answers");
+    picks(&mut drawn, "agent", "plan");
+    assert_eq!(model_button(&mut drawn), "Small (default)");
+    assert_eq!(begins_with(&mut drawn).model, None, "the app decides it, as the button said");
+    // What the settings name was chosen.
+    let mut stage = crate::scenes::model_default(Look::dark());
+    stage.settings.model = Some(model("garden", "wide"));
+    assert_eq!(model_button(&mut new_one(stage, "ses_set")), "Wide");
+}
+
+#[test]
+fn the_button_says_only_model_while_nobody_can_know_which_one_answers() {
+    // Just after the start the lists are empty.
+    let mut drawn = on(crate::scenes::model_unknown(Look::dark()));
+    assert_eq!(model_button(&mut drawn), "Model");
+    hear_catalog(&mut drawn, |catalog| *catalog = crate::scenes::catalog());
+    assert_eq!(model_button(&mut drawn), "Large, Harbor Max (default)");
+    // The app has no model at all.
+    hear_catalog(&mut drawn, |catalog| catalog.default_model = None);
+    assert_eq!(model_button(&mut drawn), "Model");
+    // Who answered last isn't known before the messages are here.
+    let mut stage = crate::scenes::model_default(Look::dark());
+    let begun = Session { id: "ses_unread".into(), model: None, ..stage.store.session(SESSION).unwrap().clone() };
+    stage.hear(Update::Session(Box::new(begun)));
+    stage.part.insert(Draft::new("ses_unread".into(), "/work/lighthouse".into()));
+    stage.place = Place::Session("ses_unread".into());
+    let mut drawn = on(stage);
+    assert_eq!(model_button(&mut drawn), "Model");
+    let messages = Update::Messages { session: "ses_unread".into(), messages: Vec::new(), older: false };
+    hear(&mut drawn, messages);
+    assert_eq!(model_button(&mut drawn), "Large, Harbor Max (default)");
 }
 
 #[test]

@@ -2547,3 +2547,63 @@ fn nobody_is_told_where_a_conversation_works_before_the_server_said_it() {
     assert!(now.contains(&known("ses_b", Checkout::In("/clone".into()))), "{now:?}");
     assert_eq!(asks(&opencode), ["checkouts of p: /tree /clone"]);
 }
+
+#[test]
+fn the_default_model_follows_the_conversation_that_was_used_last_without_the_lists_being_read_again() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // The server's default model is "m" and the number that this holds.
+    let default = Arc::new(AtomicUsize::new(1));
+    let now = default.clone();
+    let (server, asked) = crate::calls::tests::played(move |_, words| {
+        let model = json!({"id": format!("m{}", now.load(Ordering::SeqCst)), "providerID": "p"});
+        Some((200, json!({"data": if words.contains("/api/model/default") { model } else { json!([]) }})))
+    });
+    let (mut code, _) = crate::testing::opencode_at(server);
+    let asked = move || std::mem::take(&mut *asked.lock().unwrap());
+    // What the window is told about the lists within a while, and the default model in it.
+    let told = |code: &mut Opencode, wait: Duration| {
+        let end = Instant::now() + wait;
+        loop {
+            let mut catalogs = code.poll().into_iter().filter_map(|update| match update {
+                Update::Catalog { catalog, .. } => Some(catalog.unwrap().default_model.map(|model| model.id)),
+                _ => None,
+            });
+            match catalogs.next_back() {
+                Some(model) => return model,
+                None if Instant::now() > end => return None,
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    };
+    let (long, short) = (Duration::from_secs(20), Duration::from_millis(1500));
+    code.send(Command::Catalog { directory: "/work".into() });
+    assert_eq!(told(&mut code, long).as_deref(), Some("m1"));
+    assert!(asked().len() > 5, "all the lists, once");
+    let only_default = vec!["GET /api/model/default?location%5Bdirectory%5D=%2Fwork".to_owned()];
+    // Another conversation gets a message, and has another model.
+    default.store(2, Ordering::SeqCst);
+    event(&mut code, "session.inbox.enqueued", json!({"sessionID": "ses_other", "inboxID": "msg_1"}));
+    assert_eq!(told(&mut code, long).as_deref(), Some("m2"));
+    assert_eq!(asked(), only_default, "none of the lists");
+    // While it works it stays the last one, and a run's begin and end move nothing. So nothing is read.
+    for ty in ["session.step.started", "session.step.ended", "session.execution.started", "session.execution.succeeded"]
+    {
+        event(&mut code, ty, json!({"sessionID": "ses_other"}));
+    }
+    // Nor for a thread.
+    event(&mut code, "session.created", json!({"sessionID": "ses_thread", "parentID": "ses_other"}));
+    assert_eq!((told(&mut code, short), asked()), (None, Vec::new()));
+    // The first one is used again, with the model that it had: it is read, and the window hears nothing.
+    event(&mut code, "session.step.started", json!({"sessionID": ROOT}));
+    let mut read = Vec::new();
+    while read.is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+        read = asked();
+    }
+    assert_eq!((told(&mut code, short), read), (None, only_default.clone()));
+    // Choosing another model there changes it also for the one that was used last already.
+    default.store(3, Ordering::SeqCst);
+    event(&mut code, "session.model.selected", json!({"sessionID": ROOT}));
+    assert_eq!(told(&mut code, long).as_deref(), Some("m3"));
+    assert_eq!(asked(), only_default);
+}
