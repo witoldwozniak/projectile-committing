@@ -187,14 +187,42 @@ pub enum Mark {
     Quiet,
 }
 
+impl Mark {
+    pub const ALL: [Mark; 5] = [Mark::Waits, Mark::Works, Mark::Done, Mark::Failed, Mark::Quiet];
+
+    /// The sign before its word. What ended well has one, so that it differs from the rest without a color. It is a letter
+    /// of the font and stands in the same text as the word, so whoever draws it still says how the words break.
+    pub fn sign(self) -> Option<char> {
+        (self == Mark::Done).then_some('\u{2713}')
+    }
+}
+
+impl Look {
+    /// The color of a state, for every view. Only what needs the user and what failed has one: the rest asks nothing of
+    /// them, and is told by its word or its sign.
+    pub fn state(&self, mark: Mark) -> Color {
+        match mark {
+            Mark::Waits => self.waits,
+            Mark::Failed => self.failed,
+            Mark::Works | Mark::Done | Mark::Quiet => self.muted,
+        }
+    }
+}
+
+/// The word of a state in its color, with its sign. It is one text that doesn't break: add `wrap` or `truncate` for
+/// another way.
 pub fn mark(look: &Look, mark: Mark, words: &str) -> El {
-    let color = match mark {
-        Mark::Waits => look.waits,
-        Mark::Done => look.done,
-        Mark::Failed => look.failed,
-        Mark::Works | Mark::Quiet => look.muted,
+    let said = match mark.sign().filter(|_| !words.is_empty()) {
+        Some(sign) => format!("{sign} {words}"),
+        None => words.to_owned(),
     };
-    rune::text(words.to_owned()).font(text::SMALL).color(color).nowrap()
+    rune::text(said).font(text::SMALL).color(look.state(mark)).nowrap()
+}
+
+/// The small word behind a name that says where it belongs, such as the project of a task. It is quiet: [`badge`] is for
+/// what a name can't be told without.
+pub fn label(look: &Look, words: &str) -> El {
+    rune::text(words.to_owned()).font(text::SMALL).color(look.muted).nowrap().shrink_by(0.0)
 }
 
 /// The line between two columns.

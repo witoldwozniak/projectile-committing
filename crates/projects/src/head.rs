@@ -38,7 +38,7 @@ pub fn view<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     let look = s.look();
     let fold = format!("head-{}", record.id);
     let open = s.projects().asks.is_unfolded(&fold);
-    let (state, color) = home::stands(s, record, task);
+    let (state, mark) = home::stands(s, record, task);
     let end = asks::end(s, record, task);
     let line = |name: &str, words: &str| {
         let shown = look::plain(&if open { words.to_owned() } else { bits::flat(words) });
@@ -102,7 +102,7 @@ pub fn view<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
         .items_center()
         .gap(space::S)
         .child(bits::note(look, "Task"))
-        .child(rune::text(state).font(text::NAME).color(color).nowrap().grow(1.0))
+        .child(rune::text(state).font(text::NAME).color(look.state(mark)).nowrap().grow(1.0))
         .child(row().flex_wrap().gap(space::S).children(stop).children(start).children(changes).child(more));
     let body = col()
         .key(format!("head-of-{session}"))
