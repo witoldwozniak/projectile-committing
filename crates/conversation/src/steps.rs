@@ -44,6 +44,7 @@ fn verb(tool: &str) -> Option<Verb> {
         "todowrite" | "todo" => (&shared::CHECKLIST, "Updating its list", "Updated its list"),
         "canvas_show" | "display_open" => (&shared::OUTLINE_BROWSER_ANNOTATE, "Showing you", "Showed you"),
         "canvas_close" | "display_close" => (&shared::OUTLINE_BROWSER_ANNOTATE, "Closing", "Closed"),
+        "canvas_read" => (&shared::EYE, "Reading your terminal", "Read your terminal"),
         "canvas_look" | "display_look" => (&shared::EYE, "Looking at your display", "Looked at your display"),
         _ => {
             let tool = ours::tool(tool)?;
