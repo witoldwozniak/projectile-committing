@@ -3,10 +3,18 @@
 What each area of the window does today. What the app is and how to install it is in the [README](../README.md), and what it should
 become in the [plan](plan.md).
 
-- **Home.** It opens on what needs you in any project (approvals and questions). Below that stands what happened since you
-  left, each task with what came out of it, then the tasks, and a card for each project with what goes on there: what's
-  working, what stopped with an error, new replies, and what you wrote and didn't send. After an answer in a conversation, a
-  line above its text box leads to what needs you next. The overview says in a few sentences how each project stands. A model writes it from what the project's
+- **Home.** It opens on what needs you in any project (approvals and questions), or on one line that says that nothing does.
+  Below that stand, on one line each, up to five tasks that ended since you left, those that failed first. Then comes how much
+  works right now, and a click on that line names it. A group that has nothing isn't there. After an answer in a
+  conversation, a line above its text box leads to what needs you next.
+- **The lists behind Home.** Everything else is one click away, on a line with its name: Projects, Tasks, What happened,
+  Reports, Overview, Duels, Reminders and Bookmarks. A list opens in Home's place. "Home" above it or Escape leads back, and
+  so does the way back from a conversation to the list that was open there. The palette opens most of them too. The buttons
+  of a row show under the pointer and with the keyboard. On the phone they are always there, those of a task behind "…".
+  "Projects" says what goes on in each: what's
+  working, what stopped with an error, new replies, and what you wrote and didn't send. "What happened" has all that agents
+  did, with a line where you left off, a search and a filter. "Reports" shows the first sentence of each project's newest
+  report and what it says needs you, and a click shows all of it. The overview says in a few sentences how each project stands. A model writes it from what the project's
   agents reported, with the model that those agents use, while you look at Home and there is something new, or only when you
   ask. It has no tools, so it can do nothing but write.
   While the [work tracker](../format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
@@ -112,9 +120,9 @@ become in the [plan](plan.md).
   The search on the settings page finds a setting by its name, its explanation, its choices and by other words for it, such
   as "zoom" for "Size", and also what is on the pages that the settings lead to. Ctrl+F goes to it, and the palette finds
   the same settings.
-- **Pages in columns.** Home, usage, the settings and the pages that they lead to have one column in a narrow window, two
+- **Pages in columns.** Usage, the settings and the pages that they lead to have one column in a narrow window, two
   from about 1000 points and three from about 1600. A section stays whole, and you read down a column and then down the
-  next one.
+  next one. Home and its lists always have one column.
 - **Sharing a terminal.** An agent can't read the terminals on the display until you share one with "Share with the agent" above it.
   The agent of that conversation can then read what stands there, what you can scroll back to and what comes, also passwords and
   keys. It can't type there. The line above the terminal says that it is shared until you press "Stop sharing", close

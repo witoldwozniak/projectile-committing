@@ -60,7 +60,7 @@ taskbar, and System Settings › Keyboard › Shortcuts gives it a key.
 Pick a model under the text box, then write what you want done. The coordinator shows you what it talks about on the
 canvas beside the chat, and each builder and reviewer has a canvas in its own thread. They use the coordinator's model, unless
 you ask for another one, or for several at once to compare them. Each builder works in a Git worktree of its own. What they do
-stands in the timeline, and the home screen shows the tasks and how the project stands. You can add tasks yourself, start and
+stands in the timeline, and the home screen leads to the tasks and says how the projects stand. You can add tasks yourself, start and
 stop them, and ask the coordinator in plain words to take a merged task back. How all of this works is in
 [config/tasks/](config/tasks/README.md). When you close the window, the team finishes what it's working on and then ends. Opening the app before that
 brings you back to the same team. A team that waits for your answer hasn't finished, and neither has one with a command

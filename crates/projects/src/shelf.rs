@@ -1,0 +1,282 @@
+//! The lists behind Home. Home itself shows what needs the user, what ended while they were away and what works now. Each
+//! of the others is one line there, which opens it in Home's place, and "Home" above it or Escape leads back.
+
+use std::collections::HashSet;
+
+use look::{Mark, Part, size, space, text};
+use rune::{El, Tx, col, row, spacer};
+use types::tracker::{Content, TaskState};
+
+use crate::steady::Steady;
+use crate::{Places, ProjectsHost, asks, bits, home, task, timeline, work};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    Projects,
+    Tasks,
+    Happened,
+    Reports,
+    Overview,
+    Duels,
+    Reminders,
+    Bookmarks,
+}
+
+impl List {
+    /// In the order of their lines on Home.
+    pub const ALL: [List; 8] = [
+        List::Projects,
+        List::Tasks,
+        List::Happened,
+        List::Reports,
+        List::Overview,
+        List::Duels,
+        List::Reminders,
+        List::Bookmarks,
+    ];
+
+    /// The key of its content. Its line on Home has it with "to-" before it.
+    pub fn key(self) -> &'static str {
+        match self {
+            List::Projects => "projects",
+            List::Tasks => "tasks",
+            List::Happened => "happened",
+            List::Reports => "reports",
+            List::Overview => "overview",
+            List::Duels => "duels",
+            List::Reminders => "reminders",
+            List::Bookmarks => "bookmarks",
+        }
+    }
+
+    /// The key of its page. Each has its own, so that one doesn't open where another was scrolled to.
+    fn page(self) -> &'static str {
+        match self {
+            List::Projects => "home-projects",
+            List::Tasks => "home-tasks",
+            List::Happened => "home-happened",
+            List::Reports => "home-reports",
+            List::Overview => "home-overview",
+            List::Duels => "home-duels",
+            List::Reminders => "home-reminders",
+            List::Bookmarks => "home-bookmarks",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            List::Projects => "Projects",
+            List::Tasks => "Tasks",
+            List::Happened => "What happened",
+            List::Reports => "Reports",
+            List::Overview => "Overview",
+            List::Duels => "Duels",
+            List::Reminders => "Reminders",
+            List::Bookmarks => "Bookmarks",
+        }
+    }
+
+    fn line(self) -> String {
+        format!("to-{}", self.key())
+    }
+}
+
+#[derive(Default)]
+pub struct Shelf {
+    open: Option<List>,
+    /// What was open when the user turned to Home, for the way back there.
+    was: Option<List>,
+    /// What works right now is listed on Home, and not only counted.
+    pub works: bool,
+    /// The reports that are shown whole, by their records.
+    pub reports: HashSet<String>,
+}
+
+impl Shelf {
+    pub fn turns_to_front(&mut self) {
+        self.was = self.open.take();
+    }
+
+    pub fn comes_back(&mut self) {
+        self.open = self.open.or(self.was.take());
+    }
+}
+
+const BACK: &str = "home-back";
+
+pub fn is_open<H: ProjectsHost>(s: &H) -> bool {
+    s.projects().shelf.open.is_some()
+}
+
+pub fn open<H: ProjectsHost>(s: &mut H, list: List, tx: &mut Tx) {
+    let state = s.projects_mut();
+    state.shelf.open = Some(list);
+    // Nobody was at the rows of the page that comes.
+    state.steady = Steady::default();
+    // The line went, and with it what had the keyboard.
+    tx.focus_when_shown(BACK, false);
+}
+
+pub fn close<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
+    let state = s.projects_mut();
+    state.steady = Steady::default();
+    if let Some(list) = state.shelf.open.take() {
+        tx.focus_when_shown(list.line(), false);
+    }
+}
+
+/// Opens a list for a scene or a test.
+pub fn show<H: ProjectsHost>(s: &mut H, list: List) {
+    s.projects_mut().shelf.open = Some(list);
+}
+
+/// Shows all of the report with this record.
+pub fn unfold<H: ProjectsHost>(s: &mut H, report: String) {
+    s.projects_mut().shelf.reports.insert(report);
+}
+
+/// What the line of each list says beside its name.
+#[derive(Default)]
+struct Counts {
+    projects: usize,
+    tasks: bool,
+    /// Tasks that nobody started.
+    next: usize,
+    happened: bool,
+    reports: bool,
+    duels: usize,
+    reminders: usize,
+    /// Reminders whose time has come.
+    due: usize,
+    bookmarks: usize,
+}
+
+fn counts<H: ProjectsHost>(s: &H) -> Counts {
+    let mut counts = Counts { projects: s.store().projects.order().len(), ..Counts::default() };
+    let parts = types::blind::parts(&s.store().records);
+    work::did("records");
+    for record in s.store().records.iter() {
+        match &record.content {
+            Content::Task(task) if !parts.contains_key(&*record.id) && !home::is_removed(s, record) => {
+                counts.next += usize::from(task.state == TaskState::Next);
+            }
+            Content::Event(_) => counts.happened = true,
+            Content::Report(report) => counts.reports |= !report.waits.is_empty() || !home::is_removed(s, record),
+            Content::Duel(duel) => counts.duels += usize::from(types::blind::is_open(record, duel)),
+            Content::Reminder(reminder) if !reminder.done => {
+                counts.reminders += 1;
+                counts.due += usize::from(reminder.at <= s.now());
+            }
+            Content::Bookmark(_) => counts.bookmarks += 1,
+            _ => {}
+        }
+    }
+    counts.reports |= !asks::can_report(s).is_empty();
+    counts.tasks = task::can_add(s) || !home::listed(s).is_empty();
+    counts
+}
+
+impl Counts {
+    /// Whether `list` has anything to show. The overview and the duels are drawn by others, who know that.
+    fn has(&self, list: List) -> bool {
+        match list {
+            List::Projects => self.projects > 0,
+            List::Tasks => self.tasks,
+            List::Happened => self.happened,
+            List::Reports => self.reports,
+            List::Overview | List::Duels => false,
+            List::Reminders => self.reminders > 0,
+            List::Bookmarks => self.bookmarks > 0,
+        }
+    }
+
+    /// What stands at the end of its line. Only a reminder whose time has come has a color, because the user asked for it.
+    fn says(&self, list: List) -> Option<(Mark, String)> {
+        let quiet = |count: usize, words: String| (count > 0).then_some((Mark::Quiet, words));
+        match list {
+            List::Projects => quiet(self.projects, self.projects.to_string()),
+            List::Tasks => quiet(self.next, format!("{} not started", self.next)),
+            List::Duels => quiet(self.duels, format!("{} open", self.duels)),
+            List::Reminders if self.due > 0 => Some((Mark::Waits, format!("{} due", self.due))),
+            List::Reminders => quiet(self.reminders, self.reminders.to_string()),
+            List::Bookmarks => quiet(self.bookmarks, self.bookmarks.to_string()),
+            List::Happened | List::Reports | List::Overview => None,
+        }
+    }
+}
+
+/// The lists that the palette offers. Whether they have something isn't looked up there, because that goes through all
+/// records. The others are drawn by other parts, which may have nothing to draw.
+pub const OFFERED: [List; 6] =
+    [List::Projects, List::Tasks, List::Happened, List::Reports, List::Reminders, List::Bookmarks];
+
+/// The lines on Home that open the lists.
+pub fn lines<H: ProjectsHost>(s: &H, places: &Places) -> Option<El> {
+    let look = s.look();
+    let counts = counts(s);
+    let has = |list: &List| match list {
+        List::Overview => places.overview.is_some(),
+        List::Duels => places.duels.is_some(),
+        list => counts.has(*list),
+    };
+    let lines: Vec<El> = List::ALL
+        .into_iter()
+        .filter(has)
+        .map(|list| {
+            let says = counts.says(list);
+            let label = [Some(list.title().to_owned()), says.as_ref().map(|(_, words)| words.clone())];
+            bits::pressable(look, list.line(), label.into_iter().flatten().collect::<Vec<_>>().join(", "))
+                .w_full()
+                .h(look.row)
+                .gap(space::S)
+                .px(space::S)
+                .child(bits::body(look, list.title()).truncate())
+                .child(spacer())
+                .children(says.map(|(mark, words)| look::mark(look, mark, &words)))
+                .child(bits::glyph(look, &bits::RIGHT, size::ARROW))
+                .on_press(move |s: &mut H, tx: &mut Tx| open(s, list, tx))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| col().key("lists").role("group").label("More").w_full().children(lines))
+}
+
+/// The page of the list that is open. `None`: Home itself is.
+pub fn view<H: ProjectsHost>(s: &H, places: &mut Places) -> Option<El> {
+    let look = s.look();
+    let list = s.projects().shelf.open?;
+    let none = || bits::note(look, "None now.");
+    let button = |key: &str, words: &str| look::button(look, key, words);
+    let (content, action) = match list {
+        List::Projects => (home::projects(s), None),
+        List::Tasks => {
+            let add = task::can_add(s).then(|| button("new-task", "New task").on_press(task::add::<H>));
+            (home::tasks(s).unwrap_or_else(none), add)
+        }
+        List::Happened => (timeline::view(s).unwrap_or_else(none), None),
+        List::Reports => (home::reports(s).unwrap_or_else(none), None),
+        List::Overview => match places.overview.take() {
+            Some(overview) => (overview, places.overview_action.take()),
+            None => (none(), None),
+        },
+        List::Duels => (places.duels.take().unwrap_or_else(none), None),
+        List::Reminders => (home::reminders(s).unwrap_or_else(none), None),
+        List::Bookmarks => (home::bookmarks(s).unwrap_or_else(none), None),
+    };
+    let back = bits::pressable(look, BACK, "Back to Home (Escape)")
+        .help("Back to Home (Escape)")
+        .self_start()
+        .h(bits::low(look, size::LOW))
+        .gap(space::XS)
+        .pl(space::XS)
+        .pr(space::S)
+        .child(bits::glyph(look, &bits::LEFT, size::ARROW))
+        .child(rune::text("Home").font(text::SMALL).color(look.muted))
+        .on_press(|s: &mut H, tx: &mut Tx| close(s, tx));
+    let title = row().w_full().min_h(look.row).items_center().gap(space::S).px(space::S);
+    let title = title.child(bits::title(look, list.title())).child(spacer()).children(action);
+    let content = col().gap(space::S).child(col().w_full().gap(space::XS).child(back).child(title)).child(content);
+    // The button beside the name keeps its place under the pointer, as the rows do.
+    let content = if list == List::Tasks { crate::steady::watch::<H>(content) } else { content };
+    let part = Part { key: list.key().to_owned(), about: 600.0, content };
+    Some(look::column(look, s.pages(), H::pages, list.page(), None, None, vec![part]))
+}

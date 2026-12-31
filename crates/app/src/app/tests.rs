@@ -2155,6 +2155,8 @@ fn a_stop_that_is_made_again_is_no_error() {
     };
     let mut drawn = spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0));
     (0..120).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    host::click(&mut drawn, "to-tasks");
+    (0..120).for_each(|_| _ = drawn.frame(1.0 / 60.0));
     host::click(&mut drawn, "stop-task_lamp");
     let nth = told.borrow().sent.len() as u64;
     assert!(matches!(told.borrow().sent.last(), Some(Change::Save { id, .. }) if id == "task_lamp"));
@@ -2716,8 +2718,8 @@ fn nothing_that_is_heard_at_the_start_moves_or_takes_away_the_first_button() {
     hears_of_no_server(&mut app);
     let mut drawn = in_window(app, (1300.0, 900.0));
     let button = |drawn: &rune::Runtime<App>| {
-        // The button, and the projects below the steps.
-        ["first-conversation", "open-/work"].map(|key| drawn.presented(key).expect("it is there").0)
+        // The button, and the line below the steps that opens the projects.
+        ["first-conversation", "to-projects"].map(|key| drawn.presented(key).expect("it is there").0)
     };
     let catalog = |drawn: &mut rune::Runtime<App>, models: Vec<types::Model>| {
         let catalog = Ok(types::Catalog { models, ..types::Catalog::default() });

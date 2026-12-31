@@ -966,6 +966,11 @@ mod tests {
             app.heard.records.offline = None;
             app.go(Place::Home, &mut tx);
             let mut drawn = drawn(app, (390.0, 4000.0));
+            let has_line = drawn.find("to-duels").is_some();
+            assert_eq!(has_line, words.is_some());
+            if has_line {
+                host::click(&mut drawn, "to-duels");
+            }
             let shown = host::words(&mut drawn);
             assert_eq!(shown.contains("compared and decided on the computer"), words.is_some(), "{shown}");
             assert!(words.is_none_or(|words| shown.lines().any(|line| line == words)), "{shown}");
@@ -1178,7 +1183,7 @@ mod tests {
             for says in says {
                 assert!(shown.contains(says), "{kind}: {says} in {shown}");
             }
-            assert_eq!(shown.contains("Nothing."), number == 0, "{kind}: {shown}");
+            assert_eq!(shown.contains("Nothing needs you."), number == 0, "{kind}: {shown}");
             // The numbers after "Home", from top to bottom.
             let numbers = |drawn: &mut rune::Runtime<App>| -> Vec<usize> {
                 let words = host::words(drawn);

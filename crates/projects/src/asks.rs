@@ -61,10 +61,8 @@ pub struct Asks {
     listed: bool,
     /// The user's words about tasks that came to nothing, by the ids of their events. They are taken back.
     untrue: Vec<String>,
-    /// Home lists all tasks, and not only the first.
+    /// The list of the tasks shows all of them, and not only the first.
     pub all: bool,
-    /// The same for the reports.
-    pub all_reports: bool,
     /// Whether the end of what scrolls in a thread is in sight, for each that didn't fit.
     ends: HashMap<String, bool>,
     /// Those whose end was in sight at least once.
@@ -428,6 +426,8 @@ pub fn ask_for_a_report<H: ProjectsHost>(s: &H, home: &str) -> El {
     let button = small(look, &format!("update-{home}"), "Ask for a report")
         .help("Asks the project's coordinator for a report")
         .on_press(move |s: &mut H, _: &mut Tx| ask(s, &home));
+    // Beside the reason why it has to be pressed again it stays in sight.
+    let button = if words.is_none() { bits::quiet(look, button) } else { button };
     row()
         .items_center()
         .gap(space::S)

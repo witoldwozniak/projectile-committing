@@ -1,140 +1,193 @@
-//! The start screen: what waits for the user, what is going on, a card for each project, and what the tracker knows.
+//! The start screen: what waits for the user, what ended while they were away and what works now, and the lists behind it
+//! ([`shelf`]), with a row for each project and what the tracker knows.
 
 use std::collections::{HashMap, HashSet};
 
 use host::Place;
-use look::{Mark, Part, corner, motion, size, space, text};
-use rune::{Color, El, Side, Span, Tx, col, el, row, spacer};
-use types::tracker::{Change, Content, Happened, MessageRef, Record, Reminder, Task, TaskState};
+use look::{Mark, Part, motion, size, space, text};
+use rune::{El, Side, Span, Tx, col, el, row, spacer};
+use types::tracker::{Change, Content, Happened, MessageRef, Record, Reminder, Report, Task, TaskState};
 use types::{Message, State as Doing, Time, Waits};
 
 use crate::asks::Stops;
 use crate::bits;
 use crate::doing::{Goings, Sum, goings, pressing, sums, words};
 use crate::{
-    OnDisk, Places, ProjectsHost, asks, finder, first, icons, menu, settled, steady, task, timeline, waits, work,
+    OnDisk, Places, ProjectsHost, asks, finder, first, icons, menu, settled, shelf, steady, task, timeline, waits, work,
 };
 
-/// The narrowest that a project's card gets before they stand in fewer columns, and the most columns that the page has.
-const CARD: f32 = 300.0;
-const COLUMNS: usize = 3;
-/// How many channels a card names, and how many tasks the home page lists.
+/// How many channels a project names, and how many tasks its list shows at least before the rest is asked for.
 const NAMED: usize = 4;
-const TASKS: usize = 8;
-/// The most of them when fewer wait or are worked on, so that the projects aren't far below.
-const RESTING: usize = 4;
-/// How many reports it shows before the rest is asked for.
-const REPORTS: usize = 3;
-/// With more projects than this, their cards name no channels. The strip has all of them, one click away.
+const TASKS: usize = 20;
+/// Where the names of the projects begin, and those of their channels below them.
+const NAMES: f32 = space::S + size::PROJECT + space::S;
+/// With more projects than this, their rows name no channels. The strip has all of them, one click away.
 const MANY: usize = 6;
 
-/// The sections below what needs the user, from top to bottom.
-const ORDER: [&str; 8] = ["timeline", "tasks", "duels", "overview", "projects", "reports", "reminders", "bookmarks"];
+pub fn view<H: ProjectsHost>(s: &H, mut places: Places) -> El {
+    // The lists behind it are Home too: whoever reads there is here.
+    let page = shelf::view(s, &mut places).unwrap_or_else(|| front(s, places));
+    timeline::watch(s, page)
+}
 
-pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
+/// Home itself: what needs the user, what ended while they were away, what works now, and a line for each list.
+fn front<H: ProjectsHost>(s: &H, mut places: Places) -> El {
     let look = s.look();
-    let section = |key: &str, words: &str, content: Vec<El>| {
-        let about = 80.0 + 90.0 * content.len() as f32;
-        let content = col().gap(space::S).child(bits::title(look, words)).children(content);
-        Part { key: key.to_owned(), about, content }
-    };
     // What waits is seen even before the first message.
     let first = first::begins(s) && waits::all(s).is_empty();
-    let (provider, update) = (places.provider, places.update);
-    let mut action = places.overview_action;
-    // What nobody else drew comes from the tracker's records.
-    let places = Places {
-        update: None,
-        overview_action: None,
-        tasks: places.tasks.or_else(|| tasks(s)).or_else(|| task::can_add(s).then(|| bits::note(look, "None now."))),
-        timeline: places.timeline.or_else(|| timeline::view(s)).map(|happened| steady::above(s, happened)),
-        reports: places.reports.or_else(|| reports(s)),
-        bookmarks: places.bookmarks.or_else(|| bookmarks(s)),
-        reminders: places.reminders.or_else(|| reminders(s)),
-        ..places
-    };
-    let without = asks::without_record(s).map(|words| bits::note(look, words).wrap());
-    let projects: Vec<El> = cards(s).into_iter().chain(without).collect();
-    let mut all = if first {
-        vec![section("first", "First steps", first::steps(s, provider))]
+    let part = |key: &str, about: f32, content: El| Part { key: key.to_owned(), about, content };
+    let mut all: Vec<Part> = Vec::new();
+    all.extend(places.update.take().map(|card| part("update", 220.0, col().child(card))));
+    all.push(if first {
+        let steps = first::steps(s, places.provider);
+        part("first", 420.0, col().gap(space::S).child(bits::title(look, "First steps")).children(steps))
     } else {
-        vec![section("waits", "Needs you", waits(s))]
-    };
-    all.splice(0..0, update.map(|card| Part { key: "update".into(), about: 220.0, content: col().child(card) }));
-    let mut filled = |places: Vec<(&'static str, &'static str, El)>| {
-        let places = places.into_iter().map(|(key, title, content)| {
-            let action = match key {
-                "overview" => action.take(),
-                "tasks" => {
-                    task::can_add(s).then(|| look::button(look, "new-task", "New task").on_press(task::add::<H>))
-                }
-                _ => None,
-            };
-            let Some(action) = action else { return section(key, title, vec![content]) };
-            let head = row().w_full().items_center().gap(space::S).child(bits::title(look, title)).child(spacer());
-            let content = col().gap(space::S).child(head.child(action)).child(content);
-            Part { key: key.to_owned(), about: 200.0, content }
-        });
-        // The button in the heading keeps its place under the pointer, too.
-        let places = places.map(|part| match &*part.key {
-            "tasks" => Part { content: steady::watch::<H>(part.content), ..part },
-            _ => part,
-        });
-        places.collect::<Vec<_>>()
-    };
-    // Each has its place, whether it has much in it or little: what needs the user, what came while they were away, what goes
-    // on, and then the rest. A section that went elsewhere would take the others along.
-    let mut sections = filled(places.filled());
-    if !projects.is_empty() && !(first && s.store().projects.order().is_empty()) {
-        sections.push(section("projects", "Projects", projects));
-    }
-    let place = |part: &Part| ORDER.iter().position(|key| *key == part.key).expect("each section has a place");
-    sections.sort_by_key(place);
-    all.extend(sections);
+        part("waits", 200.0, waits(s))
+    });
+    let is_loading = !first && s.store().projects.order().is_empty() && s.store().offline.is_none() && !s.listed();
+    all.extend(is_loading.then(|| part("loading", 20.0, bits::note(look, "Loading the projects."))));
+    all.extend(timeline::news(s).map(|news| part("news", 220.0, news)));
+    all.extend(works_now(s).map(|works| part("works", 40.0, works)));
+    all.extend(shelf::lines(s, &places).map(|lines| part("more", 240.0, lines)));
     // It comes and goes in the first seconds, and moves nothing down here.
     // Whoever has no project yet has no task either, and needn't hear that it is looked for.
     let looks = s.store().records.offline.is_some() || !s.store().projects.order().is_empty();
     let unsure = asks::unsure(s).filter(|_| first && looks).map(|words| bits::note(look, words).wrap());
-    all.extend(unsure.map(|words| Part { key: "unsure".into(), about: 20.0, content: col().child(words) }));
-    timeline::watch(s, look::page(look, s.pages(), H::pages, "home", None, None, all))
-}
-
-fn card(look: &look::Look) -> El {
-    col().w_full().radius(corner::ROW).fill(look.raised)
+    all.extend(unsure.map(|words| part("unsure", 20.0, col().child(words))));
+    look::column(look, s.pages(), H::pages, "home", None, None, all)
 }
 
 // What waits
 
-fn waits<H: ProjectsHost>(s: &H) -> Vec<El> {
+fn waits<H: ProjectsHost>(s: &H) -> El {
     let look = s.look();
-    let mut rows: Vec<El> = waits::all(s).iter().map(|waiting| waits::row(s, waiting)).collect();
-    let unsure = asks::unsure(s);
+    let rows: Vec<El> = waits::all(s).iter().map(|waiting| waits::row(s, waiting)).collect();
+    let (none, unsure) = (rows.is_empty(), asks::unsure(s));
     let note = match s.store().waits {
+        Waits::Unsure if none => Some("Something may need you. The app couldn't find out."),
         Waits::Unsure => Some("Something else may need you. The app couldn't find out."),
         Waits::Unknown => Some("Looking for what needs you."),
-        Waits::Known => (rows.is_empty() && unsure.is_none()).then_some("Nothing."),
+        Waits::Known => (none && unsure.is_none()).then_some("Nothing needs you."),
     };
-    rows.extend(note.map(str::to_owned).into_iter().chain(unsure).map(|words| bits::note(look, words).wrap()));
-    vec![col().w_full().gap(space::XS).motion(motion::ASIDE).children(rows)]
+    let notes = note.map(str::to_owned).into_iter().chain(unsure);
+    let notes = notes.map(|words| row().px(space::S).child(bits::note(look, words).wrap().shrink().min_w(0.0)));
+    let title = (!none).then(|| row().px(space::S).child(bits::title(look, "Needs you")));
+    let rows = col().w_full().gap(space::XS).motion(motion::ASIDE).children(rows).children(notes);
+    col().gap(space::S).children(title).child(rows)
+}
+
+// What works now
+
+/// Something that works, as Home names it.
+struct Working<'a> {
+    key: &'a str,
+    name: String,
+    project: Option<&'a str>,
+    /// Said only where it is more than "working", because that stands above.
+    words: Option<(Mark, &'static str)>,
+    session: Option<&'a str>,
+}
+
+/// The tasks that are worked on, and the conversations that work without one. What works for one of them isn't named.
+fn working<H: ProjectsHost>(s: &H) -> Vec<Working<'_>> {
+    let store = s.store();
+    let mut all: Vec<Working> = Vec::new();
+    for Listed { record, task, words, mark, order, .. } in listed(s) {
+        // Nobody works on one that isn't started, whatever the tracker says of it.
+        if order != WORKS || words == "not started" {
+            continue;
+        }
+        let session = task.session.as_deref().filter(|id| store.session(id).is_some());
+        let words = (words != "working").then_some((mark, words));
+        let (name, project) = (task.goal.clone(), Some(project_of(s, record)));
+        all.push(Working { key: &record.id, name, project, words, session });
+    }
+    // Those of a duel stand there: which model works on what isn't told before the choice.
+    let duels = types::blind::parts(&store.records);
+    let of_duel = store.records.iter().filter(|record| duels.contains_key(&*record.id));
+    let of_duel = of_duel.filter_map(|record| match &record.content {
+        Content::Task(task) => task.session.as_deref(),
+        _ => None,
+    });
+    let known: Vec<&str> = all.iter().filter_map(|one| one.session).chain(of_duel).collect();
+    let mut works: Vec<&str> = store.working().filter(|id| crate::doing::state(s, id) == Doing::Works).collect();
+    works.sort_unstable();
+    for id in &works {
+        let mut above = known.iter().chain(works.iter().filter(|other| *other != id));
+        if above.any(|other| store.family.descends(id, other)) || store.session(id).is_none() {
+            continue;
+        }
+        let project = crate::doing::home_of(s, id).map(|home| store.projects.name(home));
+        let (mark, said) = words(s, id);
+        let words = (said != "working").then_some((mark, said));
+        all.push(Working { key: id, name: format!("#{}", s.name(id)), project, words, session: Some(id) });
+    }
+    all
+}
+
+/// One line that says how much works, and names it when it is opened.
+fn works_now<H: ProjectsHost>(s: &H) -> Option<El> {
+    let look = s.look();
+    let all = working(s);
+    if all.is_empty() {
+        return None;
+    }
+    let open = s.projects().shelf.works;
+    let says = format!("{} working", all.len());
+    let head = bits::pressable(look, "works-now", says.clone())
+        .expanded(open)
+        .w_full()
+        .h(look.row)
+        .gap(space::S)
+        .px(space::S)
+        .child(bits::body(look, says))
+        .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, size::ARROW))
+        .on_press(|s: &mut H, _: &mut Tx| {
+            let shelf = &mut s.projects_mut().shelf;
+            shelf.works = !shelf.works;
+        });
+    let rows = open.then(|| {
+        let rows = all.into_iter().map(|one| {
+            let project = one.project.filter(|_| names_projects(s));
+            let label = [Some(&*one.name), project, one.words.map(|(_, words)| words)];
+            let label = label.into_iter().flatten().collect::<Vec<_>>().join(", ");
+            let session = one.session.map(str::to_owned);
+            bits::pressable(look, format!("works-{}", one.key), label)
+                .w_full()
+                .h(look.row)
+                .gap(space::S)
+                .px(space::S)
+                .child(bits::body(look, bits::flat(&one.name)).truncate().shrink())
+                .children(project.map(|name| look::label(look, name)))
+                .child(spacer())
+                .children(one.words.map(|(mark, words)| look::mark(look, mark, words).shrink_by(0.0)))
+                .on_press(move |s: &mut H, tx: &mut Tx| match &session {
+                    Some(session) => s.go(Place::Session(session.clone()), tx),
+                    // It has no conversation yet, and its row says all that is known.
+                    None => shelf::open(s, shelf::List::Tasks, tx),
+                })
+        });
+        col().w_full().pl(space::L).children(rows)
+    });
+    Some(col().w_full().child(head).children(rows))
+}
+
+/// Whether a row says its project: with only one, all of them would say the same.
+pub fn names_projects<H: ProjectsHost>(s: &H) -> bool {
+    s.store().projects.order().len() > 1
 }
 
 // The projects
 
-fn cards<H: ProjectsHost>(s: &H) -> Vec<El> {
+pub fn projects<H: ProjectsHost>(s: &H) -> El {
     let look = s.look();
-    let order = s.store().projects.order();
-    if order.is_empty() {
-        let lost = s.store().offline.is_some() || s.listed();
-        return if lost { Vec::new() } else { vec![bits::note(look, "Loading the projects.")] };
-    }
+    let without =
+        asks::without_record(s).map(|words| row().px(space::S).child(bits::note(look, words).wrap().shrink()));
     let goings = goings(s);
     let sums = sums(s, &goings);
-    let cards = order.iter().map(|home| project(s, home, sums.get(home).copied().unwrap_or_default(), &goings));
-    // Not a grid: its columns are never narrower than a card, and with large text a phone is.
-    let share = |card: El| card.grow(1.0).flex_basis(CARD).min_w(0.0).max_w_frac(1.0);
-    // They keep the cards of the last row as wide as the others.
-    let fill = (1..COLUMNS).map(|_| share(el().h(0.0)));
-    vec![row().w_full().flex_wrap().gap(space::S).children(cards.map(share)).children(fill)]
+    let order = s.store().projects.order().iter();
+    let rows = order.map(|home| project(s, home, sums.get(home).copied().unwrap_or_default(), &goings));
+    col().w_full().gap(space::S).children(rows).children(without)
 }
 
 fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<'a>) -> El {
@@ -155,7 +208,8 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
         .help(home.to_owned())
         .w_full()
         .gap(space::S)
-        .padding(space::S)
+        .px(space::S)
+        .py(space::XS)
         .child(icons::icon(s, home, size::PROJECT))
         .child(
             col()
@@ -165,16 +219,14 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
                 .child(rune::rich(says, spans).font(text::SMALL).color(look.muted).truncate()),
         )
         .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Project(folder.clone()), tx));
-    // What is heard in the first seconds can still move the cards of a new user.
-    let head = if first::begins(s) { head.press_on_down() } else { head };
-    let card = card(look).key(format!("card-{home}")).role("group").min_w(0.0).padding(space::XS);
+    let card = col().w_full().key(format!("card-{home}")).role("group").min_w(0.0);
     if s.store().projects.order().len() > MANY {
         return card.child(head);
     }
     let named = pressing(s, home, goings);
     let none = named.is_empty().then(|| {
         let words = if s.store().is_loading(home) { "Loading\u{2026}" } else { "No channels yet" };
-        row().px(space::S).child(bits::note(look, words))
+        row().pl(NAMES).child(bits::note(look, words))
     });
     let rows = named.into_iter().take(NAMED).map(|(id, state)| {
         let (mark, said) = words(s, id);
@@ -187,7 +239,8 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
             .w_full()
             .h(bits::low(look, size::LOW))
             .gap(space::S)
-            .px(space::S)
+            .pl(NAMES)
+            .pr(space::S)
             .child(rune::text("#").font(text::SMALL).color(look.muted))
             .child(rune::text(name).font(text::SMALL).color(look.text).truncate().grow(1.0).min_w(0.0))
             .child(aside)
@@ -214,7 +267,7 @@ pub fn name_of<'a, H: ProjectsHost>(s: &'a H, project: &'a types::tracker::Proje
 }
 
 /// Whether the user took the project of `record` off the list. Then Home has only what needs them there or is worked on.
-fn is_removed<H: ProjectsHost>(s: &H, record: &Record) -> bool {
+pub fn is_removed<H: ProjectsHost>(s: &H, record: &Record) -> bool {
     asks::home_of(s, record).is_some_and(|home| s.store().projects.is_removed(home))
 }
 
@@ -222,7 +275,7 @@ fn is_removed<H: ProjectsHost>(s: &H, record: &Record) -> bool {
 const WORKS: u8 = 1;
 
 /// A task as Home lists it.
-struct Listed<'a> {
+pub struct Listed<'a> {
     record: &'a Record,
     task: &'a Task,
     words: &'static str,
@@ -308,7 +361,7 @@ pub fn stands<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> (&'static
 }
 
 /// The tasks that need the user, those that run, what comes next, and what ended not long ago.
-fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
+pub fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
     let around = Around::of(s);
     let mut all: Vec<Listed> = Vec::new();
     work::did("records");
@@ -340,7 +393,7 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
     all
 }
 
-fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
+pub fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
     let mut found = listed(s);
     let now: Vec<(&Record, &'static str)> = found.iter().map(|listed| (listed.record, listed.words)).collect();
@@ -370,7 +423,7 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
     }
     // While the rows keep their places, one that goes on can stand below others.
     let goes_on = listed.iter().rposition(|listed| listed.order <= WORKS).map_or(0, |last| last + 1);
-    let shown = steady::shown(s, goes_on.clamp(RESTING, TASKS));
+    let shown = steady::shown(s, goes_on.max(TASKS));
     let left = if s.projects().asks.all { 0 } else { listed.len().saturating_sub(shown) };
     let shown = listed.len() - left;
     let rows = listed.into_iter().take(shown).map(|Listed { record, task, words, mark, stops, starts, .. }| {
@@ -393,16 +446,23 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
             .h(look.row)
             .gap(space::S)
             .px(space::S)
+            .hover_group()
             .child(rune::text(task.goal.clone()).font(text::BODY).color(look.text).truncate().shrink())
-            .children((!is_narrow()).then(|| look::label(look, project_of(s, record))))
+            .children((!is_narrow() && names_projects(s)).then(|| look::label(look, project_of(s, record))))
             .children(result.map(|words| bits::note(look, words).truncate().shrink_by(2.0).min_w(0.0)))
-            .child(spacer())
-            .child(look::mark(look, mark, words).shrink_by(0.0))
-            // With both, nothing of the title would be left there. The menu has it too.
-            .children((stops && !(starts && is_narrow())).then(|| asks::stop(s, record, task)))
-            .children(ready.then(|| asks::start(s, record, task)))
-            .children((starts && !ready).then(|| asks::look_first(s, record, task)))
-            .child(more::<H>(look, record, &task.goal));
+            .child(spacer());
+        // With both, nothing of the title would be left there. The menu has it too.
+        // On the phone all of them are behind the button for the menu, until the row shows what an agent would get.
+        let touch = look.row >= size::TOUCH;
+        let stop = (stops && !(starts && is_narrow()) && !touch).then(|| asks::stop(s, record, task));
+        let start = (ready && (all || !touch)).then(|| asks::start(s, record, task));
+        let start = start.or_else(|| (starts && !ready && !touch).then(|| asks::look_first(s, record, task)));
+        let buttons = stop.into_iter().chain(start).chain([more::<H>(look, record, &task.goal)]);
+        let buttons = buttons.map(|button| bits::quiet(look, button));
+        // The states stand below each other at the end, and the buttons come before them. For a finger these are always
+        // there, and stand at the end themselves.
+        let state = look::mark(look, mark, words).shrink_by(0.0);
+        let row = if touch { row.child(state).children(buttons) } else { row.children(buttons).child(state) };
         let row = match task.session.clone().filter(|id| s.store().session(id).is_some()) {
             Some(id) => row.on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(id.clone()), tx)),
             None => {
@@ -440,7 +500,7 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
         look::button(look, "all-tasks", &format!("Show {left} more"))
             .on_press(|s: &mut H, _: &mut Tx| s.projects_mut().asks.all = true)
     });
-    Some(card(look).key("task-list").padding(space::XS).children(rows).children(others))
+    Some(col().w_full().key("task-list").children(rows).children(others))
 }
 
 /// Whether the window has no room for more than the title, the state and the buttons in a row of a task.
@@ -456,7 +516,7 @@ pub fn more<H: ProjectsHost>(look: &look::Look, record: &Record, goal: &str) -> 
     menu::button::<H>(button, menu::Of::Task(record.id.clone()), &key)
 }
 
-fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
+pub fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
     let mut newest: Vec<&Record> = Vec::new();
     work::did("records");
@@ -473,52 +533,79 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
     if newest.is_empty() && without.is_empty() {
         return None;
     }
-    let cards = newest.into_iter().filter_map(|record| {
+    let rows = newest.into_iter().filter_map(|record| {
         let Content::Report(report) = &record.content else { return None };
-        let part = |name: &str, words: &str, color: Color| {
-            (!words.is_empty()).then(|| {
-                let name = rune::text(name.to_owned()).font(text::SMALL).color(color).w(98.0).shrink_by(0.0);
-                let words = bits::body(look, words).wrap().grow(1.0).min_w(0.0);
-                row().w_full().gap(space::S).items_baseline().child(name).child(words)
-            })
-        };
-        let head = row()
-            .items_center()
-            .gap(space::S)
-            .child(look::label(look, project_of(s, record)).color(look.text))
-            .child(bits::note(look, bits::ago(s.now(), record.made.at)))
-            .child(spacer())
-            .children(
-                asks::home_of(s, record).filter(|home| can.contains(home)).map(|home| asks::ask_for_a_report(s, home)),
-            );
-        let parts = [
-            part("Now", &report.now, look.muted),
-            part("Needs you", &report.waits, look.muted),
-            part("Next", &report.next, look.muted),
-        ];
-        let card = card(look).key(format!("report-{}", record.id)).padding(space::M).gap(space::XS);
-        Some(card.child(head).children(parts.into_iter().flatten()))
+        let asks = asks::home_of(s, record).filter(|home| can.contains(home));
+        Some(self::report(s, record, report, asks.map(|home| asks::ask_for_a_report(s, home))))
     });
     let without = without.into_iter().map(|home| {
         let name = s.store().projects.name(home);
-        card(look).key(format!("no-report-{home}")).padding(space::M).child(
-            row()
-                .items_center()
-                .gap(space::S)
-                .child(look::label(look, name).color(look.text))
-                .child(bits::note(look, "No report yet"))
-                .child(spacer())
-                .child(asks::ask_for_a_report(s, home)),
-        )
+        row()
+            .key(format!("no-report-{home}"))
+            .hover_group()
+            .w_full()
+            .min_h(look.row)
+            .items_center()
+            .gap(space::S)
+            .px(space::S)
+            .child(bits::body(look, name).truncate())
+            .child(bits::note(look, "No report yet").nowrap())
+            .child(spacer())
+            .child(asks::ask_for_a_report(s, home))
     });
-    let all: Vec<El> = cards.chain(without).collect();
-    let left = if s.projects().asks.all_reports { 0 } else { all.len().saturating_sub(REPORTS) };
-    let shown = all.len() - left;
-    let more = (left > 0).then(|| {
-        look::button(look, "all-reports", &format!("Show {left} more"))
-            .on_press(|s: &mut H, _: &mut Tx| s.projects_mut().asks.all_reports = true)
-    });
-    Some(col().w_full().gap(space::XS).children(all.into_iter().take(shown)).children(more))
+    Some(col().w_full().gap(space::S).children(rows).children(without))
+}
+
+/// A report in two or three lines: whose it is, its first sentence, and what it says needs the user. A click shows the rest.
+fn report<H: ProjectsHost>(s: &H, record: &Record, report: &Report, ask: Option<El>) -> El {
+    let look = s.look();
+    let ((now, now_whole), (waits, waits_whole)) =
+        (bits::first_sentence(&report.now), bits::first_sentence(&report.waits));
+    let more = !(now_whole && waits_whole && report.next.is_empty());
+    let open = more && s.projects().shelf.reports.contains(&record.id);
+    let name = project_of(s, record);
+    let ago = bits::ago(s.now(), record.made.at);
+    let part = |name: Option<&str>, words: &str| {
+        (!words.is_empty()).then(|| {
+            let name = name.map(|name| bits::note(look, name).w(98.0).shrink_by(0.0));
+            let words = bits::body(look, words).wrap_anywhere().grow(1.0).min_w(0.0);
+            row().w_full().gap(space::S).items_baseline().children(name).child(words)
+        })
+    };
+    let parts = if open {
+        [part(Some("Now"), &report.now), part(Some("Needs you"), &report.waits), part(Some("Next"), &report.next)]
+    } else {
+        [part(None, &now), part(Some("Needs you"), &waits), None]
+    };
+    let head = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .h(look.row)
+        .items_center()
+        .gap(space::S)
+        .px(space::S)
+        .child(rune::text(name.to_owned()).font(text::NAME).color(look.text).truncate())
+        .child(bits::note(look, ago.clone()).nowrap());
+    let head = if more {
+        let id = record.id.clone();
+        // What stands below it isn't part of the button, so a screen reader reads it as text.
+        bits::pressable(look, format!("fold-{id}"), format!("{name}, {ago}, the whole report"))
+            .expanded(open)
+            .grow(1.0)
+            .min_w(0.0)
+            .child(head.child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, size::ARROW)))
+            .on_press(move |s: &mut H, _: &mut Tx| {
+                let reports = &mut s.projects_mut().shelf.reports;
+                if !reports.remove(&id) {
+                    reports.insert(id.clone());
+                }
+            })
+    } else {
+        head
+    };
+    let head = row().w_full().items_center().gap(space::S).pr(space::S).child(head).children(ask);
+    let words = col().w_full().gap(space::XS).px(space::S).children(parts.into_iter().flatten());
+    col().key(format!("report-{}", record.id)).hover_group().w_full().child(head).child(words)
 }
 
 /// What [`finder::edits`] gives.
@@ -570,8 +657,9 @@ fn marked<H: ProjectsHost>(
         .px(space::S)
         .py(space::XS)
         .child(words)
+        .hover_group()
+        .child(bits::quiet(look, button))
         .children(missed.or(aside))
-        .child(button)
         .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Message(on.clone()), tx))
 }
 
@@ -585,7 +673,7 @@ fn goes_away<H: ProjectsHost>(button: El, key: String, of: &str, change: Change)
     settled::follow::<H>(button, key)
 }
 
-fn bookmarks<H: ProjectsHost>(s: &H) -> Option<El> {
+pub fn bookmarks<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
     let edits = finder::edits(s);
     let mut rows = Vec::new();
@@ -597,11 +685,11 @@ fn bookmarks<H: ProjectsHost>(s: &H) -> Option<El> {
         let remove = goes_away::<H>(remove, format!("unmark-{id}"), &record.id, Change::Remove { id, revision });
         rows.insert(0, marked(s, &edits, &record.id, &mark.on, &mark.note, None, remove));
     }
-    (!rows.is_empty()).then(|| card(look).padding(space::XS).children(rows))
+    (!rows.is_empty()).then(|| col().w_full().children(rows))
 }
 
 /// Those that aren't done, the next one first.
-fn reminders<H: ProjectsHost>(s: &H) -> Option<El> {
+pub fn reminders<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
     let edits = finder::edits(s);
     let mut found: Vec<(&Record, &Reminder)> = Vec::new();
@@ -627,5 +715,5 @@ fn reminders<H: ProjectsHost>(s: &H) -> Option<El> {
         marked(s, &edits, &record.id, &reminder.on, &reminder.note, Some(at), done)
     });
     let rows: Vec<El> = rows.collect();
-    (!rows.is_empty()).then(|| card(look).padding(space::XS).children(rows))
+    (!rows.is_empty()).then(|| col().w_full().children(rows))
 }

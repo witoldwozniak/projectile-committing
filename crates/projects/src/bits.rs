@@ -35,6 +35,7 @@ icons! {
     UP r#"<path d="M4.5 9.8L8 6.3L11.5 9.8"/>"#
     USAGE r#"<path d="M2.5 13.5V9.5M6.2 13.5V5.5M9.8 13.5V7.5M13.5 13.5V2.5"/>"#
     DOWN r#"<path d="M4.5 6.3L8 9.8L11.5 6.3"/>"#
+    LEFT r#"<path d="M9.8 4.5L6.3 8L9.8 11.5"/>"#
     RIGHT r#"<path d="M6.3 4.5L9.8 8L6.3 11.5"/>"#
     DONE r#"<path d="M3 8.4L6.4 11.8L13 4.6"/>"#
     ARCHIVE r#"<path d="M2.5 3H13.5V6.2H2.5ZM3.5 6.2V13H12.5V6.2M6.5 9H9.5"/>"#
@@ -124,6 +125,23 @@ pub fn small(look: &Look, key: &str, says: &str, glyph: &'static Icon) -> El {
 /// A button with a picture that shows only while the row around it has the pointer or the keyboard.
 pub fn aside(look: &Look, key: &str, says: &str, glyph: &'static Icon) -> El {
     small(look, key, says, glyph).group_opacity(0.0, 1.0)
+}
+
+/// A button of a row that is in sight only while the row has the pointer or the keyboard. It keeps its place, so nothing
+/// moves when it comes. A finger can't hover, so there it always is. The row needs [`El::hover_group`].
+pub fn quiet(look: &Look, button: El) -> El {
+    if look.row >= size::TOUCH { button } else { button.group_opacity(0.0, 1.0) }
+}
+
+/// The first sentence of `words`, and whether that is all.
+pub fn first_sentence(words: &str) -> (String, bool) {
+    let words = flat(words);
+    let ends =
+        words.char_indices().find(|(at, letter)| matches!(letter, '.' | '!' | '?') && words[at + 1..].starts_with(' '));
+    match ends {
+        Some((at, _)) => (words[..=at].to_owned(), false),
+        None => (words, true),
+    }
 }
 
 pub fn glyph(look: &Look, which: &'static Icon, side: f32) -> El {
@@ -282,6 +300,16 @@ mod tests {
         assert_eq!(ago(HOUR - 1, 0), "59 min ago");
         assert_eq!(ago(DAY, 0), "yesterday");
         assert_eq!(ago(2 * DAY, 0), "2 days ago");
+    }
+
+    #[test]
+    fn a_report_begins_with_its_first_sentence() {
+        let first = |words: &str| first_sentence(words);
+        assert_eq!(first("Two draw.\nOne waits. More."), ("Two draw.".to_owned(), false));
+        assert_eq!(first("Is it v1.2? Yes."), ("Is it v1.2?".to_owned(), false));
+        assert_eq!(first("Only this."), ("Only this.".to_owned(), true));
+        assert_eq!(first("żółw! ok"), ("żółw!".to_owned(), false));
+        assert_eq!(first(""), (String::new(), true));
     }
 
     #[test]
