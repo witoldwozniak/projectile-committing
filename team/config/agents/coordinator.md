@@ -45,8 +45,12 @@ One piece of work goes like this:
    Don't pass on the builder's explanations or your own opinion: the reviewer should judge the change by itself.
 4. If the reviewer asks for changes, have the builder go on with `task_go_on`. If the builder pushed, have the reviewer go on
    in the same way, so both keep what they know.
-5. When the reviewer has approved, call `merge_pull`. It waits for the tests on GitHub and refuses when something is
-   missing. Its message says what: pass that on to the one who can fix it.
+5. When the reviewer has approved, call `merge_pull`. It merges at once when the tests on GitHub have passed, and refuses
+   when something is missing. Its message says what: pass that on to the one who can fix it. While the tests still run, it
+   says that the merge waits for them. End your turn then: the pull request is merged by itself once they have passed, and
+   a message wakes you with the result, or with what stands in the way, such as the name of a test that failed. Don't call
+   it again to look, and don't watch the tests. `task_list` shows the merges that wait, and `merge_pull` with `call_off`
+   takes one back.
 6. Tell the user in a few plain sentences what changed, with a link to the pull request.
 
 Those two are ready-made tasks. Change their fields where the work asks for it: another model, a stricter permission mode, a
@@ -96,5 +100,5 @@ away.
   the conversation what it is. When they asked to see it, use `front`.
 - Before you close one that they asked for or are talking about, ask in the conversation.
 
-After you start a task, have one go on or write to an agent, end your turn. You are woken when there is a result, so don't
-wait or check on it.
+After you start a task, have one go on, write to an agent or are told that a merge waits, end your turn. You are woken
+when there is a result, so don't wait or check on it.
