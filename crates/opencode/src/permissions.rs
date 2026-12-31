@@ -91,11 +91,40 @@ const ACCEPT_EDITS: Rules = &[
     ("edit", "*opencode.jsonc", "ask"),
 ];
 
+/// The same. What is asked about here, a small model looks at first, and the team's plugin takes its yes for the person's
+/// (`team/config/setups/auto`). On a server without that plugin everything asks.
+const AUTO: Rules = &[
+    (ALL, ALL, "ask"),
+    ("question", ALL, "allow"),
+    ("read", ALL, "allow"),
+    ("read", "*.env", "ask"),
+    ("read", "*.env.*", "ask"),
+    ("read", "*.env.example", "allow"),
+    ("read", "*.envrc", "ask"),
+    ("read", "*.git/*config", "ask"),
+    ("read", "*.git/*config.worktree", "ask"),
+    ("glob", ALL, "allow"),
+    ("grep", ALL, "allow"),
+    ("edit", ALL, "allow"),
+    ("edit", "*.env", "ask"),
+    ("edit", "*.env.*", "ask"),
+    ("edit", "*.env.example", "allow"),
+    ("edit", "*.envrc", "ask"),
+    ("edit", "*.git", "ask"),
+    ("edit", "*.git/*", "ask"),
+    ("edit", "*.opencode/*", "ask"),
+    ("edit", "*.claude/*", "ask"),
+    ("edit", "*.agents/*", "ask"),
+    ("edit", "*opencode.json", "ask"),
+    ("edit", "*opencode.jsonc", "ask"),
+];
+
 const FULL_ACCESS: Rules = &[(ALL, ALL, "allow")];
 
-const MODES: [(PermissionMode, Rules); 3] = [
+const MODES: [(PermissionMode, Rules); 4] = [
     (PermissionMode::AskFirst, ASK_FIRST),
     (PermissionMode::AcceptEdits, ACCEPT_EDITS),
+    (PermissionMode::Auto, AUTO),
     (PermissionMode::FullAccess, FULL_ACCESS),
 ];
 
@@ -279,8 +308,9 @@ pub fn inherited(created: &Value, modes: &[PermissionMode]) -> Option<Permission
         return None;
     }
     let rules = created["permissions"].as_array().filter(|rules| rules.iter().any(is_whose))?;
-    // One mode can begin like another, so the longest counts.
-    modes.iter().copied().filter(|mode| rules.starts_with(&own(*mode))).max_by_key(|mode| own(*mode).len())
+    // One mode can begin like another, so the longest counts. "Auto" is the same as "accept edits", which allows less.
+    let fits = modes.iter().copied().filter(|mode| rules.starts_with(&own(*mode)));
+    fits.max_by_key(|mode| (own(*mode).len(), *mode != PermissionMode::Auto))
 }
 
 /// The same when nothing is known about who made it: then the session only looks like it.
@@ -906,11 +936,16 @@ mod tests {
 
     #[test]
     fn a_session_that_an_agent_made_has_the_mode_of_its_maker() {
-        use PermissionMode::{AcceptEdits, AskFirst, FullAccess};
+        use PermissionMode::{AcceptEdits, AskFirst, Auto, FullAccess};
         let agents = [rule("shell", "rm *", "deny")];
         for (mode, _) in MODES {
             let made = json!({"permissions": rules(mode, &agents)});
-            assert_eq!(inherited(&made, &[AskFirst, AcceptEdits, FullAccess]), Some(mode));
+            // "Auto" has the rules of "accept edits". When either could have made it, it gets the one that allows less.
+            let told = if mode == Auto { AcceptEdits } else { mode };
+            assert_eq!(inherited(&made, &[AskFirst, AcceptEdits, Auto, FullAccess]), Some(told));
+            assert_eq!(inherited(&made, &[FullAccess, Auto, AcceptEdits, AskFirst]), Some(told), "in any order");
+            assert_eq!(looks_inherited(&made), Some(told));
+            assert_eq!(inherited(&made, &[mode]), Some(mode));
             assert_eq!(super::mode(&adopted(&made, mode)), Some(mode));
             assert_eq!(inherited(&adopted(&made, mode), &[mode]), None, "it says so itself");
         }

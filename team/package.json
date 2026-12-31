@@ -6,6 +6,7 @@
 		"start": "bun start.ts",
 		"install-app": "bun install.ts",
 		"uninstall-app": "bun uninstall.ts",
+		"measure-auto": "bun config/setups/auto/measure.ts",
 		"check": "tsc --noEmit && bun test && bun test ../dev"
 	},
 	"dependencies": {

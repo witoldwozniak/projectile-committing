@@ -98,7 +98,8 @@ impl Picked {
         let rank = |mode| match mode {
             PermissionMode::AskFirst => 0,
             PermissionMode::AcceptEdits => 1,
-            PermissionMode::FullAccess => 2,
+            PermissionMode::Auto => 2,
+            PermissionMode::FullAccess => 3,
         };
         match (self.permissions, now) {
             _ if *self == Picked::default() => Picked::default(),

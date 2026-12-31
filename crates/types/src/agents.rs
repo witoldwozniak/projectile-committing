@@ -350,7 +350,18 @@ pub enum Place {
 pub enum PermissionMode {
     AskFirst,
     AcceptEdits,
+    /// Runs without asking what a small model has looked at. The team's plugin does that (`team/config/setups/auto`).
+    Auto,
     FullAccess,
+}
+
+impl PermissionMode {
+    /// Whether the window lets the person pick it. "Auto" isn't offered yet: nobody has measured how well a model checks, a
+    /// stopped command can't be allowed with a click, and the settings and "Usage" don't know of it (`docs/plan.md`, "Auto").
+    /// One that a conversation or a task has all the same is shown as what it is.
+    pub fn is_offered(self) -> bool {
+        !matches!(self, Self::Auto)
+    }
 }
 
 /// When an agent that works gets a message.

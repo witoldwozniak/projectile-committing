@@ -775,6 +775,7 @@ const BRANCH: &str = ", on the branch ";
 fn gives(task: &Task) -> Vec<(&'static str, String)> {
     let mode = match task.permissions {
         Some(PermissionMode::FullAccess) => "Full access: it runs commands and changes files without asking",
+        Some(PermissionMode::Auto) => "Auto: it works without asking, and a small model checks commands first",
         Some(PermissionMode::AcceptEdits) => {
             "It changes files by itself, except secrets such as .env, and asks before other things"
         }

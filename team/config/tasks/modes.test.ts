@@ -126,6 +126,9 @@ test("no agent can give more than its own session has", () => {
 			}
 		}
 	expect("refused" in granted("full_access", undefined)).toBe(true)
+	// "Auto" can't be asked for until it is complete, whoever asks. A conversation that has it hands it on.
+	for (const own of all) expect([own, "refused" in granted("auto", own)]).toEqual([own, true])
+	expect(granted(undefined, "auto")).toEqual({ mode: "auto" })
 	expect("refused" in granted("accept_edits", "ask_first")).toBe(true)
 })
 

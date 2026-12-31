@@ -1033,6 +1033,8 @@ fn what_is_written_in_the_dialog_is_there_the_next_time() {
         press(&mut drawn, rune::Key::Text(words.into()), rune::Mods::NONE);
     }
     click(&mut drawn, "duel-model-pond/heron-2");
+    // "Auto" can't be picked until it is complete, so "Full access" is the last one.
+    assert!(drawn.find("duel-mode-3").is_some() && drawn.find("duel-mode-4").is_none());
     click(&mut drawn, "duel-mode-2");
     let there = |drawn: &rune::Runtime<Window>| {
         let form = drawn.state.part.state.start.as_ref().expect("it is open");

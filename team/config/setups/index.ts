@@ -6,6 +6,10 @@ import { existsSync, realpathSync, statSync } from "node:fs"
 import { join, resolve } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { withoutFront } from "../../front/front.ts"
+import { modeOf } from "../tasks/modes.ts"
+import { Auto, CHECKS, LEFT, smallest, system } from "./auto/auto.ts"
+import policy from "./auto/policy.json"
+import type { Message, Said } from "./auto/told.ts"
 import type { Automation } from "./automations.ts"
 import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
@@ -278,10 +282,73 @@ const plugin: Plugin.Plugin = {
 				wanted.delete(command)
 				for (const end of want.ends) end(want.well)
 			}
+			/** The servers of OpenCode's settings, and whether they are on there. */
+			const servers = new Map<string, boolean>()
+
+			// "Auto"
+
+			await ctx.agent.transform((editor) =>
+				editor.update(CHECKS, (agent) => {
+					Object.assign(agent, { description: 'Looks at what agents do in "Auto"', mode: "primary", hidden: true, system: system(), permissions: [{ action: "*", resource: "*", effect: "deny" }] })
+				}),
+			).then(keep)
+			const sessionOf = async (sessionID: string) => (await ctx.session.get({ sessionID } as any)) as { parentID?: string; metadata?: Record<string, unknown> }
+			/** The archived conversation in which a model checks for this folder. Nothing stays in it but what it used. */
+			const checking = async (model: { providerID: string; id: string; variant?: string }) => {
+				const name = `auto-checks:${directory}:${model.providerID}/${model.id}`
+				const kept = await ctx.storage.get(name)
+				if (typeof kept === "string" && (await sessionOf(kept).then(() => true, () => false))) return kept
+				const { id } = (await ctx.session.create({ title: "Checks for Auto", agent: CHECKS, model, location: { directory }, metadata: { [CHECKS]: true }, permissions: [{ action: "*", resource: "*", effect: "deny" }] } as any)) as { id: string }
+				await ctx.session.update({ sessionID: id, archived: true } as any)
+				await ctx.storage.set(name, id)
+				return id
+			}
+			const checks = new Map<string, Promise<string>>()
+			const auto = new Auto({
+				folder: directory,
+				mode: async (session) => modeOf((await sessionOf(session)).metadata),
+				parent: async (session) => (await sessionOf(session)).parentID,
+				messages: async (session) => (await ctx.session.context({ sessionID: session } as any)) as unknown as Message[],
+				said: async (session, now) => {
+					const name = `auto-said:${session}`
+					const before = ((await ctx.storage.get(name)) ?? []) as unknown as Said[]
+					const all = [...before.filter(({ id }) => !now.some((one) => one.id === id)), ...now].slice(-policy.messages)
+					if (JSON.stringify(all) !== JSON.stringify(before)) await ctx.storage.set(name, all as any)
+					return all
+				},
+				changed: async (session, files) => {
+					const name = `auto-changed:${session}`
+					const before = ((await ctx.storage.get(name)) ?? []) as unknown as string[]
+					const all = [...new Set([...before, ...files])]
+					if (all.length > before.length) await ctx.storage.set(name, all)
+					return all
+				},
+				ask: async (prompt, model) => {
+					const models = listed(await ctx.model.list()) as { id: string; providerID: string; variants?: { id: string }[] }[]
+					const small = smallest(models, model.providerID) ?? models.find(({ id, providerID }) => id === model.id && providerID === model.providerID)
+					if (!small) throw new Error("the provider of this conversation has no model")
+					const chosen = { providerID: small.providerID, id: small.id, ...(small.variants?.some(({ id }) => id === policy.effort) && { variant: policy.effort }) }
+					const name = `${chosen.providerID}/${chosen.id}`
+					if (!checks.has(name)) checks.set(name, checking(chosen).catch((problem) => (checks.delete(name), Promise.reject(problem))))
+					return ((await ctx.session.generate({ sessionID: await checks.get(name)!, prompt } as any)) as unknown as { text: string }).text
+				},
+				hide: (text) => hidden(text, hiding()),
+			})
+
 			keep(await ctx.tool.hook("execute.before", async (event) => {
 				if (/^(opencode_session|automation)_/.test(event.tool)) {
 					const why = await outOfReach(event).catch((problem) => `What that thread may do can't be told: ${problem instanceof Error ? problem.message : problem}`)
 					if (why) throw new Error(why)
+				}
+				await auto.begins(event)
+				// Many tools never ask, so nobody would look at them.
+				if (auto.isSilent(event.tool, servers.has((event.info?.options as { namespace?: string } | undefined)?.namespace ?? ""), event.input)) {
+					const verdict = await auto.silent(event)
+					if (verdict?.effect === "deny") throw new Error(verdict.why)
+					if (verdict?.effect === "ask") {
+						const { sessionID, agent, messageID, id, tool, input } = event
+						await ctx.permission.assert({ sessionID, agent, source: { type: "tool", messageID, id }, action: tool, resources: ["*"], metadata: { [LEFT]: `${verdict.why} It wants to use ${tool} with ${JSON.stringify(input)?.slice(0, 2000)}` } } as unknown as Parameters<typeof ctx.permission.assert>[0])
+					}
 				}
 				if (event.tool !== "shell") return
 				const command = (event.input as { command?: unknown }).command
@@ -302,6 +369,7 @@ const plugin: Plugin.Plugin = {
 			}))
 			keep(await ctx.tool.hook("execute.after", async (event) => {
 				// Also when the user refused it, or its session is gone.
+				auto.ends(event)
 				const command = written.get(callOf(event))
 				if (command !== undefined) over(callOf(event), command, event.status === "completed")
 				written.delete(callOf(event))
@@ -332,6 +400,15 @@ const plugin: Plugin.Plugin = {
 				return { id: found.id, rules: found.permissions }
 			}
 			const deciding: typeof decide = async (event) => {
+				await limits(event)
+				// Whoever wants a question says why. One without a reason comes from the mode alone.
+				if (event.effect !== "ask" || event.message) return
+				const verdict = await auto.asked(event, (await actor(event.sessionID, event.agent)).rules)
+				if (!verdict) return
+				event.effect = verdict.effect
+				if (verdict.effect !== "allow") event.message = verdict.why
+			}
+			const limits: NonNullable<typeof decide> = async (event) => {
 				const refuse = (why: string) => {
 					event.effect = "deny"
 					event.message = why
@@ -501,8 +578,6 @@ const plugin: Plugin.Plugin = {
 					for (let tries = 0; !through && tries < 100; tries++) await Bun.sleep(20)
 				}))
 			let through = false
-			/** The servers of OpenCode's settings, and whether they are on there. */
-			const servers = new Map<string, boolean>()
 			const switchServers: Parameters<typeof ctx.mcp.transform>[0] = (editor) => {
 				through = true
 				servers.clear()
