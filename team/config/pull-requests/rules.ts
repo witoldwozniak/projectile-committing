@@ -60,16 +60,40 @@ export interface Caller {
 	signal: AbortSignal
 }
 
+/** How long a merge waits for its checks, in milliseconds. Nobody waits inside a call: ../tasks/manager.ts looks again. */
 export interface Waiting {
-	/** Between two looks at a running check. */
+	/** Between two looks at a running check. Each look is up to four calls, and GitHub allows 5,000 an hour. */
 	every: number
 	/** For a check to show up at all: GitHub needs a moment after a push. */
 	start: number
 	/** For a check to finish. */
 	finish: number
+	/** For GitHub to answer again. */
+	silent: number
 }
 
-export const patience: Waiting = { every: 15_000, start: 120_000, finish: 45 * 60_000 }
+export const patience: Waiting = { every: 30_000, start: 120_000, finish: 45 * 60_000, silent: 15 * 60_000 }
+
+/** A merge that was asked for before, and waits for its checks since. */
+export interface Asked {
+	at: number
+	/** The newest commit then. Another one ends the waiting. */
+	head: string
+}
+
+/** Nothing stands in the way but the checks, which haven't ended. */
+export class Pending extends Error {
+	constructor(
+		readonly pull: Pull,
+		/** The address of their run, once there is one. */
+		readonly run: string | undefined,
+	) {
+		super(`The checks of pull request ${pull.number} haven't ended yet.`)
+	}
+}
+
+/** The ends of a check that no later one makes good. */
+const FAILED = ["failure", "timed_out", "cancelled", "startup_failure"]
 
 /** GitHub gives at most this many commits of a pull request at once. */
 const MOST_COMMITS = 100
@@ -164,6 +188,10 @@ export interface MergeInput {
 	why?: string
 }
 
+/**
+ * Merges when everything is there, at this moment. It never waits: while the checks still run, it fails with `Pending`, and
+ * whoever calls it again later passes what was `asked`. All rules are looked at each time, so they hold when it is merged.
+ */
 export async function merge(
 	github: GitHub,
 	policy: Policy,
@@ -172,10 +200,15 @@ export async function merge(
 	caller: Caller,
 	waiting: Waiting = patience,
 	book?: Book,
+	asked?: Asked,
 ) {
 	const pull = await github.pull(input.pull, caller.signal)
+	// A kill may have come between GitHub's answer and the note of it.
+	if (asked && pull.merged && pull.merge_commit_sha && pull.head.sha === asked.head) return `Merged as ${pull.merge_commit_sha}. ${pull.html_url}`
 	mustBeOpen(pull, policy)
 	const head = pull.head.sha
+	if (asked && asked.head !== head)
+		throw new Error(`Pull request ${input.pull} has a new commit, ${head}, since its merge was asked for at ${asked.head}. It needs a new review.`)
 	const approval = async () => {
 		const record = await ledger.get(key(github, input.pull))
 		if (!record?.approved || !record.reviewer)
@@ -188,8 +221,8 @@ export async function merge(
 	const found = await github.commits(input.pull, caller.signal)
 	const commits = makers(found)
 	const by = book ? await book.makers(found, pull) : [...new Set(commits.map((maker) => maker.session))]
-	await checked(github, policy, input.pull, head, caller.signal, waiting)
-	// The tests can take many minutes. Meanwhile, another pull request may have been merged, or the approval taken back.
+	await checked(github, policy, pull, caller.signal, waiting, asked ? Date.now() - asked.at : 0)
+	// Meanwhile, another pull request may have been merged, or the approval taken back.
 	const now = await github.pull(input.pull, caller.signal)
 	mustBeOpen(now, policy)
 	if (now.head.sha !== head) throw new Error(`The newest commit is ${now.head.sha} by now, not ${head}. It needs a new review.`)
@@ -235,40 +268,31 @@ function mustNotConflict({ number, mergeable }: Pull, policy: Policy) {
 		)
 }
 
-/** Waits until the check has passed on exactly this commit. */
-async function checked(github: GitHub, policy: Policy, number: number, sha: string, signal: AbortSignal, waiting: Waiting) {
-	const began = Date.now()
-	for (;;) {
-		const run = await github.run(policy.check, sha, signal)
-		const waited = Date.now() - began
-		if (run?.status === "completed") {
-			if (run.conclusion === "success") return
-			throw new Error(`The tests ended with "${run.conclusion}" on ${sha}. The builder has to look: ${run.html_url}`)
-		}
-		if (!run && waited >= waiting.start) {
-			// GitHub runs no tests while there is a conflict.
-			mustNotConflict(await github.pull(number, signal), policy)
+/** Whether the check has passed on exactly this commit. Fails with what stands in the way, or with `Pending` while it runs. */
+async function checked(github: GitHub, policy: Policy, pull: Pull, signal: AbortSignal, waiting: Waiting, waited: number) {
+	const sha = pull.head.sha
+	const run = await github.run(policy.check, sha, signal)
+	if (run?.status === "completed" && run.conclusion === "success") return
+	if (run) {
+		// One check that failed is enough: the others can't make it good, so nobody waits for them. Only to say it sooner and by
+		// name: without this answer the run itself says it at its end.
+		const jobs = await github.jobs(run.id, signal).catch(() => [])
+		const failed = jobs.filter((job) => job.status === "completed" && FAILED.includes(job.conclusion ?? ""))
+		const names = failed.map((job) => `"${job.name}" (${job.html_url})`).join(", ")
+		if (run.status === "completed")
+			throw new Error(`The tests ended with "${run.conclusion}" on ${sha}${names && `, in ${names}`}. The builder has to look: ${run.html_url}`)
+		if (failed.length > 0)
+			throw new Error(`${names} failed on ${sha}, while other checks of ${policy.check} still run. The builder has to look: ${run.html_url}`)
+	} else {
+		// GitHub runs no tests while there is a conflict.
+		mustNotConflict(waited >= waiting.start ? await github.pull(pull.number, signal) : pull, policy)
+		if (waited >= waiting.start)
 			throw new Error(
 				`${policy.check} didn't run on ${sha}. It may skip some changes, such as those to Markdown files only. ` +
 					"Then this pull request needs the user.",
 			)
-		}
-		if (waited >= waiting.finish) throw new Error(`The tests haven't finished yet: ${run?.html_url}. Try again later.`)
-		await pause(waiting.every, signal)
 	}
-}
-
-function pause(ms: number, signal: AbortSignal) {
-	return new Promise<void>((resolve, reject) => {
-		if (signal.aborted) return reject(signal.reason)
-		const stop = () => {
-			clearTimeout(timer)
-			reject(signal.reason)
-		}
-		const timer = setTimeout(() => {
-			signal.removeEventListener("abort", stop)
-			resolve()
-		}, ms)
-		signal.addEventListener("abort", stop, { once: true })
-	})
+	if (waited >= waiting.finish)
+		throw new Error(`The tests haven't finished after ${Math.round(waited / 60_000)} minutes: ${run?.html_url}. Nobody waits for them any more: call \`merge_pull\` again to do so.`)
+	throw new Pending(pull, run?.html_url)
 }

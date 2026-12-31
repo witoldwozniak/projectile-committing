@@ -78,9 +78,9 @@ test("a reviewed and tested pull request is merged, and its task knows the commi
 	await reviewed(pull, head, "changes")
 	expect(await world.use(coordinator, "merge_pull", { pull })).toContain("hasn't approved")
 	await reviewed(pull, head)
-	world.github.check.conclusion = "failure"
+	world.github.check!.conclusion = "failure"
 	expect(await world.use(coordinator, "merge_pull", { pull })).toContain('ended with \\"failure\\"'.replaceAll("\\", ""))
-	world.github.check.conclusion = "success"
+	world.github.check!.conclusion = "success"
 	expect(world.github.merges).toEqual([])
 	expect(file("a.txt")).toBe("one")
 	// Only the Coordinator merges, whoever else tries.

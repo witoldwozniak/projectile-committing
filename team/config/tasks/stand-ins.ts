@@ -168,7 +168,14 @@ export class Tracker {
 /** GitHub as far as the tools use it, for the repository `own/lamps`. */
 export class GitHubStandIn {
 	pulls = new Map<number, any>()
-	check: { status: string; conclusion: string | null } = { status: "completed", conclusion: "success" }
+	/** The run of the checks, or nothing when none has begun. */
+	check: { status: string; conclusion: string | null } | undefined = { status: "completed", conclusion: "success" }
+	/** The checks of that run, each with its own end. */
+	jobs: { name: string; status: string; conclusion: string | null; html_url: string }[] = []
+	/** Answers nothing of use, as when GitHub is down. */
+	down = false
+	/** How often it was asked. */
+	asked = 0
 	reviews: any[] = []
 	merges: any[] = []
 	/** Merges and then says nothing, as when the connection breaks. */
@@ -182,7 +189,10 @@ export class GitHubStandIn {
 			idleTimeout: 5,
 			fetch: async (request) => {
 				const [, number, rest] = /\/repos\/own\/lamps\/pulls\/(\d+)(\/\w+)?$/.exec(new URL(request.url).pathname) ?? []
-				if (request.url.includes("/actions/workflows/check.yml/runs")) return Response.json({ workflow_runs: [{ ...this.check, html_url: "https://github.test/run" }] })
+				this.asked++
+				if (this.down) return new Response("Bad Gateway", { status: 502 })
+				if (request.url.includes("/actions/workflows/check.yml/runs")) return Response.json({ workflow_runs: this.check ? [{ id: 1, ...this.check, html_url: "https://github.test/run" }] : [] })
+				if (request.url.includes("/actions/runs/1/jobs")) return Response.json({ jobs: this.jobs })
 				const pull = this.pulls.get(Number(number))
 				if (!pull) return new Response("Not Found", { status: 404 })
 				const { commits, ...info } = pull
@@ -251,8 +261,8 @@ export class World {
 		})
 	}
 
-	/** `options` are put over those of the plugin in the team's opencode.json. */
-	static async start(options: object = {}) {
+	/** `options` are put over those of the plugin in the team's opencode.json, and `pulls` over those of ../pull-requests. */
+	static async start(options: object = {}, pulls: object = {}) {
 		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-tasks-")))
 		const world = new World(home, [])
 		for (const folder of ["bin", "tmp", "config/plugins", ".config/projectile-committing", ".local/share/projectile-committing"]) mkdirSync(join(home, folder), { recursive: true })
@@ -270,6 +280,7 @@ export class World {
 		for (const plugin of settings.plugins) {
 			const own = plugin.package === "./tasks"
 			if (own) plugin.options = { ...plugin.options, ...options }
+			if (plugin.package === "./pull-requests") plugin.options = { ...plugin.options, ...pulls }
 			plugin.package = join(CONFIG, plugin.package)
 			if (own) {
 				mkdirSync(join(home, "config/tasks"))

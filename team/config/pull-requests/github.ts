@@ -22,6 +22,15 @@ export interface Commit {
 }
 
 export interface Run {
+	id: number
+	status: string
+	conclusion: string | null
+	html_url: string
+}
+
+/** One check of a run, such as "team (kills)". */
+export interface Job {
+	name: string
 	status: string
 	conclusion: string | null
 	html_url: string
@@ -35,6 +44,9 @@ export interface LineComment {
 
 /** GitHub said no, so nothing was changed. */
 export class GitHubRefused extends Error {}
+
+/** GitHub gave no answer, or one that says nothing: it is down, can't be reached, or was asked too often. Later it may answer. */
+export class Unanswered extends Error {}
 
 export class GitHub {
 	readonly repository: string
@@ -60,6 +72,11 @@ export class GitHub {
 		const query = `event=pull_request&head_sha=${sha}&per_page=1`
 		const page = await this.#call<{ workflow_runs: Run[] }>("GET", `actions/workflows/${workflow}/runs?${query}`, signal)
 		return page.workflow_runs[0]
+	}
+
+	/** The checks of a run, each with its own end. One can have failed while others still run. */
+	async jobs(run: number, signal: AbortSignal) {
+		return (await this.#call<{ jobs: Job[] }>("GET", `actions/runs/${run}/jobs?filter=latest&per_page=100`, signal)).jobs
 	}
 
 	/** A review that is only a comment: GitHub lets nobody approve a pull request of their own account. */
@@ -92,11 +109,17 @@ export class GitHub {
 				"x-github-api-version": "2022-11-28",
 			},
 			...(body === undefined ? {} : { body: JSON.stringify(body) }),
+		}).catch((problem) => {
+			// Whoever stopped the call reads their own reason.
+			if (signal.aborted) throw problem
+			throw new Unanswered(`GitHub can't be reached for ${method} ${path}: ${problem instanceof Error ? problem.message : problem}`)
 		})
 		if (!response.ok) {
 			const why = `GitHub answered ${response.status} to ${method} ${path}: ${await response.text()}`
+			// Its limits: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+			const tooOften = response.status === 429 || (response.status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after")))
 			// What went wrong on its side may be done all the same.
-			throw response.status < 500 ? new GitHubRefused(why) : new Error(why)
+			throw response.status < 500 && !tooOften ? new GitHubRefused(why) : new Unanswered(why)
 		}
 		return (await response.json()) as T
 	}
