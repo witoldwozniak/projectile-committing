@@ -314,6 +314,14 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
             |settings, links| settings.file_links = links,
         )
         .also("dialog tab attachments pictures"),
+        turns(
+            s,
+            "show-work",
+            "Show the agents' work in every chat",
+            "Without this, a right click on a message shows the work behind it.",
+            |s| &mut s.show_work,
+        )
+        .also("steps tool calls thinking details notes hide messages only"),
         Line::new("model", "Model for new channels", "Each project can have its own.", model(s, &models, None))
             .also("llm default effort provider"),
     ];

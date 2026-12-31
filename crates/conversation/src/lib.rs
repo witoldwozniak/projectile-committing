@@ -37,7 +37,9 @@ mod when;
 
 pub use actions::went_back;
 pub use scenes::scenes;
-pub use state::{State, fields, hear, hear_tracker, marks, poll, seek, sent, shows_itself, take_field, unmark};
+pub use state::{
+    State, fields, hear, hear_tracker, marks, poll, seek, sent, show_work, shows_itself, shows_work, take_field, unmark,
+};
 pub use view::{view, view_key};
 
 /// The window, as this part sees it.

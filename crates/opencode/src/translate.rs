@@ -447,8 +447,9 @@ fn notice(notice: &theirs::Notice) -> Notice {
             let what = finished.data.as_deref().map(|data| format!(": {data}")).unwrap_or_default();
             format!("{who} {}{what}", ended(finished.outcome))
         }
-        NoticeKind::Job { description, script, .. } => match script {
+        NoticeKind::Job { description, script, required, .. } => match script {
             Some(outcome) => format!("A script {}: {description}", ended(*outcome)),
+            None if *required => format!("Work in the background failed: {description}"),
             None => format!("Work in the background: {description}"),
         },
         NoticeKind::Text(text) => text.clone(),
@@ -456,8 +457,13 @@ fn notice(notice: &theirs::Notice) -> Notice {
     };
     // The reply before it names the provider.
     let failure = notice.idle_error().map(|error| failure(error, "", notice.kind.idle_created_ms()));
+    let failed = match &notice.kind {
+        NoticeKind::Finished(finished) => matches!(finished.outcome, theirs::Outcome::Error),
+        NoticeKind::Job { script, required, .. } => *required || matches!(script, Some(theirs::Outcome::Error)),
+        _ => false,
+    };
     // The client leaves out what the message is about (talk.rs).
-    Notice { id: notice.id.clone(), text, about: None, ends_turn: notice.is_idle(), failure }
+    Notice { id: notice.id.clone(), text, about: None, ends_turn: notice.is_idle(), failure, failed }
 }
 
 fn ended(outcome: theirs::Outcome) -> &'static str {
@@ -634,6 +640,20 @@ mod tests {
         };
         assert_eq!(said(&["core/date", "core/mcp-guidance", "api/rules"]), "");
         assert!(said(&["core/date", "core/instructions"]).contains("AGENTS.md"));
+    }
+
+    #[test]
+    fn a_notice_says_whether_something_failed() {
+        let job = |script, required| {
+            let (id, description) = ("job_1".into(), "Light the pier".into());
+            let kind = NoticeKind::Job { id, description, script, required, body: None };
+            let said = notice(&theirs::Notice { id: "msg_1".into(), kind });
+            assert_eq!(said.text.contains("failed"), said.failed, "{}", said.text);
+            said.failed
+        };
+        assert!(job(Some(theirs::Outcome::Error), false) && job(None, true));
+        assert!(!job(Some(theirs::Outcome::Completed), false) && !job(None, false));
+        assert!(!notice(&theirs::Notice { id: "msg_1".into(), kind: NoticeKind::Restart }).failed);
     }
 
     #[test]

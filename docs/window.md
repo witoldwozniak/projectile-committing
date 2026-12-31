@@ -38,14 +38,21 @@ become in the [plan](plan.md).
   requests there, and it has a text box only while its task waits for an answer from you.
 - **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
   Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
-  new one if the conversation is deleted. Finished work folds into one line, and older messages load while you scroll up.
+  new one if the conversation is deleted. Older messages load while you scroll up.
   What you read stands at the left, in lines of about 75 letters at most, however wide the chat is. Code, changes and
   tables take more of the width when they need it.
+- **Only the messages show:** what you wrote, and what the agent says to you, also between two steps. Its steps and thoughts, the
+  files it changed, what programs and Workers tell it, and turns that end without words for you stay out of sight. A quiet line at the end
+  says that it is working, and a click on it shows what it does. What needs you is always there: a request, a question and your
+  answer to it, an error, a used-up limit and a task that failed. "Show work" in the menu of a message opens the steps behind it
+  in their place, and "Hide work" closes them. "Show all work" in the menu of a channel or thread shows everything there until the
+  window closes, with one line for the work of each turn, and "Show the agents' work in every chat" in the settings does so
+  everywhere. The search finds words in the work too, and opens the step they stand in.
 - **A picture, PDF or text** in a message, attached by you or made by a tool, opens with a click, where links to files
   open. The arrow keys go to the message's other pictures. A file that nothing here can show says so under the pointer.
   A picture that waits in the text box opens over the window with a click too, before you send it.
 - **With a message** you can react, reply in a thread, pass it on, bookmark it, correct or delete your own, and get
-  reminded of it: in the bar under the pointer, or with a right click. "Rewind to here" goes back to it, with or without
+  reminded of it: in the bar under the pointer, with a right click, or with Enter on the message. "Rewind to here" goes back to it, with or without
   the files, and asks first when that would overwrite files that may hold changes of yours.
 - **The display.** The column beside the chat. You and the agent open files, pages and more there while you talk, also side by side,
   and each conversation and thread has a display of its own. Markdown, web pages, tables, drawings and pictures show formatted,

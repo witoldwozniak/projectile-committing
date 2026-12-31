@@ -12,13 +12,13 @@ use rune::{PresentedOutcome, TextEdit, Tx};
 use rune_kit::diff::DiffState;
 use rune_kit::markdown;
 use types::tracker::{self, MessageRef, RuleState};
-use types::{Attachment, Command, Item, Message, Part, Refusal, Store, Talk, Ticket, Time, Update};
+use types::{Attachment, Command, Item, Message, Part, Refusal, Reply, Store, Talk, Ticket, Time, Update};
 
 use crate::actions::{self, agent_reads, corrected, remove};
 use crate::files::Files;
 use crate::links::Leads;
 use crate::pace::Pace;
-use crate::page::{Page, Source, is_after, is_left_out, is_older, is_quiet, place as place_of, rests, running};
+use crate::page::{Page, Sight, Source, What, is_after, is_left_out, is_older, place as place_of, rests, running};
 use crate::{ConversationHost, offset};
 
 /// How long a fold and a new row are watched after they began to move. Longer than any spring in [`motion`] takes.
@@ -135,8 +135,11 @@ fn need_pictures<H: ConversationHost>(s: &mut H) -> bool {
 /// One session, as it is drawn.
 #[derive(Default)]
 pub(crate) struct Room {
-    /// Turns, steps and reply threads that are open.
+    /// Turns, steps and reply threads that are open. A turn, or anything else that has nothing for the user, shows by its
+    /// key here too.
     pub open: HashSet<String>,
+    /// All that happened shows, and not only the messages.
+    pub work: bool,
     /// What steps back put into the text box. When the messages come back, it goes: otherwise it would be sent twice.
     given: Vec<Insert>,
     /// Some messages are hidden, as far as the harness has said.
@@ -483,6 +486,41 @@ impl Room {
     pub fn is_fresh(&self, row: &str) -> bool {
         self.fresh.contains_key(row)
     }
+}
+
+/// What of `session` shows.
+pub(crate) fn sight<'a, H: ConversationHost>(s: &'a H, session: &str) -> Sight<'a> {
+    let room = s.conversation().room(session);
+    if room.work || s.settings().show_work { Sight::Work } else { Sight::Words(room) }
+}
+
+/// Whether the user has all work shown in `session`.
+pub fn shows_work<H: ConversationHost>(s: &H, session: &str) -> bool {
+    s.conversation().room(session).work
+}
+
+/// Shows all work in `session`, or only the messages again, also where the work of one was opened.
+pub fn show_work<H: ConversationHost>(s: &mut H, session: &str, shows: bool) {
+    let room = s.conversation_mut().room_mut(session);
+    room.work = shows;
+    if !shows {
+        room.open.retain(|fold| is_kept_open(fold));
+    }
+}
+
+/// Whether this fold has nothing to do with the work of the agent: a reply thread, or a long message of the user.
+fn is_kept_open(fold: &str) -> bool {
+    fold.starts_with("thread-") || fold.starts_with("long-")
+}
+
+/// The fold of a step of `session`.
+pub(crate) fn step_fold(session: &str, step: &str) -> String {
+    format!("step-{session}-{step}")
+}
+
+/// The fold of the thought at the place `at` of a reply.
+pub(crate) fn thought_fold(reply: &str, at: usize) -> String {
+    format!("thought-{reply}-{at}")
 }
 
 /// The fold of what a program wrote.
@@ -1021,9 +1059,14 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     let live = live(s.store(), session);
     let since = s.conversation().room(session).since;
     let loaded = s.store().talk(session).filter(|talk| talk.loaded);
+    let only_messages = matches!(sight(s, session), Sight::Words(_));
     let news = since.zip(loaded).map(|(since, talk)| {
-        let new =
-            |message: &&Message| matches!(message, Message::Reply(reply) if reply.created > since && !is_quiet(reply));
+        // Nobody comes to see what isn't shown.
+        let says = |reply: &Reply| match only_messages {
+            true => reply.speaks() || reply.failure.is_some(),
+            false => !reply.is_quiet(),
+        };
+        let new = |message: &&Message| matches!(message, Message::Reply(reply) if reply.created > since && says(reply));
         talk.messages.iter().find(new).map(|message| message.id().to_owned())
     });
     let newest = loaded.and_then(|talk| talk.messages.last()).map(|message| message.id().to_owned());
@@ -1068,7 +1111,7 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     }
     if room.live != live {
         // The turn that ended folds itself.
-        if let Some(done) = std::mem::replace(&mut room.live, live) {
+        if let Some(done) = std::mem::replace(&mut room.live, live).filter(|_| !only_messages) {
             room.closing.insert(done, clock);
         }
         changed = true;
@@ -1127,7 +1170,19 @@ fn returns<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
         }
         return false;
     };
-    let is_there = Page::new(&source(s, session), None, offset(s)).rows.iter().any(|known| known.key == row);
+    let rows = |sight| Page::new(&source(s, session), sight, None, offset(s)).rows;
+    let shown = rows(sight(s, session));
+    let is_there = shown.iter().any(|known| known.key == row);
+    // It can be work that was hidden since. Then what stood above it is close enough.
+    let (row, is_there) = if is_there {
+        (row, true)
+    } else {
+        let all = rows(Sight::Work);
+        let at = all.iter().position(|known| known.key == row);
+        let above =
+            at.and_then(|at| all[..at].iter().rev().find(|known| shown.iter().any(|shown| shown.key == known.key)));
+        above.map_or((row, false), |above| (above.key.clone(), true))
+    };
     if !is_there && older {
         ask_older(s, session);
         return false;
@@ -1156,11 +1211,26 @@ pub(crate) fn found_in(source: &str, words: &[String]) -> Vec<Vec<std::ops::Rang
     found
 }
 
+/// The folds of the steps and thoughts of `reply` that have one of the `words`.
+fn holding(session: &str, reply: &Reply, words: &[String]) -> Vec<String> {
+    let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
+    let has = |text: &str| {
+        let text = text.to_lowercase();
+        words.iter().any(|word| text.contains(word))
+    };
+    let folds = reply.parts.iter().enumerate().filter_map(|(at, part)| match part {
+        Part::Step(step) => has(&step.searched()).then(|| step_fold(session, &step.id)),
+        Part::Reasoning { text, .. } => has(text).then(|| thought_fold(&reply.id, at)),
+        Part::Text { .. } => None,
+    });
+    folds.collect()
+}
+
 /// Goes to the message that is looked for, or loads more.
 fn sought<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     let Some(message) = s.conversation().room(session).seek.clone() else { return false };
     let Some(talk) = s.store().talk(session).filter(|talk| talk.loaded) else { return false };
-    let page = Page::new(&source(s, session), None, offset(s));
+    let page = Page::new(&source(s, session), Sight::Work, None, offset(s));
     let Some((row, thread)) = page.find(talk, &message) else {
         if talk.older {
             ask_older(s, session);
@@ -1174,12 +1244,28 @@ fn sought<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     let around = thread.and_then(|root| page.find(talk, root)).map_or(row, |(row, _)| row);
     // It can be in the part of a long message that isn't drawn.
     let mut folds: Vec<String> = thread.map(thread_fold).into_iter().chain([long_fold(&message)]).collect();
-    if let crate::page::What::Turn(turn) = &row.what
-        && turn.answer(talk).is_none_or(|answer| answer.id != message)
-    {
-        folds.push(row.key.clone());
-    }
     folds.push(program_fold(&message));
+    let looked_for = s.conversation().marked.as_ref().filter(|marked| marked.on.message == message);
+    let looked_for = looked_for.map(|marked| marked.words.as_slice()).unwrap_or_default();
+    let mut at_step = None;
+    match &row.what {
+        What::Turn(turn) => {
+            let reply = turn.replies(talk).find(|reply| reply.id == message);
+            let says = actions::words(s, &actions::On::new(session, &message)).unwrap_or_default();
+            // What the user looked for can stand in the work behind the words.
+            let is_said = looked_for.iter().all(|word| !found_in(&says, std::slice::from_ref(word)).is_empty());
+            let reply = reply.filter(|reply| !reply.speaks() || !is_said);
+            let inside = reply.map(|reply| (reply.speaks(), holding(session, reply, looked_for)));
+            // Words can also stand where nobody sees them, such as in the address of a link.
+            if let Some((_, inside)) = inside.filter(|(speaks, inside)| !speaks || !inside.is_empty()) {
+                at_step = inside.first().cloned();
+                folds.extend(inside);
+                folds.extend([row.key.clone(), format!("all-{}", row.key)]);
+            }
+        }
+        // It may have nothing for the user, and shows because they came for it.
+        _ => folds.push(row.key.clone()),
+    }
     let key = around.key.clone();
     let flashes = message.clone();
     let on = actions::On::new(session, &message);
@@ -1196,7 +1282,11 @@ fn sought<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     room.flash = Some((message, clock));
     room.seek = None;
     // In a long message the word can stand far from the middle.
-    let key = if first_mark { format!("{key}/{}", crate::view::first_mark(&flashes)) } else { key };
+    let key = match at_step {
+        Some(step) => format!("{key}/{step}"),
+        None if first_mark => format!("{key}/{}", crate::view::first_mark(&flashes)),
+        None => key,
+    };
     tx.scroll_center_in(crate::view::list_key(session), key);
     tx.wake_after(std::time::Duration::from_secs_f64(FLASH + 0.1));
     true

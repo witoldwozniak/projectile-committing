@@ -20,7 +20,7 @@ use crate::actions::{self, On};
 use crate::bounds;
 use crate::files::Files;
 use crate::links::{self, Leads};
-use crate::page::{Goes, Page, Row, Turn, What, is_quiet, place, said, when};
+use crate::page::{Goes, News, Page, Row, Sight, Told, Turn, What, is_answered, place, said, when};
 use crate::state::{Asks, Kind, Older, Picked, Room, Step, Way, Writing};
 use crate::steps::{self, dots, files, lines, step};
 use crate::{ConversationHost, dense, icons, offset, ours, state};
@@ -47,6 +47,8 @@ pub(crate) struct Drawing {
     look: Look,
     style: MarkdownStyle,
     page: Page,
+    /// Only the messages show, and the work behind them where the user opened it.
+    only_messages: bool,
     offset: i32,
     /// The agent's name, when a message doesn't say it.
     pub agent: String,
@@ -114,6 +116,7 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
     let look = s.look();
     let room = s.conversation().room(session);
     let offset = offset(s);
+    let sight = state::sight(s, session);
     let kit = look.kit();
     let known = s.store().session(session);
     let agent = known.and_then(|session| session.agent.clone());
@@ -123,7 +126,8 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         style: markdown_style(look, &kit),
         kit: Arc::clone(&kit),
         look: *look,
-        page: Page::new(&state::source(s, session), room.news.as_deref(), offset),
+        page: Page::new(&state::source(s, session), sight, room.news.as_deref(), offset),
+        only_messages: matches!(sight, Sight::Words(_)),
         offset,
         agent: agent.unwrap_or_else(|| "agent".into()),
         files: s.conversation().files(s.store(), session, &directory),
@@ -142,7 +146,6 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
     let list = col()
         .key(rows_key(session))
         .w_full()
-        .pb(space::L)
         .selection_group(true)
         .growth(GrowthSpec { spring: motion::GROW, ..GrowthSpec::default() })
         .virtual_rows_key_with(
@@ -157,8 +160,11 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
                 tx.release_stick_bottom(chosen.clone());
             }
         });
-    let new =
-        room.seen.as_deref().zip(s.store().talk(session)).map_or(0, |(seen, talk)| new_since(&d.page, talk, seen));
+    let new = room
+        .seen
+        .as_deref()
+        .zip(s.store().talk(session))
+        .map_or(0, |(seen, talk)| new_since(&d.page, talk, sight, seen));
     let scrolls = col()
         .key(list_key(session))
         .label("Messages")
@@ -183,8 +189,9 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
                 tx.live_only();
             }
         })
-        .child(top(s, session, room))
-        .child(list);
+        .child(top(s, session, room, &d.page))
+        .child(list)
+        .child(works::<H>(s, &d));
     col()
         .key(view_key(session))
         .grow(1.0)
@@ -201,7 +208,7 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
 }
 
 /// What stands above the oldest message that is here.
-fn top<H: ConversationHost>(s: &H, session: &str, room: &Room) -> El {
+fn top<H: ConversationHost>(s: &H, session: &str, room: &Room, page: &Page) -> El {
     let look = s.look();
     let note =
         |words: &str| rune::text(words.to_owned()).font(text::SMALL).color(look.muted).wrap().shrink().min_w(0.0);
@@ -215,6 +222,12 @@ fn top<H: ConversationHost>(s: &H, session: &str, room: &Room) -> El {
     match talk {
         Some(talk) if talk.loaded => match &room.older {
             _ if !talk.older && talk.messages.is_empty() => bar.child(note("Nothing was said here yet.")),
+            _ if !talk.older && page.rows.is_empty() && page.leaves_out => {
+                let session = session.to_owned();
+                let button = look::button(look, &format!("all-work-{session}"), "Show its work");
+                bar.child(note("The agent has said nothing here yet."))
+                    .child(button.on_press(move |s: &mut H, _: &mut Tx| state::show_work(s, &session, true)))
+            }
             _ if !talk.older => bar.child(note("The conversation begins here.")),
             Older::Refused(why) => bar.child(note(&format!("The messages before these didn't load: {why}"))).child(
                 again(format!("older-again-{session}"), |s, session| {
@@ -384,11 +397,11 @@ fn to_the_end<H: ConversationHost>(s: &H, session: &str, new: usize) -> El {
 }
 
 /// How many answers stand below the message `seen`.
-fn new_since(page: &Page, talk: &Talk, seen: &str) -> usize {
+fn new_since(page: &Page, talk: &Talk, sight: Sight, seen: &str) -> usize {
     // By their places, because the message can be one that no row shows.
     let seen = place(talk, seen);
     let is_new =
-        |row: &&Row| matches!(&row.what, What::Turn(turn) if turn.replies.first().is_some_and(|at| *at > seen));
+        |row: &&Row| matches!(&row.what, What::Turn(turn) if turn.first(talk, sight).is_some_and(|at| at > seen));
     page.rows.iter().filter(is_new).count()
 }
 
@@ -491,8 +504,11 @@ fn message<H: ConversationHost>(s: &H, d: &Rc<Drawing>, one: &Row, room: &Frame)
     let Some(talk) = s.store().talk(&d.session) else { return el() };
     match (&one.what, at(talk, &one.what)) {
         (What::Turn(turn), _) => turn_row(s, d, talk, one, turn, room),
+        (What::Told(told), _) => told_row(s, d, &one.key, told),
         (_, Some(Message::User(message))) => user_row(s, d, talk, message, room),
-        (_, Some(Message::Notice(notice))) => aside(s, &notice.id, &notice.text, notice.about.as_deref()),
+        (_, Some(Message::Notice(notice))) => {
+            aside(s, &notice.id, &notice.text, notice.failed, notice.about.as_deref())
+        }
         (_, Some(Message::Compaction(compaction))) => compaction_row(s, d, compaction),
         _ => el(),
     }
@@ -501,7 +517,7 @@ fn message<H: ConversationHost>(s: &H, d: &Rc<Drawing>, one: &Row, room: &Frame)
 fn at<'a>(talk: &'a Talk, what: &What) -> Option<&'a Message> {
     match what {
         What::User(at) | What::Notice(at) | What::Compaction(at) => talk.messages.get(*at),
-        What::Turn(_) => None,
+        What::Turn(_) | What::Told(_) => None,
     }
 }
 
@@ -1167,12 +1183,14 @@ fn thread<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Option<El> {
         1 => "1 reply".to_owned(),
         count => format!("{count} replies"),
     };
-    let newest = rows.iter().rev().find_map(|row| row.newest_reply(talk)).filter(|reply| reply.completed.is_some());
+    let sight = state::sight(s, &d.session);
+    let newest = rows.iter().rev().find_map(|row| row.newest_reply(talk, sight));
+    let newest = newest.filter(|reply| reply.completed.is_some());
     let news = newest.is_some_and(|reply| room.is_news(talk, id, &reply.id)).then(|| new_mark(look));
     let unsent = (unsent && !open).then(|| small("not sent yet".to_owned(), look.waits).nowrap());
     let says = [news.is_some().then_some("new messages"), unsent.is_some().then_some("a reply that is not sent yet")];
     let says = says.into_iter().flatten().fold(format!("Replies, {count}"), |all, one| format!("{all}, {one}"));
-    let works = rows.iter().any(|row| matches!(&row.what, What::Turn(turn) if turn.live));
+    let works = d.page.live.as_ref().is_some_and(|live| live.thread.as_deref() == Some(id));
     let arrow = if open { &shared::CHEVRON_DOWN } else { &shared::CHEVRON_RIGHT };
     let (session, toggled, root) = (Rc::clone(&d.session), key.clone(), id.to_owned());
     let head = row()
@@ -1267,14 +1285,13 @@ fn composer<H: ConversationHost>(d: &Drawing, row: f32, root: &str, edit: &rune:
 fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row, turn: &Turn, frame: &Frame) -> El {
     let look = s.look();
     let room = s.conversation().room(&d.session);
-    let first = turn.replies(talk).next();
     let last = turn.replies(talk).next_back();
     let answer = turn.answer(talk);
     let ids: Vec<&str> = turn.replies(talk).map(|reply| reply.id.as_str()).collect();
     let id = answer.or(last).map(|reply| reply.id.as_str());
     // Replies with only steps have no block of their own, so the row stands for them too. A menu that is open on one stays
     // open when the next reply begins.
-    let silent = |reply: &&Reply| Some(reply.id.as_str()) != id && (reply.text().trim().is_empty() || is_quiet(reply));
+    let silent = |reply: &&Reply| Some(reply.id.as_str()) != id && !reply.speaks();
     let silent: Vec<&str> = turn.replies(talk).filter(silent).map(|reply| reply.id.as_str()).collect();
     let menu = silent.iter().copied().find(|id| s.conversation().menu_on(&d.session, id).is_some());
     let agent = s.store().agent_name(&d.session, last.and_then(|last| last.agent.as_deref()).unwrap_or(&d.agent));
@@ -1285,15 +1302,17 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
     });
     let doing = turn.live.then(|| s.store().state(&d.session, None));
     let who = Who { name: agent, label: model };
-    let time = first.map(|first| first.created).or_else(|| turn.live.then(|| s.now()));
+    let time = turn.began(talk, state::sight(s, &d.session)).or_else(|| turn.live.then(|| s.now()));
     let time = time.map_or_else(String::new, |at| crate::when::clock(at, d.offset));
     let mut inside = vec![heading(s, d, &who, time, &ids)];
 
     // A thought alone is one line already, so it stays as it is, and the answer doesn't move when the turn ends.
-    let folds = turn.worked(talk) && !turn.only_thought(talk);
-    let open = turn.live || !folds || room.is_open(&one.key);
+    let folds = turn.worked(talk) && (d.only_messages || !turn.only_thought(talk));
+    let open = room.is_open(&one.key) || !d.only_messages && (turn.live || !folds);
+    let draws = open || room.draws(&one.key);
+    let has_line = folds && !turn.live && (open || !d.only_messages);
     // It grows while the work folds, so that the answer under them only goes up.
-    let line = (folds && !turn.live).then(|| {
+    let line = (has_line || folds && !turn.live && draws).then(|| {
         let (session, key) = (Rc::clone(&d.session), one.key.clone());
         let words = format!("Worked for {}", turn.took(talk).map_or("a while".into(), crate::when::took));
         let arrow = if open { &shared::CHEVRON_DOWN } else { &shared::CHEVRON_RIGHT };
@@ -1321,15 +1340,8 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
             });
         col().child(line)
     });
-    inside.push(fold(format!("line-{}", one.key), line.is_some(), line));
-    let draws = open || room.draws(&one.key);
-    let work = draws.then(|| work(s, d, talk, one, turn, doing)).flatten();
-    inside.push(fold(format!("work-{}", one.key), open, work));
-    inside.extend(steps::answers(look, turn.replies(talk).flat_map(Reply::steps)));
-    if let Some(answer) = answer {
-        let writes = turn.live && answer.completed.is_none();
-        inside.extend(words(s, d, &answer.id, &answer.text(), writes));
-    }
+    inside.push(fold(format!("line-{}", one.key), has_line, line));
+    inside.extend(course(s, d, talk, one, turn, doing, (open, draws)));
     if let Some(retry) = last.and_then(|last| last.retry.as_ref()).filter(|_| turn.live) {
         let words = if s.store().session(&d.session).is_some_and(|info| info.no_network) {
             format!("Waits for the network, and goes on when it is back: {}", retry.message)
@@ -1344,7 +1356,11 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
         inside.extend(after.iter().map(|(reply, step)| {
             let why = step.error.as_deref().and_then(|error| error.lines().next());
             let why = why.map_or_else(String::new, |why| format!(". {why}"));
-            let how = if turn.goes(talk, reply, step) == Goes::BrokeOff { "was cut off" } else { "failed" };
+            let how = match turn.goes(talk, reply, step) {
+                Goes::BrokeOff => "was cut off",
+                Goes::Denied => "wasn't allowed",
+                _ => "failed",
+            };
             failure_line(look, &format!("This step {how}: {}{why}", steps::name(s.store(), step)))
         }));
     }
@@ -1362,23 +1378,24 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
     if turn.broke_off(talk) {
         inside.push(failure_line(look, "The answer was cut off."));
     }
-    inside.extend((doing == Some(Doing::Waits)).then(|| look::mark(look, Mark::Waits, "Needs you")));
-    let cards = workers(s, d, talk, turn);
+    // Otherwise the line at the end says it.
+    let shows_work = open || !d.only_messages;
+    inside.extend((shows_work && doing == Some(Doing::Waits)).then(|| look::mark(look, Mark::Waits, "Needs you")));
+    let cards = if shows_work { workers(s, d, talk, turn) } else { Vec::new() };
     let above = if cards.is_empty() { space::S } else { space::XS };
     if !cards.is_empty() {
         inside.push(col().w_full().pt(space::S).gap(space::XS).children(cards));
     }
     // It comes at the end of the turn, and grows so that the answer doesn't leap up.
-    let card = (!turn.live).then(|| changed(s, d, talk, one, turn)).flatten();
+    let card = (shows_work && !turn.live).then(|| changed(s, d, talk, one, turn)).flatten();
     let card = card.map(|card| col().w_full().pt(above).child(card));
     inside.push(fold(format!("changed-{}", one.key), card.is_some(), card));
     // What was given to a reply whose block can't be seen stands here, so that it never gets lost.
-    let unseen = ids.iter().filter(|other| Some(**other) != id && (!open || silent.contains(other)));
-    inside.extend(unseen.flat_map(|id| below(s, d, id)));
+    inside.extend(silent.iter().flat_map(|id| below(s, d, id)));
     inside.extend(id.into_iter().flat_map(|id| below(s, d, id)));
 
     let picture = look::picture(look, &who.name, frame.picture);
-    let picture = match doing {
+    let picture = match doing.filter(|_| shows_work) {
         Some(Doing::Waits) => picture.key(format!("waits-{}", d.session)).sequence(motion::waits()),
         Some(_) if !runs(talk, turn) => picture.key(format!("thinks-{}", d.session)).looping(motion::THINKS),
         _ => picture,
@@ -1419,57 +1436,135 @@ fn runs(talk: &Talk, turn: &Turn) -> bool {
 /// them something else comes at once, or the turn ends.
 fn thinks(talk: &Talk, turn: &Turn, doing: Option<Doing>) -> bool {
     let shows = turn.replies(talk).next_back().is_some_and(|last| match last.parts.last() {
-        Some(Part::Text { text }) => !text.trim().is_empty() && !is_quiet(last),
+        Some(Part::Text { text }) => !text.trim().is_empty() && !last.is_quiet(),
         Some(Part::Reasoning { text, .. }) => !text.trim().is_empty(),
         _ => false,
     });
     doing.is_some_and(|doing| doing != Doing::Waits) && !shows && !runs(talk, turn)
 }
 
-/// Everything a turn did besides its answer, in order. Nothing, when it only answered.
-fn work<H: ConversationHost>(
+/// A part of what an agent did in a turn, as it is drawn.
+enum Piece<'a> {
+    /// The place of a thought or a step, or why the reply failed when there is none.
+    Work(&'a Reply, usize, Option<&'a Part>),
+    /// The words of a reply.
+    Said(&'a Reply),
+    /// A question that the user answered.
+    Asked(&'a types::Step),
+}
+
+/// All of a turn in the order in which it happened. What the agent said stays where it is while the work between opens and
+/// closes. `open` and `draws`: whether the work shows, and whether any of it can still be seen.
+fn course<H: ConversationHost>(
     s: &H,
     d: &Rc<Drawing>,
     talk: &Talk,
     one: &Row,
     turn: &Turn,
     doing: Option<Doing>,
-) -> Option<El> {
+    (open, draws): (bool, bool),
+) -> Vec<El> {
     let look = s.look();
     let answer = turn.answer(talk).map(|reply| reply.id.as_str());
-    let drawn = |reply: &Reply, part: &Part| match part {
-        Part::Text { text } => !text.trim().is_empty() && answer != Some(&reply.id) && !is_quiet(reply),
-        Part::Reasoning { text, .. } => !text.trim().is_empty(),
-        Part::Step(_) => true,
-    };
-    // Each reply's parts, and why it failed at its end. The last failure stands below the answer.
-    let mut parts: Vec<(&Reply, usize, Option<&Part>)> = Vec::new();
+    let mut pieces: Vec<Piece> = Vec::new();
     for reply in turn.replies(talk) {
-        let all = reply.parts.iter().enumerate().filter(|(_, part)| drawn(reply, part));
-        parts.extend(all.map(|(at, part)| (reply, at, Some(part))));
-        if reply.failure.is_some() && !turn.is_last(talk, reply) {
-            parts.push((reply, reply.parts.len(), None));
+        // Each reply can have several texts, and they stand together where the last one is.
+        let last = reply.parts.iter().rposition(|part| matches!(part, Part::Text { text } if !text.trim().is_empty()));
+        for (at, part) in reply.parts.iter().enumerate() {
+            match part {
+                Part::Text { .. } if Some(at) == last && reply.speaks() => pieces.push(Piece::Said(reply)),
+                Part::Text { .. } => {}
+                Part::Reasoning { text, .. } if text.trim().is_empty() => {}
+                Part::Reasoning { .. } if draws => pieces.push(Piece::Work(reply, at, Some(part))),
+                Part::Reasoning { .. } => {}
+                Part::Step(step) => {
+                    if draws {
+                        pieces.push(Piece::Work(reply, at, Some(part)));
+                    }
+                    if is_answered(step) {
+                        pieces.push(Piece::Asked(step));
+                    }
+                }
+            }
+        }
+        // The last failure stands below everything.
+        if draws && reply.failure.is_some() && !turn.is_last(talk, reply) {
+            pieces.push(Piece::Work(reply, reply.parts.len(), None));
         }
     }
-    // It stands where the thought or the step will stand that comes next.
-    let thinks = thinks(talk, turn, doing).then(|| thought_line(look, "Thinking"));
-    if parts.is_empty() && thinks.is_none() {
-        return None;
-    }
     let all = format!("all-{}", one.key);
-    let left = parts.len().saturating_sub(STEPS);
-    let left = if s.conversation().room(&d.session).is_open(&all) { 0 } else { left };
-    let earlier = (left > 0).then(|| {
-        let (session, all) = (Rc::clone(&d.session), all.clone());
+    let is_work = |piece: &&Piece| matches!(piece, Piece::Work(..));
+    let mut left = pieces.iter().filter(is_work).count().saturating_sub(STEPS);
+    if s.conversation().room(&d.session).is_open(&all) {
+        left = 0;
+    }
+    let mut earlier = (left > 0).then(|| {
+        let session = Rc::clone(&d.session);
         small_button(look, &all.clone(), &format!("Show {left} earlier steps")).self_start().on_press(
             move |s: &mut H, _: &mut Tx| {
                 s.conversation_mut().room_mut(&session).open.insert(all.clone());
             },
         )
     });
-    let newest = turn.replies(talk).next_back().map(|reply| reply.id.as_str());
-    let parts = parts.into_iter().skip(left).map(|(reply, at, part)| match part {
-        None => reply.failure.as_ref().map_or_else(el, |failure| reason(look, failure)),
+    let mut course: Vec<El> = Vec::new();
+    let mut work: Vec<El> = Vec::new();
+    // How many texts and answers stand above. It names what is between them, so that it stays the same while more comes.
+    let mut above = 0;
+    let part = |work: &mut Vec<El>, above: usize| {
+        let key = if above == 0 { format!("work-{}", one.key) } else { format!("work-{}-{above}", one.key) };
+        let inside = (!work.is_empty()).then(|| col().w_full().py(space::XS).children(std::mem::take(work)));
+        fold(key, open, inside)
+    };
+    for piece in pieces {
+        let words = match piece {
+            Piece::Work(..) if left > 0 => {
+                left -= 1;
+                continue;
+            }
+            Piece::Work(reply, at, what) => {
+                work.extend(earlier.take());
+                work.push(worked(s, d, talk, turn, reply, at, what));
+                continue;
+            }
+            Piece::Said(reply) => said_by_agent(s, d, turn, reply, answer),
+            Piece::Asked(step) => steps::answer(look, step, !open),
+        };
+        course.push(part(&mut work, above));
+        course.push(words);
+        above += 1;
+    }
+    // It stands where the thought or the step will stand that comes next.
+    if draws && thinks(talk, turn, doing) {
+        work.push(thought_line(look, "Thinking"));
+    }
+    course.push(part(&mut work, above));
+    course
+}
+
+/// What a reply says. The row itself stands for the last one of a turn, and the others can be answered and marked too.
+fn said_by_agent<H: ConversationHost>(s: &H, d: &Rc<Drawing>, turn: &Turn, reply: &Reply, answer: Option<&str>) -> El {
+    let said = words(s, d, &reply.id, &reply.text(), turn.live && reply.completed.is_none());
+    if answer == Some(&reply.id) {
+        return col().w_full().children(said);
+    }
+    // The room to what comes next belongs to it, so that nothing above moves when that comes.
+    let block = col().w_full().min_h(dense(s.look(), 0.0)).pb(space::S);
+    let block = block.children(said).children(below(s, d, &reply.id));
+    col().w_full().child(touched(s, d, format!("message-{}", reply.id), (&reply.id, &[]), block))
+}
+
+/// A thought, a step, or why a reply failed on the way.
+fn worked<H: ConversationHost>(
+    s: &H,
+    d: &Drawing,
+    talk: &Talk,
+    turn: &Turn,
+    reply: &Reply,
+    at: usize,
+    part: Option<&Part>,
+) -> El {
+    match part {
+        None | Some(Part::Text { .. }) => reply.failure.as_ref().map_or_else(el, |failure| reason(s.look(), failure)),
         Some(Part::Step(one)) => step(s, d, reply, one, turn.goes(talk, reply, one)),
         Some(Part::Reasoning { text, started, completed }) => {
             let label = match completed {
@@ -1478,29 +1573,51 @@ fn work<H: ConversationHost>(
                 None if turn.live && turn.is_last(talk, reply) && at + 1 == reply.parts.len() => "Thinking".to_owned(),
                 None => "Thought".to_owned(),
             };
-            thought(s, d, &format!("thought-{}-{at}", reply.id), text, label)
+            thought(s, d, &state::thought_fold(&reply.id, at), text, label)
         }
-        Some(Part::Text { text }) => {
-            // Each reply can have several texts. The marks of the message stand under the last.
-            let writes = turn.live && newest == Some(reply.id.as_str()) && reply.completed.is_none();
-            let last = reply.parts.iter().rposition(|part| matches!(part, Part::Text { .. })) == Some(at);
-            if last {
-                let mut said = words(s, d, &reply.id, &reply.text(), writes);
-                said.extend(below(s, d, &reply.id));
-                touched(
-                    s,
-                    d,
-                    format!("message-{}", reply.id),
-                    (&reply.id, &[]),
-                    col().w_full().py(space::XS).children(said),
-                )
-            } else {
-                debug_assert!(!text.is_empty(), "empty texts are left out above");
-                el()
-            }
+    }
+}
+
+/// Says at the end of the messages that the agent works, or waits for the user, while its work itself is out of sight. It
+/// has its place there all the time, so nothing moves when it comes and goes.
+fn works<H: ConversationHost>(s: &H, d: &Drawing) -> El {
+    let look = s.look();
+    let place = row().key(format!("end-{}", d.session)).w_full().shrink_by(0.0).pl(space::MESSAGE).pr(space::L);
+    if !d.only_messages {
+        return place.h(space::L);
+    }
+    let place = place.h(dense(look, size::LOW) + space::S).items_start();
+    let Some(live) = &d.page.live else { return place };
+    let waits = s.store().state(&d.session, None) == Doing::Waits;
+    let (mark, words) = if waits { (Mark::Waits, "Needs you") } else { (Mark::Works, "Working") };
+    let open = s.conversation().room(&d.session).is_open(&live.key);
+    let toggle = {
+        let (session, key) = (Rc::clone(&d.session), live.key.clone());
+        move |s: &mut H| {
+            let now = s.clock();
+            s.conversation_mut().room_mut(&session).toggle(&key, now);
         }
-    });
-    Some(col().w_full().py(space::XS).children(earlier).children(parts).children(thinks))
+    };
+    let right = toggle.clone();
+    let hint = if open { "Hide work" } else { "Show work" };
+    let line = row()
+        .key(format!("works-{}", d.session))
+        .role("button")
+        .label(format!("{words}. {hint}"))
+        .help(hint)
+        .expanded(open)
+        .focusable(true)
+        .h(dense(look, size::LOW))
+        .gap(space::S)
+        .items_center()
+        .radius(corner::ROW)
+        .ring(look)
+        .transition(motion::arrive())
+        .child(look::mark(look, mark, words))
+        .children((!waits).then(|| dots(look)))
+        .on_secondary_press(move |s: &mut H, _, _: &mut Tx| right(s))
+        .on_press(move |s: &mut H, _: &mut Tx| toggle(s));
+    place.child(line)
 }
 
 fn thought_line(look: &Look, label: &str) -> El {
@@ -1700,30 +1817,46 @@ fn changed<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, one: &Row, turn
 // What nobody said
 
 /// `about`: the session that a click opens.
-fn aside<H: ConversationHost>(s: &H, id: &str, words: &str, about: Option<&str>) -> El {
+fn aside<H: ConversationHost>(s: &H, id: &str, words: &str, failed: bool, about: Option<&str>) -> El {
     let look = s.look();
+    let (color, glyph) = if failed { (look.failed, &shared::CIRCLE_EXCLAMATION) } else { (look.muted, &shared::INFO) };
     let leads = about.filter(|session| s.store().session(session).is_some()).map(str::to_owned);
     let label = format!("{words} Open its thread");
-    let words = rune::text(words.to_owned()).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
+    let words = rune::text(words.to_owned()).font(text::SMALL).color(color).selectable(true).wrap_anywhere();
     row()
         .key(format!("message-{id}"))
         .w_full()
         .px(space::L)
         .py(space::XS)
         .gap(space::L)
-        .child(
-            row()
-                .w(size::PICTURE)
-                .shrink_by(0.0)
-                .justify_center()
-                .child(icon(&shared::INFO, size::SMALL_SIGN).color(look.muted)),
-        )
+        .items_center()
+        .child(row().w(size::PICTURE).shrink_by(0.0).justify_center().child(icon(glyph, size::SMALL_SIGN).color(color)))
         .child(read(words).shrink().min_w(0.0))
         .children(leads.map(|session| {
             small_button(look, &format!("about-{id}"), "Open")
                 .label(label)
                 .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(session.clone()), tx))
         }))
+}
+
+/// What the tracker knows and no message says.
+fn told_row<H: ConversationHost>(s: &H, d: &Drawing, key: &str, told: &Told) -> El {
+    let time = crate::when::clock(told.at, d.offset);
+    match &told.news {
+        News::Failed { thread, goal, why, still } => {
+            let why = if why.is_empty() { String::new() } else { format!(" {}", look::plain(why)) };
+            let goal = look::plain(goal);
+            let words = match still {
+                true => format!("{time} A task failed: {goal}.{why}"),
+                false => format!("{time} A task failed and was taken up again: {goal}.{why}"),
+            };
+            aside(s, key, &words, *still, thread.as_deref())
+        }
+        News::Passed { on, words } => {
+            let words = one_line(&naming::shown(words));
+            aside(s, key, &format!("{time} You passed on a message: \u{201c}{words}\u{201d}"), false, Some(&on.session))
+        }
+    }
 }
 
 fn compaction_row<H: ConversationHost>(s: &H, d: &Drawing, one: &Compaction) -> El {

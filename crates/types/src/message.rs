@@ -279,6 +279,9 @@ pub struct Notice {
     pub ends_turn: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
+    /// It tells that something went wrong which ran beside the conversation, such as a thread or a command.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 /// The harness replaced what was said so far with a summary, to make room.
@@ -291,6 +294,38 @@ pub struct Compaction {
     pub summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
+}
+
+/// How an agent says that it has nothing to say, such as after a reaction. The harness asks again when an answer is empty.
+const QUIET: &str = "(quiet)";
+
+impl Step {
+    /// What the search looks through: what the step is about, what the agent gave the tool, and what came back. Of a long
+    /// output only the end, as the view shows it too.
+    pub fn searched(&self) -> String {
+        /// In bytes. A conversation can have thousands of steps.
+        const MOST: usize = 2000;
+        fn words(value: &Value, into: &mut Vec<String>) {
+            match value {
+                Value::String(text) => into.push(end(text).to_owned()),
+                Value::Array(all) => all.iter().for_each(|one| words(one, into)),
+                Value::Object(all) => all.values().for_each(|one| words(one, into)),
+                Value::Null | Value::Bool(_) | Value::Number(_) => {}
+            }
+        }
+        fn end(text: &str) -> &str {
+            let from = text.len().saturating_sub(MOST);
+            let from = (from..=text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(text.len());
+            text[from..].trim()
+        }
+        let mut all = vec![self.title.trim().to_owned()];
+        words(&self.input, &mut all);
+        all.push(end(&self.output).to_owned());
+        all.extend(self.error.as_deref().map(|error| end(error).to_owned()));
+        all.retain(|one| !one.is_empty());
+        all.dedup();
+        all.join("\n")
+    }
 }
 
 impl Message {
@@ -312,6 +347,27 @@ impl Reply {
             Part::Reasoning { .. } | Part::Step(_) => None,
         });
         texts.collect::<Vec<_>>().join("\n\n")
+    }
+
+    /// The texts that aren't empty, without the space around them.
+    fn texts(&self) -> impl Iterator<Item = &str> {
+        let texts = self.parts.iter().filter_map(|part| match part {
+            Part::Text { text } => Some(text.trim()),
+            Part::Reasoning { .. } | Part::Step(_) => None,
+        });
+        texts.filter(|text| !text.is_empty())
+    }
+
+    /// Whether the reply says only that the agent has nothing to say, or may turn out to while it is being written.
+    pub fn is_quiet(&self) -> bool {
+        let mut texts = self.texts();
+        let (Some(only), None) = (texts.next(), texts.next()) else { return false };
+        only == QUIET || self.completed.is_none() && QUIET.starts_with(only)
+    }
+
+    /// Whether it has words for whoever reads along.
+    pub fn speaks(&self) -> bool {
+        self.texts().next().is_some() && !self.is_quiet()
     }
 
     pub fn steps(&self) -> impl Iterator<Item = &Step> {

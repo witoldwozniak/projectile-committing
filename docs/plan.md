@@ -68,6 +68,13 @@ All springs, times and distances are values in one place, like the colors, and e
 - What belongs together is one entry that can be opened: a task from its start to its merge, and not twenty steps. A click goes to the message, the change or the thread.
 - It can be narrowed to a project, an agent or a kind of event, and searched.
 
+### What the chat shows
+
+- **Only the messages:** what the user wrote, and what an agent says to them, also between two steps. Everything else is one step away and not in sight: steps, thoughts, changed files, notes, what programs and Workers write to an agent, and turns without words for the user.
+- **What needs the user is always in sight:** a request, a question, an error, a used-up limit, a failed task, and that an agent works right now. When it isn't clear whether something needs them, it stays.
+- **All that an agent says in one turn stands under one name,** and not only its last words. An answer often says only what is new since the words before it, and words that vanish while one reads them would make the chat jump.
+- **"Show work"** on a message opens the steps behind it in their place. The menu of a channel shows all work there, and a setting shows it everywhere.
+
 ### What can be done with a message
 
 - **React with an emoji.** The agent gets it at once and decides whether to act, answer or stay quiet. It can react to the user's messages too.
@@ -424,7 +431,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Conversation**
 
 - Problem: the message view is OpenCode Desktop's, and nothing can be done with a message.
-- Check: scenes for a streaming reply, a finished turn folded to one line, each kind of tool step, a failed step, a Worker's card, a card of changed files, a table, code, reactions from both sides, a reply thread closed and open, an edited message, and a conversation of 5,000 messages that loads older ones while scrolling and draws only what is visible. Input tests that every action under "What can be done with a message" is stored in the tracker's format.
+- Check: scenes for a streaming reply, a Coordinator's channel with only the messages and with all work, the work of one answer opened, what needs the user among hidden work, each kind of tool step, a failed step, a Worker's card, a card of changed files, a table, code, reactions from both sides, a reply thread closed and open, an edited message, and a conversation of 5,000 messages that loads older ones while scrolling and draws only what is visible. Input tests that every action under "What can be done with a message" is stored in the tracker's format.
 - Scope: showing messages and acting on them. No writing of new ones, except the menu's own. The same view is used in the chat and for a thread in the display.
 - Pointers: `rune-kit`'s Markdown and `DiffView`; "What the window looks like" below; T3 Code's `apps/web/src/components/chat` for tool steps.
 - Carries out: whose chat view the app uses, what can be done with a message.
