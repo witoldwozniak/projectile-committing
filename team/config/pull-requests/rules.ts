@@ -209,7 +209,11 @@ export async function merge(
 ) {
 	const pull = await github.pull(input.pull, caller.signal)
 	// A kill may have come between GitHub's answer and the note of it.
-	if (asked && pull.merged && pull.merge_commit_sha && pull.head.sha === asked.head) return `Merged as ${pull.merge_commit_sha}. ${pull.html_url}`
+	if (asked && pull.merged && pull.head.sha === asked.head) {
+		// GitHub may name the commit only a moment later.
+		if (!pull.merge_commit_sha) throw new Unanswered(`GitHub doesn't say yet as which commit pull request ${input.pull} was merged.`)
+		return `Merged as ${pull.merge_commit_sha}. ${pull.html_url}`
+	}
 	mustBeOpen(pull, policy)
 	const head = pull.head.sha
 	if (asked && asked.head !== head)

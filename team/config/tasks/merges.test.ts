@@ -106,6 +106,18 @@ test("a merge without an answer from GitHub is found out and written down once",
 	expect(world.github.merges.filter((merge) => merge.number === pull)).toHaveLength(1)
 }, LIMIT)
 
+test("a merge whose answer breaks off is told as unknown, and not as refused", async () => {
+	const { pull, head } = await built("Light dimly", "echo dim > dim.txt")
+	await reviewed(pull, head)
+	world.github.broken = true
+	try {
+		expect(await world.use(coordinator, "merge_pull", { pull })).toMatch(new RegExp(`^Error.*GitHub was asked to merge pull request ${pull} and didn't say what became of it, so it may be merged or not\\.`))
+	} finally {
+		world.github.broken = false
+	}
+	expect(world.github.merges.filter((merge) => merge.number === pull)).toHaveLength(1)
+}, LIMIT)
+
 test("GitHub may say late that it merged, and only the commit that was approved counts", async () => {
 	const lost = async (goal: string, meanwhile: (pull: any) => void) => {
 		const { id, pull, head } = await built(goal, `echo ${number} > late-${number}.txt`)

@@ -180,6 +180,9 @@ export class GitHubStandIn {
 	merges: any[] = []
 	/** Merges and then says nothing, as when the connection breaks. */
 	silent = false
+	/** Takes requests to merge without doing them, and answers nothing of use. They are counted in `unheard`. */
+	deaf = false
+	unheard = 0
 	/** Merges and then breaks off in the middle of its answer. */
 	broken = false
 	readonly #server: Bun.Server<undefined>
@@ -205,6 +208,7 @@ export class GitHubStandIn {
 					return Response.json({ html_url: "https://github.test/review" })
 				}
 				if (body.sha !== pull.head.sha || pull.state !== "open") return new Response("Head branch was modified", { status: 409 })
+				if (this.deaf) return new Response(`Bad Gateway ${++this.unheard}`, { status: 502 })
 				this.merges.push({ number: Number(number), ...body })
 				Object.assign(pull, { state: "closed", merged: true, merge_commit_sha: this.merge(pull) })
 				if (this.silent) return new Promise<Response>(() => {})

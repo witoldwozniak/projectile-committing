@@ -8,7 +8,7 @@ import { until, World } from "./stand-ins.ts"
 
 const LIMIT = 60_000
 /** The last of them is the new commit of another one. */
-const PULLS = 20
+const PULLS = 24
 let world: World
 let there: Lamps
 beforeAll(async () => {
@@ -18,7 +18,7 @@ beforeAll(async () => {
 }, 120_000)
 afterAll(() => world?.stop())
 beforeEach(() => {
-	Object.assign(world.github, { check: { status: "in_progress", conclusion: null }, jobs: [], down: false, silent: false, broken: false })
+	Object.assign(world.github, { check: { status: "in_progress", conclusion: null }, jobs: [], down: false, silent: false, broken: false, deaf: false, unheard: 0 })
 })
 
 const passes = () => void (world.github.check = { status: "completed", conclusion: "success" })
@@ -219,4 +219,62 @@ test("the Coordinator conversation that asked last for a waiting merge hears wha
 	passes()
 	await mergedOnce(pull, newer)
 	expect(await told(world, there.coordinator, pull)).toEqual([])
+}, LIMIT)
+
+test("calling off a merge that GitHub was asked for already says what is known, and the end is told", async () => {
+	// GitHub merged without an answer, and says so when it is asked.
+	const known = await waiting()
+	world.github.silent = true
+	passes()
+	await until("the merge", () => mergesOf(known.pull).length === 1)
+	const merged = world.github.pulls.get(known.pull)!.merge_commit_sha
+	expect(await world.use(there.coordinator, "merge_pull", { pull: known.pull, call_off: true })).toContain(`Too late: it was merged before this call, as ${merged}.`)
+	await Bun.sleep(1500)
+	expect(await told(world, there.coordinator, known.pull)).toEqual([])
+	expect(mergesOf(known.pull)).toHaveLength(1)
+
+	// The same, while GitHub can't be asked.
+	Object.assign(world.github, { check: { status: "in_progress", conclusion: null }, silent: false })
+	const open = await waiting()
+	world.github.silent = true
+	passes()
+	await until("the merge", () => mergesOf(open.pull).length === 1)
+	world.github.down = true
+	const said = await world.use(there.coordinator, "merge_pull", { pull: open.pull, call_off: true })
+	expect(said).toContain(`GitHub was asked to merge pull request ${open.pull} already and hasn't said what became of it.`)
+	expect(said).not.toContain("Called off")
+	await Bun.sleep(2000)
+	expect(await told(world, there.coordinator, open.pull)).toEqual([])
+	Object.assign(world.github, { down: false, silent: false })
+	await mergedOnce(open.pull)
+}, 90_000)
+
+test("a merge that was called off when nobody knew what became of it isn't asked for again", async () => {
+	const { pull } = await waiting()
+	world.github.deaf = true
+	passes()
+	await until("the request to merge", () => world.github.unheard > 0)
+	world.github.down = true
+	expect(await world.use(there.coordinator, "merge_pull", { pull, call_off: true })).toContain("hasn't said what became of it")
+	const asked = world.github.unheard
+	Object.assign(world.github, { down: false })
+	await notMerged(pull, "> The Coordinator called it off.")
+	expect(world.github.unheard).toBe(asked)
+}, LIMIT)
+
+test("when the conversation that asked is gone, nothing is merged for it", async () => {
+	const asker = await world.session(there.folder)
+	const { pull } = await waiting(asker)
+	world.github.deaf = true
+	passes()
+	await until("the request to merge", () => world.github.unheard > 0)
+	expect((await world.call("DELETE", `session/${asker}`)).status).toBeLessThan(300)
+	await until("the conversation to be gone", async () => (await world.call("GET", `session/${asker}`)).status === 404)
+	await Bun.sleep(500)
+	const asked = world.github.unheard
+	world.github.deaf = false
+	await until("the timeline", async () => (await world.events()).some(({ what, text, why }) => what === "decided" && text === `Not merged: Light ${pull}` && why.includes("is gone")), 30_000)
+	await Bun.sleep(2500)
+	expect(world.github.unheard).toBe(asked)
+	expect(mergesOf(pull)).toEqual([])
 }, LIMIT)

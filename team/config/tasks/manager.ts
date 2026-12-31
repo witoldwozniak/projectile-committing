@@ -238,6 +238,9 @@ export interface Wait {
 	at: number
 	/** The address of the checks' run, once there is one. */
 	run?: string
+	/** The Coordinator called it off when GitHub had been asked to merge and hadn't said what became of it. Nothing more is asked
+	 * for then: it is only found out and told. */
+	off?: true
 	/** What became of it, from when that is certain until the Coordinator was told. */
 	end?: { merged: boolean; text: string; at: number }
 }
@@ -2002,11 +2005,23 @@ export class Manager {
 	}
 
 	async #whatMerged(landing: Landing, token: string) {
-		const github = new GitHub(landing.repository, token, process.env.PROJECTILE_COMMITTING_GITHUB_API)
-		const pull = await github.pull(landing.pull, AbortSignal.timeout(GITHUB_MS))
-		// It may only say so a moment later. As long as it is open, it can still be merged.
-		if (pull.merged ? !pull.merge_commit_sha : pull.state === "open") return
-		await this.landed(landing, pull.merged && pull.head.sha === landing.head ? pull.merge_commit_sha! : undefined)
+		await this.#becameOf(landing, token)
+	}
+
+	/** Asks GitHub what became of a pull request that it was, or may have been, asked to merge at `head`, without asking for the
+	 * merge again. The commit when it is merged, "not" when it is closed or merged at another commit, "open" when it can still be
+	 * merged, and nothing while GitHub doesn't say the commit yet. A note of the merge is settled with it. */
+	async #becameOf({ repository, pull: number, head }: { repository: string; pull: number; head: string }, token: string): Promise<{ commit: string } | "not" | "open" | undefined> {
+		const github = new GitHub(repository, token, process.env.PROJECTILE_COMMITTING_GITHUB_API)
+		const pull = await github.pull(number, AbortSignal.timeout(GITHUB_MS))
+		// It may only say so a moment later.
+		if (pull.merged && !pull.merge_commit_sha) return undefined
+		// As long as it is open, it can still be merged, so the note stays.
+		if (!pull.merged && pull.state === "open") return "open"
+		const commit = pull.merged && pull.head.sha === head ? pull.merge_commit_sha! : undefined
+		const landing = (await this.#storage.get(`merge:${repository}#${number}`)) as unknown as Landing | undefined
+		if (landing && !this.#landing.has(`merge:${repository}#${number}`)) await this.landed(landing, landing.head === head ? commit : undefined)
+		return commit ? { commit } : "not"
 	}
 
 	// Merges that wait for their checks
@@ -2042,15 +2057,32 @@ export class Manager {
 		if (await this.#storage.get(key)) await this.#storage.remove(key)
 	}
 
+	/** Whether GitHub was asked to merge a pull request and hasn't said what became of it. */
+	async unanswered(repository: string, pull: number): Promise<boolean> {
+		return (await this.#storage.get(`merge:${repository}#${pull}`)) !== undefined
+	}
+
 	/** The Coordinator takes a waiting merge back. Says what became of it. */
 	callOff(repository: string, pull: number): Promise<string> {
 		return this.merging(repository, pull, async () => {
 			const key = `merge-wait:${repository}#${pull}`
 			const wait = (await this.#storage.get(key)) as unknown as Wait | undefined
 			if (!wait) throw new Refused(`No merge of pull request ${pull} waits for its checks, so there is nothing to call off.`)
+			const off = `Called off. Pull request ${pull} isn't merged by itself any more: ${wait.url}`
+			if (wait.end) {
+				await this.waitsNoMore(repository, pull)
+				return `It was over already. ${wait.end.merged ? "It is merged" : "It wasn't merged"}: ${wait.end.text}`
+			}
+			// GitHub may have been asked to merge already, without an answer. Then it is too late to take it back, and only GitHub
+			// knows what became of it.
+			const token = gitHub()
+			const became = (await this.#storage.get(`merge:${repository}#${pull}`)) === undefined ? "open" : token ? await this.#becameOf(wait, token).catch(() => undefined) : undefined
+			if (became === undefined) {
+				await this.#storage.set(key, { ...wait, off: true } satisfies Wait as any)
+				return `Too late to be sure: GitHub was asked to merge pull request ${pull} already and hasn't said what became of it. It isn't asked to merge again. A message says whether it is merged, as soon as GitHub answers: ${wait.url}`
+			}
 			await this.waitsNoMore(repository, pull)
-			if (wait.end) return `It was over already. ${wait.end.merged ? "It is merged" : "It wasn't merged"}: ${wait.end.text}`
-			return `Called off. Pull request ${pull} isn't merged by itself any more: ${wait.url}`
+			return typeof became === "object" ? `Too late: it was merged before this call, as ${became.commit}. ${wait.url}` : off
 		})
 	}
 
@@ -2109,13 +2141,21 @@ export class Manager {
 	async #tryToMerge(key: string, wait: Wait, tries: Tries, { attempt, every, silent }: Merger): Promise<{ merged: boolean; text: string } | undefined> {
 		const { repository, pull, coordinator } = wait
 		const sent = async () => ((await this.#storage.get(`merge:${repository}#${pull}`)) as unknown as Landing | undefined) !== undefined
-		// Nobody would hear of it, and whoever asked for it may have been removed for a reason. Not once GitHub was asked to merge.
-		if (!(await this.harness.session(coordinator)) && !(await sent())) return { merged: false, text: `The conversation ${coordinator}, which asked for it, is gone.` }
+		// Nobody would hear of it, and whoever asked for it may have been removed for a reason.
+		const gone = !(await this.harness.session(coordinator))
+		const unwanted = gone ? `The conversation ${coordinator}, which asked for it, is gone.` : wait.off ? "The Coordinator called it off." : undefined
 		const tried = await (async (): Promise<Tried> => {
-			// A try before this one may have ended between GitHub's answer and the note of it.
-			const landing = (await this.#storage.get(`merge:${repository}#${pull}`)) as unknown as Landing | undefined
-			const token = gitHub()
-			if (landing && token) await this.#whatMerged(landing, token)
+			// GitHub was asked to merge, by a try before this one or before a kill, and may have done it without saying so. That is
+			// found out first, and nobody who doesn't want the merge any more has it asked for again.
+			if (unwanted || (await sent())) {
+				if (unwanted && !wait.off && !(await sent())) return { refused: unwanted }
+				const token = gitHub()
+				if (!token) return { later: "GitHub's token is missing." }
+				const became = await this.#becameOf(wait, token)
+				if (became === undefined) return { later: "GitHub doesn't say yet as which commit it was merged." }
+				if (typeof became === "object") return { merged: `Merged as ${became.commit}. ${wait.url}` }
+				if (unwanted) return { refused: unwanted }
+			}
 			return attempt(wait)
 		})().catch((problem): Tried => ({ later: words(problem) }))
 		if ("merged" in tried) return { merged: true, text: tried.merged }
@@ -2128,7 +2168,7 @@ export class Manager {
 		}
 		if (tries.failed > 0) tries.silent += tries.pause
 		// As long as GitHub was asked to merge and didn't say what became of it, nobody can say "not merged": it is asked on.
-		if (tries.silent >= silent && !(await sent())) return { merged: false, text: `Nothing answered for ${Math.round(tries.silent / MINUTE)} minutes of trying, so it isn't known whether its checks passed. The last answer: ${tried.later}` }
+		if (tries.silent >= silent && !wait.off && !(await sent())) return { merged: false, text: `Nothing answered for ${Math.round(tries.silent / MINUTE)} minutes of trying, so it isn't known whether its checks passed. The last answer: ${tried.later}` }
 		tries.pause = Math.min(every * 2 ** ++tries.failed, Math.max(every, Math.min(SILENT_MS, silent)))
 		tries.next = now + tries.pause
 		return undefined

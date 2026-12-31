@@ -96,6 +96,9 @@ message whose id is known beforehand, and the note goes away after that. So afte
 on: a merge that GitHub did without an answer is found out as above, and one that was told isn't told again. One call and
 one look at a time work on a pull request (`merging`). `merge-kills.test.ts` kills the server at each write on that way.
 
+Once GitHub was asked to merge and hasn't said what became of it, a merge that nobody wants any more, because it was
+called off or the conversation that asked is gone, is only asked about (`#becameOf`) and never asked for again.
+
 The user's word ends the waiting: a stop of a task that made the commits, in an event of their own or in the record, or
 that they put it back, when it came after the merge was asked for, and a task that was removed. It is looked at when a
 try begins and again right before GitHub is asked to merge. A stop from before counts for nothing here, as for a

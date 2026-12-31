@@ -175,6 +175,9 @@ const plugin: Plugin.Plugin = {
 							if (!(problem instanceof Pending)) {
 								// With a clear no, an earlier call doesn't wait any more either: this one has said why.
 								if (!(problem instanceof Unanswered || isUnreachable(problem) || context.signal.aborted)) await manager.waitsNoMore(at.repository, asked.pull)
+								// Not a no: it may be merged. The timeline says it once GitHub does.
+								else if (problem instanceof Unanswered && (await manager.unanswered(at.repository, asked.pull).catch(() => false)))
+									throw new Error(`GitHub was asked to merge pull request ${asked.pull} and didn't say what became of it, so it may be merged or not. Look with \`gh pr view ${asked.pull} --json state,mergeCommit\` before you call this again. ${words(problem)}`)
 								throw problem
 							}
 							const { pull, run } = problem

@@ -212,7 +212,9 @@ What ends the waiting without a merge, with a message that says why:
   in which the computer slept doesn't count. Once GitHub was asked to merge and didn't say what became of it, it is asked
   on until it answers, because nobody can say "not merged" then.
 
-When several conversations of the coordinator ask for the same merge, the one that asked last hears of it.
+When several conversations of the coordinator ask for the same merge, the one that asked last hears of it. Calling a merge
+off after GitHub was asked for it, and before it said what became of it, asks for nothing more: the coordinator reads that
+it isn't known yet, and a message tells the end. The same holds when its conversation is gone by then.
 
 A merge that waits survives a restart, and is done once at most ([config/tasks/](config/tasks/README.md), "How everything
 happens once"). `task_list` shows those that wait.
