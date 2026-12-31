@@ -968,12 +968,13 @@ fn fly<H: ConversationHost>(s: &mut H, tx: &mut Tx) {
     }
 }
 
-/// About how high `words` are among messages that are `width` wide: a letter is about half as wide as it is high.
+/// About how high `words` are among messages that are `width` wide. Their lines are no longer than one can follow.
 pub(crate) fn height(words: &str, width: f32) -> f32 {
     let beside = 2.0 * space::L + size::PICTURE + space::L;
-    let letters = ((width - beside) / (text::BODY.size / 2.0)).max(1.0) as usize;
+    let wide = (width - beside).min(text::MEASURE);
+    let letters = (wide / (text::LETTER * text::PROSE.size)).max(1.0) as usize;
     let lines: usize = words.lines().map(|line| line.chars().count().div_ceil(letters).max(1)).sum();
-    lines as f32 * text::BODY.line_height
+    lines as f32 * text::PROSE.line_height
 }
 
 /// Runs before each frame. Returns whether something changed that is drawn.

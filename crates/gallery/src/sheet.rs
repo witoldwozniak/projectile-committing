@@ -50,6 +50,7 @@ fn sheet(look: &Look, _: &mut Cx<Look>) -> El {
         ("HEADING", text::HEADING),
         ("NAME", text::NAME),
         ("BODY", text::BODY),
+        ("PROSE", text::PROSE),
         ("SMALL", text::SMALL),
         ("BADGE", text::BADGE),
         ("CODE", text::CODE),

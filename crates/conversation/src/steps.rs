@@ -158,7 +158,7 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &Reply, step:
     let why = why.or_else(|| ours::falls_short(step).filter(|_| !open));
     let why = why.map(|why| {
         let why = rune::text(look::plain(&why)).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
-        row().w_full().pl(space::XS + size::SMALL_SIGN + space::S).child(why.shrink().min_w(0.0))
+        row().w_full().pl(space::XS + size::SMALL_SIGN + space::S).child(why.max_w(text::MEASURE).shrink().min_w(0.0))
     });
     let inside = room.draws(&key).then(|| details(s, d, &reply.id, step, &key));
     col().w_full().child(line).children(why).child(fold(format!("inside-{key}"), open, inside))
@@ -197,8 +197,8 @@ pub(crate) fn answers<'a>(look: &Look, steps: impl Iterator<Item = &'a Step>) ->
     let said = steps.filter(|step| step.state == types::StepState::Done).filter_map(|step| step.said.as_deref());
     let line = |said: &str| {
         let you = rune::text("You").font(text::NAME).color(look.tint("You").name).nowrap().shrink_by(0.0);
-        let said = rune::text(look::plain(said)).font(text::BODY).color(look.text).selectable(true).wrap_anywhere();
-        row().w_full().gap(space::S).py(space::XS).child(you).child(said.shrink().min_w(0.0))
+        let said = rune::text(look::plain(said)).font(text::PROSE).color(look.text).selectable(true).wrap_anywhere();
+        row().w_full().gap(space::S).py(space::XS).child(you).child(said.max_w(text::MEASURE).shrink().min_w(0.0))
     };
     said.map(line).collect()
 }
@@ -238,7 +238,7 @@ fn details<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &Step, ke
         let label = rune::text(label).font(text::SMALL).color(look.muted).nowrap().w(LABELS).shrink_by(0.0);
         let words = rune::text(look::plain(words)).font(text::SMALL).color(look.text).selectable(true).wrap_anywhere();
         let line = row().key(format!("{key}-says-{at}")).w_full().gap(space::S).items_start();
-        parts.push(line.child(label).child(words.grow(1.0).min_w(0.0)));
+        parts.push(line.child(label).child(words.grow(1.0).max_w(text::MEASURE).min_w(0.0)));
     }
     if let Some(command) = step.input.get("command").and_then(|command| command.as_str()) {
         parts.push(code(look, &format!("{key}-command"), &format!("$ {command}")));
@@ -373,7 +373,7 @@ pub(crate) fn files<H: ConversationHost>(
     row().w_full().flex_wrap().gap(space::XS).children(files.iter().enumerate().map(file))
 }
 
-/// Words of a program, as they came.
+/// Words of a program, as they came. Like code in a message, the box is as wide as its longest line needs.
 fn code(look: &Look, key: &str, words: &str) -> El {
     let count = words.lines().count();
     let left = count.saturating_sub(LINES);
@@ -387,6 +387,7 @@ fn code(look: &Look, key: &str, words: &str) -> El {
     col()
         .key(key.to_owned())
         .w_full()
+        .max_w(crate::view::room_for(&shown))
         .max_h(HIGH)
         .scroll(rune::ScrollSpec::default())
         .padding(space::S)

@@ -21,7 +21,7 @@ The style follows Discord. The picture shows it.
 
 - Columns meet edge to edge with a thin line between them. No floating cards, no gaps, no shadows between columns.
 - Corners are small everywhere: 8 for project icons, 6 for reactions and menus, 4 for rows, buttons and the text box, none for columns and tabs. These are values in one place, so they can be made sharper at once. Only people and agents have round pictures.
-- Messages are dense rows across the whole width, not bubbles: a picture, a colored name, a small label with the model or the project, the time, then the text. A reply shows the message it answers above it, joined by a line. A red line marks where new messages begin.
+- Messages are rows at the left of the chat, not bubbles: a picture, a colored name, a small label with the model or the project, the time, then the text. Running text is at most about 75 letters wide, at every size of text, with a line and a half for each line. Cards are as wide at most. Code and changes are as wide as the text, and as much wider as their longest line needs, up to the width of the chat. A table is as wide as what stands in it. A reply shows the message it answers above it, joined by a line. A red line marks where new messages begin.
 - Dark by default: `#121214` for the icons and channels, `#1A1A1E` for the chat, `#2C2C30` for what is selected, `#222327` for the text box and buttons, `#28282D` for lines. A lighter dark set comes with it: `#2C2D31`, `#323339`, `#414248`, `#393A40`, `#3C3D43`.
 - Discord's logo, font, icons and sounds aren't used. The font is an open one.
 

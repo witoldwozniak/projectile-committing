@@ -39,6 +39,8 @@ become in the [plan](plan.md).
 - **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
   Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
   new one if the conversation is deleted. Finished work folds into one line, and older messages load while you scroll up.
+  What you read stands at the left, in lines of about 75 letters at most, however wide the chat is. Code, changes and
+  tables take more of the width when they need it.
 - **A picture, PDF or text** in a message, attached by you or made by a tool, opens with a click, where links to files
   open. The arrow keys go to the message's other pictures. A file that nothing here can show says so under the pointer.
   A picture that waits in the text box opens over the window with a click too, before you send it.

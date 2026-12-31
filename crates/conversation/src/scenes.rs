@@ -44,7 +44,7 @@ pub(crate) const TABS: &str = "tabs";
 type Make = fn(Look) -> Window;
 
 /// The scenes that show `view` and nothing else: name, what there is to see, size, and what is drawn.
-const PLAIN: [(&str, &str, (f32, f32), Make); 21] = [
+const PLAIN: [(&str, &str, (f32, f32), Make); 23] = [
     ("conversation/messages", "The recorded conversation", (760.0, 900.0), recorded),
     ("conversation/chat", "Folded turns, reactions, a closed reply thread, an answer", (877.0, 800.0), chat),
     ("conversation/streaming", "An answer as it is written, after some steps", (760.0, 520.0), streaming),
@@ -68,6 +68,8 @@ const PLAIN: [(&str, &str, (f32, f32), Make); 21] = [
     ("conversation/meanwhile", "The user writes while a step runs", (760.0, 320.0), meanwhile),
     ("conversation/phone", "For fingers, after a tap on a message", (390.0, 844.0), phone),
     ("conversation/long", "5,000 messages", (760.0, 900.0), long),
+    ("conversation/reading", "A long answer in a wide chat: text, a list, code, a table and a card", READING, reading),
+    ("conversation/reading-narrow", "The same in a narrow one", (440.0, 2300.0), reading),
 ];
 
 pub fn scenes() -> Vec<Scene> {
@@ -497,6 +499,41 @@ fn writing(look: Look) -> Window {
         refused,
     ];
     with(look, messages, Vec::new())
+}
+
+/// A chat beside which the display is closed, on a large screen.
+const READING: (f32, f32) = (1500.0, 1560.0);
+
+/// What is read for a while: running text beside what needs the width.
+pub(crate) fn reading(look: Look) -> Window {
+    let words = "The lamp of the first room is lit from dusk on, and it stays lit until somebody puts it out or the oil \
+                 is gone. That was the rule before, but nothing checked the oil, so a lamp could burn through the whole \
+                 night with none left. I moved the check into `lit`, which every room asks already, and the harbor \
+                 uses it now as well.\n\n\
+                 Two things are different from what you asked for, and both are easy to turn back if you would rather \
+                 have them as they were:\n\n\
+                 - The lamp of the harbor is the large one. With the small one nobody could tell the crane from the \
+                 quay, also not in a clear night, and the guide says that the harbor is where a player looks first.\n\
+                 - A room without a window has no dusk, so there the lamp follows the clock of the house instead of \
+                 the light outside.\n\
+                 - Wind puts a small lamp out.\n\n\
+                 ## How it is decided\n\n\
+                 ```rust\nfn lit(room: &Room, hour: u32, oil: f32) -> bool {\n    // From dusk to dawn, while there is oil, and never in a room where the wind comes through an open door.\n    let dark = hour >= room.dusk || hour < room.dawn;\n    dark && oil > 0.0 && !room.windy\n}\n```\n\n\
+                 | Room | Lamp | Lit from | Oil for | What a player sees first |\n|---|---|---|---|---|\n\
+                 | First room | Small | Dusk | Two nights | The table with the map, and the door to the land |\n\
+                 | Harbor | Large | Dusk | One night | The crane, the quay and the two boats that wait there |\n\
+                 | Cellar | Small | Six o'clock | Four nights | Nothing, until the lamp is lit |\n\n\
+                 ```diff\n-    hour >= 18 || hour < 6\n+    let dark = hour >= room.dusk || hour < room.dawn;\n+    dark && oil > 0.0 && !room.windy\n```\n\n\
+                 > Bring a lamp, the guide says, and it means the small one: the large one is too heavy to carry up \
+                 the stairs of the tower, where it would be needed most.\n\n\
+                 The tests of all three rooms pass. I didn't touch the tower, because its lamp belongs to another task.";
+    let asked = "The lamps burn all night also when the oil is gone, I saw it in the harbor yesterday and then again \
+                 in the first room. Can you look at where that is decided and make it right for all rooms at once? \
+                 The cellar has no window, so think of that too.";
+    let paths = ["docs/guide.md", "src/rooms/harbor.rs", "src/lamp.rs"];
+    let changes = paths.iter().zip([12, 3, 71]).map(|(path, lines)| change(path, lines, lines / 3)).collect();
+    let parts = vec![does(Step { changes, ..step("c1", "edit", "3 files", StepState::Done) }), text(words)];
+    with(look, vec![user("m01", 1, asked), reply("m02", 2, 134, parts)], Vec::new())
 }
 
 fn thread(look: Look) -> Window {

@@ -656,20 +656,101 @@ fn a_long_message_is_folded_from_the_first_frames_on_and_only_the_persons_own() 
     assert!(!has(&drawn, "long-m04") && !has(&drawn, "long-m05"));
 }
 
+/// How wide the first element is that says something beginning with `starts`, and how high.
+fn room_of(drawn: &Runtime<Window>, starts: &str) -> (f32, f32) {
+    let elements = drawn.elements();
+    let one = elements.iter().find(|one| one.text.as_deref().is_some_and(|text| text.starts_with(starts)));
+    let [_, _, wide, high] = one.unwrap_or_else(|| panic!("{starts} isn't drawn")).rect;
+    (wide, high)
+}
+
+fn wide(drawn: &Runtime<Window>, key: &str) -> f32 {
+    let elements = drawn.elements();
+    elements.iter().find(|one| one.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} isn't drawn")).rect[2]
+}
+
+/// Everything 1.6 times as large, as with the largest text of a desktop.
+fn larger(s: &Window, cx: &mut rune::Cx<Window>) -> rune::El {
+    cx.zoom(1.6);
+    draw(s, cx)
+}
+
 #[test]
-fn lines_are_no_wider_than_one_can_follow_and_code_is_as_wide_as_the_chat() {
-    let says = format!("{}\n\n- {0}\n\n```\n{}\n```\n", "The lamp is lit from dusk on. ".repeat(20), "x".repeat(400));
-    let messages = vec![user("m01", 1, "Go."), reply("m02", 2, 9, vec![text(&says)])];
+fn a_line_has_about_75_letters_at_most_in_a_wide_window_and_with_larger_text() {
+    let says = "The lamp is lit from dusk on. ".repeat(20);
+    let letters = says.trim().chars().count() as f32;
+    for (name, size, draw) in [
+        ("wide", (1600.0, 900.0), draw as fn(&Window, &mut rune::Cx<Window>) -> rune::El),
+        ("very wide", (3000.0, 900.0), draw),
+        ("larger text", (1600.0, 900.0), larger),
+    ] {
+        let messages = vec![user("m01", 1, &says), reply("m02", 2, 9, vec![text(&format!("{says}\n\n- {says}"))])];
+        let mut drawn = drawn_as(with(Look::dark(), messages, Vec::new()), size, draw);
+        run(&mut drawn, 60);
+        let elements = drawn.elements();
+        let said: Vec<_> = elements
+            .iter()
+            .filter(|one| one.text.as_deref().is_some_and(|text| text.starts_with("The lamp")))
+            .collect();
+        // What the person wrote, a paragraph of the answer, and an item of its list.
+        assert_eq!(said.len(), 3, "{name}");
+        for one in said {
+            let [_, _, wide, high] = one.rect;
+            assert!(wide <= look::text::MEASURE + 0.5, "{name}: {wide} wide");
+            let lines = high / look::text::PROSE.line_height;
+            assert!((lines - lines.round()).abs() < 0.01, "{name}: {high} high");
+            let in_a_line = letters / lines.round();
+            assert!((60.0..=look::text::LETTERS).contains(&in_a_line), "{name}: {in_a_line} letters in a line");
+        }
+    }
+}
+
+#[test]
+fn a_narrow_chat_uses_all_the_room_it_has() {
+    let says = format!("{}\n\n```\nlit\n```\n", "The lamp is lit from dusk on. ".repeat(20));
+    for size in [(440.0, 900.0), (600.0, 900.0)] {
+        let messages = vec![user("m01", 1, "Go."), reply("m02", 2, 9, vec![text(&says)])];
+        let mut drawn = drawn_as(with(Look::dark(), messages, Vec::new()), size, draw);
+        run(&mut drawn, 60);
+        // Beside the picture, with the edges of the row.
+        let room = (size.0 - look::space::MESSAGE - look::space::L).min(look::text::MEASURE);
+        let (words, _) = room_of(&drawn, "The lamp");
+        assert!((words - room).abs() < 0.5, "{words} of {room}");
+        assert!((wide(&drawn, "code-0") - room).abs() < 0.5, "{} of {room}", wide(&drawn, "code-0"));
+    }
+}
+
+/// Short code ends where the words end. Long code gets what it needs, up to the width of the chat. A card is no wider than
+/// the words.
+#[test]
+fn code_is_as_wide_as_its_longest_line_needs_between_the_words_and_the_chat() {
+    let code = |letters: usize| format!("```\n{}\n```\n", "x".repeat(letters));
+    let says = format!("{}\n\n{}\n{}\n{}", "The lamp is lit from dusk on. ".repeat(20), code(20), code(100), code(400));
+    let changes = vec![change("docs/guide.md", 12, 4)];
+    let parts = vec![
+        Part::Step(Box::new(types::Step { changes, ..step("c1", "edit", "1 file", StepState::Done) })),
+        text(&says),
+    ];
+    let messages = vec![user("m01", 1, "Go."), reply("m02", 2, 9, parts)];
     let mut drawn = drawn_as(with(Look::dark(), messages, Vec::new()), (1600.0, 900.0), draw);
     run(&mut drawn, 60);
+    let measure = look::text::MEASURE;
+    let (words, _) = room_of(&drawn, "The lamp");
+    assert!((words - measure).abs() < 0.5, "{words}");
+    assert!((wide(&drawn, "code-0") - measure).abs() < 0.5, "{}", wide(&drawn, "code-0"));
+    let middle = wide(&drawn, "code-1");
+    assert!(middle > 100.0 * 8.0 && middle < 1000.0, "{middle}");
+    // Its line fits, so nothing scrolls.
+    let line = room_of(&drawn, &"x".repeat(100)).0;
+    assert!(line <= middle, "{line} in {middle}");
+    let chat = 1600.0 - look::space::MESSAGE - look::space::L;
+    assert!((wide(&drawn, "code-2") - chat).abs() < 0.5, "{}", wide(&drawn, "code-2"));
+    // The button at the right edge of the card ends where the words end.
     let elements = drawn.elements();
-    let wide = |starts: &str| {
-        let one = elements.iter().find(|one| one.text.as_deref().is_some_and(|text| text.starts_with(starts)));
-        one.expect("it is drawn").rect[2]
-    };
-    assert!((600.0..720.0).contains(&wide("The lamp")), "{}", wide("The lamp"));
-    let code = elements.iter().find(|one| one.key.as_deref() == Some("code-0")).expect("it is drawn").rect[2];
-    assert!(code > 1300.0, "{code}");
+    let said = elements.iter().find(|one| one.text.as_deref().is_some_and(|text| text.starts_with("The lamp")));
+    let edge = said.expect("it is drawn").rect[0] + measure;
+    let [x, _, w, _] = elements.iter().find(|one| one.key.as_deref() == Some("changes-turn-m01")).expect("it is").rect;
+    assert!((edge - 20.0..=edge + 0.5).contains(&(x + w)), "{} and {edge}", x + w);
 }
 
 /// A table opens downward, and must not fall behind its rows.
@@ -860,9 +941,13 @@ fn work_goes_on_when_the_user_writes_meanwhile() {
 fn nothing_sticks_out_of_a_narrow_column() {
     for (name, make) in made() {
         let drawn = drawn_as(make(Look::dark()), (320.0, 900.0), draw);
-        for element in drawn.elements().iter().filter(|element| element.key.is_some()) {
-            // A change is as wide as its lines and scrolls inside its box.
-            if element.path.contains("-diff/") {
+        let elements = drawn.elements();
+        // What stands in a table, by the row at its top.
+        let heads = elements.iter().filter(|element| element.key.as_deref() == Some("th"));
+        let tables: Vec<&str> = heads.filter_map(|head| head.path.strip_suffix("th")).collect();
+        for element in elements.iter().filter(|element| element.key.is_some()) {
+            // A change is as wide as its lines and scrolls inside its box, and so do the rows of a table with much in it.
+            if element.path.contains("-diff/") || tables.iter().any(|table| element.path.starts_with(table)) {
                 continue;
             }
             let [x, _, w, _] = element.rect;
@@ -3112,7 +3197,7 @@ fn whoever_reads_a_little_further_up_sees_the_message_that_they_send() {
     }
 }
 
-/// A third of the messages is 280 high here, which is 14 lines.
+/// A third of the messages is 280 high here, which is 11 lines.
 #[test]
 fn a_long_message_does_not_fly_over_the_field() {
     let field = 840.0;
@@ -3121,7 +3206,7 @@ fn a_long_message_does_not_fly_over_the_field() {
         assert!(starts < field - 300.0 || (starts - field).abs() < 60.0, "it starts at {starts}");
         starts > field - 300.0
     };
-    assert!(flies(SIZE.0, "Light the harbor.") && flies(SIZE.0, &"Light the harbor.\n".repeat(12)));
+    assert!(flies(SIZE.0, "Light the harbor.") && flies(SIZE.0, &"Light the harbor.\n".repeat(11)));
     assert!(!flies(SIZE.0, &"Light the harbor.\n".repeat(16)));
     // The same words need more lines where the column is narrow.
     let words = "Light the harbor. ".repeat(40);
