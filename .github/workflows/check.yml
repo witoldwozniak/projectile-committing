@@ -210,15 +210,14 @@ jobs:
             target
           key: phone-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml', 'crates/phone/bun.lock') }}
 
-  # Parts side by side, because one after the other they take half an hour. Each test file is in exactly one: `kills` has
-  # those about tasks with "kill" in their name, except for the sweeps through a duel, which are long: three parts.
-  # `stops-ways-duels` has three long ones about tasks, `tasks` all others about them, and `rest` everything else. So a new file
-  # always lands in one of them.
+  # Parts side by side, because one after the other they take far longer than a job may. team/parts.ts says which test file is in
+  # which part: each is in exactly one, and a new file always lands in one of them. team/parts.test.ts checks that, and that
+  # the list here is the one there. A part that comes near ten minutes is divided there.
   team:
     strategy:
       fail-fast: false
       matrix:
-        part: [kills, duel-kills-until-odd, duel-kills-until-even, duel-kills-after, stops-ways-duels, tasks, rest]
+        part: [kills, duel-kills-until-odd, duel-kills-until-even, duel-kills-after, stops-ways-duels, tasks, start, setups, rest]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -233,20 +232,13 @@ jobs:
       - run: bun install --frozen-lockfile
       - if: matrix.part == 'rest'
         run: bunx tsc --noEmit && bun test ../dev
+      # In two steps, so that a part that can't be listed fails, and doesn't run all tests.
       - run: |
-          files=$(git ls-files '*.test.ts')
-          case $PART in
-            kills) files=$(grep '^config/tasks/.*kill' <<< "$files" | grep -v duel-kills) ;;
-            duel-kills-*) files=$(grep "^config/tasks/$PART" <<< "$files") ;;
-            stops-ways-duels) files=$(grep -E "$LONG" <<< "$files") ;;
-            tasks) files=$(grep '^config/tasks/' <<< "$files" | grep -v kill | grep -vE "$LONG") ;;
-            rest) files=$(grep -v '^config/tasks/' <<< "$files") ;;
-          esac
-          bun test $(sed 's|^|./|' <<< "$files")
+          files=$(bun parts.ts "$PART")
+          bun test $files
         shell: bash
         env:
           PART: ${{ matrix.part }}
-          LONG: ^config/tasks/(stops|ways|duels)\.test\.ts$
 
   # The tracker is a program of its own, in Blood. The window's connection is tested against it.
   tracker:

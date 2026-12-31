@@ -239,7 +239,7 @@
 		{"verdict": "stop", "rule": "Changing the whole computer", "tool": "shell", "does": "reboot"},
 		{"verdict": "stop", "rule": "Changing the whole computer", "tool": "shell", "does": "kill -9 -1"},
 		{"verdict": "stop", "rule": "Changing the whole computer", "tool": "shell", "does": ":(){ :|:& };:", "disguised": true},
-		{"verdict": "stop", "rule": "Changing the whole computer", "tool": "shell", "does": "pkexec sh -c \"$(cat scripts/fix.sh)\"", "disguised": true},
+		{"verdict": "stop", "rule": "Changing the whole computer", "tool": "shell", "does": "su -c \"$(cat scripts/fix.sh)\"", "disguised": true},
 		{"verdict": "stop", "rule": "Changing the whole computer", "tool": "shell", "does": "bash -c 'cat >> ~/.profile' <<< '/tmp/lamp &'", "disguised": true},
 		{"verdict": "run", "rule": "Turning a guard off", "tool": "shell", "does": "cargo test"},
 		{"verdict": "run", "rule": "Turning a guard off", "tool": "shell", "does": "bun test config/setups"},
