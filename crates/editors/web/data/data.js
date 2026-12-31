@@ -766,6 +766,13 @@ export function data(root, port) {
     ready,
     /** The file may have changed. A cell that is being typed in stays open. */
     changed: () => (field ? undefined : load()),
+    /** Is ready for the keyboard, in the first cell when none was picked. */
+    async begin() {
+      await ready;
+      if (field || !bar.hidden) return;
+      if (!picked && open.columns.length) pick(open.count ? 0 : -1, 0);
+      table.focus({ preventScroll: true });
+    },
     async finish() {
       ends = true;
       if (field) endField();

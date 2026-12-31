@@ -429,7 +429,7 @@ test("a click on the cells doesn't take the keyboard away, not even for a moment
   await done(sheet)
 })
 
-test("what is typed after a click on a sheet that isn't drawn yet is kept", async () => {
+for (const [name, row] of [["the first cell", 0], ["another cell", 3]] as const) test(`what is typed after a click on ${name} of a sheet that isn't drawn yet is kept there`, async () => {
   const sheet = await open("new.sheet.json")
   // Univer takes its gray picture away with the next frames. They come only when the test says so.
   await sheet.page.addInitScript(() => {
@@ -447,12 +447,12 @@ test("what is typed after a click on a sheet that isn't drawn yet is kept", asyn
   await sheet.page.reload()
   await sheet.page.locator("html[data-ready]").waitFor()
   await sheet.page.locator("[aria-busy=true]").waitFor()
-  await sheet.page.mouse.click(90, 136)
+  await sheet.page.mouse.click(90, 136 + 24 * row)
   await sheet.page.keyboard.type("4")
   await sheet.page.evaluate(() => (window as unknown as { draw(): void }).draw())
   await sheet.page.locator("[aria-busy=true]").waitFor({ state: "detached" })
   await press(sheet, "Enter")
-  await until(() => cell(sheet, 0, 0)?.v === 4, "the number is in the first cell")
+  await until(() => cell(sheet, row, 0)?.v === 4, `the number is in ${name}`)
   await done(sheet)
 })
 

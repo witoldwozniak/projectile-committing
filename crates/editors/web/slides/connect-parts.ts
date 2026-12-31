@@ -8,6 +8,8 @@ export interface Asks {
   changed(): void | Promise<void>
   /** Takes in what is still open, and saves it. */
   finish(): Promise<unknown>
+  /** Is ready for the keyboard. */
+  begin?(): Promise<void>
 }
 
 export function parts(make: (root: HTMLElement, port: Port) => Asks, name: string, kept: unknown) {
@@ -19,6 +21,7 @@ export function parts(make: (root: HTMLElement, port: Port) => Asks, name: strin
   const changed = connect({
     text: () => "",
     busy: () => types || saves > 0,
+    begin: () => shown?.begin?.(),
     async finish() {
       await shown?.finish()
       await told()

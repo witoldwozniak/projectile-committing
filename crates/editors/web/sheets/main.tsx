@@ -4,11 +4,13 @@ import english from "@univerjs/preset-sheets-core/locales/en-US"
 import { CommandType, LocaleType, createUniver } from "@univerjs/presets"
 import type { ICellData, IWorkbookData } from "@univerjs/presets"
 import { connect, redoWithBoth, stay, tell } from "../frame"
+import { COVER, keepsWhatIsEarly, mayWrite } from "./early"
 import { type Book, type Move, Stored } from "./stored"
 import "./style.css"
 
 stay()
 redoWithBoth("y")
+keepsWhatIsEarly(begins)
 
 const { univerAPI: api } = createUniver({
   locale: LocaleType.EN_US,
@@ -24,6 +26,14 @@ const { univerAPI: api } = createUniver({
 })
 
 const book = () => api.getActiveWorkbook()!
+
+/** Writing can begin: a cell is picked, and the hidden field that Univer types in has the keyboard. */
+function begins() {
+  const sheet = book().getActiveSheet()
+  if (!sheet.getActiveRange()) sheet.getRange("A1").activate()
+  if (!(document.activeElement as HTMLElement | null)?.isContentEditable)
+    document.querySelector<HTMLElement>("[contenteditable=true]")?.focus()
+}
 
 /** The user has changed something since the file was shown. */
 let changedByUser = false
@@ -66,6 +76,12 @@ const changed = connect({
     }
   },
   busy: () => !!api.getActiveWorkbook()?.isCellEditing(),
+  async begin() {
+    mayWrite()
+    // Nothing hears a key before the cells are drawn.
+    while (!document.documentElement.dataset.ready) await new Promise((done) => setTimeout(done, 10))
+    begins()
+  },
   async finish() {
     await api.getActiveWorkbook()?.endEditingAsync(true)
   },
@@ -133,7 +149,7 @@ window.addEventListener(
   (event) => {
     const field = document.activeElement as HTMLElement | null
     const target = event.target as Element
-    if (target.closest("canvas, [aria-busy=true]") && field?.isContentEditable) event.preventDefault()
+    if (target.closest(`canvas, ${COVER}`) && field?.isContentEditable) event.preventDefault()
   },
   true,
 )

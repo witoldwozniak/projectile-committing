@@ -27,6 +27,8 @@ pub struct New {
     /// Which one of its name it is.
     number: usize,
     step: Step,
+    /// How the window knows it: [`EditorsHost::makes`].
+    made: u64,
 }
 
 enum Step {
@@ -73,7 +75,20 @@ pub fn make<H: EditorsHost>(s: &mut H, session: &str, directory: &str, editor: &
     let path = format!("{FOLDER}/.gitignore");
     let ticket = s.send(write(directory, path, IGNORE.to_owned()));
     let (session, directory, step) = (session.to_owned(), directory.to_owned(), Step::Folder(ticket));
-    s.editors_mut().new.push(New { session, directory, editor, number: 1, step });
+    let made = s.makes(&session);
+    s.editors_mut().new.push(New { session, directory, editor, number: 1, step, made });
+}
+
+/// It couldn't be made, and why.
+fn failed<H: EditorsHost>(s: &mut H, new: &New, why: &str) {
+    s.not_made(new.made);
+    s.say(format!("No new {} was made: {why}", new.editor.name()));
+}
+
+/// It is there.
+fn shows<H: EditorsHost>(s: &mut H, new: &New, tx: &mut Tx) {
+    s.made(new.made, &new.path());
+    s.show_file(Some(&new.session), &new.directory, &new.path(), tx);
 }
 
 /// Only when there is none yet.
@@ -87,10 +102,13 @@ pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         // No answer comes any more to what was asked before.
         for new in std::mem::take(&mut s.editors_mut().new) {
             match new.step {
-                Step::Folder(_) | Step::File(_) => s.say(format!(
-                    "The connection broke while a new {} was made. It may be in {FOLDER}.",
-                    new.editor.name()
-                )),
+                Step::Folder(_) | Step::File(_) => {
+                    s.not_made(new.made);
+                    s.say(format!(
+                        "The connection broke while a new {} was made. It may be in {FOLDER}.",
+                        new.editor.name()
+                    ));
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 Step::Program(_) => s.editors_mut().new.push(new),
             }
@@ -106,13 +124,13 @@ pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     let mut new = s.editors_mut().new.remove(at);
     match (&new.step, answer) {
         (Step::Folder(_), Ok(()) | Err(Refusal::Changed(_))) => next(s, new, tx),
-        (_, Ok(())) => s.show_file(Some(&new.session), &new.directory, &new.path(), tx),
+        (_, Ok(())) => shows(s, &new, tx),
         // There is one of that name.
         (_, Err(Refusal::Changed(_))) => {
             new.number += 1;
             next(s, new, tx);
         }
-        (_, Err(why)) => s.say(format!("No new {} was made: {}", new.editor.name(), why.words())),
+        (_, Err(why)) => failed(s, &new, why.words()),
     }
 }
 
@@ -133,8 +151,8 @@ fn next<H: EditorsHost>(s: &mut H, mut new: New, tx: &mut Tx) {
         && let Some(made) = make_here(&mut new)
     {
         return match made {
-            Ok(()) => s.show_file(Some(&new.session), &new.directory, &new.path(), tx),
-            Err(why) => s.say(format!("No new {} was made: {why}", new.editor.name())),
+            Ok(()) => shows(s, &new, tx),
+            Err(why) => failed(s, &new, &why),
         };
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -151,7 +169,7 @@ fn next<H: EditorsHost>(s: &mut H, mut new: New, tx: &mut Tx) {
             wake();
         };
         if let Err(why) = std::thread::Builder::new().name("new file".into()).spawn(make) {
-            return s.say(format!("No new {} was made: {why}", new.editor.name()));
+            return failed(s, &new, &why.to_string());
         }
         new.step = Step::Program(result);
         s.editors_mut().new.push(new);
@@ -204,8 +222,8 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let changed = !made.is_empty();
     for (new, result) in made {
         match result {
-            Ok(()) => s.show_file(Some(&new.session), &new.directory, &new.path(), tx),
-            Err(why) => s.say(format!("No new {} was made: {why}", new.editor.name())),
+            Ok(()) => shows(s, &new, tx),
+            Err(why) => failed(s, &new, &why),
         }
     }
     changed

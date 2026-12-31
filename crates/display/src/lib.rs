@@ -64,7 +64,8 @@ pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use offers::{More, is_open, leave, offers, open as open_empty};
 pub use opened::{
-    Focus, Leaves, Writable, closed_over, is_opening, leaves_keyboard, let_go, opens_page, press, writable,
+    Focus, Leaves, Writable, by_user, closed_over, is_opening, leaves_keyboard, let_go, made, makes, not_made,
+    opens_page, press, writable,
 };
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
@@ -96,6 +97,8 @@ pub struct State {
     /// Which terminal each name on a tab means.
     names: terminals::Names,
     opened: Option<opened::Opened>,
+    /// How many new files the user has made here.
+    makes: u64,
     leaves_keyboard: Option<opened::Leaves>,
     closes_over: Option<Vec<opened::Writable>>,
     /// The terminal that the user typed into last, by its id, in each session.

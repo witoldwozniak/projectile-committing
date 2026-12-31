@@ -35,6 +35,8 @@ pub struct Opened {
     since: SystemTime,
     /// What they pressed since.
     held: Vec<KeyEvent>,
+    /// The number of a new file while it is made and has no name yet.
+    made: Option<u64>,
     /// It is ready and was given the keyboard. Until that is so, it gets each key directly.
     ready: bool,
 }
@@ -47,16 +49,30 @@ pub fn by_user<H: DisplayHost>(s: &mut H, session: &str, item: &Item) {
         _ => false,
     };
     let until = s.clock() + OPENS;
-    let opened = Opened {
-        session: session.to_owned(),
-        item: item.clone(),
-        until,
-        since: SystemTime::now(),
-        held: Vec::new(),
-        ready: false,
+    let is_same = |last: &Opened| last.session == session && last.made.is_none() && last.item == *item && !last.ready;
+    let is_made = |last: &Opened| last.made.is_some();
+    let held = match s.display_mut().opened.take() {
+        // What they pressed while this was still made.
+        Some(last) if is_same(&last) => last.held,
+        // They made another one after it, and type for that.
+        Some(last) if is_made(&last) => {
+            s.display_mut().opened = Some(last);
+            return;
+        }
+        last => {
+            last.into_iter().for_each(|last| lose(s, last));
+            Vec::new()
+        }
     };
+    let since = SystemTime::now();
+    let opened =
+        Opened { session: session.to_owned(), item: item.clone(), until, since, held, made: None, ready: false };
+    if takes {
+        s.display_mut().opened = Some(opened);
+    } else {
+        lose(s, opened);
+    }
     let state = s.display_mut();
-    state.opened = takes.then_some(opened);
     // Whoever looks at a conversation may mean to write in that.
     let has_chats = matches!(item, Item::Chat { .. } | Item::Duel { .. });
     state.leaves_keyboard = (!takes && !has_chats).then_some(Leaves::ToAnyChat);
@@ -108,9 +124,56 @@ pub fn leaves_keyboard<H: DisplayHost>(s: &mut H) -> Option<Leaves> {
     std::mem::take(&mut s.display_mut().leaves_keyboard)
 }
 
+/// The user makes a new file on the display of `session`. It has no name yet, so it is known by the number that this returns:
+/// [`made`] says its name, or [`not_made`] that there is none.
+pub fn makes<H: DisplayHost>(s: &mut H, session: &str) -> u64 {
+    let_go(s);
+    let (until, since) = (s.clock() + OPENS, SystemTime::now());
+    let state = s.display_mut();
+    state.makes += 1;
+    let (made, item) = (Some(state.makes), Item::File { path: String::new(), lines: None });
+    let session = session.to_owned();
+    state.opened = Some(Opened { session, item, until, since, held: Vec::new(), made, ready: false });
+    state.makes
+}
+
+/// The new file number `made` is at `path` now. [`by_user`] comes next.
+pub fn made<H: DisplayHost>(s: &mut H, made: u64, path: &str) {
+    if let Some(opened) = s.display_mut().opened.as_mut().filter(|opened| opened.made == Some(made)) {
+        (opened.made, opened.item) = (None, Item::File { path: path.to_owned(), lines: None });
+    }
+}
+
+/// There is no new file number `made`, and whoever makes it says why.
+pub fn not_made<H: DisplayHost>(s: &mut H, made: u64) {
+    if s.display().opened.as_ref().is_some_and(|opened| opened.made == Some(made)) {
+        let_go(s);
+    }
+}
+
 /// The user went on elsewhere, such as with a click.
 pub fn let_go<H: DisplayHost>(s: &mut H) {
-    s.display_mut().opened = None;
+    if let Some(opened) = s.display_mut().opened.take() {
+        lose(s, opened);
+    }
+}
+
+/// What was typed for `opened` goes nowhere any more, and the user hears that. They can write it again from there, but what is
+/// typed for a terminal may be a password.
+fn lose<H: DisplayHost>(s: &mut H, opened: Opened) {
+    let words = |key: &KeyEvent| match &key.key {
+        Key::Text(words) if !key.mods.cmd && !key.mods.ctrl => Some(words.clone()),
+        Key::Enter | Key::Tab => Some(" ".to_owned()),
+        _ => None,
+    };
+    let words: String = opened.held.iter().filter_map(words).collect();
+    if words.trim().is_empty() {
+        return;
+    }
+    s.say(match opened.item {
+        Item::File { .. } => format!("What you typed is lost, because its file wasn't there yet: {}", words.trim()),
+        _ => "What you opened isn't there yet, so what you typed for it is lost.".to_owned(),
+    });
 }
 
 /// Whether something is on its way to the keyboard, so that nothing else gets it meanwhile.
@@ -134,17 +197,12 @@ pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     let (now, item) = (s.clock(), opened.item.clone());
     let is_front = s.here().as_ref() == Some(&opened.session);
     if !is_front || opened.ready && (now >= opened.until || has(&item, s, &opened.session, tx) != Some(false)) {
-        return;
+        return lose(s, opened);
     }
     if !opened.ready {
         match focus(s, &opened, tx) {
-            Focus::None => return,
-            Focus::Later if now >= opened.until => {
-                if !opened.held.is_empty() {
-                    s.say("What you opened isn't there yet, so what you typed for it is lost.".to_owned());
-                }
-                return;
-            }
+            Focus::None => return lose(s, opened),
+            Focus::Later if now >= opened.until => return lose(s, opened),
             Focus::Later => {}
             Focus::Has => {
                 (opened.ready, opened.until) = (true, now + TAKES);
@@ -162,6 +220,7 @@ pub fn press<H: DisplayHost>(s: &mut H, pressed: &KeyEvent, tx: &mut Tx) -> bool
     let Some(mut opened) = s.display_mut().opened.take() else { return false };
     if pressed.key == Key::Escape {
         // It would stop the agent otherwise.
+        lose(s, opened);
         return true;
     }
     if matches!(pressed.key, Key::Function(_)) || has(&opened.item, s, &opened.session, tx) == Some(true) {
@@ -181,6 +240,7 @@ fn focus<H: DisplayHost>(s: &mut H, opened: &Opened, tx: &mut Tx) -> Focus {
     let session = &opened.session;
     match &opened.item {
         Item::Terminal { name, id } => term::focus(s, session, name, id.as_deref(), tx),
+        Item::File { .. } if opened.made.is_some() => Focus::Later,
         Item::Web { address, profile } => web::focus(s, session, address, *profile, opened.since, tx),
         Item::File { path, .. } => {
             let file = (s.directory(session).unwrap_or_default(), path.clone());

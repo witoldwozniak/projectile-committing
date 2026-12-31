@@ -7,7 +7,7 @@
 //! It reads and writes the files on disk as the adapter does on the server, and says one JSON object a line: where the
 //! page of each file is, how each file stands, what is said to the user, what goes into the text box, and what is typed
 //! and in no change yet. `keep mine PATH`, `keep theirs PATH` `save PATH` and
-//! `close PATH` are taken from its input. With `CLIPBOARD` in the environment, the pages use a clipboard of this program that
+//! `close PATH` are taken from its input, and `focus PATH` gives its editor the keyboard and says so once it has it. With `CLIPBOARD` in the environment, the pages use a clipboard of this program that
 //! holds that text, as they use the user's in the window.
 
 use std::io::BufRead;
@@ -83,6 +83,7 @@ fn main() {
     let mut told = vec![String::new(); paths.len()];
     let mut carried_out = 0;
     let mut open = json!([]);
+    let mut focus: Option<String> = None;
     loop {
         s.clock = start.elapsed().as_secs_f64();
         for (path, known) in paths.iter().zip(&mut on_disk) {
@@ -94,6 +95,12 @@ fn main() {
             }
         }
         editors::poll(&mut s, &mut tx);
+        if let Some(path) = focus.take() {
+            match editors::focus(&mut s, &directory, &path, &mut tx) {
+                editors::Focus::Later => focus = Some(path),
+                other => println!("{}", json!({"focus": format!("{other:?}")})),
+            }
+        }
         for path in paths.iter().filter(|path| s.part.address(&directory, path).is_some()) {
             // Nobody looks at it, but this says whose display the file is on.
             drop(editors::view(&s, "ses_try", &directory, path));
@@ -144,6 +151,7 @@ fn main() {
                     println!("{}", json!({"said": why}));
                 }
             }
+            ("focus", path) => focus = Some(path.to_owned()),
             ("save", path) => s.part.file_mut(&directory, path).expect("it is open").save(),
             ("keep", rest) => {
                 let (keep, path) = rest.split_once(' ').expect("mine or theirs, and a path");
