@@ -44,7 +44,7 @@ test("only the reviewer approves and only the coordinator merges", () => {
 
 test("each role has a canvas of its own", () => {
 	for (const role of ["coordinator", "builder", "reviewer"])
-		for (const tool of ["canvas_show", "canvas_close", "canvas_look"])
+		for (const tool of ["canvas_show", "canvas_close", "canvas_look", "canvas_read"])
 			expect([role, tool, may(role, tool, "*")]).toEqual([role, tool, true])
 })
 

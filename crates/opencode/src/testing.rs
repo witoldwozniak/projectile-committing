@@ -32,7 +32,12 @@ pub struct Asked(Receiver<String>);
 
 /// An adapter that is connected to nothing but the test.
 pub fn opencode() -> (Opencode, Asked) {
-    let mut opencode = Opencode::new(Server::new("http://127.0.0.1:9"));
+    opencode_at(Server::new("http://127.0.0.1:9"))
+}
+
+/// The same, but what it reads without the test in between, such as the lists of a folder, it reads from `server`.
+pub fn opencode_at(server: Server) -> (Opencode, Asked) {
+    let mut opencode = Opencode::new(server);
     let (sender, asked) = channel();
     let (drawn, set, called) = (sender.clone(), sender.clone(), sender.clone());
     // A test that doesn't care what is asked for has let go of the other end.

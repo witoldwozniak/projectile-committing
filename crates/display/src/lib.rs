@@ -34,6 +34,8 @@ mod merge;
 mod offers;
 mod opened;
 mod scenes;
+#[cfg(not(target_arch = "wasm32"))]
+mod share;
 mod shared;
 mod shortcuts;
 mod shown;
@@ -54,7 +56,7 @@ mod term;
 #[path = "elsewhere/web.rs"]
 mod web;
 
-pub use canvas::{Ask, By, Canvas, Canvases, Missing, Question, Side, Tab};
+pub use canvas::{Ask, By, Canvas, Canvases, How, Missing, Question, Shared as SharedTerminal, Side, Tab};
 #[cfg(not(target_arch = "wasm32"))]
 pub use engine::count_window;
 pub use files::{Drawn, Id, Raw, typing};
@@ -123,6 +125,9 @@ pub struct State {
     web: web::Web,
     #[cfg(not(target_arch = "wasm32"))]
     terminals: term::Terminals,
+    /// The terminals that the user shares with an agent.
+    #[cfg(not(target_arch = "wasm32"))]
+    sharing: share::Sharing,
     /// When to ask again for a display that didn't load.
     again: Option<Instant>,
     /// What another part would serve.
@@ -799,7 +804,10 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             state.looks.gap();
             state.held.iter_mut().for_each(held::Held::gap);
             #[cfg(not(target_arch = "wasm32"))]
-            state.terminals.gap();
+            {
+                state.terminals.gap();
+                state.sharing.gap();
+            }
             restore(s);
             read(s);
         }
@@ -971,6 +979,8 @@ pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     offers::poll(s.display_mut());
     shown::note(s);
     let changed = changes::poll(s) | prepare(s, tx);
+    #[cfg(not(target_arch = "wasm32"))]
+    share::poll(s, tx);
     // After the terminals were attached to.
     opened::poll(s, tx);
     shown::keep(s);
@@ -1127,6 +1137,8 @@ pub const BESIDE: &str = "display-beside";
 
 /// The window closes: asks for what rests to be saved at once. Go on calling [`hear`] while [`saving`], but not for long.
 pub fn quit<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
+    #[cfg(not(target_arch = "wasm32"))]
+    share::quit(s);
     s.display_mut().files.hurry();
     files::save(s, tx);
 }

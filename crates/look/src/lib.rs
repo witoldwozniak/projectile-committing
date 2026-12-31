@@ -95,6 +95,18 @@ pub mod text {
 
     /// What people and agents say.
     pub const BODY: TextStyle = TextStyle::new(16.0, 400.0).lh(22.0);
+    /// What somebody reads for a while: the running text of a message. The same letters as [`BODY`], with more room
+    /// between the lines, because the eye has to find the next one.
+    pub const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
+    /// How many letters a line of running text has at most. With more, the eye loses the line on its way back.
+    pub const LETTERS: f32 = 75.0;
+    /// How wide a letter of running text is, as a part of its size: Inter, over English sentences with their spaces.
+    pub const LETTER: f32 = 0.44;
+    /// How wide running text is at most. It counts in the points of the window, which grow with the size of text that
+    /// the user has set, so it is as many letters at every size.
+    pub const MEASURE: f32 = LETTERS * LETTER * PROSE.size;
+    /// How wide a letter of [`CODE`] is, as a part of its size. All of them are.
+    pub const CODE_LETTER: f32 = 0.6;
     /// Who says it, and the name of something that is new or open.
     pub const NAME: TextStyle = TextStyle::new(16.0, 600.0).lh(22.0);
     /// Times, notes, and the rows of lists.
@@ -345,7 +357,8 @@ mod tests {
     fn no_text_is_smaller_than_twelve() {
         let kit = Look::dark().kit();
         let theirs = [kit.ty.ui, kit.ty.ui_compact, kit.ty.small, kit.ty.body, kit.ty.text_small, kit.ty.text_xsmall];
-        let ours = [text::BODY, text::NAME, text::SMALL, text::BADGE, text::HEADING, text::TITLE, text::CODE];
+        let ours =
+            [text::BODY, text::PROSE, text::NAME, text::SMALL, text::BADGE, text::HEADING, text::TITLE, text::CODE];
         for style in ours.into_iter().chain(theirs).chain([kit.ty.mono]) {
             assert!(style.size >= 12.0 && style.size.fract() == 0.0 && style.line_height.fract() == 0.0, "{style:?}");
         }

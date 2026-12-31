@@ -168,10 +168,11 @@ export function renamed(canvas: Canvas, from: string, to: string): Canvas {
 	return { ...canvas, revision, sides: canvas.sides.map((side) => ({ ...side, tabs: side.tabs.map(rename) })) }
 }
 
-/** What is on the display, for the agent. */
-export function describe(canvas: Canvas): string {
+/** What is on the display, for the agent. `shared` are the terminals that the user shares with it. */
+export function describe(canvas: Canvas, shared: readonly { terminal: string }[] = []): string {
+	const reads = ({ item }: Tab) => (item.kind === "terminal" && shared.some(({ terminal }) => terminal === item.id) ? " (the user shares it with you: `canvas_read`)" : "")
 	const words = (side: Side) =>
-		side.tabs.map((tab) => `tab ${tab.id} ${name(tab.item)}${tab.closed ? " (closed, but the user was in it, so it stays until they close it)" : ""}${tab.id === side.open ? " (in front)" : ""}`).join(", ")
+		side.tabs.map((tab) => `tab ${tab.id} ${name(tab.item)}${reads(tab)}${tab.closed ? " (closed, but the user was in it, so it stays until they close it)" : ""}${tab.id === side.open ? " (in front)" : ""}`).join(", ")
 	if (canvas.sides.length === 0) return "Your canvas is empty."
 	return `On your canvas: ${canvas.sides.map(words).join("; beside it ")}.`
 }
@@ -199,6 +200,10 @@ function name(item: Item): string {
 		case "attached":
 			return "a file out of a message"
 	}
+}
+
+export function tabOf(canvas: Canvas, id: string): Tab {
+	return canvas.sides[sideOf(canvas, id)]!.tabs.find((tab) => tab.id === id)!
 }
 
 function sideOf(canvas: Canvas, id: string): number {

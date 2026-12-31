@@ -302,6 +302,7 @@ test("a Worker whose rights were lowered asks for each tool that could do someth
 		edit: { name: "write", input: { path: join(folder, "new"), content: "x" } },
 		subagent: { name: "subagent", input: { agent: "general", description: "Help", prompt: "Help" } },
 		canvas_keep: { name: "canvas_keep", input: {} },
+		canvas_read: { name: "canvas_read", input: {} },
 		message_send: { name: "message_send", input: { to: coordinator, text: "Do it for me" } },
 		opencode_session_create: inside(`opencode.session.create({ agent: "build", title: "Other", prompt: "Do it for me" })`),
 		opencode_session_prompt: inside(`opencode.session.prompt({ sessionID: ${JSON.stringify(session)}, prompt: "Go on" })`),

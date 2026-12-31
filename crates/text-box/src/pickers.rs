@@ -37,6 +37,8 @@ struct Pick {
     key: &'static str,
     /// What the button says.
     words: String,
+    /// What stands behind that and is never cut off, such as that nobody chose it.
+    mark: Option<&'static str>,
     /// What holds, for who can't see it on the button.
     says: String,
     help: String,
@@ -49,13 +51,15 @@ impl Pick {
     fn wide(&self) -> f32 {
         let words = rune::text::measure(&self.words, &[], text::SMALL, None).0.ceil();
         let least = if self.sign.is_none() { words.min(NAME) } else { words };
+        let mark = self.mark.map_or(0.0, |mark| GAP + rune::text::measure(mark, &[], text::SMALL, None).0.ceil());
+        let least = least + mark;
         let arrow = if self.kind.is_some() { GAP + size::ARROW } else { 0.0 };
         least + arrow + 2.0 * space::S
     }
 
     fn view<H: TextBoxHost>(self, s: &H, session: &str, small: bool) -> El {
         let look = s.look();
-        let Pick { kind, key, words, says, help, sign } = self;
+        let Pick { kind, key, words, mark, says, help, sign } = self;
         let here = session.to_owned();
         let key = format!("{key}-{here}");
         let says = format!("{help}: {says}");
@@ -79,7 +83,11 @@ impl Pick {
         }
         let words = rune::text(words).font(text::SMALL).color(look.text).truncate().min_w(0.0).shrink();
         let arrow = icon(&icons::CHEVRON_DOWN, size::ARROW).color(look.muted).shrink_by(0.0);
-        let button = button.px(space::S).gap(GAP).help(help).child(words).child(arrow);
+        let mark = mark.map(|mark| {
+            let words = rune::text(mark).font(text::SMALL).color(look.muted).nowrap();
+            row().key(format!("{key}-mark")).shrink_by(0.0).child(words)
+        });
+        let button = button.px(space::S).gap(GAP).help(help).child(words).children(mark).child(arrow);
         if sign.is_some() { button.shrink_by(0.0) } else { button.min_w(0.0).shrink() }
     }
 }
@@ -99,16 +107,21 @@ fn all<H: TextBoxHost>(s: &H, session: &str) -> Vec<Pick> {
     };
     let agent = agent.map(|(kind, key, words)| {
         let says = words.clone();
-        Pick { kind, key, words, says, help: "Agent".into(), sign: Some(&PERSON) }
+        Pick { kind, key, words, mark: None, says, help: "Agent".into(), sign: Some(&PERSON) }
     });
-    let name = choice::model_name(s, session);
+    let (name, mark) = match choice::model_name(s, session) {
+        Some((name, nobody_chose)) => (name, nobody_chose.then_some(choice::DEFAULT_MODEL)),
+        None => ("Model".into(), None),
+    };
+    let says = mark.map_or(name.clone(), |mark| format!("{name} {mark}"));
     let help = format!("Model ({})", keyboard::MODEL.shown());
-    let model = Pick { kind: Some(Kind::Model), key: "model", words: name.clone(), says: name, help, sign: None };
+    let model = Pick { kind: Some(Kind::Model), key: "model", words: name, mark, says, help, sign: None };
     let effort = (!choice::efforts(s, session, "").is_empty()).then(|| {
         let effort = now.model.and_then(|model| model.effort);
         Pick {
             kind: Some(Kind::Effort),
             key: "effort",
+            mark: None,
             // While nobody picked one, the button says what is picked there.
             words: effort.clone().unwrap_or_else(|| "Effort".into()),
             says: effort.unwrap_or_else(|| "default".into()),
@@ -120,6 +133,7 @@ fn all<H: TextBoxHost>(s: &H, session: &str) -> Vec<Pick> {
     let permissions = Pick {
         kind: Some(Kind::Permissions),
         key: "permissions",
+        mark: None,
         words: mode.unwrap_or("Permissions").to_owned(),
         says: mode.unwrap_or(choice::DEFAULT_PERMISSIONS).to_owned(),
         help: format!("Permissions: what the agent may do without asking ({})", keyboard::PERMISSIONS.shown()),
