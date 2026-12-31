@@ -56,6 +56,9 @@ impl TextBoxHost for App {
         // The answer to a Worker is written.
         (!self.only_answers(session)).then(|| voice_view::button(self, session))
     }
+    fn show_large(&mut self, session: &str, at: usize, tx: &mut Tx) {
+        ::display::show_drafted(self, session, at, tx);
+    }
     fn no_dictation(&self) -> Option<String> {
         super::voice::no_dictation(self)
     }

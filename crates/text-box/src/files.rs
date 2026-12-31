@@ -285,6 +285,11 @@ pub fn paste<H: TextBoxHost>(s: &mut H, session: &str, pasted: &ClipboardContent
     true
 }
 
+/// The files that go out with the message in the text box of `session`, as [`TextBoxHost::show_large`] counts them.
+pub fn drafted<'a, H: TextBoxHost>(s: &'a H, session: &str) -> Vec<&'a Attachment> {
+    s.text_box().draft(session).into_iter().flat_map(|draft| &draft.files).map(|file| &file.file).collect()
+}
+
 /// Names a picture among those that are read small: another one can have the same name later.
 pub(crate) fn picture_name(file: &Attachment) -> String {
     let data = file.data.as_deref().unwrap_or_default();

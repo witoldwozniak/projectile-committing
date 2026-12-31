@@ -232,6 +232,7 @@ change the tests' workflow file.
 | `front/` | Git for the server, which starts no program that only a repository names ([its README](front/README.md)) |
 | `config/test-server.ts` | A real OpenCode server for the tests |
 | `test-port.ts` | A port that a test's server can have, and another one when somebody else is quicker |
+| `parts.ts` | The parts that GitHub runs the tests in, side by side: one after the other they take longer than a job may. Every test file is in exactly one, also a new one. A part that comes near ten minutes gets divided there |
 | `start.ts` | Starts the program that delivers to agents ([crates/delivery](../crates/delivery/README.md)), which starts the tracker, then the server and the window |
 | `needs.ts` | What the installation needs to build everything |
 | `control.ts` | How a second start reaches the team that runs |

@@ -342,7 +342,7 @@ pub fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
                 _ => "Duel".to_owned(),
             }
         }
-        Item::Attached { .. } => attached::title(s.store(), item),
+        Item::Attached { .. } => attached::title(s, item),
         Item::Asked { path, .. } => last(path),
     }
 }
@@ -351,7 +351,8 @@ pub fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
 pub fn layer<H: DisplayHost>(s: &H) -> Option<El> {
     let look: &Look = s.look();
     let (session, item) = s.display().over.as_ref()?;
-    let has_tabs = s.display().canvases.missing(session) != Some(&Missing::NoPlugin);
+    // What isn't sent can't be on a tab.
+    let has_tabs = !attached::is_drafted(item) && s.display().canvases.missing(session) != Some(&Missing::NoPlugin);
     let move_there = {
         let (session, item) = (session.clone(), item.clone());
         look::button(look, "over-move", "Show on the display").on_press(move |s: &mut H, tx: &mut Tx| {

@@ -1,5 +1,6 @@
 //! Files that came with a message, such as pictures: attached by the user, or made by a tool. Their content is in the
-//! message, so it needs no file and no plugin.
+//! message, so it needs no file and no plugin. Those that the user attached to a message and hasn't sent yet are here too,
+//! only in the dialog.
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,7 +11,7 @@ use rune::{El, Image, ImageCache, SurfaceFit, TextEdit, Tx, col, el, row};
 use rune_kit::CodeEditor;
 use rune_kit::syntax::lang_for_path;
 use rune_theme_opencode::icons;
-use types::{Attachment, Command, Item, Message, Shows, Store};
+use types::{Attachment, Command, Item, Message, Shows};
 
 use crate::{DisplayHost, Drawn, Raw, frame, kind};
 
@@ -62,14 +63,32 @@ pub struct Attached {
 
 const LOADING: &str = "Its message is still loading.";
 const GONE: &str = "Its message isn't loaded here. Scroll up in the conversation until it shows, and open it there.";
+const TAKEN_OFF: &str = "It isn't in the text box any more.";
 const DELETED: &str = "Its conversation or thread was deleted.";
 const BROKEN: &str = "What is in it didn't come along whole.";
 
+/// Stands for the message in the text box, which has no id before it goes out. No message has an empty one.
+const DRAFT: &str = "";
+
+/// The file `at` of the message in the text box of `session`. Only the dialog of this window shows it: another window, the
+/// plugin and the agents don't know what isn't sent.
+pub fn drafted(session: &str, at: usize) -> Item {
+    Item::Attached { session: session.to_owned(), message: DRAFT.to_owned(), step: None, at }
+}
+
+pub fn is_drafted(item: &Item) -> bool {
+    matches!(item, Item::Attached { message, .. } if message == DRAFT)
+}
+
 /// The files that came with what `item` is out of, or why they aren't here.
-fn files<'a>(store: &'a Store, item: &Item) -> Result<&'a [Attachment], String> {
+fn files<'a, H: DisplayHost>(s: &'a H, item: &Item) -> Result<Vec<&'a Attachment>, String> {
     let Item::Attached { session, message, step, .. } = item else {
         unreachable!("only an attached file is asked for")
     };
+    if is_drafted(item) {
+        return Ok(s.drafted(session));
+    }
+    let store = s.store();
     if store.is_gone(session) {
         return Err(DELETED.into());
     }
@@ -86,22 +105,23 @@ fn files<'a>(store: &'a Store, item: &Item) -> Result<&'a [Attachment], String> 
         (Message::Reply(reply), Some(step)) => reply.steps().find(|known| known.id == *step).map(|step| &step.files),
         _ => None,
     };
-    files.map(Vec::as_slice).ok_or(GONE.into())
+    files.map(|files| files.iter().collect()).ok_or(GONE.into())
 }
 
 /// The file that `item` names, or why it isn't here.
-fn file<'a>(store: &'a Store, item: &Item) -> Result<&'a Attachment, String> {
+fn file<'a, H: DisplayHost>(s: &'a H, item: &Item) -> Result<&'a Attachment, String> {
     let Item::Attached { at, .. } = item else { unreachable!("only an attached file is asked for") };
-    files(store, item)?.get(*at).ok_or(GONE.into())
+    let gone = if is_drafted(item) { TAKEN_OFF } else { GONE };
+    files(s, item)?.get(*at).copied().ok_or(gone.into())
 }
 
 /// The pictures of the same message or step, and which of them `item` is.
-fn all(store: &Store, item: &Item) -> (Vec<Item>, usize) {
+fn all<H: DisplayHost>(s: &H, item: &Item) -> (Vec<Item>, usize) {
     let Item::Attached { session, message, step, at } = item else { return (Vec::new(), 0) };
-    if !file(store, item).is_ok_and(Attachment::is_picture) {
+    if !file(s, item).is_ok_and(Attachment::is_picture) {
         return (Vec::new(), 0);
     }
-    let files = files(store, item).unwrap_or_default().iter().enumerate();
+    let files = files(s, item).unwrap_or_default().into_iter().enumerate();
     let pictures: Vec<usize> = files.filter(|(_, file)| file.is_picture()).map(|(at, _)| at).collect();
     let here = pictures.iter().position(|picture| picture == at).unwrap_or(0);
     let item = |at| Item::Attached { session: session.clone(), message: message.clone(), step: step.clone(), at };
@@ -111,7 +131,7 @@ fn all(store: &Store, item: &Item) -> (Vec<Item>, usize) {
 /// Goes to the next picture in the dialog, or back. Returns whether there was one.
 pub fn turn<H: DisplayHost>(s: &mut H, back: bool) -> bool {
     let Some((session, item)) = s.display().over.clone() else { return false };
-    let (mut all, at) = all(s.store(), &item);
+    let (mut all, at) = all(s, &item);
     let to = if back { at.checked_sub(1) } else { Some(at + 1) };
     let Some(to) = to.filter(|to| *to < all.len()) else { return false };
     s.display_mut().over = Some((session, all.swap_remove(to)));
@@ -121,7 +141,7 @@ pub fn turn<H: DisplayHost>(s: &mut H, back: bool) -> bool {
 /// Which of several pictures the dialog shows, and the way to the others.
 pub fn others<H: DisplayHost>(s: &H, item: &Item) -> Option<El> {
     let look: &Look = s.look();
-    let (all, at) = all(s.store(), item);
+    let (all, at) = all(s, item);
     if all.len() < 2 {
         return None;
     }
@@ -171,9 +191,9 @@ impl Attached {
 }
 
 /// What stands above it.
-pub fn title(store: &Store, item: &Item) -> String {
+pub fn title<H: DisplayHost>(s: &H, item: &Item) -> String {
     // A tool names it by its whole path.
-    let name = file(store, item).ok().and_then(|file| file.name.trim().rsplit(['/', '\\']).next());
+    let name = file(s, item).ok().and_then(|file| file.name.trim().rsplit(['/', '\\']).next());
     name.filter(|name| !name.is_empty()).unwrap_or("Attached file").to_owned()
 }
 
@@ -181,7 +201,7 @@ pub fn title(store: &Store, item: &Item) -> String {
 /// then nobody else reads them.
 fn ask<H: DisplayHost>(s: &mut H, item: &Item) {
     let Item::Attached { session, .. } = item else { unreachable!("only an attached file is asked for") };
-    if s.store().is_gone(session) || s.store().talk(session).is_some_and(|talk| talk.loaded) {
+    if is_drafted(item) || s.store().is_gone(session) || s.store().talk(session).is_some_and(|talk| talk.loaded) {
         return;
     }
     let directory = s.directory(session);
@@ -229,7 +249,7 @@ pub fn need<H: DisplayHost>(s: &mut H, on: &[&Item]) -> bool {
         }
         let waker = s.waker();
         let mut cache = s.display_mut().attached.cache.take().unwrap_or_else(|| ImageCache::new(waker));
-        let content = file(s.store(), item).and_then(|file| read(file, &mut cache));
+        let content = file(s, item).and_then(|file| read(file, &mut cache));
         let attached = &mut s.display_mut().attached;
         attached.cache = Some(cache);
         let before = attached.known.get(*item);
@@ -249,7 +269,7 @@ pub fn view<H: DisplayHost>(s: &H, item: &Item) -> El {
         Some(Ok(Content::Broken(why))) => return frame::note(look, "The file can't be shown", why),
         Some(Ok(Content::Pdf(bytes))) => return pdf(s, item, bytes),
         Some(Ok(Content::Text(edit, hidden))) => {
-            return words::<H>(look, &title(s.store(), item), item, edit, hidden);
+            return words::<H>(look, &title(s, item), item, edit, hidden);
         }
         Some(Ok(Content::Picture(picture))) => picture,
     };
@@ -264,7 +284,7 @@ fn failed<H: DisplayHost>(s: &H, item: &Item, why: &str) -> El {
     let look: &Look = s.look();
     let Item::Attached { session, .. } = item else { unreachable!("only an attached file is drawn") };
     let note = frame::note(look, "The file can't be shown", why);
-    let lost = s.store().talk(session).is_some_and(|talk| !talk.loaded && talk.problem.is_some());
+    let lost = !is_drafted(item) && s.store().talk(session).is_some_and(|talk| !talk.loaded && talk.problem.is_some());
     let session = session.clone();
     note.children(lost.then(|| {
         look::button(look, "attached-again", "Try again").on_press(move |s: &mut H, _: &mut Tx| {
@@ -277,7 +297,7 @@ fn failed<H: DisplayHost>(s: &H, item: &Item, why: &str) -> El {
 fn pdf<H: DisplayHost>(s: &H, item: &Item, bytes: &Arc<[u8]>) -> El {
     let Item::Attached { session, .. } = item else { unreachable!("only an attached file is drawn") };
     // Its kind says that it is one, whatever its name is.
-    let mut name = title(s.store(), item);
+    let mut name = title(s, item);
     if !name.to_ascii_lowercase().ends_with(".pdf") {
         name.push_str(".pdf");
     }

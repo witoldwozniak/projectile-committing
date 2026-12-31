@@ -3208,6 +3208,73 @@ fn without_hex_the_microphone_says_so() {
 }
 
 #[test]
+fn a_failed_dictation_can_be_closed_with_the_mouse_and_the_keyboard() {
+    for by_key in [false, true] {
+        let mut drawn = on(crate::scenes::no_sound(Look::dark()));
+        let close = "deaf-close-ses_lighthouse";
+        type_in(&mut drawn, "!");
+        assert!(words(&mut drawn).contains("no sound"), "nobody misses it because they type");
+        let before = draft(&drawn).written();
+        assert_eq!((&*before.text, before.files.len()), ("Is the lamp lit at dusk?!", 1));
+        let tree = drawn.accessibility_tree();
+        assert!(tree.nodes.iter().any(|(_, node)| node.label() == Some("Close this message")));
+        if by_key {
+            let leads = (0..40).any(|_| {
+                press(&mut drawn, Key::Tab);
+                let mut there = false;
+                drawn.update(|_, tx| there = tx.focused().is_some_and(|at| at.ends_with(close)));
+                there
+            });
+            assert!(leads, "Tab leads to it");
+            press(&mut drawn, Key::Text(" ".into()));
+        } else {
+            click(&mut drawn, close);
+        }
+        drawn.frame(1.0);
+        assert!(!words(&mut drawn).contains("no sound"), "by key: {by_key}");
+        assert!(drawn.find(close).is_none());
+        assert_eq!((draft(&drawn).written(), asked(&drawn)), (before, vec![]));
+        type_in(&mut drawn, "?");
+        assert!(text(&drawn).contains('?'), "the text has the keyboard again");
+    }
+}
+
+#[test]
+fn a_failed_dictation_is_forgotten_with_the_next_one_which_can_fail_too() {
+    let mut drawn = on(crate::scenes::no_sound(Look::dark()));
+    click(&mut drawn, "dictate-ses_lighthouse");
+    hears(&mut drawn, Heard::Ready);
+    let said = words(&mut drawn);
+    assert!(said.contains("Listening.") && !said.contains("no sound"), "{said}");
+    for why in ["Hex couldn't start: lamp-is-out.", "Hex couldn't start: lamp-is-out."] {
+        hears(&mut drawn, Heard::Failed(why.into()));
+        assert!(words(&mut drawn).contains(why));
+        click(&mut drawn, "deaf-close-ses_lighthouse");
+        assert!(!words(&mut drawn).contains(why));
+        click(&mut drawn, "dictate-ses_lighthouse");
+    }
+}
+
+#[test]
+fn a_failed_dictation_is_forgotten_once_a_message_is_sent() {
+    let mut drawn = on(crate::scenes::no_sound(Look::dark()));
+    press(&mut drawn, Key::Enter);
+    let id = sent(&drawn).0.id;
+    assert!(!words(&mut drawn).contains("no sound"));
+    // That the message wasn't sent is still wrong, so it can't be closed.
+    let why = Refusal::Failed("no connection".into());
+    let (session, text) = (SESSION.into(), "Is the lamp lit at dusk?".into());
+    hear(&mut drawn, Update::NotSent { session, message: id, text, files: vec![picture()], why });
+    assert!(words(&mut drawn).contains("no connection"));
+    assert!(drawn.find("deaf-close-ses_lighthouse").is_none());
+    // One about dictation stands in front of it only until it is closed.
+    click(&mut drawn, "dictate-ses_lighthouse");
+    hears(&mut drawn, Heard::Failed("Hex heard nothing.".into()));
+    click(&mut drawn, "deaf-close-ses_lighthouse");
+    assert!(words(&mut drawn).contains("no connection"));
+}
+
+#[test]
 fn a_dictation_that_makes_way_leaves_its_words() {
     let mut drawn = on(with(Look::dark(), SESSION, "Before"));
     // The user may have stopped it already, and wait for the last words.
@@ -3963,6 +4030,55 @@ fn a_picture_is_shown_small_and_can_be_taken_off() {
     click(&mut drawn, &format!("remove-{SESSION}-0"));
     rest(&mut drawn);
     assert!(place(&drawn, "lamp.png").is_none() && draft(&drawn).files.len() == 1);
+}
+
+/// A click does it, or Space like for every button. The one that takes it off never does.
+#[test]
+fn a_small_picture_opens_large_and_the_draft_stays() {
+    let mut stage = crate::scenes::pictures(Look::dark());
+    let file = |name: &str, mime: &str, data: Option<&str>| types::Attachment {
+        name: name.into(),
+        mime: mime.into(),
+        data: data.map(Into::into),
+    };
+    let files = &mut stage.part.draft_mut(SESSION).unwrap().files;
+    files.extend([file("notes.txt", "text/plain", Some("QQ==")).into(), file("gone.png", "image/png", None).into()]);
+    let mut drawn = on(stage);
+    rest(&mut drawn);
+    let before = draft(&drawn).written();
+    let large = |at: usize| format!("large-{SESSION}-{at}");
+    let shows = |at| {
+        let item = Item::Attached { session: SESSION.into(), message: String::new(), step: None, at };
+        Done::Showed(item, Beside::Over)
+    };
+    let shown = |drawn: &Drawn| drawn.state.done.iter().filter(|done| matches!(done, Done::Showed(..))).count();
+
+    // The second one can't be shown small, and the dialog says why.
+    for at in [0, 1] {
+        click(&mut drawn, &large(at));
+        assert_eq!(last(&drawn), &shows(at));
+    }
+    assert!(drawn.find(&large(2)).is_none() && drawn.find(&large(3)).is_none(), "no picture, and one that isn't here");
+    assert!(words(&mut drawn).contains("Show lamp.png"));
+    assert_eq!(draft(&drawn).written(), before);
+    type_in(&mut drawn, "!");
+    assert_eq!(text(&drawn), format!("{}!", before.text), "who clicks goes on writing");
+
+    let focused = |drawn: &Drawn| drawn.elements().into_iter().find(|element| element.focused)?.key;
+    let mut way = Vec::new();
+    while way.last() != Some(&large(0)) && way.len() < 10 {
+        press_with(&mut drawn, Key::Tab, Mods { shift: true, ..Mods::NONE });
+        way.extend(focused(&drawn));
+    }
+    let remove = |at: usize| format!("remove-{SESSION}-{at}");
+    assert_eq!(way, [remove(3), remove(2), remove(1), large(1), remove(0), large(0)]);
+    press(&mut drawn, Key::Text(" ".into()));
+    drawn.key_up(KeyEvent { key: Key::Text(" ".into()), mods: Mods::NONE });
+    drawn.frame(FRAME);
+    assert_eq!((last(&drawn), shown(&drawn)), (&shows(0), 3));
+
+    click(&mut drawn, &format!("remove-{SESSION}-0"));
+    assert_eq!((shown(&drawn), draft(&drawn).files.len()), (3, 3));
 }
 
 /// Without the reason, the words would only seem not to have gone out.

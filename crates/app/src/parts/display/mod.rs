@@ -8,7 +8,7 @@ use host::{Beside, Host};
 use pdf::{Pdf, PdfHost, Pdfs};
 use rune::{El, Tx, Waker};
 use serde_json::Value;
-use types::{Item, Update};
+use types::{Attachment, Item, Update};
 
 use crate::app::{App, Page};
 use crate::crash;
@@ -111,6 +111,9 @@ impl DisplayHost for App {
         let duel = duel.child(look::detail("one task for several models", look.muted));
         let duel = duel.on_press(|s: &mut App, tx: &mut Tx| ::duel::open_start(s, tx));
         More { opens: vec![duel], ..editors::more(self, session, roomy) }
+    }
+    fn drafted(&self, session: &str) -> Vec<&Attachment> {
+        ::text_box::drafted(self, session)
     }
     fn notice(&self, session: &str) -> Option<El> {
         editors::notice(self, session)
