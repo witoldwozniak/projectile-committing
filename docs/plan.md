@@ -72,7 +72,7 @@ All springs, times and distances are values in one place, like the colors, and e
 
 - **Only the messages:** what the user wrote, and what an agent says to them, also between two steps. Everything else is one step away and not in sight: steps, thoughts, changed files, notes, what programs and Workers write to an agent, and turns without words for the user.
 - **What needs the user is always in sight:** a request, a question, an error, a used-up limit, a task that failed or waits for them, and that an agent works right now. When it isn't clear whether something needs them, it stays.
-- **What an agent wrote stands in quotation marks** where the app itself says something, and only what the task's own Worker or the conversation that gave the task wrote down counts there.
+- **What an agent wrote stands in quotation marks** where the app itself says something, and only what a Worker of that task, the conversation that gave it or the project's Coordinator wrote down counts there.
 - **All that an agent says in one turn stands under one name,** and not only its last words. An answer often says only what is new since the words before it, and words that vanish while one reads them would make the chat jump.
 - **"Show work"** on a message opens the steps behind it in their place. The menu of a channel shows all work there, and a setting shows it everywhere.
 

@@ -3694,7 +3694,7 @@ fn what_needs_the_user_stays_in_sight() {
     for wanted in [
         "The service is overloaded.",
         "A task failed: \u{201c}Paint the night sky\u{201d}. The reason given: \u{201c}The folder",
-        "Needs you",
+        "A task needs you",
     ] {
         assert!(shown.contains(wanted), "{wanted}: {shown}");
     }
@@ -4078,4 +4078,137 @@ fn the_line_at_the_end_opens_the_reply_thread_that_the_work_stands_in() {
         run(&mut drawn, 60);
         assert_eq!(has(&drawn, &step), shows);
     }
+}
+
+/// Every way in which `team/config/tasks/manager.ts` says that a task couldn't start, or asks before it does.
+#[test]
+fn a_task_that_could_not_start_shows_whatever_went_wrong() {
+    use tracker::{Happened, TaskState};
+    let here = || Author::Agent(ROOM.into());
+    let project = |directory: &str| {
+        let project = tracker::Project {
+            name: "Lighthouse".into(),
+            directory: directory.into(),
+            state: tracker::ProjectState::Active,
+        };
+        record("project_1", Author::User, Content::Project(project))
+    };
+    let shown = |worker: Option<&str>, made: Author, by: Author, (what, says): (Happened, &str), directory: &str| {
+        let state = if what == Happened::Asked && worker.is_none() { TaskState::NeedsUser } else { TaskState::Failed };
+        let mut one = task("sky", "Paint the sky", state);
+        one.made.by = made;
+        let Content::Task(task) = &mut one.content else { unreachable!() };
+        task.session = worker.map(str::to_owned);
+        let mut said = event("sky", 5, what, says);
+        said.made.by = by;
+        let Content::Event(about) = &mut said.content else { unreachable!() };
+        about.why = Some("No space is left.".into());
+        let mut starts = event("sky", 4, Happened::Started, "Started it");
+        (starts.id, starts.made.by) = ("event_start".into(), Author::User);
+        let messages = vec![user("m1", 1, "Go."), reply("m2", 2, 1, vec![text("They have it.")])];
+        let mut s = with(Look::dark(), messages, vec![project(directory), one, starts, said]);
+        for (id, parent) in [("ses_before", None), ("ses_old", Some("ses_before"))] {
+            let session = types::Session {
+                id: id.into(),
+                directory: directory.into(),
+                parent: parent.map(str::to_owned),
+                ..Default::default()
+            };
+            s.hear(Update::Session(Box::new(session)));
+        }
+        words(&mut open(s))
+    };
+    let home = "/work/lighthouse";
+    let fails = (Happened::Failed, "Couldn't start: Paint the sky");
+    let line =
+        "A task couldn't start: \u{201c}Paint the sky\u{201d}. The reason given: \u{201c}No space is left.\u{201d}";
+    for (worker, made, why) in [
+        (Some("ses_never"), here(), "an agent started it, and its folder or its conversation couldn't be made"),
+        (Some("ses_never"), Author::User, "the same, when the user started it"),
+        (None, Author::User, "it was refused before it got a Worker"),
+        (Some("ses_sky"), Author::User, "it was refused when the user started it again"),
+        (Some("ses_old"), Author::User, "the same, and an earlier Coordinator had given it to its Worker"),
+    ] {
+        let shown = shown(worker, made, here(), fails, home);
+        assert!(shown.contains(line), "{why}: {shown}");
+        assert!(!shown.contains("Open its thread"), "there is none, or it isn't about that one: {shown}");
+    }
+    let asks = (Happened::Asked, "Start this task? Paint the sky");
+    for worker in [None, Some("ses_never"), Some("ses_sky"), Some("ses_old")] {
+        let shown = shown(worker, Author::User, here(), asks, home);
+        assert!(shown.contains("A task starts once you agree"), "{worker:?}: {shown}");
+    }
+    // Somebody ended it before its Worker was there, or the conversation of its Worker was deleted.
+    let ended = (Happened::Failed, "Paint the sky: was stopped, and not by the user");
+    for made in [here(), Author::User] {
+        let shown = shown(Some("ses_never"), made, Author::Agent("ses_never".into()), ended, home);
+        assert!(shown.contains("A task failed: \u{201c}Paint the sky\u{201d}."), "{shown}");
+    }
+    // The task of another project, and an agent that has nothing to do with it.
+    let other = shown(Some("ses_old"), Author::User, here(), fails, "/work/garden");
+    assert!(!other.contains("couldn't start"), "{other}");
+    let other = shown(Some("ses_never"), here(), Author::Agent("ses_land".into()), fails, home);
+    assert!(!other.contains("couldn't start"), "{other}");
+}
+
+#[test]
+fn a_failure_turns_quiet_when_another_worker_takes_the_task() {
+    use tracker::{Happened, LeadsTo, TaskState};
+    let began = |id: &str, minute: i64, worker: &str| {
+        let mut one = event("sky", minute, Happened::Started, "Started: Paint the sky");
+        (one.id, one.made.by) = (id.into(), Author::Agent(ROOM.into()));
+        let Content::Event(event) = &mut one.content else { unreachable!() };
+        event.leads_to = Some(LeadsTo::Session(worker.into()));
+        one
+    };
+    let failed = |id: &str, minute: i64, worker: &str| {
+        let mut one = event("sky", minute, Happened::Failed, "Paint the sky: No folder.");
+        (one.id, one.made.by) = (id.into(), Author::Agent(worker.into()));
+        one
+    };
+    let sky = |state| {
+        let mut one = task("sky", "Paint the sky", state);
+        let Content::Task(task) = &mut one.content else { unreachable!() };
+        task.session = Some("ses_guide".into());
+        one
+    };
+    let mut all = vec![began("e1", 3, "ses_sky"), failed("e2", 4, "ses_sky"), began("e3", 5, "ses_guide")];
+    let shown = told([vec![sky(TaskState::Working)], all.clone()].concat());
+    assert!(shown.contains("15:04 A task failed and was taken up again"), "{shown}");
+    // The new Worker's folder is still being made, which can take minutes.
+    let shown = told([vec![sky(TaskState::Working)], all[..2].to_vec()].concat());
+    assert!(shown.contains("15:04 A task failed and was taken up again"), "{shown}");
+    all.push(failed("e4", 6, "ses_guide"));
+    let shown = told([vec![sky(TaskState::Failed)], all].concat());
+    assert!(shown.contains("15:04 A task failed and was taken up again"), "{shown}");
+    assert!(shown.contains("15:06 A task failed: "), "{shown}");
+}
+
+#[test]
+fn a_worker_that_is_held_back_says_its_goal_once() {
+    use tracker::{Asks, Happened, TaskState};
+    let mut held = event("guide", 5, Happened::Asked, "Continue anyway? Write the guide");
+    let Content::Event(event) = &mut held.content else { unreachable!() };
+    (event.asks, event.why) = (Some(Asks::GoOn), Some("Its model was changed.".into()));
+    let shown = told(vec![task("guide", "Write the guide", TaskState::NeedsUser), held.clone()]);
+    let line =
+        "A task needs you: \u{201c}Write the guide\u{201d}. The reason given: \u{201c}Its model was changed.\u{201d}";
+    assert!(shown.contains(line) && !shown.contains("Continue anyway"), "{shown}");
+    // What the Worker asks in words stands until somebody answers it, as on Home.
+    (held.id, held.made.at) = ("event_held".into(), START + 7 * 60_000);
+    let asks = crate::scenes::asks("guide", 6, "Write the guide: Is it for children?");
+    let shown = told(vec![task("guide", "Write the guide", TaskState::NeedsUser), asks, held]);
+    assert!(shown.contains("It asks: \u{201c}Is it for children?\u{201d}"), "{shown}");
+}
+
+#[test]
+fn that_it_needs_the_user_is_said_once_at_the_end() {
+    let line = format!("works-{ROOM}");
+    let mut drawn = scene("conversation/needs");
+    assert!(!has(&drawn, &line) && words(&mut drawn).contains("A task needs you"));
+    // Without a line that says so, the word stands there.
+    let mut s = crate::scenes::needs(Look::dark());
+    s.hear_tracker(tracker::Update::All(Vec::new()));
+    let mut drawn = open(s);
+    assert!(has(&drawn, &line) && words(&mut drawn).contains("Needs you"));
 }

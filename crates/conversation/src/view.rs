@@ -1590,6 +1590,10 @@ fn works<H: ConversationHost>(s: &H, d: &Drawing) -> El {
     let place = place.h(dense(look, size::LOW) + space::S).items_start();
     let Some(live) = &d.page.live else { return place };
     let waits = s.store().state(&d.session, None) == Doing::Waits;
+    // The line right above says so already.
+    if waits && d.page.rows.last().is_some_and(Row::waits) {
+        return place;
+    }
     let (mark, words) = if waits { (Mark::Waits, "Needs you") } else { (Mark::Works, "Working") };
     let room = s.conversation().room(&d.session);
     // In a reply thread that is closed nobody sees it.

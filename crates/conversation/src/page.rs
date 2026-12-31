@@ -488,14 +488,23 @@ fn told(source: &Source, talk: &Talk, records: &[&tracker::Record]) -> Vec<Told>
     let from = if talk.older { talk.messages.iter().find_map(when).unwrap_or(Time::MAX) } else { Time::MIN };
     let mut duels = None;
     let mut all: Vec<(Told, Option<(&str, Time)>)> = Vec::new();
-    // Tasks about which something was written down since they failed.
-    let mut later: HashMap<&str, Time> = HashMap::new();
+    // Tasks about which something else was written down since they failed, and when each failed last.
+    let (mut later, mut failed): (HashMap<&str, Time>, HashMap<&str, Time>) = Default::default();
+    // The Workers that began with each task. Another one can have it by now.
+    let mut began: HashSet<(&str, &str)> = HashSet::new();
     for record in records {
         let (at, news) = match &record.content {
             Content::Event(event) => {
-                let Some((id, task)) = of_here(source, record, event) else { continue };
+                let former = |id: &str, by: &str| began.contains(&(id, by));
+                let Some((id, task)) = of_here(source, record, event, former) else { continue };
                 if event.what != Happened::Failed {
                     later.insert(id, record.made.at);
+                    if let (Happened::Started, Some(tracker::LeadsTo::Session(worker))) = (event.what, &event.leads_to)
+                        && record.made.by == Author::Agent(here.to_owned())
+                        && store.family.parent(worker) == Some(here)
+                    {
+                        began.insert((id, worker));
+                    }
                     continue;
                 }
                 // The user knows what they stopped themselves. Those of a duel are compared elsewhere.
@@ -512,9 +521,17 @@ fn told(source: &Source, talk: &Talk, records: &[&tracker::Record]) -> Vec<Told>
                 let says = without_goal(says, &goal);
                 let reason = event.why.as_deref().and_then(|why| why.lines().next()).unwrap_or_default();
                 let parts = [says, reason].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>();
+                failed.insert(id, record.made.at);
                 let still = task.state == TaskState::Failed;
-                let thread = task.session.clone().filter(|_| !unstarted);
+                let thread = match &record.made.by {
+                    Author::Agent(worker) if !unstarted && worker != here => Some(worker.clone()),
+                    _ => None,
+                };
                 let news = News::Failed { thread, goal, why: parts.join(". "), unstarted, still };
+                // It has another Worker since, which may not have begun yet.
+                if matches!(&news, News::Failed { thread: Some(worker), .. } if task.session.as_ref() != Some(worker)) {
+                    later.insert(id, record.made.at);
+                }
                 (event.at, (news, Some((id, record.made.at))))
             }
             Content::Forward(forward) if forward.to == here && record.made.by == Author::User => {
@@ -529,8 +546,12 @@ fn told(source: &Source, talk: &Talk, records: &[&tracker::Record]) -> Vec<Told>
         }
     }
     // A task that isn't failed and that nobody took up again never was: only an event says so, and an agent can write that.
-    all.retain(|(told, of)| match (&told.news, of) {
-        (News::Failed { still: false, .. }, Some((id, at))) => later.get(id).is_some_and(|later| later >= at),
+    // Of one that failed several times only the last time still holds.
+    all.retain_mut(|(told, of)| match (&mut told.news, of) {
+        (News::Failed { still, .. }, Some((id, at))) => {
+            *still &= failed.get(id) == Some(at);
+            *still || later.get(id).is_some_and(|later| *later >= *at)
+        }
         _ => true,
     });
     let mut all: Vec<Told> = all.into_iter().map(|(told, _)| told).collect();
@@ -540,22 +561,40 @@ fn told(source: &Source, talk: &Talk, records: &[&tracker::Record]) -> Vec<Told>
 
 /// The task that an event is about, with its id, when this conversation gave that task to an agent. The program that runs the
 /// tasks writes such an event in the name of the task's Worker, or of the conversation that gave the task. Any other agent can
-/// write one too, and then it doesn't count. `who` is only what the writer claims.
+/// write one too, and then it doesn't count. `who` is only what the writer claims. `former`: whether a session was the Worker of
+/// a task before.
 fn of_here<'a>(
     source: &Source<'a>,
     record: &tracker::Record,
     event: &'a tracker::Event,
+    former: impl Fn(&str, &str) -> bool,
 ) -> Option<(&'a str, &'a Task)> {
     let (store, here) = (source.store, source.session);
     let id = event.task.as_deref()?;
-    let Content::Task(task) = &store.records.get(id)?.content else { return None };
+    let known = store.records.get(id)?;
+    let Content::Task(task) = &known.content else { return None };
     let is_worker =
         |session: &str| task.session.as_deref() == Some(session) && store.family.parent(session) == Some(here);
     let counts = match &record.made.by {
         Author::Agent(session) => {
-            // An agent that started nothing here can't speak for the task of another conversation.
-            let is_here = task.session.as_deref().is_none_or(is_worker);
-            is_worker(session) || session == here && is_here
+            // A task names its Worker before that one is made. When its folder or its conversation can't be, nobody ever hears
+            // of it, nor of one whose conversation was deleted.
+            let is_unheard = |worker: &str| store.family.unknown(worker) == Some(worker);
+            // A Coordinator speaks for all tasks of its project: the user may have started this one, or start one again whose
+            // Worker an earlier Coordinator had.
+            let leads = || {
+                let agent = store.session(here).and_then(|info| info.agent.as_deref());
+                let project = store.records.get(&task.project).map(|project| &project.content);
+                agent == Some(types::COORDINATOR)
+                    && matches!(project, Some(Content::Project(project)) if store.home(here) == Some(&*project.directory))
+            };
+            if session == here {
+                task.session.as_deref().is_none_or(|worker| is_worker(worker) || is_unheard(worker) || leads())
+            } else {
+                let is_ours = || known.made.by == Author::Agent(here.to_owned()) || leads();
+                let is_its = task.session.as_ref() == Some(session);
+                is_worker(session) || former(id, session) || is_its && is_unheard(session) && is_ours()
+            }
         }
         // Only the user can write in their name.
         Author::User => true,
@@ -568,23 +607,25 @@ fn of_here<'a>(
 /// among them: a request of a Worker, and a limit that is used up.
 fn asked(source: &Source, talk: &Talk, records: &[&tracker::Record]) -> Vec<Told> {
     let store = source.store;
-    let mut newest: Vec<(&str, &Task, &tracker::Record, &tracker::Event)> = Vec::new();
+    let mut about: Vec<(&str, &Task, Vec<&tracker::Record>)> = Vec::new();
     for record in records {
         let Content::Event(event) = &record.content else { continue };
-        if event.what != Happened::Asked || record.made.by == Author::User {
+        let Some((id, task)) = of_here(source, record, event, |_, _| false) else { continue };
+        if !matches!(task.state, TaskState::NeedsUser | TaskState::Failed) {
             continue;
         }
-        let Some((id, task)) = of_here(source, record, event) else { continue };
-        let waits = match task.state {
-            TaskState::NeedsUser => true,
-            TaskState::Failed => store.records.asks_user(&record.id),
-            _ => false,
-        };
-        newest.retain(|(known, ..)| *known != id);
-        if waits {
-            newest.push((id, task, record, event));
+        match about.iter_mut().find(|(known, ..)| *known == id) {
+            Some((.., all)) => all.push(record),
+            None => about.push((id, task, vec![record])),
         }
     }
+    let newest = about.into_iter().filter_map(|(id, task, all)| {
+        let (record, event) = tracker::question(all, id, task)?;
+        let waits = task.state == TaskState::NeedsUser || store.records.asks_user(&record.id);
+        (waits && record.made.by != Author::User).then_some((id, task, record, event))
+    });
+    let mut newest: Vec<_> = newest.collect();
+    newest.sort_by_key(|(_, _, record, _)| record.made.at);
     if newest.is_empty() {
         return Vec::new();
     }
@@ -613,7 +654,9 @@ fn asked(source: &Source, talk: &Talk, records: &[&tracker::Record]) -> Vec<Told
         if store.works(&thread) || store.is_gone(&thread) || used_up || store.requests().iter().any(asks) {
             continue;
         }
-        let says = without_goal(&event.text, &goal);
+        // With this one asks whether it may go on although its task was changed, and `why` says what changed.
+        let says = event.text.strip_prefix("Continue anyway? ").unwrap_or(&event.text);
+        let says = without_goal(says, &goal);
         let is_question = event.asks == Some(Asks::Answer);
         let why = event.why.as_deref().filter(|_| !is_question).unwrap_or_default();
         let words = [says, why].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(". ");
@@ -760,6 +803,11 @@ impl Row {
             Some(Message::Reply(reply)) => Some(reply),
             _ => None,
         }
+    }
+
+    /// Whether it says that a task waits for the user.
+    pub fn waits(&self) -> bool {
+        matches!(&self.what, What::Told(Told { news: News::Asks { .. } | News::Proposed(_), .. }))
     }
 
     pub fn holds(&self, talk: &Talk, message: &str) -> bool {
