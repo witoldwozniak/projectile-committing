@@ -238,11 +238,11 @@ const plugin: Plugin.Plugin = {
 			)
 			add(
 				"task_list",
-				"Shows the tasks of this project, with their Workers, and the latest messages that Workers settled among themselves.",
+				"Shows the tasks of this project, with their Workers, the merges that wait for their checks, and the latest messages that Workers settled among themselves.",
 				{},
 				[],
 				async (_, context) => {
-					const { tasks, settled } = await manager.list(home, context.sessionID)
+					const { tasks, settled, waits } = await manager.list(home, context.sessionID)
 					const open = ["needs_user", "working", "next"]
 					const order = [...tasks].sort((a, b) => rank(a.fields.state) - rank(b.fields.state) || (open.includes(a.fields.state) ? a.fields.position - b.fields.position : b.changed.at - a.changed.at))
 					const lines = order.slice(0, LISTED).map(({ id, fields }) => {
@@ -251,7 +251,8 @@ const plugin: Plugin.Plugin = {
 					})
 					const left = tasks.length > LISTED ? `\nAnd ${tasks.length - LISTED} older ones.` : ""
 					const between = settled.map(({ at, from, text }) => `- ${new Date(at).toISOString()}, ${from}: ${text}`)
-					return `${lines.length > 0 ? `Tasks:\n${lines.join("\n")}${left}` : "This project has no tasks yet."}${between.length > 0 ? `\n\nSettled between Workers, without the Coordinator:\n${between.join("\n")}` : ""}`
+					const merges = waits.map(({ pull, url, title, head, at, run }) => `- Pull request ${pull}, “${line(title, 160)}”, at ${head.slice(0, 7)}, since ${new Date(at).toISOString()}: ${url}${run ? ` (its checks: ${run})` : ""}`)
+					return `${lines.length > 0 ? `Tasks:\n${lines.join("\n")}${left}` : "This project has no tasks yet."}${merges.length > 0 ? `\n\nMerges that wait for their checks, and happen by themselves when those have passed:\n${merges.join("\n")}` : ""}${between.length > 0 ? `\n\nSettled between Workers, without the Coordinator:\n${between.join("\n")}` : ""}`
 				},
 			)
 			add(

@@ -78,9 +78,9 @@ test("a reviewed and tested pull request is merged, and its task knows the commi
 	await reviewed(pull, head, "changes")
 	expect(await world.use(coordinator, "merge_pull", { pull })).toContain("hasn't approved")
 	await reviewed(pull, head)
-	world.github.check.conclusion = "failure"
+	world.github.check!.conclusion = "failure"
 	expect(await world.use(coordinator, "merge_pull", { pull })).toContain('ended with \\"failure\\"'.replaceAll("\\", ""))
-	world.github.check.conclusion = "success"
+	world.github.check!.conclusion = "success"
 	expect(world.github.merges).toEqual([])
 	expect(file("a.txt")).toBe("one")
 	// Only the Coordinator merges, whoever else tries.
@@ -103,6 +103,18 @@ test("a merge without an answer from GitHub is found out and written down once",
 	await until("the event", async () => (await world.events(id)).some(({ what }) => what === "merged"))
 	await Bun.sleep(1000)
 	expect((await world.events(id)).filter(({ what }) => what === "merged")).toHaveLength(1)
+	expect(world.github.merges.filter((merge) => merge.number === pull)).toHaveLength(1)
+}, LIMIT)
+
+test("a merge whose answer breaks off is told as unknown, and not as refused", async () => {
+	const { pull, head } = await built("Light dimly", "echo dim > dim.txt")
+	await reviewed(pull, head)
+	world.github.broken = true
+	try {
+		expect(await world.use(coordinator, "merge_pull", { pull })).toMatch(new RegExp(`^Error.*GitHub was asked to merge pull request ${pull} and didn't say what became of it, so it may be merged or not\\.`))
+	} finally {
+		world.github.broken = false
+	}
 	expect(world.github.merges.filter((merge) => merge.number === pull)).toHaveLength(1)
 }, LIMIT)
 
