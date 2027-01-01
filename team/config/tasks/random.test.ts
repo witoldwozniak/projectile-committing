@@ -461,9 +461,17 @@ test("a Worker whose old turn ends just as the user starts its task again isn't 
 		records.save("user", "event_userstartsagain", 0, { project: PROJECT, task, who: "user", what: "started", text: "x", at: Date.now() })
 		const now = records.records.get(task)!
 		if (!("record" in records.save("user", task, now.revision, { ...now.fields, state: "working" }))) throw new Error("It wasn't saved.")
+		// The turn in which it said its last words is over in the moment when the start counts as heard, and nothing else is written down yet.
+		let early = 0
+		fake.wrote = async (key) => {
+			if (key !== `heard:${task}` || early++) return
+			await fake.manager.settle(session, false)
+		}
 		await fake.manager.look()
+		fake.wrote = undefined
+		expect(early).toBe(1)
 		expect(told).toEqual([expect.stringContaining("The user has you go on with your task")])
-		// The message is still on its way, and only now the turn is over in which it said its last words.
+		// Or only now, while the message is still on its way.
 		await fake.manager.settle(session, false)
 		expect(told).toHaveLength(1)
 		expect(records.records.get(task)!.fields.state).toBe("working")

@@ -2503,6 +2503,8 @@ export class Manager {
 		const session = fields.session!
 		await this.#one(`task:${id}`, async () => {
 			if ((await this.#task(id))?.revision !== revision) return
+			// Before the start counts as heard: from then on only this keeps the end of the turn before from counting (`settle`).
+			await this.#storage.set(`sent:${id}`, String(Date.now()))
 			await this.#heardStart(id)
 			const now = beginning(fields)
 			const other = (await this.#storage.get(`begun:${id}`)) !== now
@@ -2519,7 +2521,7 @@ export class Manager {
 				}
 			this.#paused.delete(session)
 			await this.#do(id, [
-				// The run before may end just now, and says nothing about this one (`settle`).
+				// Once more, because the steps above can take a while.
 				...[["sent", String(Date.now())], ["stop", ""], ["question", ""], ["over", ""], ["nudged", "0"], ["revived", ""], ["held", ""], ["begun", now], ["state", "working"]].map(([name, value]) => ({ keep: { key: `${name}:${id}`, value: value! } })),
 				event(session, { project: fields.project, task: id, who: session, what: "started", text: `Goes on: ${line(fields.goal)}`, why: "The user started it again", leads_to: { session } }, id, revision, "again"),
 				{ tell: { session, id: message(record.changed.at, id, revision, "again"), text: goesOn(record, other), label: "The user has you go on", wake: true } },
