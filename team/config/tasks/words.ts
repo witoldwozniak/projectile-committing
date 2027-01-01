@@ -182,3 +182,8 @@ export function prepared(branch: string, done: string[], left: string[]): string
 
 /** What this program did by itself, in the words of another part of it, which may hold those of agents. */
 export const noticed = (text: string) => `${FROM}\n${quoted(text)}\n${QUIET}`
+
+/** What became of a merge that waited for its checks, for the Coordinator that asked for it. `text` may hold what GitHub says, such
+ * as the name of a check, which anybody with a pull request can choose. */
+export const mergeEnded = (pull: number, url: string, merged: boolean, text: string) =>
+	`${FROM}\n${merged ? `Pull request ${pull} is merged: its checks have passed, and nothing else stood in the way.` : `Pull request ${pull} wasn't merged, and nobody waits for its checks any more.`} ${url}\n${quoted(text)}\n${merged ? "Tell the user what changed." : "Pass that on to whoever can fix it. After that, `merge_pull` begins anew."}`

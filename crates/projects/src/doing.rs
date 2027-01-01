@@ -96,17 +96,23 @@ impl Sum {
 
     /// In a few words, the most pressing first.
     pub fn words(&self) -> String {
-        let said = [
-            (self.waits, if self.waits == 1 { "needs you" } else { "need you" }),
-            (self.unsent, "not sent"),
-            (self.failed, "failed"),
-            (self.works, "working"),
-            (self.replies, if self.replies == 1 { "new reply" } else { "new replies" }),
-            (self.done, "done"),
-        ];
-        let said: Vec<String> =
-            said.iter().filter(|(count, _)| *count > 0).map(|(count, words)| format!("{count} {words}")).collect();
+        let said: Vec<String> = self.parts().into_iter().map(|(_, words)| words).collect();
         if said.is_empty() { "Nothing new".to_owned() } else { said.join(", ") }
+    }
+
+    /// The same in its parts, each with the state it tells. Only that decides its color, so one that needs the user doesn't
+    /// color what stands beside it.
+    pub fn parts(&self) -> Vec<(Mark, String)> {
+        let said = [
+            (Mark::Waits, self.waits, if self.waits == 1 { "needs you" } else { "need you" }),
+            (Mark::Failed, self.unsent, "not sent"),
+            (Mark::Failed, self.failed, "failed"),
+            (Mark::Works, self.works, "working"),
+            (Mark::Quiet, self.replies, if self.replies == 1 { "new reply" } else { "new replies" }),
+            (Mark::Done, self.done, "done"),
+        ];
+        let said = said.iter().filter(|(_, count, _)| *count > 0);
+        said.map(|(mark, count, words)| (*mark, format!("{count} {words}"))).collect()
     }
 }
 
@@ -234,7 +240,7 @@ fn say<H: ProjectsHost>(s: &H, session: &str, state: Doing) -> (Mark, &'static s
         (Doing::Works, _) if info.is_some_and(|info| info.no_network) => (Mark::Quiet, "waiting for the network"),
         (Doing::Works, _) => (Mark::Works, "working"),
         (Doing::Failed, _) => (Mark::Failed, "failed"),
-        (Doing::NewReply, _) => (Mark::Done, "new reply"),
+        (Doing::NewReply, _) => (Mark::Quiet, "new reply"),
         (Doing::Later, _) => (Mark::Quiet, "continues later"),
         (Doing::Draft, _) => (Mark::Quiet, "draft"),
         (Doing::Idle, Some(Outcome::Succeeded)) => (Mark::Done, "done"),
@@ -247,4 +253,50 @@ fn say<H: ProjectsHost>(s: &H, session: &str, state: Doing) -> (Mark, &'static s
 pub fn runs_tool<H: ProjectsHost>(s: &H, session: &str) -> bool {
     let last = s.store().talk(session).and_then(|talk| talk.messages.last());
     matches!(last, Some(Message::Reply(reply)) if reply.steps().any(|step| step.state == StepState::Running))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On a project's card only the part that needs the user or failed has a color, and each part says what it is.
+    #[test]
+    fn each_part_of_a_sum_has_the_color_of_its_own_state() {
+        let sum = Sum { waits: 2, works: 2, unsent: 1, failed: 1, replies: 1, done: 1 };
+        let parts = sum.parts();
+        let marks: Vec<Mark> = parts.iter().map(|(mark, _)| *mark).collect();
+        assert_eq!(marks, [Mark::Waits, Mark::Failed, Mark::Failed, Mark::Works, Mark::Quiet, Mark::Done]);
+        let look = look::Look::dark();
+        let colored = parts.iter().filter(|(mark, _)| look.state(*mark) != look.muted).map(|(_, words)| &**words);
+        assert_eq!(colored.collect::<Vec<_>>(), ["2 need you", "1 not sent", "1 failed"]);
+        // The line as a whole is these parts, so a span of one never colors another.
+        let said: Vec<&str> = parts.iter().map(|(_, words)| &**words).collect();
+        assert_eq!(sum.words(), said.join(", "));
+        assert_eq!(sum.words(), "2 need you, 1 not sent, 1 failed, 2 working, 1 new reply, 1 done");
+        assert_eq!(Sum::default().parts(), []);
+    }
+
+    /// In the list of threads and on a card of Home. No state is told by its color alone: each has words that no other
+    /// has, and only those that ask for the user have a color.
+    #[test]
+    fn each_state_has_words_of_its_own() {
+        let look = look::Look::dark();
+        let mut stage = crate::scenes::start(look);
+        let thread = "ses_player_guide";
+        let known = stage.store.session(thread).expect("the recording has it").clone();
+        let states =
+            [Doing::Waits, Doing::Unsent, Doing::Works, Doing::Failed, Doing::NewReply, Doing::Later, Doing::Draft];
+        let mut said: Vec<(Mark, &str)> = states.iter().map(|state| say(&stage, thread, *state)).collect();
+        for outcome in [Outcome::Succeeded, Outcome::Stopped] {
+            let ended = Session { outcome: Some(outcome), ..known.clone() };
+            stage.hear(types::Update::Session(Box::new(ended)));
+            said.push(say(&stage, thread, Doing::Idle));
+        }
+        let words: HashSet<&str> = said.iter().map(|(_, words)| *words).collect();
+        assert!(words.len() == said.len() && !words.contains(""), "{said:?}");
+        let colored = said.iter().filter(|(mark, _)| look.state(*mark) != look.muted).map(|(_, words)| *words);
+        assert_eq!(colored.collect::<Vec<_>>(), ["needs you", "not sent", "failed"]);
+        let signed = said.iter().filter(|(mark, _)| mark.sign().is_some()).map(|(_, words)| *words);
+        assert_eq!(signed.collect::<Vec<_>>(), ["done"]);
+    }
 }

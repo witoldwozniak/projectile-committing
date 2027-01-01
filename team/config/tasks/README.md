@@ -11,7 +11,7 @@ plugin. It signs in to the tracker as agents do, and can do no more than they ca
 | `task_undo` | Coordinator | Starts a task on a branch where exactly the commits of a merged task are taken back, and names later work on the same files |
 | `project_report` | Coordinator | Says how the project stands: now, what waits for the user, what is next |
 | `task_end` | Worker | Ends its own task as `done` (with how the check went), `failed` or `needs_user`. The Coordinator gets what it says |
-| `task_list`, `message_send`, `note_decision` | All | The tasks and what Workers settled, a message to another agent, a decision for the timeline |
+| `task_list`, `message_send`, `note_decision` | All | The tasks, the merges that wait for their checks and what Workers settled, a message to another agent, a decision for the timeline |
 
 `review_pull` and `merge_pull` are in [../pull-requests](../pull-requests). A merge puts its commit and its pull request into the
 task of the session that made the commits.
@@ -86,6 +86,23 @@ Each undoing notes which commits it takes back. So new work of a task that was t
 gone already, or on its way to it, isn't taken back twice, also after a restart. What somebody took back by hand isn't known here.
 
 A merge is written down before GitHub is asked. Without a clear answer, GitHub is asked whether the pull request was merged.
+
+`merge_pull` doesn't wait for checks that still run. It writes down that the merge waits (`Wait`), with the commit and the
+Coordinator that asked, and returns. Each look then tries the merge again through [../pull-requests](../pull-requests), at
+the pace of `patience` in its `rules.ts`: all rules from the beginning, in the name of that Coordinator, so they hold at
+the moment of the merge. A try is at most five calls to GitHub. While GitHub doesn't answer, or says that it was asked too
+often, the pauses double, up to five minutes. What became of it is written down before the Coordinator is woken, with a
+message whose id is known beforehand, and the note goes away after that. So after a kill at any moment the next look goes
+on: a merge that GitHub did without an answer is found out as above, and one that was told isn't told again. One call and
+one look at a time work on a pull request (`merging`). `merge-kills.test.ts` kills the server at each write on that way.
+
+Once GitHub was asked to merge and hasn't said what became of it, a merge that nobody wants any more, because it was
+called off or the conversation that asked is gone, is only asked about (`#becameOf`) and never asked for again.
+
+The user's word ends the waiting: a stop of a task that made the commits, in an event of their own or in the record, or
+that they put it back, when it came after the merge was asked for, and a task that was removed. It is looked at when a
+try begins and again right before GitHub is asked to merge. A stop from before counts for nothing here, as for a
+merge that needs no waiting.
 
 ## Rights
 
@@ -239,7 +256,8 @@ of a commit. An attempt can also start a program that asks GitHub, but nothing o
 ## Try it
 
 `bun test config/tasks` in `team/` starts a real OpenCode server with these roles, the stand-in model, and stand-ins for
-GitHub, the tracker and Delivery (`stand-ins.ts`). `kills.test.ts` kills the server at each moment that matters. With the
+GitHub, the tracker and Delivery (`stand-ins.ts`). `kills.test.ts` kills the server at each moment that matters, and
+`merge-waits.test.ts` has a merge wait for its checks. With the
 real tracker and the real Delivery in place of their stand-ins:
 
 ```sh
