@@ -3,11 +3,12 @@
 use std::collections::{HashMap, HashSet};
 
 use look::Mark;
+use types::tracker::TaskState;
 use types::{Deleted, Draft, Message, Outcome, Session, State as Doing, StepState};
 
 use crate::bits::DAY;
 use crate::waits::{self, Waiting};
-use crate::{ProjectsHost, asks};
+use crate::{ProjectsHost, asks, tidy};
 
 /// The folder of the project that `session` belongs to. A thread belongs where its conversation does.
 pub fn home_of<'a, H: ProjectsHost>(s: &'a H, session: &str) -> Option<&'a str> {
@@ -179,7 +180,9 @@ fn is_fresh<H: ProjectsHost>(s: &H, info: Option<&Session>, state: Doing) -> boo
         // Whoever put it away has seen how it ended.
         (_, Some(info)) if settled(s, info) == Some(true) => false,
         (Doing::Works, _) => false,
-        (_, Some(info)) if info.parent.is_some() => info.outcome.is_some() && unread(s, info),
+        (_, Some(info)) if info.parent.is_some() => {
+            info.outcome.is_some() && unread(s, info) && !tidy::has_left(s, info, state)
+        }
         _ => matches!(state, Doing::Failed | Doing::NewReply),
     }
 }
@@ -196,13 +199,19 @@ pub fn was_put_away<H: ProjectsHost>(s: &H, info: &Session) -> bool {
     settled(s, info) == Some(true)
 }
 
-/// Whether the finished thread or conversation `info` is out of sight: the user put it away, or it has been quiet for a
-/// day. It comes back when something happens in it.
+/// Whether the finished thread or conversation `info` is out of sight: the user put it away, nothing is left to do in the
+/// thread ([`tidy`]), or the conversation has been quiet for a day. It comes back when something happens in it.
 pub fn is_away<H: ProjectsHost>(s: &H, info: &Session) -> bool {
-    let state = state(s, &info.id);
-    let settled = settled(s, info);
-    let hides = settled.unwrap_or_else(|| !is_fresh(s, Some(info), state) && s.now() - info.active() > DAY);
-    hides && is_rest(state)
+    hides(s, info, state(s, &info.id))
+}
+
+/// The same for one whose state is known to be `state`.
+pub fn hides<H: ProjectsHost>(s: &H, info: &Session, state: Doing) -> bool {
+    let by_itself = || match info.parent {
+        Some(_) => tidy::has_left(s, info, state),
+        None => !is_fresh(s, Some(info), state) && s.now() - info.active() > DAY,
+    };
+    is_rest(state) && settled(s, info).unwrap_or_else(by_itself)
 }
 
 fn settled<H: ProjectsHost>(s: &H, info: &Session) -> Option<bool> {
@@ -215,7 +224,7 @@ pub fn rests<H: ProjectsHost>(s: &H, session: &str) -> bool {
     is_rest(state(s, session))
 }
 
-fn is_rest(state: Doing) -> bool {
+pub fn is_rest(state: Doing) -> bool {
     matches!(state, Doing::Idle | Doing::Failed | Doing::NewReply)
 }
 
@@ -233,6 +242,7 @@ pub fn whole_words<H: ProjectsHost>(s: &H, root: &str) -> &'static str {
 fn say<H: ProjectsHost>(s: &H, session: &str, state: Doing) -> (Mark, &'static str) {
     let info = s.store().session(session);
     let thread = info.filter(|info| info.parent.is_some());
+    let goes_on = thread.filter(|_| state == Doing::Idle).and_then(|info| tidy::goes_on(s, info));
     match (state, thread.and_then(|info| s.store().outcome(info))) {
         (Doing::Waits, _) if moved(s, session).is_some() => (Mark::Waits, "not sent"),
         (Doing::Waits, _) => (Mark::Waits, "needs you"),
@@ -243,6 +253,10 @@ fn say<H: ProjectsHost>(s: &H, session: &str, state: Doing) -> (Mark, &'static s
         (Doing::NewReply, _) => (Mark::Quiet, "new reply"),
         (Doing::Later, _) => (Mark::Quiet, "continues later"),
         (Doing::Draft, _) => (Mark::Quiet, "draft"),
+        (Doing::Idle, _) if goes_on == Some(TaskState::NeedsUser) => (Mark::Waits, "needs you"),
+        // Its agent waits for something that runs, or is told to go on in a moment.
+        (Doing::Idle, _) if goes_on == Some(TaskState::Working) => (Mark::Works, "working"),
+        (Doing::Idle, _) if thread.is_some_and(|info| tidy::has_reply(s, info)) => (Mark::Quiet, "new reply"),
         (Doing::Idle, Some(Outcome::Succeeded)) => (Mark::Done, "done"),
         (Doing::Idle, Some(Outcome::Stopped)) => (Mark::Quiet, "stopped"),
         (Doing::Idle, _) => (Mark::Quiet, ""),

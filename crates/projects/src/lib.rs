@@ -33,6 +33,7 @@ mod strip;
 mod task;
 #[cfg(test)]
 mod tests;
+mod tidy;
 mod timeline;
 mod travel;
 mod usage;
@@ -105,6 +106,7 @@ pub struct State {
     asks: asks::Asks,
     background: background::Shown,
     settled: settled::Settled,
+    tidy: tidy::Tidy,
     steady: steady::Steady,
     tasks: task::Tasks,
     next: next::Next,
@@ -202,6 +204,19 @@ pub trait ProjectsHost: Host {
 
     /// Whether the window has the focus, so that the user sees what is on it.
     fn focused(&self) -> bool;
+
+    /// The sessions whose chats are on screen.
+    fn on_screen(&self) -> Vec<String> {
+        match self.place() {
+            Place::Session(session) => vec![session],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The sessions whose chats are open, also while something else is in front of them. Their threads stay out of the archive.
+    fn open_chats(&self) -> Vec<String> {
+        self.on_screen()
+    }
 
     /// Whether the harness has said which projects and conversations there are.
     fn listed(&self) -> bool;
@@ -682,6 +697,7 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
     background::hear(s, update);
     rename::hear(s, update);
     list::hear(s, update);
+    tidy::hear(s, update);
     if let Update::Gone(session) = update {
         finder::gone(s, session);
     }
@@ -701,6 +717,7 @@ pub fn shows_itself<H: ProjectsHost>(s: &H, update: &Update) -> bool {
 pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &tracker::Update, _: &mut Tx) {
     asks::hear_tracker(s, update);
     task::hear_tracker(s, update);
+    tidy::hear_tracker(s, update);
     finder::stirred(s);
 }
 
@@ -730,7 +747,9 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= task::poll(s);
     changed |= next::poll(s, tx);
     background::poll(s, tx);
-    changed |= read_thread(s);
+    // Before what is opened counts as read: a thread stays in the list when it is opened there.
+    changed |= tidy::poll(s, tx);
+    changed |= read_threads(s);
     changed |= notes::poll(s, tx);
     changed |= steady::poll(s, tx);
     changed | settled::poll(s, tx)
@@ -768,15 +787,19 @@ fn read<H: ProjectsHost>(s: &mut H) {
 }
 
 /// A thread that is on screen counts as read.
-fn read_thread<H: ProjectsHost>(s: &mut H) -> bool {
-    let Place::Session(open) = s.place() else { return false };
-    let thread = s.store().session(&open).filter(|info| info.parent.is_some());
-    let Some(idle) = thread.filter(|info| s.focused() && doing::unread(s, info)).and_then(|info| info.idle) else {
+fn read_threads<H: ProjectsHost>(s: &mut H) -> bool {
+    if !s.focused() {
         return false;
-    };
-    keep(s, |kept| {
-        kept.read.insert(open, idle);
+    }
+    let threads = s.on_screen().into_iter().filter_map(|open| {
+        let info = s.store().session(&open).filter(|info| info.parent.is_some() && doing::unread(s, info))?;
+        Some((open, info.idle?))
     });
+    let threads: Vec<(String, types::Time)> = threads.collect();
+    if threads.is_empty() {
+        return false;
+    }
+    keep(s, |kept| kept.read.extend(threads));
     true
 }
 

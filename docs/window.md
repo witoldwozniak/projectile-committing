@@ -32,10 +32,17 @@ become in the [plan](plan.md).
   main channel with the next new one. When the server has no agent with the role "coordinator", the first conversation is
   called "general" and nothing else differs.
   Below the channels are the threads that the main one started (OpenCode's subagents), each with what it is up to: first what needs you, then
-  what failed, what is working, and what is done. "Archive all finished" stands beside their heading once there are two of
-  those. The threads of another channel stand below that. What is finished goes to the archive after a day or by a click, which can be undone, and
-  comes back when something happens in it. A thread takes its work from the channel that started it. You can answer its
+  what failed, what is working, and what stopped. One that answered you says "new reply" until you read it. All that are done stand
+  behind one line, such as "17 done". A click opens them in place and closes them again, and "Archive all finished" stands beside the
+  line once there are two. The threads of another channel stand below that, with a line of their own. While the pointer is
+  on the list, no row moves away under it. A thread takes its work from the channel that started it. You can answer its
   requests there, and it has a text box only while its task waits for an answer from you.
+- **The archive.** A thread that is done goes there by itself: when its pull request is merged, or the one that it reviewed, and
+  without a pull request after an hour. Nobody tells the window that a pull request was closed without a merge, so a thread whose
+  pull request isn't merged goes a day after the last word about it. It stays while it is working, failed, needs you, has a reply that you didn't read
+  or is open, and for an hour after you wrote there. What stopped, and a channel, go after a quiet day. You can archive and
+  restore each with a click, and undo that. Nothing is deleted, and what works again comes back by itself. The phone has the same
+  list, and knows by itself what is open and read there.
 - **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
   Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
   new one if the conversation is deleted. Older messages load while you scroll up.

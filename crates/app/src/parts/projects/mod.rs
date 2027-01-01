@@ -88,6 +88,14 @@ impl ProjectsHost for App {
     fn focused(&self) -> bool {
         self.focused
     }
+    fn on_screen(&self) -> Vec<String> {
+        self.chats()
+    }
+    fn open_chats(&self) -> Vec<String> {
+        // A narrow window can show only the display, and the chat is open behind it.
+        let here = (self.page == Page::Talk).then(|| self.here().to_owned());
+        here.into_iter().chain(super::display::chats(self)).collect()
+    }
     fn listed(&self) -> bool {
         self.lists == (true, true)
     }
