@@ -547,7 +547,15 @@ test("a Worker isn't reminded while the answer that it waits for is on its way",
 		await fake.manager.settle(session, false)
 		expect(told).toEqual([])
 		await Bun.sleep(2)
+		// Somebody looks at the Worker in the moment when it waits no more, and the rest of the answer isn't written down yet.
+		let between = 0
+		fake.wrote = async (key) => {
+			if (!key.startsWith(`awaits:${session}:`) || between++) return
+			await fake.manager.settle(session, false)
+		}
 		await fake.manager.send(folder, COORDINATOR, session, "Blue.", undefined, nobody)
+		fake.wrote = undefined
+		expect([between > 0, told]).toEqual([true, []])
 		// Delivery hasn't brought the answer yet, and somebody looks at the Worker, which has done nothing since.
 		await fake.manager.settle(session, false)
 		expect(told).toEqual([])

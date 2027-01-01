@@ -1860,9 +1860,10 @@ export class Manager {
 		// something back, so whoever gives it may wait too. Right after an approval the task still says that it waits for the user.
 		const answers = other ? [] : (await this.#awaits(target)).filter(({ to }) => [session, project.id].includes(to))
 		const waits: Step[] = [
-			...answers.map(({ to }) => ({ keep: { key: `awaits:${target}:${to}`, value: "" } })),
 			// The answer is on its way from here on. A turn of the one who waits that ends until it is there says nothing (`settle`).
+			// Before it waits no more, so that one of the two always holds.
 			...(answers.length > 0 && worker ? [{ keep: { key: `sent:${worker.id}`, value: String(Date.now()) } }] : []),
+			...answers.map(({ to }) => ({ keep: { key: `awaits:${target}:${to}`, value: "" } })),
 			...(own && ["working", "needs_user"].includes(own.fields.state) ? [{ keep: { key: `awaits:${session}:${target}`, value: { to: target, at: Date.now() } } }] : []),
 		]
 		const listens = mine ?? coordinator?.id
