@@ -4172,16 +4172,19 @@ fn a_failure_turns_quiet_when_another_worker_takes_the_task() {
         task.session = Some("ses_guide".into());
         one
     };
+    // As the clock shows it where the test runs.
+    let offset = crate::offset(&with(Look::dark(), Vec::new(), Vec::new()));
+    let at = |minute: i64, says: &str| format!("{} {says}", crate::when::clock(START + minute * 60_000, offset));
     let mut all = vec![began("e1", 3, "ses_sky"), failed("e2", 4, "ses_sky"), began("e3", 5, "ses_guide")];
     let shown = told([vec![sky(TaskState::Working)], all.clone()].concat());
-    assert!(shown.contains("15:04 A task failed and was taken up again"), "{shown}");
+    assert!(shown.contains(&at(4, "A task failed and was taken up again")), "{shown}");
     // The new Worker's folder is still being made, which can take minutes.
     let shown = told([vec![sky(TaskState::Working)], all[..2].to_vec()].concat());
-    assert!(shown.contains("15:04 A task failed and was taken up again"), "{shown}");
+    assert!(shown.contains(&at(4, "A task failed and was taken up again")), "{shown}");
     all.push(failed("e4", 6, "ses_guide"));
     let shown = told([vec![sky(TaskState::Failed)], all].concat());
-    assert!(shown.contains("15:04 A task failed and was taken up again"), "{shown}");
-    assert!(shown.contains("15:06 A task failed: "), "{shown}");
+    assert!(shown.contains(&at(4, "A task failed and was taken up again")), "{shown}");
+    assert!(shown.contains(&at(6, "A task failed: ")), "{shown}");
 }
 
 #[test]
