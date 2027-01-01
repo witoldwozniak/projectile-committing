@@ -7,6 +7,7 @@ use host::Place;
 use look::{Look, Part, corner, motion, size, space, text};
 use rune::{Align, El, Key, Span, TextEdit, Tx, col, el, row};
 use types::agents::When;
+pub(crate) use types::letters::{plain, plainly};
 use types::{Colors, Command, FileLinks, Notifications, Settings, Sound, WebLinks};
 
 use super::{Models, change, choice_of, look_for_versions, model, programs};
@@ -96,32 +97,6 @@ pub struct Hit {
     pub section: &'static str,
     /// Every word by which it is found.
     pub all: String,
-}
-
-/// Letters without case and accents, one for each, so that a place in one is the same place in the other.
-pub(crate) fn plain(letter: char) -> char {
-    let lower = letter.to_lowercase().next().unwrap_or(letter);
-    match lower {
-        'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
-        'ç' | 'ć' | 'č' => 'c',
-        'ď' | 'đ' => 'd',
-        'è'..='ë' | 'ē' | 'ę' | 'ě' => 'e',
-        'ì'..='ï' | 'ī' => 'i',
-        'ł' => 'l',
-        'ñ' | 'ń' | 'ň' => 'n',
-        'ò'..='ö' | 'ø' | 'ō' | 'ő' => 'o',
-        'ř' => 'r',
-        'ś' | 'š' | 'ş' => 's',
-        'ť' | 'ţ' => 't',
-        'ù'..='ü' | 'ū' | 'ů' | 'ű' => 'u',
-        'ý' | 'ÿ' => 'y',
-        'ź' | 'ż' | 'ž' => 'z',
-        other => other,
-    }
-}
-
-pub(crate) fn plainly(words: &str) -> String {
-    words.chars().map(plain).collect()
 }
 
 pub(crate) fn sought(query: &str) -> Vec<String> {
@@ -314,6 +289,14 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
             |settings, links| settings.file_links = links,
         )
         .also("dialog tab attachments pictures"),
+        turns(
+            s,
+            "show-work",
+            "Show the agents' work in every chat",
+            "Without this, a right click on a message shows the work behind it.",
+            |s| &mut s.show_work,
+        )
+        .also("steps tool calls thinking details notes hide messages only"),
         Line::new("model", "Model for new channels", "Each project can have its own.", model(s, &models, None))
             .also("llm default effort provider"),
     ];

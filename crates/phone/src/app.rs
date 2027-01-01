@@ -1248,6 +1248,12 @@ impl projects::ProjectsHost for App {
     fn marks(&mut self, query: &str) {
         ::conversation::marks(self, query);
     }
+    fn shows_work(&self, session: &str) -> bool {
+        ::conversation::shows_work(self, session)
+    }
+    fn show_work(&mut self, session: &str, shows: bool) {
+        ::conversation::show_work(self, session, shows);
+    }
     fn projects(&self) -> &projects::State {
         &self.projects
     }

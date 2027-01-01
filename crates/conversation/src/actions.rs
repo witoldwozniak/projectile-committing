@@ -14,8 +14,8 @@ use types::tracker::{
 };
 use types::{Attachment, Command, Message, Prompt, Store, Ticket, Time, naming};
 
-use crate::page::{Marks, Page, count, place, said};
-use crate::state::{Kind, Menu, Picked, Saving, Sending, Step, Toggle, Way, Writing, source, thread_fold};
+use crate::page::{Marks, Page, Sight, What, count, place, said};
+use crate::state::{Kind, Menu, Picked, Saving, Sending, Step, Toggle, Way, Writing, sight, source, thread_fold};
 use crate::{ConversationHost, dense, for_fingers, icons, offset, when};
 
 /// The emoji of the first button.
@@ -79,7 +79,7 @@ pub(crate) fn react<H: ConversationHost>(s: &mut H, on: &On, emoji: &str) {
 
 /// What the tracker knows about one message.
 fn marks<H: ConversationHost>(s: &H, on: &On) -> Marks {
-    Page::new(&source(s, &on.0.session), None, 0).marks.remove(&on.0.message).unwrap_or_default()
+    Page::new(&source(s, &on.0.session), Sight::Work, None, 0).marks.remove(&on.0.message).unwrap_or_default()
 }
 
 pub(crate) fn bookmark<H: ConversationHost>(s: &mut H, on: &On) {
@@ -113,7 +113,7 @@ pub(crate) fn begin_reply<H: ConversationHost>(s: &mut H, on: &On) {
 
 /// The message that the reply thread around this one is on. A reply to one that stands in a thread goes on with it.
 fn thread_around<H: ConversationHost>(s: &H, on: &On) -> Option<String> {
-    let page = Page::new(&source(s, &on.0.session), None, 0);
+    let page = Page::new(&source(s, &on.0.session), Sight::Work, None, 0);
     page.find(s.store().talk(&on.0.session)?, &on.0.message)?.1.map(str::to_owned)
 }
 
@@ -568,6 +568,14 @@ fn more<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
         None => copies("do-copy-link", "Copy the link", link),
     });
     items.extend(copies("do-copy-words", "Copy the selected words", picked.and_then(|picked| picked.words.as_ref())));
+    if let Some((row, open)) = work(s, on) {
+        let session = on.0.session.clone();
+        let says = if open { "Hide work" } else { "Show work" };
+        items.push(item(look, on.key("do-work"), Some(&shared::CHECKLIST), says, move |s: &mut H, _| {
+            let now = s.clock();
+            s.conversation_mut().room_mut(&session).toggle(&row, now);
+        }));
+    }
     items.extend([
         opens("do-react", &icons::SMILE, "React", Kind::Emoji),
         item(look, on.key("do-reply"), Some(&icons::REPLY), "Reply", move |s: &mut H, _| begin_reply(s, &reply)),
@@ -591,6 +599,24 @@ fn more<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
         items.push(opens("do-rewind", &shared::RESET, "Rewind to here", Kind::Rewind));
     }
     items
+}
+
+/// The row whose work the user can open or close at this message, and whether it is open.
+fn work<H: ConversationHost>(s: &H, on: &On) -> Option<(String, bool)> {
+    let talk = s.store().talk(&on.0.session)?;
+    let sight = sight(s, &on.0.session);
+    let only_messages = matches!(sight, Sight::Words(_));
+    let page = Page::new(&source(s, &on.0.session), sight, None, 0);
+    let (row, _) = page.find(talk, &on.0.message)?;
+    let open = s.conversation().room(&on.0.session).is_open(&row.key);
+    let offers = match &row.what {
+        What::Turn(turn) if only_messages => turn.worked(talk) || open,
+        // There the work of a turn that goes on always shows.
+        What::Turn(turn) => turn.worked(talk) && !turn.only_thought(talk) && !turn.live,
+        // What a program sent, once the search led there.
+        _ => only_messages && open,
+    };
+    offers.then(|| (row.key.clone(), open))
 }
 
 fn reminds<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {

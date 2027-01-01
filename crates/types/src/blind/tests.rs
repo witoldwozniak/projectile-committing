@@ -171,6 +171,8 @@ fn until_the_choice_nothing_tells_whose_an_attempt_is() {
     window.hear(Update::Message { session: session(1), message: Box::new(reply.clone()) });
     window.hear(Update::Text { session: session(1), message: String::new(), part: 0, text: "As Wagtail I".into() });
     window.hear(Update::Context { session: session(1), context: crate::Context { used: 1, holds: Some(77_777) } });
+    let shown = &window.store.talk(&session(1)).unwrap().messages;
+    assert!(matches!(&shown[..], [Message::Notice(note)] if note.for_user), "why there is nothing: {shown:?}");
     let approval = Approval {
         action: "shell".into(),
         resources: vec!["git commit -m x --trailer 'By: Wagtail 3'".into()],

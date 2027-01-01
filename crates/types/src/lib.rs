@@ -12,6 +12,7 @@ mod command;
 mod family;
 mod half;
 mod item;
+pub mod letters;
 mod message;
 pub mod naming;
 mod projects;

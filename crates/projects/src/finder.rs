@@ -10,7 +10,7 @@ use look::{corner, motion, size, space, text};
 use rune::{Align, Color, El, FileDialogOptions, Key, ScrollSpec, TextEdit, Tx, col, row};
 use rune_kit::markdown::{Block, parse_cached};
 use types::tracker::{Content, MessageRef};
-use types::{Message, Time};
+use types::{Message, Part, Time};
 
 use crate::bits;
 use crate::doing::{is_away, rests, whole_words, words};
@@ -320,7 +320,14 @@ impl Index {
         };
         // These are only looked for: without words there would be far too many.
         let said = |all: &[Entry]| -> Vec<Found> {
-            let all = all.iter().filter(|_| !words.is_empty()).filter(fits).take(MOST);
+            // What a message says and the steps behind it stand one after the other. All lead to it, so once is enough.
+            let mut before = None;
+            let all = all.iter().filter(|_| !words.is_empty()).filter(fits).filter(|entry| {
+                let again = entry.found.group == MESSAGES && before == Some(&entry.found.act);
+                before = Some(&entry.found.act);
+                !again
+            });
+            let all = all.take(MOST);
             // Not from a copy of the whole entry, which can have a very long text.
             let cut = |entry: &Entry| {
                 let Found { group, title, note, act, off } = &entry.found;
@@ -514,16 +521,32 @@ fn messages<H: ProjectsHost>(s: &H) -> Vec<Entry> {
                 Message::Reply(reply) => (reply.text(), reply.created),
                 Message::Notice(_) | Message::Compaction(_) => continue,
             };
+            let on = MessageRef { session: info.id.clone(), message: message.id().to_owned() };
+            let entry = |text: String, note: String| {
+                let act = Act::Go(Place::Message(on.clone()));
+                Entry {
+                    lower: plainly(&text),
+                    found: Found { group: MESSAGES, title: text, note, act, off: false },
+                    at,
+                }
+            };
+            let note = format!("#{name} {}", bits::when(now, at));
             let text = match edits.get(&(info.id.as_str(), message.id())) {
                 Some(None) => continue,
                 Some(Some(newer)) => (*newer).to_owned(),
                 None => written,
             };
             let text = types::naming::shown(&text);
-            let on = MessageRef { session: info.id.clone(), message: message.id().to_owned() };
-            let note = format!("#{name} {}", bits::when(now, at));
-            let found = Found { group: MESSAGES, title: text, note, act: Act::Go(Place::Message(on)), off: false };
-            all.push(Entry { lower: plainly(&found.title), found, at });
+            all.push(entry(text, note.clone()));
+            // What stands in its work comes after what it says.
+            let Message::Reply(reply) = message else { continue };
+            let work = reply.parts.iter().filter_map(|part| match part {
+                Part::Step(step) => Some(step.searched()),
+                Part::Reasoning { text, .. } => Some(text.trim().to_owned()),
+                Part::Text { .. } => None,
+            });
+            let work = work.filter(|words| !words.is_empty());
+            all.extend(work.map(|words| entry(words, format!("In the work, {note}"))));
         }
     }
     all.sort_by_key(|entry| std::cmp::Reverse(entry.at));

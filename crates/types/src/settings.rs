@@ -17,6 +17,8 @@ pub struct Settings {
     pub enter: When,
     pub web_links: WebLinks,
     pub file_links: FileLinks,
+    /// Every chat shows the agents' steps and what programs tell them, and not only the messages.
+    pub show_work: bool,
 
     /// What new threads start with, by the project's folder.
     pub project_models: BTreeMap<String, ModelChoice>,
@@ -56,6 +58,7 @@ impl Default for Settings {
             enter: When::Now,
             web_links: WebLinks::Display,
             file_links: FileLinks::Dialog,
+            show_work: false,
             project_models: BTreeMap::new(),
             model: None,
             favorites: Vec::new(),
