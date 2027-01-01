@@ -211,6 +211,12 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             let (id, from) = (session.clone(), menu.from.clone());
             let act = move |s: &mut H, tx: &mut Tx| rename::begin(s, &id, At::Channels, Some(from.clone()), tx);
             item("rename", "Rename…", Box::new(act));
+            // The setting shows it everywhere.
+            if !s.settings().show_work {
+                let (id, shown) = (session.clone(), s.shows_work(session));
+                let words = if shown { "Show only the messages" } else { "Show all work" };
+                item("work", words, Box::new(move |s, _| s.show_work(&id, !shown)));
+            }
             let info = s.store().session(session);
             // The main channel is always there. It can only begin afresh.
             let leads = s.leads(session) == Some(true);

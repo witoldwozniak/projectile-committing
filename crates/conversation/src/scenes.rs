@@ -44,7 +44,19 @@ pub(crate) const TABS: &str = "tabs";
 type Make = fn(Look) -> Window;
 
 /// The scenes that show `view` and nothing else: name, what there is to see, size, and what is drawn.
-const PLAIN: [(&str, &str, (f32, f32), Make); 23] = [
+const PLAIN: [(&str, &str, (f32, f32), Make); 30] = [
+    ("conversation/coordinator", "A Coordinator's channel, with many Workers behind it", (760.0, 1100.0), coordinator),
+    ("conversation/coordinator-phone", "The same on a phone", (390.0, 844.0), |look| coordinator(look.for_touch())),
+    ("conversation/coordinator-work", "The same with all work shown", (760.0, 1100.0), with_work),
+    ("conversation/opened", "The work of one answer, opened", (760.0, 1100.0), opened),
+    (
+        "conversation/asks-for-work",
+        "A right click on an answer, which has work behind it",
+        (760.0, 1100.0),
+        asks_for_work,
+    ),
+    ("conversation/needs", "A request, a failed task and an error, each in sight", (760.0, 640.0), needs),
+    ("conversation/silent", "A Worker that has said nothing to the user yet", (760.0, 260.0), silent),
     ("conversation/messages", "The recorded conversation", (760.0, 900.0), recorded),
     ("conversation/chat", "Folded turns, reactions, a closed reply thread, an answer", (877.0, 800.0), chat),
     ("conversation/streaming", "An answer as it is written, after some steps", (760.0, 520.0), streaming),
@@ -130,7 +142,13 @@ pub(crate) fn with(look: Look, messages: Vec<Message>, records: Vec<tracker::Rec
     s.hear(Update::Asked(types::Request { session: Some("ses_first".into()), ..recordings::approval() }));
     s.hear(Update::Messages { session: ROOM.into(), messages, older: false });
     s.hear_tracker(tracker::Update::All(records));
-    s.now = START + 30 * MINUTE;
+    s.now = START + 34 * MINUTE;
+    s
+}
+
+/// The same with all work shown.
+pub(crate) fn at_work(mut s: Window) -> Window {
+    s.part.room_mut(ROOM).work = true;
     s
 }
 
@@ -263,7 +281,7 @@ fn failed(look: Look) -> Window {
         user("m10", 10, "Draw the whole harbor."),
         stopped,
     ];
-    with(look, messages, Vec::new())
+    at_work(with(look, messages, Vec::new()))
 }
 
 /// The address is long, names another host before its own, and has a letter that only looks like a Latin one.
@@ -281,7 +299,7 @@ fn meanwhile(look: Look) -> Window {
     write_on(&mut s, "m02", vec![does(runs)]);
     let wrote = Box::new(user("m03", 3, "Mind the wind."));
     s.hear(Update::Message { session: ROOM.into(), message: wrote });
-    s
+    at_work(s)
 }
 
 fn phone(look: Look) -> Window {
@@ -291,7 +309,11 @@ fn phone(look: Look) -> Window {
 }
 
 fn write_on(s: &mut Window, id: &str, parts: Vec<Part>) {
-    let Message::Reply(mut one) = reply(id, 2, 0, parts) else { unreachable!() };
+    write_at(s, id, 2, parts);
+}
+
+pub(crate) fn write_at(s: &mut Window, id: &str, minute: i64, parts: Vec<Part>) {
+    let Message::Reply(mut one) = reply(id, minute, 0, parts) else { unreachable!() };
     one.completed = None;
     s.hear(Update::Message { session: ROOM.into(), message: Box::new(Message::Reply(one)) });
     s.hear(Update::Works { session: ROOM.into(), works: true });
@@ -304,7 +326,7 @@ fn streaming(look: Look) -> Window {
     let mut s = with(look, messages, Vec::new());
     let words = "The lamp in the first room is lit **from dusk on**. It fades over the night:\n\n- at 18:00 it is bright\n- at mid";
     write_on(&mut s, "m03", vec![text(words)]);
-    s
+    at_work(s)
 }
 
 fn working(look: Look) -> Window {
@@ -312,7 +334,7 @@ fn working(look: Look) -> Window {
     let messages = vec![user("m01", 1, "Draw the land and run the tests."), reply("m02", 2, 9, vec![does(started)])];
     let mut s = with(look, messages, Vec::new());
     write_on(&mut s, "m03", vec![does(step("c2", "shell", "Run the tests", StepState::Running))]);
-    s
+    at_work(s)
 }
 
 pub(crate) fn change(path: &str, added: u32, removed: u32) -> Change {
@@ -368,7 +390,7 @@ pub(crate) fn refused(look: Look) -> Window {
     ];
     let mut s = with(look, messages, Vec::new());
     s.part.room_mut(ROOM).open.insert("turn-m01".to_owned());
-    s
+    at_work(s)
 }
 
 fn steps(look: Look) -> Window {
@@ -383,7 +405,7 @@ fn steps(look: Look) -> Window {
     room.open.extend(["turn-m01".to_owned(), open("c02"), open("c05")]);
     let files = rune_kit::diff::parse(&change("docs/guide.md", 1, 1).patch.expect("it has one"));
     room.diffs.insert(open("c05"), rune_kit::diff::DiffState::new(files));
-    s
+    at_work(s)
 }
 
 fn cards(look: Look) -> Window {
@@ -404,7 +426,7 @@ fn cards(look: Look) -> Window {
         reply("m02", 2, 134, parts),
         reply("m03", 4, 14, vec![text("All four have their work, and I tidied up what they start from.")]),
     ];
-    with(look, messages, Vec::new())
+    at_work(with(look, messages, Vec::new()))
 }
 
 fn workers(look: Look) -> Window {
@@ -473,6 +495,241 @@ fn workers(look: Look) -> Window {
     ];
     let mut s = with(look, messages, records);
     s.part.room_mut(ROOM).open.extend(["turn-m01".to_owned(), format!("step-{ROOM}-c1")]);
+    at_work(s)
+}
+
+/// A task that the Coordinator gave to the Worker `ses_{name}`.
+pub(crate) fn task(name: &str, goal: &str, state: tracker::TaskState) -> tracker::Record {
+    let task = tracker::Task {
+        project: "project_1".into(),
+        issue: None,
+        goal: goal.into(),
+        agent: None,
+        model: None,
+        permissions: None,
+        place: types::agents::Place::Folder("/work".into()),
+        check: String::new(),
+        state,
+        session: Some(format!("ses_{name}")),
+        commits: Vec::new(),
+        pull_requests: Vec::new(),
+        position: 0.0,
+    };
+    record(&format!("task_{name}"), agent(), Content::Task(Box::new(task)))
+}
+
+/// What a Worker wrote down about the end of its task.
+pub(crate) fn event(name: &str, minute: i64, what: tracker::Happened, words: &str) -> tracker::Record {
+    let session = format!("ses_{name}");
+    let event = tracker::Event {
+        project: "project_1".into(),
+        task: Some(format!("task_{name}")),
+        who: Author::Agent(session.clone()),
+        what,
+        text: words.into(),
+        why: None,
+        asks: None,
+        leads_to: Some(tracker::LeadsTo::Session(session.clone())),
+        at: START + minute * MINUTE,
+    };
+    let at = event.at;
+    tracker::sample(&format!("event_{name}"), Author::Agent(session), at, Content::Event(event))
+}
+
+/// The question with which a Worker ended its turn.
+pub(crate) fn asks(name: &str, minute: i64, words: &str) -> tracker::Record {
+    let mut record = event(name, minute, tracker::Happened::Asked, words);
+    if let Content::Event(event) = &mut record.content {
+        event.asks = Some(tracker::Asks::Answer);
+    }
+    record
+}
+
+pub(crate) fn notice(id: &str, words: &str) -> Message {
+    Message::Notice(Notice { id: id.into(), text: words.into(), ..Notice::default() })
+}
+
+/// A message that a program sent to the agent.
+pub(crate) fn from_program(id: &str, minute: i64, words: &str) -> Message {
+    let Message::User(mut message) = user(id, minute, words) else { unreachable!() };
+    message.by = types::Author::Program("tasks".into());
+    Message::User(message)
+}
+
+fn thought(words: &str) -> Part {
+    Part::Reasoning { text: words.into(), started: START, completed: Some(START + 3000) }
+}
+
+fn tool(id: &str, tool: &str, input: serde_json::Value, output: &str) -> Part {
+    does(Step { input, output: output.into(), ..step(id, tool, "", StepState::Done) })
+}
+
+/// A morning in the channel of a Coordinator. Most of what happens there is between it and its Workers.
+pub(crate) fn coordinator(look: Look) -> Window {
+    use tracker::{Happened, TaskState};
+    let given = [("first", "Light the first room"), ("land", "Draw the land"), ("sky", "Paint the night sky")];
+    let start = |(name, goal): &(&str, &str)| {
+        let output = format!("Started task_{name}: the Worker ses_{name} in /trees/{name}.");
+        tool(&format!("start-{name}"), "task_start", json!({"goal": goal, "check": "The tests pass"}), &output)
+    };
+    let mut messages = vec![
+        user("m010", 1, "Give the rooms to the Workers, and tell me when the harbor can be played."),
+        reply("m011", 2, 40, std::iter::once(thought("Three rooms.")).chain(given.iter().map(start)).collect()),
+        reply("m012", 3, 4, vec![text("Three Workers have the rooms. I merge each one once its review agrees.")]),
+        notice("m013", "The instruction files changed, such as AGENTS.md. The agent has read them again."),
+    ];
+    // Between the Coordinator and its Workers.
+    let between = |from: usize, minute: i64, who: &str, pull: u64| {
+        let id = |at: usize| format!("m{:03}", from + at);
+        let asks = json!({"to": format!("ses_{who}"), "text": "The harbor comes last, and mind the wind."});
+        vec![
+            notice(&id(0), &format!("{who}: Wrote a message")),
+            reply(
+                &id(1),
+                minute,
+                16,
+                vec![
+                    thought("Is that all of it?"),
+                    tool(&format!("list-{from}"), "task_list", json!({}), "3 tasks"),
+                    tool(&format!("send-{from}"), "message_send", asks, "That Worker gets it."),
+                    text("(quiet)"),
+                ],
+            ),
+            from_program(&id(2), minute + 1, &format!("Pull request #{pull} has passed its checks.")),
+            reply(
+                &id(3),
+                minute + 1,
+                6,
+                vec![
+                    tool(&format!("review-{from}"), "review_pull", json!({"pull": pull}), "This was round 1"),
+                    text("(quiet)"),
+                ],
+            ),
+        ]
+    };
+    messages.extend(between(20, 5, "first-room", 12));
+    messages.extend(between(30, 9, "land", 13));
+    messages.extend(between(40, 12, "night-sky", 14));
+    messages.extend([
+        notice("m050", "night-sky: Wrote a message"),
+        reply(
+            "m051",
+            16,
+            9,
+            vec![
+                tool(
+                    "again",
+                    "task_go_on",
+                    json!({"task": "task_sky", "text": "Paint it without the folder."}),
+                    "The Worker ses_sky goes on with the task task_sky.",
+                ),
+                text("The night sky has no pictures to start from. Its Worker paints them now."),
+            ],
+        ),
+    ]);
+    messages.extend(between(60, 18, "land", 15));
+    let harbor =
+        [("docs/harbor.md", 12), ("src/rooms/harbor.rs", 71)].map(|(path, lines)| change(path, lines, lines / 3));
+    messages.extend([
+        user("m070", 24, "Is the harbor lit?"),
+        reply(
+            "m071",
+            24,
+            5,
+            vec![
+                text("I look at it from the pier first."),
+                does(step("c71", "read", "src/rooms/harbor.rs", StepState::Done)),
+            ],
+        ),
+        reply(
+            "m072",
+            25,
+            70,
+            vec![
+                text("The lamp is lit, but the crane hides it. I move the crane to the other quay."),
+                does(Step { changes: harbor.into(), ..step("c72", "edit", "2 files", StepState::Done) }),
+                does(step("c73", "shell", "Run the tests", StepState::Done)),
+            ],
+        ),
+        reply(
+            "m073",
+            27,
+            8,
+            vec![text(
+                "Yes, and now one can see it from the pier too. The harbor can be played from the first room on.",
+            )],
+        ),
+    ]);
+    messages.extend(between(80, 30, "first-room", 16));
+    messages.push(notice("m090", "land: Wrote a message"));
+    let records = vec![
+        task("first", "Light the first room", TaskState::Done),
+        task("land", "Draw the land", TaskState::Working),
+        task("sky", "Paint the night sky", TaskState::Failed),
+        event("sky", 15, Happened::Failed, "Paint the night sky: The folder for the pictures isn't there."),
+    ];
+    let mut s = with(look, messages, records);
+    write_at(&mut s, "m091", 32, vec![does(step("c91", "shell", "Merge the land", StepState::Running))]);
+    s
+}
+
+fn with_work(look: Look) -> Window {
+    at_work(coordinator(look))
+}
+
+fn asks_for_work(look: Look) -> Window {
+    let mut s = coordinator(look);
+    open_all(&mut s, &On::new(ROOM, "m073"), Some([300.0, 560.0]));
+    s
+}
+
+fn opened(look: Look) -> Window {
+    let mut s = coordinator(look);
+    s.part.room_mut(ROOM).open.insert("turn-m070".into());
+    s
+}
+
+/// What the user must not miss, among work that they needn't see.
+pub(crate) fn needs(look: Look) -> Window {
+    let messages = vec![
+        user("m01", 1, "Merge what is ready."),
+        reply("m02", 2, 9, vec![tool("c1", "task_list", json!({}), "3 tasks")]),
+        Message::Notice(Notice {
+            id: "m03".into(),
+            ends_turn: true,
+            failure: Some(Failure {
+                message: "The service is overloaded. Try again later.".into(),
+                ..Failure::default()
+            }),
+            ..Notice::default()
+        }),
+        notice("m04", "night-sky: Wrote a message"),
+        reply("m05", 6, 9, vec![tool("c2", "task_list", json!({}), "3 tasks"), text("(quiet)")]),
+        user("m06", 8, "Then merge only the land."),
+    ];
+    let sky = "Paint the night sky: The folder for the pictures isn't there.";
+    let records = vec![
+        task("sky", "Paint the night sky", tracker::TaskState::Failed),
+        event("sky", 5, tracker::Happened::Failed, sky),
+        task("guide", "Write the guide for players", tracker::TaskState::NeedsUser),
+        asks("guide", 9, "Write the guide for players: Is it for children too?"),
+    ];
+    let mut s = with(look, messages, records);
+    let asks =
+        vec![text("The land is ready. I merge it."), does(step("c3", "shell", "Merge the land", StepState::Waiting))];
+    write_at(&mut s, "m07", 8, asks);
+    s.hear(Update::Asked(types::Request { session: Some(ROOM.into()), ..recordings::approval() }));
+    s
+}
+
+/// The thread of a Worker that is in the middle of its task.
+pub(crate) fn silent(look: Look) -> Window {
+    let messages = vec![
+        from_program("m01", 1, "Your task: light the first room."),
+        reply("m02", 1, 9, vec![does(step("c1", "read", "docs/rooms.md", StepState::Done))]),
+    ];
+    let mut s = with(look, messages, Vec::new());
+    write_on(&mut s, "m03", vec![does(step("c2", "shell", "Run the tests", StepState::Running))]);
     s
 }
 
@@ -533,7 +790,7 @@ pub(crate) fn reading(look: Look) -> Window {
     let paths = ["docs/guide.md", "src/rooms/harbor.rs", "src/lamp.rs"];
     let changes = paths.iter().zip([12, 3, 71]).map(|(path, lines)| change(path, lines, lines / 3)).collect();
     let parts = vec![does(Step { changes, ..step("c1", "edit", "3 files", StepState::Done) }), text(words)];
-    with(look, vec![user("m01", 1, asked), reply("m02", 2, 134, parts)], Vec::new())
+    at_work(with(look, vec![user("m01", 1, asked), reply("m02", 2, 134, parts)], Vec::new()))
 }
 
 fn thread(look: Look) -> Window {

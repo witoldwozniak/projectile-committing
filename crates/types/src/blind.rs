@@ -311,7 +311,8 @@ impl Blind {
                 let text = "This is an attempt in a duel. What is said here stays hidden until you have chosen, and so \
                             do its model, its time and its cost. What it needs from you and what came out stand in the \
                             duel.";
-                let notice = Notice { id: format!("duel-{session}"), text: text.into(), ..Notice::default() };
+                let notice =
+                    Notice { id: format!("duel-{session}"), text: text.into(), for_user: true, ..Notice::default() };
                 vec![Update::Messages { session, older: false, messages: vec![Message::Notice(notice)] }]
             }
             Update::Older { ref session, .. }

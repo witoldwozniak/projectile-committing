@@ -7,6 +7,7 @@ use host::Place;
 use look::{Look, Part, corner, motion, size, space, text};
 use rune::{Align, El, HasPopup, Key, Side, Span, TextEdit, Tx, col, el, row};
 use types::agents::When;
+pub(crate) use types::letters::{plain, plainly};
 use types::{Colors, Command, FileLinks, Notifications, Settings, Sound, WebLinks};
 
 use super::{Models, change, choice_of, for_all, look_for_versions, model, programs};
@@ -102,7 +103,7 @@ struct Line {
     control: El,
     /// In front of the words, for a project.
     picture: Option<El>,
-    /// The key of what takes the keyboard in it.
+    /// The key of what takes the keyboard in it. Empty: it is only read, and nothing in it takes the keyboard.
     focus: String,
     /// It belongs to the line above.
     inset: bool,
@@ -137,32 +138,6 @@ pub struct Hit {
     pub section: &'static str,
     /// Every word by which it is found.
     pub all: String,
-}
-
-/// Letters without case and accents, one for each, so that a place in one is the same place in the other.
-pub(crate) fn plain(letter: char) -> char {
-    let lower = letter.to_lowercase().next().unwrap_or(letter);
-    match lower {
-        'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
-        'ç' | 'ć' | 'č' => 'c',
-        'ď' | 'đ' => 'd',
-        'è'..='ë' | 'ē' | 'ę' | 'ě' => 'e',
-        'ì'..='ï' | 'ī' => 'i',
-        'ł' => 'l',
-        'ñ' | 'ń' | 'ň' => 'n',
-        'ò'..='ö' | 'ø' | 'ō' | 'ő' => 'o',
-        'ř' => 'r',
-        'ś' | 'š' | 'ş' => 's',
-        'ť' | 'ţ' => 't',
-        'ù'..='ü' | 'ū' | 'ů' | 'ű' => 'u',
-        'ý' | 'ÿ' => 'y',
-        'ź' | 'ż' | 'ž' => 'z',
-        other => other,
-    }
-}
-
-pub(crate) fn plainly(words: &str) -> String {
-    words.chars().map(plain).collect()
 }
 
 pub(crate) fn sought(query: &str) -> Vec<String> {
@@ -226,6 +201,11 @@ impl Line {
 
     fn note(self, note: &str) -> Line {
         Line { note: note.to_owned(), ..self }
+    }
+
+    /// It is only read.
+    fn read(self) -> Line {
+        Line { focus: String::new(), ..self }
     }
 
     fn focus(self, focus: impl Into<String>) -> Line {
@@ -421,6 +401,11 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
         )
         .also("dialog tab attachments pictures"),
     ];
+    let chats = vec![
+        turns(s, "show-work", "Show the agents' work in every chat", "", |s| &mut s.show_work)
+            .more("Without this, a right click on a message shows the work behind it.")
+            .also("steps tool calls thinking details notes hide messages only"),
+    ];
     let answers = vec![
         Line::new("model", "Model for new channels", "", model(s, &models, None, false))
             .more("Each project can have its own.")
@@ -453,12 +438,12 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
              message starts the Coordinator.",
             |s| &mut s.go_on,
         )
-        .more("Of the app or the computer.")
+        .more("The restart is that of the app or of the computer.")
         .also("resume reboot crash go on you another"),
         turns(s, "rest", "Rest while the screen is locked", "Agents continue, and what can wait waits.", |s| {
             &mut s.rest_when_locked
         })
-        .more("Or while the computer saves power.")
+        .more("It also rests while the computer saves power.")
         .also("lock idle sleep power battery"),
     ];
     works.extend(s.sums_up().map(|on| {
@@ -538,7 +523,12 @@ fn sections<H: ProjectsHost>(s: &H) -> Vec<Section> {
     let projects = Group { title: "", about: all_get, head: Some(heads(look, wide)), lines: projects };
     let (own, versions) = versions(s, &models);
     let ours = vec![
-        section("general", "General", "", vec![group("Look", "", looks), group("Writing and links", "", writing)]),
+        section(
+            "general",
+            "General",
+            "",
+            vec![group("Look", "", looks), group("Writing and links", "", writing), group("Chats", "", chats)],
+        ),
         section(
             "agents",
             "Agents",
@@ -624,18 +614,18 @@ fn versions<H: ProjectsHost>(s: &H, models: &Models) -> (Vec<Line>, Vec<Line>) {
     let refused = versions.refused.as_ref().map(|why| {
         let words = format!("The versions couldn't be read: {why}");
         let words = rune::text(words).font(text::SMALL).color(look.state(look::Mark::Failed)).wrap().role("alert");
-        Line::new("versions-refused", "", "", words.w_full())
+        Line::new("versions-refused", "", "", words.w_full()).read()
     });
     let programs = programs(s).into_iter().map(|(name, words, state)| {
         let state = rune::text(words.clone()).font(text::BODY).color(look.state(state)).wrap();
-        Line::new(format!("version-{name}"), name, "", state).offers([&*words]).also("version update program")
+        Line::new(format!("version-{name}"), name, "", state).offers([&*words]).also("version update program").read()
     });
     let fresh = updates.models.iter().filter(|(_, at)| s.now() - **at < super::NEWS);
     let names: Vec<String> = fresh.map(|(model, _)| models.name(&choice_of(model))).collect();
     let fresh = (!names.is_empty()).then(|| {
         let names = names.join(", ");
         let new = bits::body(look, names.clone()).color(look.muted).wrap();
-        Line::new("new-models", "New models", "", new).offers([&*names])
+        Line::new("new-models", "New models", "", new).offers([&*names]).read()
     });
     let looks = turns(s, "updates", "Look for updates", "", |s| &mut s.look_for_updates)
         .more("Once a day. Nothing is installed by itself.")
@@ -645,7 +635,10 @@ fn versions<H: ProjectsHost>(s: &H, models: &Models) -> (Vec<Line>, Vec<Line>) {
     let own = s.own_version();
     let own = (!own.is_empty()).then(|| {
         let own = col().key("own-version").w_full().gap(space::XS).children(own);
-        Line::new("own-version", "", "", own).also("projectile committing app update upgrade version restart newer")
+        // Its buttons are the app's, with keys that this page doesn't know.
+        Line::new("own-version", "", "", own)
+            .also("projectile committing app update upgrade version restart newer")
+            .read()
     });
     (own.into_iter().collect(), [looks, asks].into_iter().chain(refused).chain(programs).chain(fresh).collect())
 }
@@ -844,7 +837,9 @@ fn first_found<H: ProjectsHost>(s: &H) -> Option<(String, Option<String>)> {
     let sought = sought(&s.projects().settings.query.text);
     let found = sections(s).into_iter().map(|section| section.only(&sought)).find(|section| !section.is_empty())?;
     let line = found.lines().find(|line| !line.words.is_empty());
-    Some(line.map_or_else(|| (part_key(found.key), None), |line| (line_key(&line.key), Some(line.focus.clone()))))
+    // Asking for a key that no element has would wait, and take the keyboard away later.
+    let focus = |line: &Line| Some(line.focus.clone()).filter(|focus| !focus.is_empty());
+    Some(line.map_or_else(|| (part_key(found.key), None), |line| (line_key(&line.key), focus(line))))
 }
 
 fn field<H: ProjectsHost>(s: &H) -> El {

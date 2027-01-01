@@ -1499,6 +1499,7 @@ fn every_switch_on_the_settings_page_changes_its_setting() {
         ("general", "enter-1"),
         ("general", "web-links-1"),
         ("general", "file-links-1"),
+        ("general", "show-work"),
         ("notifications", "notifications-2"),
         ("notifications", "notes"),
         ("notifications", "all-sounds"),
@@ -1550,7 +1551,8 @@ fn on_settings(size: (f32, f32)) -> Runtime<Window> {
 fn the_settings_are_found_by_many_words() {
     let mut drawn = on_settings((1300.0, 900.0));
     let all = shown(&drawn);
-    assert_eq!(all, ["colors", "size", "less-motion", "enter", "web-links", "file-links"], "one section at a time");
+    let general = ["colors", "size", "less-motion", "enter", "web-links", "file-links", "show-work"];
+    assert_eq!(all, general, "one section at a time");
     ctrl(&mut drawn, 'f');
     assert!(drawn.state.part.finder.is_none(), "the field of the page has the keyboard");
     for (looks_for, finds) in [
@@ -1579,7 +1581,7 @@ fn the_settings_are_found_by_many_words() {
     // What was found says all about itself.
     write(&mut drawn, "saves power");
     settle(&mut drawn);
-    assert!(words(&mut drawn).contains("Or while the computer saves power."));
+    assert!(words(&mut drawn).contains("It also rests while the computer saves power."));
     press(&mut drawn, Key::Escape, Mods::NONE);
     settle(&mut drawn);
     assert!(!words(&mut drawn).contains("saves power"));
@@ -1653,7 +1655,8 @@ fn what_the_search_found_opens_its_section_at_that_line() {
 
 /// What the settings had before they showed one section at a time: the key of each line, its name, and words of its
 /// explanation and its choices. None of it is lost, wherever it stands now.
-const BEFORE: [(&str, &str, &str); 30] = [
+const BEFORE: [(&str, &str, &str); 31] = [
+    ("show-work", "Show the agents' work in every chat", "a right click on a message shows the work behind it."),
     ("colors", "Colors", "Lighter dark"),
     ("size", "Size", "Of everything in the window, not only its text. As the desktop 90% 200%"),
     ("less-motion", "Less motion", "Things fade instead of moving."),
@@ -1760,8 +1763,11 @@ fn what_a_setting_costs_is_in_sight_and_the_rest_a_click_away() {
         settings::open_at(&mut stage, Some("agents"));
         let mut drawn = drawn_in(stage, size);
         settle(&mut drawn);
-        let rest =
-            ["The screen may still turn off.", "Or while the computer saves power.", "Each project can have its own."];
+        let rest = [
+            "The screen may still turn off.",
+            "It also rests while the computer saves power.",
+            "Each project can have its own.",
+        ];
         let said = words(&mut drawn);
         assert!(!rest.iter().any(|rest| said.contains(rest)), "{touch}");
         let high = drawn.presented("settings-explain").expect("it is there").0[3];
@@ -1779,6 +1785,60 @@ fn what_a_setting_costs_is_in_sight_and_the_rest_a_click_away() {
         settle(&mut drawn);
         assert!(!words(&mut drawn).contains("Ctrl+Enter does the other one."), "{touch}");
     }
+}
+
+/// A line that is only read has nothing for the keyboard: Enter in the search opens it and leaves the keyboard free,
+/// instead of asking for an element that never comes. And every other line names an element that is there.
+#[test]
+fn enter_on_what_was_found_asks_only_for_what_is_there() {
+    let mut stage = crate::scenes::settings(Look::dark());
+    turn_to(&mut stage, Place::Settings);
+    stage.place = Place::Settings;
+    let mut drawn = drawn_in(stage, (1300.0, 900.0));
+    settle(&mut drawn);
+    for (sought, line, focus) in [
+        ("3.1.0", "setting-version-Claude Code", ""),
+        ("chatgpt/wide", "setting-new-models", ""),
+        ("keep the computer awake", "setting-stay-awake", "stay-awake"),
+        ("file links", "setting-file-links", "file-links-0"),
+        ("work in every chat", "setting-show-work", "show-work"),
+        ("model for new channels", "setting-model", "model"),
+        ("ai providers", "setting-accounts", "open-accounts"),
+        ("look now", "setting-look-now", "look-now"),
+    ] {
+        drawn.update(|s, tx| {
+            settings::look_for(s, sought);
+            settings::search(s, tx);
+        });
+        settle(&mut drawn);
+        press(&mut drawn, Key::Enter, Mods::NONE);
+        settle(&mut drawn);
+        assert!(drawn.find(line).is_some(), "{sought}: its line is there");
+        let mut has = String::new();
+        drawn.update(|_, tx| has = tx.focused().unwrap_or_default().to_owned());
+        assert_eq!(has, focus, "{sought}");
+        // Nothing waits for an element to come: another page leaves the keyboard alone.
+        assert!(focus.is_empty() || drawn.find(focus).is_some(), "{sought}: {focus} is an element");
+    }
+}
+
+/// What a line leaves out is the description of its name and of its control for a screen reader, and never their name.
+#[test]
+fn an_explanation_under_the_pointer_is_no_name_for_a_screen_reader() {
+    let mut stage = crate::scenes::settings(Look::dark());
+    settings::open_at(&mut stage, Some("general"));
+    let mut drawn = drawn_in(stage, (1300.0, 900.0));
+    settle(&mut drawn);
+    let tree = drawn.accessibility_tree();
+    let more = ["Things fade instead of moving.", "Ctrl+Enter does the other one."];
+    for more in more {
+        let with: Vec<_> = tree.nodes.iter().filter(|(_, node)| node.description() == Some(more)).collect();
+        assert_eq!(with.len(), 2, "{more}: the name and the control have it");
+        assert!(tree.nodes.iter().all(|(_, node)| node.label() != Some(more)), "{more} is nobody's name");
+    }
+    let said =
+        |words: &str| tree.nodes.iter().any(|(_, node)| node.value() == Some(words) && node.description().is_some());
+    assert!(said("Less motion") && said("Enter, while an agent is working"), "the names are read as they stand");
 }
 
 /// Without room for long headings the table has short ones, so that a line says what its list and its switch are.
@@ -2946,6 +3006,50 @@ fn a_thread_that_waits_cannot_be_put_away() {
         let of = menu::Of::Channel(thread.into());
         menu::open(&mut stage, of, format!("channel-{thread}"), rune::Side::Right, &mut Tx::default());
         assert_eq!(drawn(stage).find("menu-put").is_some(), can, "{thread}");
+    }
+}
+
+#[test]
+fn the_menu_of_a_channel_shows_all_work_until_the_setting_does() {
+    let opened = |set: bool| {
+        let mut stage = project(Look::dark());
+        stage.settings.show_work = set;
+        let of = menu::Of::Channel("ses_player_guide".into());
+        let from = "channel-ses_player_guide".to_owned();
+        menu::open(&mut stage, of, from, rune::Side::Right, &mut Tx::default());
+        stage
+    };
+    let mut drawn = drawn(opened(false));
+    assert!(words(&mut drawn).contains("Show all work"));
+    click(&mut drawn, "menu-work");
+    assert!(drawn.state.shows_work("ses_player_guide"));
+    let mut again = opened(false);
+    again.show_work("ses_player_guide", true);
+    assert!(words(&mut super::tests::drawn(again)).contains("Show only the messages"));
+    assert!(super::tests::drawn(opened(true)).find("menu-work").is_none());
+}
+
+#[test]
+fn the_search_finds_what_stands_in_steps_and_names_the_message_once() {
+    use types::{Part, Reply, Step, Update};
+    let mut stage = start(Look::dark());
+    let step = |id: &str| Step {
+        id: id.into(),
+        tool: "shell".into(),
+        input: serde_json::json!({"command": "light --pier"}),
+        output: "The pier is lit".into(),
+        ..Step::default()
+    };
+    let parts =
+        vec![Part::Step(Box::new(step("c1"))), Part::Step(Box::new(step("c2"))), Part::Text { text: "Lit.".into() }];
+    let message = types::Message::Reply(Box::new(Reply { id: "msg_zz".into(), parts, ..Reply::default() }));
+    stage.hear(Update::Message { session: LIGHTHOUSE_COORDINATOR.into(), message: Box::new(message) });
+    for words in ["light --pier", "PIER lit"] {
+        let found = finder::found(&stage, Mode::Search, words);
+        let is = |found: &&finder::Found| matches!(&found.act, finder::Act::Go(Place::Message(on)) if on.message == "msg_zz");
+        let found: Vec<_> = found.iter().filter(is).collect();
+        assert_eq!(found.len(), 1, "{words}");
+        assert!(found[0].note.starts_with("In the work"), "{}", found[0].note);
     }
 }
 
