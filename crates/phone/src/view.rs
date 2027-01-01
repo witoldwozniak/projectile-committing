@@ -28,7 +28,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     };
     let window = col()
         .key("phone")
-        .on_any_press(|s: &mut App, _, _, _: &mut Tx| conversation::unmark(s))
+        // What a finger does is seen by the conversation itself, because it also scrolls.
+        .on_any_press(|s: &mut App, _, ev, _: &mut Tx| {
+            if !ev.touch() {
+                conversation::unmark(s);
+            }
+        })
         .w_full()
         .h_full()
         .fill(look.side)

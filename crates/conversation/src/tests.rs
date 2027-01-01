@@ -2106,6 +2106,22 @@ fn right_click(drawn: &mut Runtime<Window>, words: &str, across: f32) {
 }
 
 #[test]
+fn changes_in_an_answer_have_a_head_that_copies_them() {
+    let changes = "@@ -1 +1 @@\n-dim\n+bright";
+    let says = format!("```rs\nlet a = 1;\n```\n\n```diff\n{changes}\n```");
+    let messages = vec![user("m1", 1, "How?"), reply("m2", 1, 1, vec![text(&says)])];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    let is_ticked = |drawn: &Runtime<Window>, key: &str| {
+        drawn.elements().iter().any(|one| one.key.as_deref() == Some(key) && one.label.as_deref() == Some("Copied"))
+    };
+    click(&mut drawn, "copy-code-m2-diff-0");
+    assert_eq!(drawn.take_copy_request().expect("it was copied").to_string().trim(), changes);
+    run(&mut drawn, 2);
+    assert!(is_ticked(&drawn, "copy-code-m2-diff-0") && !is_ticked(&drawn, "copy-code-m2-0"), "only this one says so");
+}
+
+#[test]
 fn a_right_click_on_words_opens_the_menu_of_the_message_at_once() {
     let mut drawn = scene("conversation/chat");
     drawn.set_on_popup_menu(Some(|_, _, _| panic!("no other menu stands in the way")));

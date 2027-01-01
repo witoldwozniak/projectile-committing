@@ -414,6 +414,45 @@ mod tests {
         }
     }
 
+    /// Whoever looks around what the search found has a finger on the messages all the time.
+    #[test]
+    fn a_finger_that_scrolls_keeps_the_marks_of_the_search_and_a_tap_takes_them_away() {
+        let marks = |drawn: &rune::Runtime<App>| drawn.elements().iter().filter(|one| one.role == "mark").count();
+        let touch = |drawn: &mut rune::Runtime<App>, [x, y]: [f32; 2], far: f32| {
+            drawn.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+            for step in 1..=8 {
+                if far != 0.0 {
+                    drawn.touch(1, rune::TouchPhase::Moved, x, y + far * step as f32 / 8.0, step as f64 * FRAME);
+                }
+                drawn.frame(FRAME);
+            }
+            drawn.touch(1, rune::TouchPhase::Ended, x, y + far, 9.0 * FRAME);
+            run(drawn, 90);
+        };
+        // On a message, and on the bar below.
+        for tapped in [[200.0, 300.0], [200.0, USUAL.1 - 90.0]] {
+            let mut drawn = drawn(app(Tab::Chat, 1.0), USUAL);
+            run(&mut drawn, 30);
+            drawn.update(|s, tx| {
+                let messages = &s.store().talk(LIGHTHOUSE_COORDINATOR).expect("it is open").messages;
+                let says =
+                    |one: &&types::Message| matches!(one, types::Message::Reply(reply) if reply.text().contains("the"));
+                let message = messages.iter().rfind(says).expect("somebody said it").id().to_owned();
+                s.marks("the");
+                s.go(
+                    Place::Message(types::tracker::MessageRef { session: LIGHTHOUSE_COORDINATOR.into(), message }),
+                    tx,
+                );
+            });
+            run(&mut drawn, 90);
+            assert!(marks(&drawn) > 0);
+            touch(&mut drawn, [200.0, 300.0], 60.0);
+            assert!(marks(&drawn) > 0, "it only scrolled");
+            touch(&mut drawn, tapped, 0.0);
+            assert_eq!(marks(&drawn), 0, "{tapped:?}");
+        }
+    }
+
     /// An app that hears `told` at its start, and what it asked.
     fn hears(told: Vec<Update>, keeper: Memory) -> (App, std::rc::Rc<std::cell::RefCell<Vec<Command>>>) {
         let recorded = Recorded { says: told.into(), ..Recorded::default() };

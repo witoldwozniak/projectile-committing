@@ -113,10 +113,13 @@ const NOTICES: f64 = 0.5;
 /// The whole `window`, in which this hears what the person does and whether anything has the keyboard.
 pub fn heard(window: El) -> El {
     window
-        .on_any_press(|s: &mut App, _, _, tx: &mut Tx| {
+        .on_any_press(|s: &mut App, _, ev, tx: &mut Tx| {
             s.keyboard.acts.set(true);
             ::display::let_go(s);
-            ::conversation::unmark(s);
+            // What a finger does is seen by the conversation itself, because it also scrolls.
+            if !ev.touch() {
+                ::conversation::unmark(s);
+            }
             let in_foot = s.chats().iter().any(|chat| tx.is_hovered(&foot_key(chat)));
             (s.keyboard.clicked, s.keyboard.presses, s.keyboard.looks) = (Some(in_foot), None, None);
             (s.keyboard.saw, s.keyboard.closed) = (::display::writable(s), None);

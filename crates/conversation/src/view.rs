@@ -7,7 +7,7 @@ use std::sync::Arc;
 use host::{Beside, Place};
 use look::{Look, Mark, Ringed, corner, motion, size, space, text};
 use rune::{El, GrowthSpec, KeyEvent, PopupItem, ScrollSpec, SelectionChange, Tx, col, el, icon, row};
-use rune_kit::markdown::{CodeFrame, Highlight};
+use rune_kit::markdown::Highlight;
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextArea};
 use rune_theme_opencode::icons as shared;
 use types::tracker::{Author, Content, MessageRef};
@@ -192,6 +192,13 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         .min_w(0.0)
         .w_full()
         .fill(look.chat)
+        // A finger on the messages may only scroll. A tap on one is heard there.
+        .on_any_press(|s: &mut H, _, ev, _: &mut Tx| {
+            let is_inside = (0.0..ev.w).contains(&ev.x) && (0.0..ev.h).contains(&ev.y);
+            if ev.touch() && !is_inside {
+                state::unmark(s);
+            }
+        })
         .child(scrolls)
         .children(room.asks.as_ref().map(|asks| overwrites::<H>(s, asks)))
         .children(hidden::<H>(s, session, &d.page).filter(|_| room.asks.is_none()))
@@ -609,6 +616,7 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
             let room = s.conversation_mut().room_mut(&tapped.0.session);
             room.pointed = Some(tapped.0.message.clone());
             room.by_mouse &= !tx.touch_tap();
+            state::unmark(s);
         })
         .role("group")
         .children(bar)
@@ -744,6 +752,7 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
     let (look, coded, files) = (d.look, On::new(&d.session, id), Rc::clone(&d.files));
     let on = coded.clone();
     let ticked = d.copied.clone().filter(|copied| copied.starts_with(&coded.key("copy-code")));
+    let (changed, ticked_diff) = (coded.clone(), ticked.clone());
     let key_of_frames = (format!("{:?}", look.sunken), look.row.to_bits(), ticked.clone());
     let careful: Vec<String> = links::disguised(words).into_iter().map(|(_, leads)| leads).collect();
     let key = format!("text-{id}");
@@ -769,7 +778,14 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
         // For a pointer that rests on it, and for a screen reader.
         .link_help(|address| Some(format!("Leads to {address}")))
         .code_link(look.link, move |code| files.link(code))
-        .code_frame(move |card, code| with_head::<H>(&look, &coded, card, code, ticked.as_deref()))
+        .code_frame(move |card, code| {
+            let what = Copied { index: code.index.to_string(), language: code.language, source: code.source };
+            with_head::<H>(&look, &coded, card, &what, ticked.as_deref())
+        })
+        .diff_frame(move |card, diff| {
+            let what = Copied { index: format!("diff-{}", diff.index), language: Some("diff"), source: diff.source };
+            with_head::<H>(&look, &changed, card, &what, ticked_diff.as_deref())
+        })
         .code_frame_key(key_of_frames)
         .on_link_tx(move |s: &mut H, link, tx| {
             let to = Leads::new(link);
@@ -786,9 +802,16 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
         .on_link_secondary_key(id)
 }
 
+/// A block of code that can be copied. Rune counts the changes among them on their own.
+struct Copied<'a> {
+    index: String,
+    language: Option<&'a str>,
+    source: &'a str,
+}
+
 /// A block of code with a head that says its language and copies it. The head stays in sight while one scrolls through the
 /// code. Its button isn't at the right, where the bar of the message would lie over it.
-fn with_head<H: ConversationHost>(look: &Look, on: &On, card: El, code: &CodeFrame, copied: Option<&str>) -> El {
+fn with_head<H: ConversationHost>(look: &Look, on: &On, card: El, code: &Copied, copied: Option<&str>) -> El {
     let key = format!("{}-{}", on.key("copy-code"), code.index);
     let (says, glyph) = match copied == Some(key.as_str()) {
         true => ("Copied", &shared::CHECK),
