@@ -7,7 +7,7 @@ import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { BY, type Choice } from "./harness.ts"
 import { Manager, type Started, works } from "./manager.ts"
-import { allows, MODES, type Mode } from "./modes.ts"
+import { allows, type Mode, OFFERED } from "./modes.ts"
 import { Network } from "./network.ts"
 import { policy } from "./policy.ts"
 import { isLater, isUnreachable } from "./tracker.ts"
@@ -153,7 +153,7 @@ const plugin: Plugin.Plugin = {
 							additionalProperties: false,
 						},
 					},
-					permissions: { enum: [...MODES], description: "How much the Worker may do without the user's approval. Never more than you may. Leave it out for the same as here" },
+					permissions: { enum: [...OFFERED], description: "How much the Worker may do without the user's approval. Never more than you may. Leave it out for the same as here" },
 					where: { enum: ["worktree", "folder"], description: "A new Git worktree of its own, or a folder of this project" },
 					folder: text("The full path of the folder, when it isn't the project's own"),
 					branch: text("What a new worktree starts from. Leave it out for what is checked out in the project's folder"),

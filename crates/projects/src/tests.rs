@@ -4651,6 +4651,8 @@ fn the_menu_of_a_task_offers_what_fits_it() {
     menu_of(&mut drawn, "task_next_2");
     click(&mut drawn, "menu-change");
     settle(&mut drawn);
+    // "Auto" can't be picked until it is complete, so the last one is "Full access".
+    assert!(drawn.find("task-rights-4").is_none());
     click(&mut drawn, "task-rights-3");
     click(&mut drawn, "task-save");
     let (tasks, _) = saved(&drawn.state);

@@ -233,7 +233,7 @@ function rulesIn(from: Record<string, unknown>, home: string): Rule[] {
 	return rules.map(({ action, resource, effect }) => ({ action, effect, resource: ["external_directory", "read", "edit"].includes(action) ? resource.replace(/^(~|\$HOME)(?=\/|$)/, () => home) : resource }))
 }
 
-/** Whether a command only looks, for the time in which nobody knows what is denied. */
+/** Whether a command only looks: for the time in which nobody knows what is denied, and for "Auto", which lets it run. */
 export function onlyReads(command: string) {
 	return walk(command, { itself: () => false, whole: command, budget: new Budget() }).every((step) => {
 		if (step.kind !== "command" || step.writes) return false

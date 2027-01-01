@@ -3961,6 +3961,8 @@ fn the_permissions_that_hold_are_named_and_marked() {
     // Nobody can take away again which mode a conversation has.
     let running = on(window(Look::dark(), SESSION));
     assert_eq!(crate::choice::permissions(&running.state, SESSION).len(), 3);
+    // "Auto" can't be picked until it is complete (`PermissionMode::is_offered`).
+    assert!(crate::choice::permissions(&running.state, SESSION).iter().all(|row| row.title != "Auto"));
 }
 
 #[test]

@@ -14,6 +14,9 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 - Before an agent changes what Git or OpenCode takes programs, settings or skills from, such as `.git/config`, you are asked each time,
   but not in "full access". Also through a link, but not through a hard link, which can't be told from the file. Other files that can run something once somebody uses them, such as `package.json` or a `justfile`, and
   instructions such as `AGENTS.md` count as any other file ([more](../team/config/links/README.md#what-an-always-doesnt-free)).
+- "Auto" can't be picked yet ([what is missing](../team/config/setups/README.md#auto)). When it can: it lowers the risk and is no wall. The small model that checks can be wrong in both directions, and it doesn't see into a file that the agent
+  didn't write in this conversation. What only looks isn't checked, so an agent can read whatever you can. An automation with a command or
+  code is asked about once, when it is made, and its runs aren't checked again ([more](../team/config/setups/README.md#auto)).
 - What agents may use is changed only in the window. When a program changes the file while the app is off, the app asks at the next start,
   and the stricter of both counts until then. A program that also changes OpenCode's database while the app is off isn't noticed.
 - A command from your own settings can name an agent. In a project's main channel the Coordinator gets the conversation back at

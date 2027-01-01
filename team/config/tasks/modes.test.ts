@@ -2,7 +2,8 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { match, type Rule } from "../setups/denied.ts"
-import { allows, END, granted, loosens, type Mode, MODES, modeOf, overlap, OWN, rules } from "./modes.ts"
+import { allows, END, granted, loosens, type Mode, MODES, modeOf, OFFERED, overlap, OWN, rules } from "./modes.ts"
+import { policy } from "./policy.ts"
 
 const rule = (action: string, resource: string, effect: Rule["effect"]): Rule => ({ action, resource, effect })
 const decide = (all: readonly Rule[], action: string, resource: string) => all.findLast((one) => match(action, one.action) && match(resource, one.resource))?.effect ?? "ask"
@@ -126,6 +127,9 @@ test("no agent can give more than its own session has", () => {
 			}
 		}
 	expect("refused" in granted("full_access", undefined)).toBe(true)
+	// "Auto" can't be asked for until it is complete, whoever asks. A conversation that has it hands it on.
+	for (const own of all) expect([own, "refused" in granted("auto", own)]).toEqual([own, true])
+	expect(granted(undefined, "auto")).toEqual({ mode: "auto" })
 	expect("refused" in granted("accept_edits", "ask_first")).toBe(true)
 })
 
@@ -180,4 +184,12 @@ test("a lower mode allows by itself what a session of that mode may do, and noth
 	}
 	expect(allows("accept_edits", [], "external_directory", ["/etc/*"])).toBe(false)
 	expect(allows("full_access", [], "edit", [])).toBe(false)
+})
+
+test("a ready-made task can have only a permission that somebody can pick", async () => {
+	const { options } = (JSON.parse(readFileSync(join(import.meta.dir, "../opencode.json"), "utf8")).plugins as { package: string; options: Record<string, any> }[]).find((plugin) => plugin.package === "./tasks")!
+	const ready = (permissions: string) => ({ ...options, ready: { ...options.ready, builder: { ...options.ready.builder, permissions } } })
+	for (const mode of OFFERED) expect(policy(ready(mode)).ready.builder?.permissions).toBe(mode)
+	expect(OFFERED).not.toContain("auto")
+	for (const mode of ["auto", "anything"]) expect(() => policy(ready(mode))).toThrow('"permissions" of "builder" is one of ask_first, accept_edits, full_access')
 })

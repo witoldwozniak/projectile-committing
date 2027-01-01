@@ -286,7 +286,7 @@ export class Server {
 	async say(session: string, ...turns: Turn[]) {
 		const words = `Message number ${this.#next(session)}.`
 		this.answers.push({ said: words, turns: [...turns, { text: `Done with ${this.#last.get(session)}.` }] })
-		const { status } = await this.call("POST", `session/${session}/prompt`, { text: words })
+		const { status } = await this.call("POST", `session/${session}/prompt`, { text: words, metadata: { "projectile-committing-by": "user" } })
 		if (status !== 200) throw new Error(`The message was answered with ${status}`)
 		return words
 	}
@@ -330,6 +330,11 @@ export class Server {
 	/** How often the model was asked with `words` as the last thing that somebody said. */
 	asked(words: string) {
 		return this.#model.calls.filter(({ messages }) => messages.findLast(({ role }) => role === "user")?.text === words).length
+	}
+
+	/** Every call of the model, the oldest first. */
+	calls() {
+		return this.#model.calls
 	}
 
 	/** Whether the model ever read `words` as something that somebody said. */

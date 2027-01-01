@@ -11,7 +11,7 @@ import { last, type Rule } from "./denied.ts"
 import { real } from "./guard.ts"
 
 /** The one that allows the least first, as the window writes them (crates/opencode/src/permissions.rs). */
-const MODES = ["ask_first", "accept_edits", "full_access"]
+const MODES = ["ask_first", "accept_edits", "auto", "full_access"]
 const MODE = "projectile-committing-mode"
 
 const INSTEAD = "To give work to somebody else, make a task or write a message with the tracker's tools, or tell the user."
@@ -121,7 +121,10 @@ function more(thread: Thread, known: Known) {
 	const [its, mine] = [thread, caller].map(({ metadata }) => metadata?.[MODE])
 	// A thread that an agent started has no mode until a window gives it one. Its rules say enough.
 	const higher = its !== undefined && mine !== undefined && (!MODES.includes(String(its)) || MODES.indexOf(String(its)) > MODES.indexOf(String(mine)))
-	const why = higher ? MORE : wider([other.permissions, thread.permissions ?? []], [own.permissions, caller.permissions ?? []])
+	// The rules of "Auto" are those of "accept edits", and only its mode lets a model answer for the user. So where the caller has no
+	// mode to compare with, such a thread counts as one that asks about nothing.
+	const inIts = its === "auto" && mine === undefined ? [{ action: "*", resource: "*", effect: "allow" as const }] : (thread.permissions ?? [])
+	const why = higher ? MORE : wider([other.permissions, inIts], [own.permissions, caller.permissions ?? []])
 	return why && `This thread ${why}. ${INSTEAD}`
 }
 

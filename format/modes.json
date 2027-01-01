@@ -30,6 +30,36 @@
 		]
 	},
 	{
+		"mode": "auto",
+		"agent": [],
+		"rules": [
+			{"action":"*","resource":"*","effect":"ask"},
+			{"action":"question","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*","effect":"allow"},
+			{"action":"read","resource":"*.env","effect":"ask"},
+			{"action":"read","resource":"*.env.*","effect":"ask"},
+			{"action":"read","resource":"*.env.example","effect":"allow"},
+			{"action":"read","resource":"*.envrc","effect":"ask"},
+			{"action":"read","resource":"*.git/*config","effect":"ask"},
+			{"action":"read","resource":"*.git/*config.worktree","effect":"ask"},
+			{"action":"glob","resource":"*","effect":"allow"},
+			{"action":"grep","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*","effect":"allow"},
+			{"action":"edit","resource":"*.env","effect":"ask"},
+			{"action":"edit","resource":"*.env.*","effect":"ask"},
+			{"action":"edit","resource":"*.env.example","effect":"allow"},
+			{"action":"edit","resource":"*.envrc","effect":"ask"},
+			{"action":"edit","resource":"*.git","effect":"ask"},
+			{"action":"edit","resource":"*.git/*","effect":"ask"},
+			{"action":"edit","resource":"*.opencode/*","effect":"ask"},
+			{"action":"edit","resource":"*.claude/*","effect":"ask"},
+			{"action":"edit","resource":"*.agents/*","effect":"ask"},
+			{"action":"edit","resource":"*opencode.json","effect":"ask"},
+			{"action":"edit","resource":"*opencode.jsonc","effect":"ask"},
+			{"action":"projectile-committing","resource":"what comes after this is somebody else's","effect":"deny"}
+		]
+	},
+	{
 		"mode": "ask_first",
 		"agent": [
 			{"action":"edit","resource":"*","effect":"deny"},

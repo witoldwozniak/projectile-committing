@@ -103,11 +103,17 @@ test("the modes of the window are compared, and so is what is denied", async () 
 	for (const [mine, caller] of MODES.entries())
 		for (const [its, mode] of MODES.entries()) expect([caller, mode, (await reach(thread({ mode: caller }), thread({ mode }))) === undefined]).toEqual([caller, mode, its <= mine])
 	// The same by their rules alone, as the window writes them (crates/opencode/src/permissions.rs), for a thread without a mode.
-	const written = MODES.map((mode) => OWN[mode])
+	// "Auto" has those of "accept edits", and only the mode makes it more.
+	const written = MODES.filter((mode) => mode !== "auto").map((mode) => OWN[mode])
 	const denies = rule("shell", "gh pr merge *", "deny")
 	for (const [mine, caller] of written.entries())
 		for (const [its, permissions] of written.entries()) expect([mine, its, (await reach(thread({ permissions: [...caller, denies] }), thread({ permissions: [...permissions, denies] }))) === undefined]).toEqual([mine, its, its <= mine])
 	expect(await reach(thread({ permissions: [...FREE, rule("projectile-committing", "the end", "deny")] }), thread({ permissions: FREE }))).toBeUndefined()
+	// So a thread without a mode that asks before commands can't have one in "Auto" run them, whose rules look the same.
+	expect(await reach(thread({ permissions: OWN.accept_edits }), thread({ mode: "auto", permissions: OWN.auto }))).toContain("may do more without asking")
+	expect(await reach(thread({}), thread({ mode: "auto", permissions: OWN.auto }))).toContain("may do more without asking")
+	expect(await reach(thread({ permissions: OWN.full_access }), thread({ mode: "auto", permissions: OWN.auto }))).toBeUndefined()
+	expect(await reach(thread({ mode: "auto", permissions: OWN.auto }), thread({ permissions: OWN.accept_edits }))).toBeUndefined()
 	expect(await reach(thread({ mode: "ask_first" }), thread({ mode: "something new" }))).toBeDefined()
 	expect(await reach(thread({}), thread({}))).toBeUndefined()
 	const ask = (agent: string) => reach(thread({ mode: "ask_first" }), thread({ mode: "ask_first", agent }))

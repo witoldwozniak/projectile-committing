@@ -128,10 +128,11 @@ These limits stop accidents. They are not a wall: they look at the command's tex
 A fourth permission beside "Ask first", "Accept edits" and "Full access". Agents work without requests, and a small model looks at what could do harm before it runs ([why](decisions/0006-commands-see-everything-and-a-small-model-checks-them.md)).
 
 - **What comes first:** what the setup forbids or asks for. The small model can't lift it, and neither can a word in a message.
-- **What isn't checked:** reading, changes inside the project, and commands that the app knows only to look. Changes to what Git or OpenCode takes programs and settings from are checked.
+- **What isn't checked:** reading, changes inside the project, and commands that the app knows only to look. The user is asked about each change to what Git, OpenCode or agents take programs and settings from (`.git`, `.opencode`, `.claude`, `.agents`, `opencode.json`), as in the other permissions.
 - **What it checks:** every other command and tool. It stops deleting what was there before and can't be brought back, sending private things out, running what was just downloaded, force pushes and discarding work that isn't committed, publishing and deploying, changes to the whole computer, and turning a guard off. The list is a file of its own, in words that a person can read and change.
 - **What it is told:** what the user wrote, and what the agent did and is about to do. Not what tools gave back, and not the agent's own reasons, so that a text in a file can't talk it into anything.
 - **When it stops something:** the agent hears why and can go another way. The chat shows it in one line with "Allow it". After three in a row, or twenty in a conversation, the user is asked instead.
+- **Automations:** the user is asked about each one with a command or code when it is made in "Auto", because its runs aren't checked.
 - **When it isn't sure, gives no clear answer or can't be reached:** the user is asked. Nothing runs unchecked.
 - **Which model:** the smallest one of a provider that is connected, and the settings let the user pick. What it uses stands in "Usage" as a line of its own.
 - It lowers the risk and is no wall. The page "Environment" says so.

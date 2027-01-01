@@ -13,10 +13,11 @@ use types::tracker::{self, Change, Content, Record, Task, TaskState};
 use crate::{ProjectsHost, asks, bits, home_open, menu, settled, steady};
 
 /// The rights that a task can give, in the words of the text box.
-const RIGHTS: [(Option<PermissionMode>, &str); 4] = [
+const RIGHTS: [(Option<PermissionMode>, &str); 5] = [
     (None, "Default permissions"),
     (Some(PermissionMode::AskFirst), "Ask first"),
     (Some(PermissionMode::AcceptEdits), "Accept edits"),
+    (Some(PermissionMode::Auto), "Auto"),
     (Some(PermissionMode::FullAccess), "Full access"),
 ];
 
@@ -452,7 +453,12 @@ pub fn layer<H: ProjectsHost>(s: &H) -> Option<El> {
         set(s, |form| form.copy = copy)
     });
     fields.push(labeled(look, "Works in", places.self_start()));
-    let rights = bits::choice(look, ("task-rights", "Permissions"), &RIGHTS, form.rights, |s: &mut H, to, _| {
+    // One that isn't offered yet stands there only when the task has it already.
+    let offered = |(mode, _): &(Option<PermissionMode>, &str)| {
+        mode.is_none_or(PermissionMode::is_offered) || *mode == form.rights
+    };
+    let offered: Vec<_> = RIGHTS.into_iter().filter(offered).collect();
+    let rights = bits::choice(look, ("task-rights", "Permissions"), &offered, form.rights, |s: &mut H, to, _| {
         set(s, |form| form.rights = to)
     });
     fields.push(labeled(look, "Permissions", rights.self_start()));

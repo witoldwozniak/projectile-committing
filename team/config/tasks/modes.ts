@@ -1,4 +1,4 @@
-// The three permission modes as OpenCode's rules, for the sessions of tasks. The window has the same in
+// The four permission modes as OpenCode's rules, for the sessions of tasks. The window has the same in
 // crates/opencode/src/permissions.rs, which explains them, and modes.test.ts compares both. A task never gets more than who
 // started it: see `granted`.
 
@@ -6,8 +6,12 @@ import { allowsMore } from "../setups/compare.ts"
 import { last, type Rule } from "../setups/denied.ts"
 
 /** The one that allows the least first. */
-export const MODES = ["ask_first", "accept_edits", "full_access"] as const
+export const MODES = ["ask_first", "accept_edits", "auto", "full_access"] as const
 export type Mode = (typeof MODES)[number]
+
+/** Those that somebody can pick. "Auto" isn't among them until it is complete: the window doesn't offer it either
+ * (`PermissionMode::is_offered` in crates/types/src/agents.rs), and the tracker takes no task with it. */
+export const OFFERED: readonly Mode[] = MODES.filter((mode) => mode !== "auto")
 
 /** Where the mode stands in a session's metadata. The window reads and writes it there. */
 export const MODE = "projectile-committing-mode"
@@ -41,6 +45,32 @@ export const OWN: Record<Mode, Rule[]> = {
 		rule("edit", "*opencode.jsonc", "ask"),
 	],
 	accept_edits: [
+		rule("*", "*", "ask"),
+		rule("question", "*", "allow"),
+		rule("read", "*", "allow"),
+		rule("read", "*.env", "ask"),
+		rule("read", "*.env.*", "ask"),
+		rule("read", "*.env.example", "allow"),
+		rule("read", "*.envrc", "ask"),
+		rule("read", "*.git/*config", "ask"),
+		rule("read", "*.git/*config.worktree", "ask"),
+		rule("glob", "*", "allow"),
+		rule("grep", "*", "allow"),
+		rule("edit", "*", "allow"),
+		rule("edit", "*.env", "ask"),
+		rule("edit", "*.env.*", "ask"),
+		rule("edit", "*.env.example", "allow"),
+		rule("edit", "*.envrc", "ask"),
+		rule("edit", "*.git", "ask"),
+		rule("edit", "*.git/*", "ask"),
+		rule("edit", "*.opencode/*", "ask"),
+		rule("edit", "*.claude/*", "ask"),
+		rule("edit", "*.agents/*", "ask"),
+		rule("edit", "*opencode.json", "ask"),
+		rule("edit", "*opencode.jsonc", "ask"),
+	],
+	// The same: what is asked about here, the plugin in ../setups looks at first. Without it the user is asked.
+	auto: [
 		rule("*", "*", "ask"),
 		rule("question", "*", "allow"),
 		rule("read", "*", "allow"),
@@ -160,6 +190,7 @@ export const loosens = (agents: readonly Rule[]) => allowsMore([...agents, ...ru
 /** The mode for a task that an agent starts, or why it can't have the one that was asked for. `own` is the mode of that
  * agent's session, which the user chose. Without one, the first mode still needs a look at the rules: `loosens`. */
 export function granted(asked: Mode | undefined, own: Mode | undefined): { mode?: Mode } | { refused: string } {
+	if (asked !== undefined && !OFFERED.includes(asked)) return { refused: `A task can't get the permission mode "${asked}" yet: nobody can pick it so far. Take one of ${OFFERED.join(", ")}, or leave \`permissions\` out for the same mode as here.` }
 	if (own === undefined) {
 		// What the settings allow holds for both, and only the mode that allows the least can keep to that.
 		if (asked === undefined || asked === "ask_first") return asked ? { mode: asked } : {}
