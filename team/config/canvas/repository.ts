@@ -9,6 +9,8 @@ import { run } from "../setups/run.ts"
 import { Refusal } from "./layout.ts"
 
 const LIMIT_MS = 10_000
+/** How many letters of names are read at most. */
+const MOST_NAMES = 4 * 1024 * 1024
 const env = () => ({ ...inFront(process.env), ...OURS, LC_ALL: "C" })
 
 export class Repository {
@@ -23,6 +25,19 @@ export class Repository {
 
 	async root(): Promise<string> {
 		return (await this.#git(["rev-parse", "--show-toplevel"])).replace(/\n$/, "")
+	}
+
+	/** The files in this folder whose names end like that, in any case of their letters, and that Git knows or would take. `all`: none
+	 * is missing. `undefined`: there is no Git here. */
+	async ending(endings: string[]): Promise<{ paths: string[]; all: boolean } | undefined> {
+		const list = (...which: string[]) =>
+			run(["git", "ls-files", "-z", ...which, "--", ...endings.map((ending) => `:(icase)*${ending}`)], { cwd: this.directory, env: env(), limit: LIMIT_MS, most: MOST_NAMES })
+		// Those that it knows stand in one file. For the others it goes through all folders, which can take long.
+		const ran = await Promise.all([list("--cached"), list("--others", "--exclude-standard")])
+		if (ran.some(({ errors }) => errors.includes("not a git repository"))) return undefined
+		// Where the beginning was cut off, the first name isn't whole.
+		const names = ran.filter(({ exit }) => exit === 0).flatMap(({ out, cut }) => out.split("\0").slice(cut ? 1 : 0))
+		return { paths: [...new Set(names.filter(Boolean))], all: ran.every(({ exit, cut }) => exit === 0 && !cut) }
 	}
 
 	/** Whether the last commit has a file there. */
