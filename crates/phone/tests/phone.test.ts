@@ -127,6 +127,23 @@ async function toProjects(page: Page) {
 	await page.locator("[data-rune-a11y]").getByRole("button", { name: "lighthouse: menu" }).waitFor({ state: "attached" })
 }
 
+/** Opens one of the lists behind Home with its line there. */
+async function toList(page: Page, name: "Tasks" | "Reports") {
+	const back = page.locator("[data-rune-a11y]").getByRole("button", { name: "Back to Home" })
+	const line = async () => (await scroll(page, name), await touch(page, "button", name))
+	await insists(`the list "${name}"`, line, async () => (await back.count()) > 0)
+}
+
+/** Chooses `item` in the menu of the task `goal`, where a phone has the task's buttons. */
+const picks = (page: Page, goal: string, item: string) => async () => {
+	const found = page.locator("[data-rune-a11y]").getByRole("menuitem", { name: item, exact: true })
+	if ((await found.count()) === 0) {
+		await scroll(page, `More about ${goal}`)
+		await touch(page, "button", `More about ${goal}`)
+	}
+	await touch(page, "menuitem", new RegExp(`^${item}$`))
+}
+
 async function write(page: Page, text: string) {
 	await touch(page, "textbox", /Message #/)
 	await until("the keyboard", () => page.evaluate(() => document.activeElement?.tagName === "TEXTAREA"))
@@ -174,15 +191,20 @@ test("a message gets a reaction, and a task is started and stopped", async () =>
 	const task = await until("the task", () => kept("task"))
 	expect([task.fields.goal, task.fields.project]).toEqual(["Light the lamp", "project_lighthouse"])
 	await touch(page, "tab", /Home/)
-	await says(page, "Start: Light the lamp")
+	await toList(page, "Tasks")
+	/** The title and the state of a row come after each other there. */
+	const stands = (state: string) => says(page, `Light the lamp${state}`)
+	await stands("not started")
+	// The user wrote it here, so it can be started at once: "Start" and not "Start…".
+	const offers = (item: string) => page.locator("[data-rune-a11y]").getByRole("menuitem", { name: item, exact: true }).count()
+	await insists("the task's menu", () => touch(page, "button", "More about Light the lamp"), async () => (await offers("Start")) > 0)
+	await insists("the details", picks(page, "Light the lamp", "Show the details"), reads(page, "Start: Light the lamp"))
 
 	// The Coordinator gives it to a Worker.
 	const worker = await world.say("slow")
 	await world.record(task.id, "task", { ...task.fields, state: "working", session: worker }, task.revision)
-	await says(page, "Stop this task: Light the lamp")
-	// The worker's row comes on its own, and moves the task down.
-	await says(page, "Lamps, working")
-	await insists("the end of the work", presses(page, "Stop this task: Light the lamp"), async () => !(await works()).includes(worker))
+	await stands("working")
+	await insists("the end of the work", picks(page, "Light the lamp", "Stop"), async () => !(await works()).includes(worker))
 	await context.close()
 })
 
@@ -193,13 +215,11 @@ test("a task is started on a phone that opened no conversation yet", async () =>
 	await world.record(id, "task", task)
 	// The user hasn't seen this task yet, so what it gives the agent is shown first, and then it can be started.
 	const started = async () => (await world.records("task")).find((record) => record.id === id)!
-	for (const [button, effect] of [
-		["Start…: Clean the lens", reads(page, "Start: Clean the lens")],
-		["Start: Clean the lens", async () => (await started()).fields.state === "working"],
-	] as const) {
-		await says(page, button)
-		await insists(`what "${button}" does`, async () => (await scroll(page, button), await touch(page, "button", button)), effect)
-	}
+	await toList(page, "Tasks")
+	const button = "Start: Clean the lens"
+	await insists("what it gives", picks(page, "Clean the lens", "Start…"), reads(page, button))
+	expect((await started()).fields.state).toBe("next")
+	await insists("the start", async () => (await scroll(page, button), await touch(page, "button", button)), async () => (await started()).fields.state === "working")
 	const { fields, revision, changed } = await started()
 	expect([fields.goal, changed.by]).toEqual(["Clean the lens", "user"])
 	await world.record(id, "task", { ...fields, state: "done" }, revision)
@@ -210,6 +230,7 @@ test("a report is asked for on a phone that opened no conversation yet", async (
 	await world.say("Hello", "coordinator")
 	const { page, context } = await world.paired()
 	const before = world.model.calls.length
+	await toList(page, "Reports")
 	await says(page, "Ask for a report")
 	const asks = async () => (await scroll(page, "Ask for a report"), await touch(page, "button", "Ask for a report"))
 	await insists("the request for a report", asks, () => world.model.calls.slice(before).some(({ messages }) => messages.some(({ text }) => text.includes("Write a report."))))
@@ -471,7 +492,7 @@ test("the number on Home is how much stands there, and the app's icon has the sa
 	const { page, context } = await world.paired()
 	await page.evaluate(() => (navigator.setAppBadge = async (number) => void document.documentElement.setAttribute("data-badge", `${number}`)))
 	const counted = async (number: number) => {
-		await says(page, number > 0 ? `Home, ${number} need${number === 1 ? "s" : ""} you` : "Nothing.")
+		await says(page, number > 0 ? `Home, ${number} need${number === 1 ? "s" : ""} you` : "Nothing needs you.")
 		await until(`${number} on the icon`, async () => (await page.locator("html").getAttribute("data-badge")) === `${number}`)
 	}
 	const asks = await world.say("run")

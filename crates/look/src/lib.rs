@@ -214,15 +214,16 @@ impl Look {
             done: Color::srgb(0x4fb477),
             failed: Color::srgb(0xe55b60),
             news: Color::srgb(0xd8393f),
+            // The colors of names keep away from the yellow and the red of a state.
             tints: [
                 (0x5b67c7, 0x8d9bf0),
                 (0x4c8a5c, 0x6cc386),
-                (0xa9557b, 0xe07fa8),
+                (0xa9557b, 0xe58ec6),
                 (0x6f62b8, 0xa89bec),
                 (0x3d82ae, 0x6cb8e6),
-                (0x96713a, 0xd9ae68),
+                (0x96713a, 0xc993ea),
                 (0x3f8786, 0x68c4c2),
-                (0xa85c48, 0xe7947d),
+                (0xa85c48, 0xa5c267),
             ]
             .map(|(fill, name)| Tint { fill: Color::srgb(fill), name: Color::srgb(name) }),
             // Document, slides, design, sheet, data, whiteboard, 3D build.
@@ -364,6 +365,32 @@ mod tests {
             }
             assert!(look.waits != look.failed && look.waits != look.muted && look.failed != look.muted);
             assert!(![look.waits, look.failed, look.muted].contains(&look.done), "green is for added lines");
+        }
+    }
+
+    /// The name of an agent stands beside states all the time, and was taken for one when it was orange.
+    #[test]
+    fn no_name_has_the_color_of_a_state() {
+        /// Where a color stands on the wheel, in degrees.
+        fn hue(color: Color) -> f32 {
+            let [r, g, b] = [color.r, color.g, color.b].map(|part| part.powf(1.0 / 2.2));
+            let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+            let at = match most {
+                most if most == r => (g - b) / (most - least),
+                most if most == g => 2.0 + (b - r) / (most - least),
+                _ => 4.0 + (r - g) / (most - least),
+            };
+            (at * 60.0).rem_euclid(360.0)
+        }
+        let apart = |a: f32, b: f32| (a - b).abs().min(360.0 - (a - b).abs());
+        for look in [Look::dark(), Look::lighter()] {
+            for (at, tint) in look.tints.iter().enumerate() {
+                for state in [look.waits, look.failed] {
+                    assert!(apart(hue(tint.name), hue(state)) > 30.0, "{at} looks like {state:?}");
+                }
+                let others = look.tints.iter().skip(at + 1);
+                assert!(others.into_iter().all(|other| other.name != tint.name), "{at} has a color of its own");
+            }
         }
     }
 
