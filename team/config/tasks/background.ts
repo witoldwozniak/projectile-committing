@@ -27,6 +27,11 @@ interface Behind {
 /** Only in memory: when the server ends, so do the commands. OpenCode's own list still calls them running then. */
 export class Background {
 	readonly #all = new Map<string, Behind>()
+	/** What was heard to run in the background, by its key. OpenCode says of every command that it has ended, also of one that the
+	 * agent waited for within its turn, which leaves no result to wait for. */
+	readonly #heard = new Set<string>()
+	/** What of that has ended. A list from just before may still name it. */
+	readonly #over = new Set<string>()
 
 	of(session: string): Behind {
 		return this.#all.get(session) ?? { running: new Map(), ended: 0 }
@@ -34,14 +39,23 @@ export class Background {
 
 	/** A session has ended its turn, and this still runs. */
 	idle(session: string, work: readonly Work[]) {
-		this.#all.set(session, { ...this.of(session), running: new Map(work.map((one) => [keyOf(one), one.command ?? one.description ?? one.path ?? one.kind])) })
+		this.#all.set(session, { ...this.of(session), running: new Map(work.filter((one) => !this.#over.has(keyOf(one))).map((one) => [keyOf(one), one.command ?? one.description ?? one.path ?? one.kind])) })
 	}
 
-	/** Something has ended, in whatever way. */
-	ended(session: string, work: Work) {
+	/** OpenCode says how something of a session stands: it runs in the background, or has ended in whatever way. */
+	hears(session: string, work: Work, runs: boolean) {
+		const key = keyOf(work)
+		if (runs) {
+			this.#heard.add(key)
+			// A subagent can begin once more.
+			this.#over.delete(key)
+			return
+		}
 		const now = Date.now()
 		// A subagent's counts for the Worker too, which has it in its list.
-		for (const behind of this.#all.values()) if (behind.running.delete(keyOf(work))) behind.ended = now
+		for (const behind of this.#all.values()) if (behind.running.delete(key)) behind.ended = now
+		if (!this.#heard.delete(key)) return
+		this.#over.add(key)
 		this.#all.set(session, { ...this.of(session), ended: now })
 	}
 }

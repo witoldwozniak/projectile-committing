@@ -1702,7 +1702,7 @@ export class Manager {
 			for await (const event of ctx.event.subscribe({ types: [...types], signal: listening.signal } as any)) {
 				const { type, data, created } = event as unknown as { type: string; data: any; created: number }
 				if (type === "experimental.job.updated") {
-					if (data.info.status !== "running") this.#background.ended(data.info.sessionID, data.info)
+					this.#background.hears(data.info.sessionID, data.info, data.info.status === "running")
 					continue
 				}
 				const session = data.sessionID ?? data.form?.sessionID

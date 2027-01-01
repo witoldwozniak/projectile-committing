@@ -25,6 +25,7 @@ task of the session that made the commits.
 | `undo.ts` | Takes commits back in a worktree |
 | `duels.ts`, `names.ts` | Duels, and the names that are hidden in them |
 | `tracker.ts`, `harness.ts` | The tracker, and what is asked of OpenCode |
+| `background.ts` | What Workers left running when they ended their turn, and how many commits they made |
 | `raised.ts` | What the user said that each task gives, and which agent gave it more |
 | `policy.ts` | The options in [../opencode.json](../opencode.json): the ready-made tasks and every limit |
 
@@ -59,6 +60,20 @@ messages. The tracker and OpenCode take the same id only once. So after a kill t
 done already isn't done again. A Worker whose run ended with the server is told so and goes on, at
 most `restarts_a_day` times within a day. When the user's setting "Threads go on after a restart" is off, or nothing happened in
 it for a day, its task waits for the user instead and says why. A worktree whose commands didn't finish is removed and made again, because nobody has worked in it.
+
+A Worker that ends its turn without `task_end` is asked about it, and after `nudges` times its task counts as failed. That doesn't
+hold while something that it started still runs in the background, such as a command of the shell tool, because its result wakes the
+Worker. OpenCode lists that only when a session goes idle (the hook `experimental.idle`), and says with the event
+`experimental.job.updated` what of it has ended (`background.ts`). The result may take half a minute after that. What runs
+longer than `command_minutes` after the Worker stopped may never end, such as a development server. Then the Worker is asked
+whether it does, which counts like any other time, and the timeline and the Coordinator say so. Each answer that it still
+waits gives it that long again, until the count is full. When OpenCode ends, so do the commands, and nothing wakes the
+Worker. So it is told that and goes on, like one that was cut off in the middle of its work.
+
+The count begins anew with the user's words, with `task_go_on`, and when the Worker has made a commit since it was last asked:
+long work has several stops, and those that lie behind a commit say nothing about now. Steps alone don't count, because a Worker
+that looks at something and stops again each time would be asked forever. In a folder where others work too, it isn't known
+whose a commit is, so there it doesn't count either.
 
 An outage of the network ends no run (`network.ts`). OpenCode tries again for about a minute and a half, and Claude Code's own
 program for three. After that this plugin holds the run in OpenCode's hook `retry`, looks whether anything answers at the

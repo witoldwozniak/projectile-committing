@@ -480,6 +480,30 @@ test("a Worker isn't reminded while its command runs or the result is on its way
 		Object.assign(time, { busy: Date.now() + 1, idle: Date.now() + 2 })
 		await fake.manager.settle(session, false)
 		expect(told).toEqual([expect.stringContaining("is still open")])
+		// One that ends in the moment of the turn's end may still be in the list, and its result is on its way.
+		told.length = 0
+		// The user's word has the count begin anew.
+		await fake.manager.spoke(session, "msg_first")
+		await Bun.sleep(20)
+		Object.assign(time, { busy: Date.now() - 10 })
+		for (const status of ["running", "completed"]) fake.says("experimental.job.updated", { info: { ...command, id: "sh_3", shellID: "sh_3", status } })
+		await Bun.sleep(20)
+		await fake.manager.leaves(session, [{ ...command, shellID: "sh_3" }])
+		time.idle = Date.now() - 31_000
+		await fake.manager.settle(session, false)
+		expect(told).toEqual([])
+		// That result never came.
+		Object.assign(time, { busy: Date.now() + 1, idle: Date.now() + 2 })
+		await fake.manager.settle(session, false)
+		expect(told).toEqual([expect.stringContaining("nothing that you still have running")])
+		// A command that it waited for within its turn leaves no result to wait for.
+		told.length = 0
+		Object.assign(time, { busy: Date.now() - 10 })
+		fake.says("experimental.job.updated", { info: { ...command, id: "sh_2", shellID: "sh_2", status: "completed" } })
+		await Bun.sleep(20)
+		await fake.manager.leaves(session, [])
+		await fake.manager.settle(session, false)
+		expect(told).toHaveLength(1)
 	} finally {
 		await fake.stop()
 	}
