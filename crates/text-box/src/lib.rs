@@ -861,6 +861,17 @@ pub fn insert<H: TextBoxHost>(s: &mut H, session: &str, insert: Insert, _: &mut 
     commands::insert(s, session, insert, None);
 }
 
+/// The window closes while messages that wait in `session` are taken out of the queue and put back. They may be nowhere else
+/// then, so they are kept, and go once the harness says that it has them.
+pub fn keep_queue<H: TextBoxHost>(s: &mut H, session: &str) {
+    let waiting = s.store().talk(session).map(|talk| talk.waiting.clone()).unwrap_or_default();
+    let Some(draft) = s.text_box_mut().draft_mut(session) else { return };
+    let why = types::Refusal::Unsure("the window closed while the queue was being changed".into());
+    for types::agents::Waiting { message, .. } in waiting {
+        draft.give_back(&message.id, &message.text, &message.files, &why);
+    }
+}
+
 /// Takes out again what [`insert`] put there, unless the person has changed it.
 pub fn take_out<H: TextBoxHost>(s: &mut H, session: &str, inserted: &Insert) {
     if let Some(draft) = s.text_box_mut().draft_mut(session) {

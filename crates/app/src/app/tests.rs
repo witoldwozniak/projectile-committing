@@ -4255,6 +4255,47 @@ fn a_window_that_closes_waits_for_changes_to_the_queue() {
     }
 }
 
+/// Without a connection, or when it takes too long, they are kept until the server says that it has them.
+#[test]
+fn messages_that_were_out_of_the_queue_when_the_window_closed_are_kept() {
+    let waiting = |ids: &[&str]| Update::Queue {
+        session: ROOT.into(),
+        waiting: ids
+            .iter()
+            .map(|id| types::agents::Waiting {
+                message: types::UserMessage {
+                    id: (*id).into(),
+                    text: format!("Say {id}"),
+                    ..types::UserMessage::default()
+                },
+                when: When::Queued,
+            })
+            .collect(),
+    };
+    for on_way in [false, true] {
+        let mut app = app();
+        exists(&mut app);
+        app.store.offline = Some("It isn't running.".into());
+        app.know(waiting(&["msg_1", "msg_2"]));
+        app.hear_news(&mut Tx::default());
+        if on_way {
+            app.ask(Command::Order { session: ROOT.into(), messages: vec!["msg_2".into(), "msg_1".into()] });
+            app.store.apply(waiting(&["msg_2", "msg_1"]));
+        }
+        app.quit();
+        let kept = |app: &App| app.text_box.state.draft(ROOT).unwrap().unarrived_text();
+        if !on_way {
+            assert_eq!(kept(&app), "", "the server has them");
+            continue;
+        }
+        let mut next = window_with(Conversation::New(ROOT.into()), as_if_it_crashed(app));
+        assert_eq!(kept(&next), "Say msg_2\n\nSay msg_1");
+        next.know(waiting(&["msg_2"]));
+        next.hear_news(&mut Tx::default());
+        assert_eq!(kept(&next), "Say msg_1", "the server has the other one");
+    }
+}
+
 #[test]
 fn a_window_closes_at_once_when_all_is_saved() {
     assert_eq!(closing::asked(&mut app(), &mut Tx::default()), rune::CloseResponse::Close);

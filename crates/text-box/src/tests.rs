@@ -2353,6 +2353,23 @@ fn a_draft_is_put_aside_and_comes_back_with_everything() {
     assert_eq!(draft(&next).written(), written);
 }
 
+/// Until the saved draft names it, the file belongs to nobody that the other window knows of.
+#[test]
+fn a_saved_draft_has_its_picture_although_another_window_removes_the_file_meanwhile() {
+    let mut s = with(Look::dark(), HARBOR, "See this.");
+    s.part.keeping.files = Some(std::collections::BTreeMap::new());
+    let picture =
+        types::Attachment { name: "a.png".into(), mime: "image/png".into(), data: Some("QUJD".repeat(50_000)) };
+    crate::insert(&mut s, HARBOR, host::Insert::Attachment(picture.clone()), &mut Tx::default());
+    s.part.keeping.loses_files = true;
+    crate::aside::put(&mut s, HARBOR);
+    assert!(!s.part.keeping.loses_files && s.part.draft(HARBOR).unwrap().is_empty());
+    crate::aside::toggle(&mut s, HARBOR, &mut Tx::default());
+    let draft = s.part.draft(HARBOR).unwrap();
+    assert_eq!(draft.edit.text, "See this.");
+    assert!(draft.files.iter().map(|file| &file.file).eq([&picture]));
+}
+
 #[test]
 fn with_several_drafts_aside_one_is_picked_from_a_list() {
     let mut drawn = on(window(Look::dark(), SESSION));
