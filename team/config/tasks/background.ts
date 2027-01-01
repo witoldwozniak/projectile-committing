@@ -13,6 +13,7 @@ export interface Work {
 	path?: string
 	command?: string
 	description?: string
+	time?: { completed?: number }
 }
 
 const keyOf = ({ shellID, childSessionID, path, jobID, id }: Work) => shellID ?? childSessionID ?? path ?? jobID ?? id ?? ""
@@ -51,7 +52,8 @@ export class Background {
 			this.#over.delete(key)
 			return
 		}
-		const now = Date.now()
+		// When it ended, and not when that was heard: its result may have woken the Worker by then.
+		const now = work.time?.completed ?? Date.now()
 		// A subagent's counts for the Worker too, which has it in its list.
 		for (const behind of this.#all.values()) if (behind.running.delete(key)) behind.ended = now
 		if (!this.#heard.delete(key)) return

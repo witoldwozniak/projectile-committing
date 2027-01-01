@@ -1561,7 +1561,7 @@ export class Manager {
 		const { busy: began = 0, idle = Date.now() } = (await this.harness.session(session))?.time ?? {}
 		const minutes = this.#policy.command_minutes
 		if (running.size > 0 && Math.abs(Date.now() - idle) < minutes * MINUTE) return
-		if (running.size === 0 && Math.abs(Date.now() - ended) < ARRIVES_MS && began <= ended) return
+		if (running.size === 0 && Math.abs(Date.now() - ended) < ARRIVES_MS && began < ended) return
 		const { count, commits } = await this.#askedBefore(record, session)
 		if (count < this.#policy.nudges) {
 			// With `sent`, because the user's words begin a new count without changing the task, and OpenCode takes each id only once. The
