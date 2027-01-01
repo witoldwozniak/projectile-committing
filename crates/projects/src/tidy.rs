@@ -4,7 +4,7 @@
 //! Nothing of it is stored: each look finds out anew from what the harness and the tracker say. So a thread that works again is
 //! back at once, and a clock that was wrong for a while leaves no trace.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use rune::{El, Tx};
@@ -20,6 +20,9 @@ const RESTS: f64 = 60.0;
 /// The longest time between two looks at what is due, in seconds. A computer that slept doesn't count that time.
 const LOOKS: f64 = 600.0;
 
+/// The place of a row that came while the list was held.
+pub const LATE: usize = usize::MAX;
+
 /// Where a thread stands in the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stands {
@@ -30,17 +33,20 @@ pub enum Stands {
     Away,
 }
 
+/// Where each row was among the others, and where it stood, by its thread.
+type Places = HashMap<String, (usize, Stands)>;
+
 #[derive(Default)]
 pub struct Tidy {
     pulls: Pulls,
     /// The tracker's records changed since `pulls` was read from them.
     read: bool,
-    /// The sessions that are open, each with whether it was in the archive when it was opened.
+    /// The sessions that are open, each with whether it was in the archive when it was opened, and hasn't left that since.
     opened: Vec<(String, bool)>,
     /// When the pointer moved last, while it is on the list.
     over: Option<f64>,
-    /// How the list of this project was when the pointer came.
-    held: Option<(String, Vec<(String, Stands)>)>,
+    /// How the list of this project was when the pointer came: where each row was among the others, and where it stood.
+    held: Option<(String, Places)>,
     /// The row with the keyboard, and where it was when it got that. A channel isn't a thread, and stands nowhere.
     keyboard: Option<(String, Option<Stands>)>,
     /// The next time that a thread goes by itself, and when to look again, on the window's clock.
@@ -52,10 +58,10 @@ pub struct Tidy {
 /// What the tracker knows about pull requests and duels.
 #[derive(Default)]
 struct Pulls {
-    /// Each pull request that an event leads to, by its address: whether it was merged, and when something was last said of it.
-    said: HashMap<String, (bool, Time)>,
-    /// The pull requests that the agent of a task reviewed, by the task.
-    judged: HashMap<String, BTreeSet<String>>,
+    /// The addresses of those that were merged.
+    merged: HashSet<String>,
+    /// Those that the agent of a task reviewed, by the task.
+    judged: HashMap<String, HashSet<String>>,
     /// The tasks of duels in which the user hasn't chosen.
     open: HashSet<String>,
 }
@@ -64,14 +70,13 @@ impl Pulls {
     fn of(records: &tracker::Records) -> Pulls {
         let mut pulls = Pulls::default();
         for record in records.iter() {
-            let Content::Event(Event { task, what, leads_to: Some(LeadsTo::PullRequest(url)), at, .. }) =
-                &record.content
+            let Content::Event(Event { task, what, leads_to: Some(LeadsTo::PullRequest(url)), .. }) = &record.content
             else {
                 continue;
             };
-            let (merged, last) = pulls.said.entry(url.clone()).or_default();
-            *merged |= *what == Happened::Merged;
-            *last = (*last).max(*at);
+            if *what == Happened::Merged {
+                pulls.merged.insert(url.clone());
+            }
             if let Some(task) = task.as_ref().filter(|_| *what == Happened::Decided) {
                 pulls.judged.entry(task.clone()).or_default().insert(url.clone());
             }
@@ -111,35 +116,31 @@ fn leaves<H: ProjectsHost>(s: &H, info: &Session, state: Doing) -> Option<Time> 
     let tidy = &s.projects().tidy;
     // One that was opened out of the archive needn't leave it for that.
     let was_here = tidy.opened.iter().any(|(id, was_away)| *id == info.id && !was_away);
-    let needs_user = goes_on(s, info) == Some(TaskState::NeedsUser);
-    if !doing::is_rest(state) || state == Doing::Failed || needs_user || was_here || has_reply(s, info) {
+    let goes_on = goes_on(s, info).is_some();
+    if !doing::is_rest(state) || state == Doing::Failed || goes_on || was_here || has_reply(s, info) {
         return None;
     }
-    let left = if is_done(s, info, state) { ready(s, info) } else { info.active() + DAY };
+    let left = if is_done(s, info, state) { ready(s, info)? } else { info.active() + DAY };
     let wrote = s.projects().kept().wrote.get(&info.id);
     Some(wrote.map_or(left, |wrote| left.max(wrote + HOUR)))
 }
 
-/// From when on nothing is left to do in the thread `info`, which is done.
-fn ready<H: ProjectsHost>(s: &H, info: &Session) -> Time {
+/// From when on nothing is left to do in the thread `info`, which is done. `None` while its pull request or the user's choice in
+/// its duel waits, however long that takes. Nobody writes down that a pull request was closed, so that counts as waiting.
+fn ready<H: ProjectsHost>(s: &H, info: &Session) -> Option<Time> {
     let (records, pulls) = (&s.store().records, &s.projects().tidy.pulls);
     let Some((record, task)) = records.task_of(&info.id) else {
         // While the tasks aren't known, it may have a pull request that waits.
-        return info.active() + if asks::unsure(s).is_some() { DAY } else { HOUR };
+        return Some(info.active() + if asks::unsure(s).is_some() { DAY } else { HOUR });
     };
-    let ended = records.ended(record).unwrap_or_default().max(info.active());
     let judged = pulls.judged.get(&record.id).into_iter().flatten();
-    let all: Vec<Option<&(bool, Time)>> =
-        task.pull_requests.iter().chain(judged).map(|url| pulls.said.get(url)).collect();
+    let mut all = task.pull_requests.iter().chain(judged).peekable();
     if pulls.open.contains(&record.id) {
-        ended + DAY
-    } else if all.is_empty() {
-        ended + HOUR
-    } else if all.iter().all(|said| said.is_some_and(|(merged, _)| *merged)) {
-        Time::MIN
+        None
+    } else if all.peek().is_none() {
+        Some(records.ended(record).unwrap_or_default().max(info.active()) + HOUR)
     } else {
-        // Nobody writes down that one was closed, so it counts as waiting until nothing was said of it for a day.
-        all.into_iter().flatten().map(|(_, at)| *at).fold(ended, Time::max) + DAY
+        all.all(|url| pulls.merged.contains(url)).then_some(Time::MIN)
     }
 }
 
@@ -159,15 +160,19 @@ pub fn stands<H: ProjectsHost>(s: &H, home: &str, id: &str, now: Stands) -> Stan
 
 /// The place of `id` in the list while that is held, and where it stands.
 fn place<H: ProjectsHost>(s: &H, home: &str, id: &str) -> Option<(usize, Stands)> {
-    let (_, rows) = s.projects().tidy.held.as_ref().filter(|(held, _)| held == home)?;
-    rows.iter().position(|(row, _)| row == id).map(|at| (at, rows[at].1))
+    held(s, home)?.get(id).copied()
 }
 
-/// The place of a row among the others while the list is held. One that came meanwhile stands below them.
-pub fn order<H: ProjectsHost>(s: &H, home: &str, id: &str) -> usize {
-    match place(s, home, id) {
-        Some((at, Stands::Listed)) => at,
-        _ => usize::MAX,
+fn held<'a, H: ProjectsHost>(s: &'a H, home: &str) -> Option<&'a Places> {
+    s.projects().tidy.held.as_ref().filter(|(held, _)| held == home).map(|(_, rows)| rows)
+}
+
+/// The place of the row `id`, which stands at `stands`, among the others while the list is held. One that came meanwhile
+/// has [`LATE`]. Without the pointer all are equal.
+pub fn order<H: ProjectsHost>(s: &H, home: &str, id: &str, stands: Stands) -> usize {
+    match held(s, home) {
+        Some(rows) => rows.get(id).filter(|(_, stood)| *stood == stands).map_or(LATE, |(at, _)| *at),
+        None => 0,
     }
 }
 
@@ -199,7 +204,8 @@ fn hold<H: ProjectsHost>(s: &mut H) {
     s.projects_mut().tidy.over = Some(clock);
     let Some(home) = home_open(s) else { return };
     if s.projects().tidy.held.as_ref().is_none_or(|(held, _)| *held != home) {
-        let rows = channels::channels(s, &home).standing();
+        let rows = channels::channels(s, &home).standing().into_iter().enumerate();
+        let rows = rows.map(|(at, (id, stands))| (id, (at, stands))).collect();
         s.projects_mut().tidy.held = Some((home, rows));
     }
 }
@@ -208,7 +214,12 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update) {
     let last = |messages: &[Message]| messages.iter().filter_map(wrote).max();
     let (session, at) = match update {
         Update::Session(_) | Update::Works { .. } | Update::Gone(_) => {
-            s.projects_mut().tidy.due = None;
+            let tidy = &mut s.projects_mut().tidy;
+            tidy.due = None;
+            // It is out of the archive, also when it ends before the next frame.
+            if let Update::Works { session, works: true } = update {
+                tidy.opened.iter_mut().filter(|(id, _)| id == session).for_each(|(_, was_away)| *was_away = false);
+            }
             return;
         }
         Update::Message { session, message } => (session, wrote(message)),
@@ -282,18 +293,18 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Follows which threads are open. Returns whether that changed.
+/// Follows which threads are open, and which of them are still in the archive. Returns whether that changed.
 fn opens<H: ProjectsHost>(s: &mut H) -> bool {
-    let now = s.open_chats();
     let before = &s.projects().tidy.opened;
-    if before.iter().map(|(id, _)| id).eq(now.iter()) {
+    let is_away = |id: &String| {
+        let was_away = before.iter().find(|(known, _)| known == id).is_none_or(|(_, was_away)| *was_away);
+        was_away && s.store().session(id).is_some_and(|info| doing::is_away(s, info))
+    };
+    let opened: Vec<(String, bool)> =
+        s.open_chats().into_iter().map(|id| (is_away(&id), id)).map(|(away, id)| (id, away)).collect();
+    if *before == opened {
         return false;
     }
-    let was_away = |id: &String| match before.iter().find(|(known, _)| known == id) {
-        Some((_, was_away)) => *was_away,
-        None => s.store().session(id).is_some_and(|info| doing::is_away(s, info)),
-    };
-    let opened = now.iter().map(|id| (id.clone(), was_away(id))).collect();
     let tidy = &mut s.projects_mut().tidy;
     (tidy.opened, tidy.due) = (opened, None);
     true

@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use types::{Decided, Time};
 
+use crate::wrong;
+
 /// The name that it is kept under.
 pub const PART: &str = "projects";
 
@@ -44,6 +46,7 @@ pub struct Kept {
     /// When this was first kept. What ended before that isn't news.
     pub since: Time,
     pub timeline: Looked,
+    pub failures: wrong::Seen,
     pub updates: Updates,
     /// What each task gave when the user had their last word about it, by its id: each part by its name.
     pub agreed: BTreeMap<String, BTreeMap<String, String>>,

@@ -28,6 +28,7 @@ mod sample;
 mod scenes;
 mod settings;
 mod settled;
+mod shelf;
 mod steady;
 mod strip;
 mod task;
@@ -40,6 +41,7 @@ mod usage;
 mod waits;
 mod whence;
 mod work;
+mod wrong;
 
 use host::keys::{self, Shortcut};
 use host::{Host, Place, Scene};
@@ -98,6 +100,7 @@ pub struct State {
     /// Where the user started Git, until the answer comes.
     gits: std::collections::HashMap<types::agents::Ticket, String>,
     timeline: timeline::State,
+    shelf: shelf::Shelf,
     usage: usage::State,
     versions: settings::Versions,
     settings: settings::Page,
@@ -397,9 +400,8 @@ pub enum Provider {
     Connected,
 }
 
-/// What other parts draw on the start screen, below what waits. What is going on stands above the projects, and what
-/// was below them. What the tracker knows this part draws itself where a place is `None`. One that has nothing has no
-/// heading either.
+/// What other parts draw on the start screen. What the projects, the tracker and the harness know this part draws itself.
+/// Each list has a line on Home that opens it ([`shelf`]), and one that has nothing has no line either.
 #[derive(Default)]
 pub struct Places {
     /// A newer version of the app. It stands above everything, without a heading, and mostly there is none.
@@ -410,32 +412,8 @@ pub struct Places {
     pub overview: Option<El>,
     /// The button beside its heading.
     pub overview_action: Option<El>,
-    /// Tasks that run, and the button that asks for a report. The "Tasks" part fills it.
-    pub tasks: Option<El>,
-    /// What happened while the user was away.
-    pub timeline: Option<El>,
-    /// What the projects last reported, the user's bookmarks and reminders.
-    pub reports: Option<El>,
     /// Duels that run or wait for the choice, and which model wins how often.
     pub duels: Option<El>,
-    pub bookmarks: Option<El>,
-    pub reminders: Option<El>,
-}
-
-impl Places {
-    /// Each place that has something, with its key and its heading, from top to bottom.
-    pub fn filled(self) -> Vec<(&'static str, &'static str, El)> {
-        let all = [
-            ("overview", "Overview", self.overview),
-            ("duels", "Duels", self.duels),
-            ("tasks", "Tasks", self.tasks),
-            ("reports", "Reports", self.reports),
-            ("timeline", "What happened since you left", self.timeline),
-            ("reminders", "Reminders", self.reminders),
-            ("bookmarks", "Bookmarks", self.bookmarks),
-        ];
-        all.into_iter().filter_map(|(key, title, content)| Some((key, title, content?))).collect()
-    }
 }
 
 /// The window shows something else now: see [`comes`]. It has to call this each time, once [`Host::place`] says where.
@@ -470,6 +448,9 @@ pub fn turn_to<H: ProjectsHost>(s: &mut H, place: Place) {
     if leaves {
         settings::leave(s);
     }
+    // Whoever goes to Home wants to see what needs them.
+    let leaves = s.projects().page == Page::Home;
+    s.projects_mut().shelf.turns_to_front(leaves);
     s.projects_mut().page = match place {
         Place::Usage => Page::Usage,
         Place::Settings => Page::Settings,
@@ -477,6 +458,13 @@ pub fn turn_to<H: ProjectsHost>(s: &mut H, place: Place) {
     };
     if place == Place::Usage {
         usage::ask(s);
+    }
+}
+
+/// The user went back to where they were. When that is Home, what they had open there is open again.
+pub fn came_back<H: ProjectsHost>(s: &mut H) {
+    if s.place() == Place::Home {
+        s.projects_mut().shelf.comes_back();
     }
 }
 
@@ -750,6 +738,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     // Before what is opened counts as read: a thread stays in the list when it is opened there.
     changed |= tidy::poll(s, tx);
     changed |= read_threads(s);
+    changed |= wrong::poll(s);
     changed |= notes::poll(s, tx);
     changed |= steady::poll(s, tx);
     changed | settled::poll(s, tx)
@@ -779,6 +768,9 @@ fn read<H: ProjectsHost>(s: &mut H) {
             kept.colored = true;
             (kept.timeline.last, kept.timeline.line) = (now, now);
         });
+    }
+    if s.projects().kept().failures.since.is_none() {
+        keep(s, |kept| kept.failures.since = Some(now - bits::DAY));
     }
     s.arrange();
     // Until it hears this, the harness leaves the work alone that a restart cut off.
@@ -826,6 +818,8 @@ pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
         finder::open(s, Mode::Search, tx);
     } else if keys::SETTINGS.is(ev, tx) {
         s.go(Place::Settings, tx);
+    } else if ev.key == Key::Escape && ev.mods == rune::Mods::NONE && s.place() == Place::Home && shelf::is_open(s) {
+        shelf::close(s, tx);
     } else if keys::SWAP.is(ev, tx) && talks {
         columns::swap(s, tx);
     } else if keys::CHANNELS.is(ev, tx) && open(s).is_some() {
@@ -843,7 +837,7 @@ pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Opens the channel below the open one, or above it.
 fn next_channel<H: ProjectsHost>(s: &mut H, back: bool, tx: &mut Tx) {
     let (Some(home), Place::Session(open)) = (open(s), s.place()) else { return };
-    let all = channels::in_order(s, &home);
+    let all = channels::on_screen(s, &home);
     let at = all.iter().position(|id| *id == open);
     let next = match at {
         Some(at) if back => at.checked_sub(1),

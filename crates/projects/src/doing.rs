@@ -77,13 +77,13 @@ pub struct Sum {
     pub unsent: usize,
     pub failed: usize,
     pub replies: usize,
-    /// Threads that ended since the user looked.
-    pub done: usize,
+    /// Threads that were stopped since the user looked. One that is done told its Coordinator so, and is no news.
+    pub stopped: usize,
 }
 
 impl Sum {
     pub fn news(&self) -> bool {
-        self.waits + self.unsent + self.failed + self.replies + self.done > 0
+        self.waits + self.unsent + self.failed + self.replies + self.stopped > 0
     }
 
     pub fn add(&mut self, other: Sum) {
@@ -92,7 +92,7 @@ impl Sum {
         self.unsent += other.unsent;
         self.failed += other.failed;
         self.replies += other.replies;
-        self.done += other.done;
+        self.stopped += other.stopped;
     }
 
     /// In a few words, the most pressing first.
@@ -110,7 +110,7 @@ impl Sum {
             (Mark::Failed, self.failed, "failed"),
             (Mark::Works, self.works, "working"),
             (Mark::Quiet, self.replies, if self.replies == 1 { "new reply" } else { "new replies" }),
-            (Mark::Done, self.done, "done"),
+            (Mark::Quiet, self.stopped, "stopped"),
         ];
         let said = said.iter().filter(|(_, count, _)| *count > 0);
         said.map(|(mark, count, words)| (*mark, format!("{count} {words}"))).collect()
@@ -161,7 +161,9 @@ pub fn sums<H: ProjectsHost>(s: &H, goings: &Goings) -> HashMap<String, Sum> {
                 Doing::Works => sum.works += 1,
                 Doing::Failed if fresh => sum.failed += 1,
                 Doing::NewReply if fresh => sum.replies += 1,
-                _ if fresh => sum.done += 1,
+                _ if info.is_some_and(|info| tidy::has_reply(s, info)) => sum.replies += 1,
+                // What its task still asks is counted above.
+                _ if fresh && info.is_some_and(|info| tidy::goes_on(s, info).is_none()) => sum.stopped += 1,
                 _ => {}
             }
         }
@@ -180,6 +182,10 @@ fn is_fresh<H: ProjectsHost>(s: &H, info: Option<&Session>, state: Doing) -> boo
         // Whoever put it away has seen how it ended.
         (_, Some(info)) if settled(s, info) == Some(true) => false,
         (Doing::Works, _) => false,
+        (Doing::Idle, Some(info)) if tidy::has_reply(s, info) => true,
+        // What is done told its Coordinator so, and what rests while its task goes on has nothing to say.
+        (Doing::Idle, Some(info)) if tidy::is_done(s, info, state) => false,
+        (Doing::Idle, Some(info)) if tidy::goes_on(s, info) == Some(TaskState::Working) => false,
         (_, Some(info)) if info.parent.is_some() => {
             info.outcome.is_some() && unread(s, info) && !tidy::has_left(s, info, state)
         }
@@ -276,17 +282,17 @@ mod tests {
     /// On a project's card only the part that needs the user or failed has a color, and each part says what it is.
     #[test]
     fn each_part_of_a_sum_has_the_color_of_its_own_state() {
-        let sum = Sum { waits: 2, works: 2, unsent: 1, failed: 1, replies: 1, done: 1 };
+        let sum = Sum { waits: 2, works: 2, unsent: 1, failed: 1, replies: 1, stopped: 1 };
         let parts = sum.parts();
         let marks: Vec<Mark> = parts.iter().map(|(mark, _)| *mark).collect();
-        assert_eq!(marks, [Mark::Waits, Mark::Failed, Mark::Failed, Mark::Works, Mark::Quiet, Mark::Done]);
+        assert_eq!(marks, [Mark::Waits, Mark::Failed, Mark::Failed, Mark::Works, Mark::Quiet, Mark::Quiet]);
         let look = look::Look::dark();
         let colored = parts.iter().filter(|(mark, _)| look.state(*mark) != look.muted).map(|(_, words)| &**words);
         assert_eq!(colored.collect::<Vec<_>>(), ["2 need you", "1 not sent", "1 failed"]);
         // The line as a whole is these parts, so a span of one never colors another.
         let said: Vec<&str> = parts.iter().map(|(_, words)| &**words).collect();
         assert_eq!(sum.words(), said.join(", "));
-        assert_eq!(sum.words(), "2 need you, 1 not sent, 1 failed, 2 working, 1 new reply, 1 done");
+        assert_eq!(sum.words(), "2 need you, 1 not sent, 1 failed, 2 working, 1 new reply, 1 stopped");
         assert_eq!(Sum::default().parts(), []);
     }
 

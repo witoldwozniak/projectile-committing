@@ -22,8 +22,6 @@ const RESTS: f64 = 60.0;
 #[derive(Default)]
 pub struct Steady {
     rows: RefCell<Vec<Row>>,
-    /// How high the section above them is.
-    above: Option<f32>,
     /// How many of them were shown.
     shown: Cell<usize>,
     /// When the pointer moved last, while it is on the list.
@@ -151,21 +149,6 @@ pub fn below<H: ProjectsHost>(
         // Nothing is drawn differently for it.
         tx.live_only();
     }))
-}
-
-/// `section` stands above the list, and something comes into it all the time. While somebody is at the list it stays as high as
-/// it is, or all rows would move on.
-pub fn above<H: ProjectsHost>(s: &H, section: El) -> El {
-    let steady = &s.projects().steady;
-    let section = match steady.above.filter(|_| is_over(s)) {
-        Some(height) => section.h(height).clip_y(),
-        None => section,
-    };
-    section.on_layout_tx(|s: &mut H, [_, _, _, height]: [f32; 4], tx: &mut Tx| {
-        s.projects_mut().steady.above = Some(height);
-        // Nothing is drawn differently for it.
-        tx.live_only();
-    })
 }
 
 /// Whether the task gives something else than its row could say, because the row keeps its height.

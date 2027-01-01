@@ -1,6 +1,7 @@
 use super::*;
 use crate::kept::{Dragged, Settled, Target};
 use crate::sample;
+use crate::shelf::List;
 use host::Stage;
 use look::{Look, text};
 use rune::{Cx, col};
@@ -159,15 +160,15 @@ pub fn scenes() -> Vec<Scene> {
             edges,
             draw,
         ),
-        Scene::new("projects/threads", "Many threads are done", THREADS, |look| busy(look, 17, false), draw),
+        Scene::new("projects/threads", "Many threads are done", THREADS, |look| many_threads(look, 17, false), draw),
         Scene::new(
             "projects/threads-open",
             "The same, with those in sight",
             THREADS,
-            |look| busy(look, 17, true),
+            |look| many_threads(look, 17, true),
             draw,
         ),
-        Scene::new("projects/threads-none", "No thread is done", THREADS, |look| busy(look, 0, false), draw),
+        Scene::new("projects/threads-none", "No thread is done", THREADS, |look| many_threads(look, 0, false), draw),
         Scene::new("projects/threads-asks", "One needs the user while many are done", THREADS, asks_among_many, draw),
         Scene::new(
             "projects/threads-phone",
@@ -180,10 +181,33 @@ pub fn scenes() -> Vec<Scene> {
             "projects/threads-phone-open",
             "The same, with those in sight",
             (390.0, 844.0),
-            |look| busy(look.for_touch(), 17, true),
+            |look| many_threads(look.for_touch(), 17, true),
             list,
         ),
-        Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
+        Scene::new("projects/home", "What waits, what went wrong, what ended, and the lists", WINDOW, start, draw),
+        Scene::new("projects/home-quiet", "Home when nothing needs the user and nothing is new", WINDOW, quiet, draw),
+        Scene::new("projects/home-busy", "Home with 13 projects and much of everything", WINDOW, busy, draw),
+        Scene::new("projects/home-one", "Home with one project, after a night", WINDOW, one_night, draw),
+        Scene::new("projects/home-narrow", "Home in a narrow window", (700.0, 900.0), start, draw),
+        Scene::new("projects/home-phone", "Home on a phone", (390.0, 844.0), at_night_on_a_phone, page),
+        Scene::new("projects/home-works", "Home with what works now opened", WINDOW, works_opened, draw),
+        Scene::new("projects/home-tasks", "The tasks behind Home", WINDOW, |look| on(start(look), List::Tasks), draw),
+        Scene::new(
+            "projects/home-happened",
+            "What happened, behind Home",
+            WINDOW,
+            |look| on(start(look), List::Happened),
+            draw,
+        ),
+        Scene::new("projects/home-reports", "The reports behind Home, one of them opened", WINDOW, reports, draw),
+        Scene::new("projects/home-wrong", "Home after much went wrong", WINDOW, went_wrong, draw),
+        Scene::new(
+            "projects/home-tasks-phone",
+            "The tasks behind Home on a phone",
+            (390.0, 844.0),
+            |look| on(at_night_on_a_phone(look), List::Tasks),
+            page,
+        ),
         Scene::new(
             "projects/early",
             "A request is here before the conversation that it comes from",
@@ -332,7 +356,7 @@ pub(crate) fn edges(look: Look) -> Window {
 }
 
 /// A day with several agents at once, of which `done` are done.
-pub(crate) fn busy(look: Look, done: usize, open: bool) -> Window {
+pub(crate) fn many_threads(look: Look, done: usize, open: bool) -> Window {
     let mut stage = project(look);
     for thread in ["ses_first_room", "ses_land", "ses_night_sky", "ses_player_guide", "ses_stairs"] {
         stage.hear(Update::Gone(thread.into()));
@@ -353,7 +377,7 @@ pub(crate) fn busy(look: Look, done: usize, open: bool) -> Window {
 }
 
 fn asks_among_many(look: Look) -> Window {
-    let mut stage = busy(look, 17, false);
+    let mut stage = many_threads(look, 17, false);
     let session = Some("ses_stone_path".into());
     stage.hear(Update::Asked(types::Request { id: "per_path".into(), session, ..recordings::approval() }));
     stage
@@ -392,6 +416,121 @@ pub(crate) fn start(look: Look) -> Window {
     stage.place = Place::Home;
     poll(&mut stage, &mut Tx::default());
     stage
+}
+
+/// The user has seen what failed, and no report asks for anything.
+pub(crate) fn nothing_wrong(stage: &mut Window) {
+    let seen: Vec<String> = crate::wrong::all(stage).iter().map(|wrong| wrong.id().to_owned()).collect();
+    seen.iter().for_each(|id| crate::wrong::sees(stage, id));
+    let reports = stage.store.records.iter().filter(|record| matches!(record.content, tracker::Content::Report(_)));
+    let reports: Vec<tracker::Record> = reports.cloned().collect();
+    for mut record in reports {
+        if let tracker::Content::Report(report) = &mut record.content {
+            report.waits.clear();
+        }
+        record.revision += 1;
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+}
+
+/// Everything was answered, nobody works, and the user has seen what happened.
+pub(crate) fn quiet(look: Look) -> Window {
+    let mut stage = start(look);
+    let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+    asked.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+    stage.hear(Update::Waits(types::Waits::Known));
+    for session in ["ses_land", "ses_night_sky"] {
+        stage.hear(Update::Works { session: session.into(), works: false });
+    }
+    let records = stage.store.records.iter().cloned().map(|mut record| {
+        if let tracker::Content::Task(task) = &mut record.content
+            && matches!(task.state, tracker::TaskState::NeedsUser | tracker::TaskState::Working)
+        {
+            task.state = tracker::TaskState::Done;
+        }
+        record
+    });
+    let records = records.collect();
+    stage.hear_tracker(tracker::Update::All(records));
+    let now = stage.now;
+    keep(&mut stage, |kept| (kept.timeline.last, kept.timeline.line) = (now, now));
+    nothing_wrong(&mut stage);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// `stage` with one of the lists behind Home open.
+pub(crate) fn on(mut stage: Window, list: List) -> Window {
+    crate::shelf::show(&mut stage, list);
+    stage
+}
+
+/// More failed than Home shows at once, and one report asks for something.
+fn went_wrong(look: Look) -> Window {
+    let mut stage = start(look);
+    let task = stage.store.records.iter().find(|record| matches!(record.content, tracker::Content::Task(_)));
+    let task = task.expect("the night has tasks").clone();
+    for (at, goal) in
+        ["Draw the cellar", "Count the stairs", "Translate the signs", "Measure the lamp", "Light the yard"]
+            .into_iter()
+            .enumerate()
+    {
+        let mut record = tracker::Record { id: format!("task_wrong_{at}"), ..task.clone() };
+        if let tracker::Content::Task(task) = &mut record.content {
+            (task.goal, task.state, task.session) = (goal.into(), tracker::TaskState::Failed, None);
+        }
+        record.changed.at = stage.now - at as i64 * bits::HOUR;
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+    stage
+}
+
+fn works_opened(look: Look) -> Window {
+    let mut stage = start(look);
+    stage.part.shelf.works = true;
+    stage
+}
+
+fn reports(look: Look) -> Window {
+    let mut stage = on(start(look), List::Reports);
+    let is_report = |record: &&tracker::Record| matches!(record.content, tracker::Content::Report(_));
+    let report = stage.store.records.iter().find(is_report).expect("a project has one").id.clone();
+    crate::shelf::unfold(&mut stage, report);
+    stage
+}
+
+/// Puts back what happened in the night, which [`work`] leaves out.
+fn with_the_night(stage: &mut Window) {
+    let events = sample::night().into_iter().filter(|record| matches!(record.content, tracker::Content::Event(_)));
+    let ours = |record: &tracker::Record| {
+        record.content.project().is_some_and(|project| stage.store.records.get(project).is_some())
+    };
+    let events: Vec<_> = events.filter(ours).collect();
+    events.into_iter().for_each(|event| stage.hear_tracker(tracker::Update::Record(Box::new(event))));
+}
+
+/// Many projects, several requests, a dozen proposals, and a night with 200 events.
+pub(crate) fn busy(look: Look) -> Window {
+    let mut stage = many(look);
+    with_the_night(&mut stage);
+    for session in ["ses_garden", "ses_harbor", "ses_museum"] {
+        let id = format!("per_{session}");
+        stage.hear(Update::Asked(types::Request { id, session: Some(session.into()), ..recordings::approval() }));
+    }
+    proposes(&mut stage, 12);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+pub(crate) fn one_night(look: Look) -> Window {
+    let mut stage = one(look);
+    with_the_night(&mut stage);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+fn at_night_on_a_phone(look: Look) -> Window {
+    start(look.for_touch())
 }
 
 /// The user wrote something in a conversation of the project Garden, which was deleted while they were elsewhere.

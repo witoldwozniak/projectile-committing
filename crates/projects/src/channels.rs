@@ -31,6 +31,9 @@ pub struct Channels {
     pub main: Option<String>,
     /// The threads of the main one that aren't done.
     pub workers: Vec<String>,
+    /// How many of these came while the pointer was on the list. They are the last ones, and stand below what is done until it
+    /// leaves, so that nothing moves under it.
+    pub late: usize,
     /// The other conversations. The threads of one that aren't done follow it.
     pub others: Vec<String>,
     /// The threads that are done, by their conversation.
@@ -82,33 +85,38 @@ pub fn channels<H: ProjectsHost>(s: &H, home: &str) -> Channels {
         .or_else(|| conversations.iter().find(|info| !is_archived(s, info)).map(|info| info.id.clone()))
         .or_else(|| unheard.first().cloned());
     unheard.retain(|id| main.as_ref() != Some(id));
-    let mut sort = |info: &Session, into: fn(&mut Channels) -> &mut Vec<String>| {
-        // The threads of a channel that the user archived go with it.
-        let channel = store.session(store.root(&info.id)).filter(|root| main.as_ref() != Some(&root.id));
-        let with_channel = channel.is_some_and(|root| is_archived(s, root));
+    let stand = |info: &Session, with_channel: bool| {
         let now = match state(s, &info.id) {
             state if hides(s, info, state) || with_channel && is_rest(state) => Stands::Away,
             state if tidy::is_done(s, info, state) && !tidy::has_reply(s, info) => Stands::Done,
             _ => Stands::Listed,
         };
-        let list = match tidy::stands(s, home, &info.id, now) {
-            Stands::Away => &mut found.away,
-            Stands::Done => found.done.entry(store.root(&info.id).to_owned()).or_default(),
-            Stands::Listed => into(&mut found),
-        };
-        list.push(info.id.clone());
+        tidy::stands(s, home, &info.id, now)
     };
     let mut threads = threads(s);
     for info in &conversations {
+        let is_main = main.as_ref() == Some(&info.id);
+        // The threads of a channel that the user archived go with it.
+        let archived = !is_main && is_archived(s, info);
         let threads = threads.remove(info.id.as_str()).unwrap_or_default();
-        if main.as_ref() == Some(&info.id) {
-            threads.into_iter().for_each(|thread| sort(thread, |found| &mut found.workers));
-        } else {
-            sort(info, |found| &mut found.others);
-            threads.into_iter().for_each(|thread| sort(thread, |found| &mut found.others));
+        let threads: Vec<_> = threads.into_iter().map(|thread| (thread, stand(thread, archived))).collect();
+        // One that is only quiet stays as long as one of its threads does, which stands below it.
+        let leads = !archived && threads.iter().any(|(_, stands)| *stands != Stands::Away);
+        let own = (!is_main).then(|| (*info, if leads { Stands::Listed } else { stand(info, false) }));
+        for (one, stands) in own.into_iter().chain(threads) {
+            let list = match stands {
+                Stands::Away => &mut found.away,
+                Stands::Done => found.done.entry(info.id.clone()).or_default(),
+                Stands::Listed if is_main => &mut found.workers,
+                Stands::Listed => &mut found.others,
+            };
+            list.push(one.id.clone());
         }
     }
-    found.workers.sort_by_cached_key(|id| (tidy::order(s, home, id), rank(s, id)));
+    let order = |id: &String, stands| tidy::order(s, home, id, stands);
+    found.workers.sort_by_cached_key(|id| (order(id, Stands::Listed), rank(s, id)));
+    found.late = found.workers.iter().filter(|id| order(id, Stands::Listed) == tidy::LATE).count();
+    found.done.values_mut().for_each(|done| done.sort_by_cached_key(|id| order(id, Stands::Done)));
     found.main = main;
     found.others.splice(0..0, unheard);
     found
@@ -231,10 +239,19 @@ fn says<H: ProjectsHost>(s: &H, sessions: &[String]) -> (bool, bool) {
     (sessions.iter().any(|id| state(s, id) == Doing::Waits), sessions.iter().any(|id| fresh(s, id)))
 }
 
-/// The channels in the order they stand on screen, for the keyboard.
+/// The channels and threads that are unfolded, in the order of the list.
 pub fn in_order<H: ProjectsHost>(s: &H, home: &str) -> Vec<String> {
+    order(s, home, false)
+}
+
+/// Everything that has a row on screen, from top to bottom, for the keyboard: also what is only there because it is open.
+pub fn on_screen<H: ProjectsHost>(s: &H, home: &str) -> Vec<String> {
+    order(s, home, true)
+}
+
+fn order<H: ProjectsHost>(s: &H, home: &str, all: bool) -> Vec<String> {
     let found = channels(s, home);
-    let sections = [CHANNELS, WORKERS, AWAY].map(|name| rows(s, &found, name, false));
+    let sections = [CHANNELS, WORKERS, AWAY].map(|name| rows(s, &found, name, all));
     let threads = sections.into_iter().flatten().filter_map(|row| match row {
         Row::Session(id, _) => Some(id),
         Row::Done(..) => None,
@@ -304,7 +321,8 @@ fn rows<H: ProjectsHost>(s: &H, found: &Channels, name: &str, all: bool) -> Vec<
         }
         WORKERS => {
             let main = found.main.as_deref().map(done).unwrap_or_default();
-            found.workers.iter().filter_map(listed).chain(main).collect()
+            let (here, late) = found.workers.split_at(found.workers.len() - found.late);
+            here.iter().filter_map(listed).chain(main).chain(late.iter().filter_map(listed)).collect()
         }
         _ => {
             let away = found.away.iter().filter(|id| open || stays(id));
@@ -534,13 +552,6 @@ fn section<H: ProjectsHost>(s: &H, name: &'static str, words: &str, found: &Chan
     std::iter::once(heading).chain(rows).collect()
 }
 
-/// Whether the row of `id` is brighter than the others, because something in it is new. What is done told the Coordinator so, and
-/// is no brighter than what works.
-pub fn stands_out<H: ProjectsHost>(s: &H, id: &str) -> bool {
-    let is_done = |info| tidy::is_done(s, info, state(s, id)) && !tidy::has_reply(s, info);
-    s.place() != Place::Session(id.to_owned()) && !s.store().session(id).is_some_and(is_done) && fresh(s, id)
-}
-
 /// `main` is the conversation on top.
 fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, stands: Stands) -> El {
     let look = s.look();
@@ -550,7 +561,7 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, stands: Stands)
     let (mark, words) = if here && doing == Doing::NewReply { (Mark::Quiet, "") } else { words(s, id) };
     let (away, info) = (stands == Stands::Away, s.store().session(id));
     let is_done = info.is_some_and(|info| tidy::is_done(s, info, doing) && !tidy::has_reply(s, info));
-    let news = stands_out(s, id);
+    let news = !here && fresh(s, id);
     let color = if here || news { look.text } else { look.muted };
     let root = s.store().family.parent(id).is_none();
     let inner = !root && main != Some(s.store().root(id));
