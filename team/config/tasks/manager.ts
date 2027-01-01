@@ -1851,6 +1851,8 @@ export class Manager {
 		const answers = other ? [] : (await this.#awaits(target)).filter(({ to }) => [session, project.id].includes(to))
 		const waits: Step[] = [
 			...answers.map(({ to }) => ({ keep: { key: `awaits:${target}:${to}`, value: "" } })),
+			// The answer is on its way from here on. A turn of the one who waits that ends until it is there says nothing (`settle`).
+			...(answers.length > 0 && worker ? [{ keep: { key: `sent:${worker.id}`, value: String(Date.now()) } }] : []),
 			...(own && ["working", "needs_user"].includes(own.fields.state) ? [{ keep: { key: `awaits:${session}:${target}`, value: { to: target, at: Date.now() } } }] : []),
 		]
 		const listens = mine ?? coordinator?.id

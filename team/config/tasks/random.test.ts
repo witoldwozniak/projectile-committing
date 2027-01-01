@@ -524,6 +524,37 @@ test("an old turn that ends with an error just as the task goes on doesn't fail 
 	}
 })
 
+test("a Worker isn't reminded while the answer that it waits for is on its way", async () => {
+	const fake = pretend("answer on its way", () => 0)
+	const { records, sessions } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+		if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+		const { task, session } = started.value
+		const told: string[] = []
+		fake.manager.harness.tell = async (to, _, text) => void (to === session && told.push(text))
+		const nobody = async () => {}
+		await fake.manager.send(folder, session, "coordinator", "Red or blue?", undefined, nobody)
+		// It may end its turn until the answer comes.
+		await fake.manager.settle(session, false)
+		expect(told).toEqual([])
+		await Bun.sleep(2)
+		await fake.manager.send(folder, COORDINATOR, session, "Blue.", undefined, nobody)
+		// Delivery hasn't brought the answer yet, and somebody looks at the Worker, which has done nothing since.
+		await fake.manager.settle(session, false)
+		expect(told).toEqual([])
+		expect(records.records.get(task)!.fields.state).toBe("working")
+		// A turn that began with the answer and ends without a word is another thing.
+		await Bun.sleep(2)
+		Object.assign(sessions.get(session).time, { busy: Date.now() })
+		await fake.manager.settle(session, false)
+		expect(told).toEqual([expect.stringContaining("You stopped")])
+	} finally {
+		await fake.stop()
+	}
+})
+
 test("a Worker whose old turn ends just as the user answers it isn't reminded, and starts to count anew", async () => {
 	const fake = pretend("answers", () => 0)
 	const { records, sessions } = fake
