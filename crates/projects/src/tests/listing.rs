@@ -157,10 +157,11 @@ fn home_shows_of_a_removed_project_only_what_needs_the_user_or_is_worked_on() {
             _ => None,
         };
         let tasks: Vec<_> = stage.store.records.iter().filter_map(task).collect();
-        let mut drawn = drawn_in(stage, (1600.0, 4000.0));
-        // The timeline names some of them too.
+        let mut drawn = drawn_in(crate::scenes::on(stage, List::Tasks), (1600.0, 4000.0));
         let listed = tasks.into_iter().filter(|(id, _)| drawn.presented(&format!("task-{id}")).is_some());
         let listed: Vec<String> = listed.map(|(_, goal)| goal).collect();
+        drawn.update(|s, tx| shelf::open(s, List::Reports, tx));
+        settle(&mut drawn);
         (listed, words(&mut drawn))
     };
     let has = |listed: &[String], goal: &str| listed.iter().any(|one| one == goal);

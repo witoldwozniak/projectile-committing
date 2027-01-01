@@ -1,6 +1,6 @@
 //! How the phone is laid out: one column at a time, with tabs at the bottom. The columns are those of the window.
 
-use host::Host as _;
+use host::{Host as _, Place};
 use look::{motion, size, space, text};
 use projects::{Places, ProjectsHost as _};
 use rune::{Cx, El, Icon, Tx, col, el, icon, row};
@@ -108,7 +108,11 @@ fn tabs(s: &App) -> El {
             .gap(2.0)
             .child(picture)
             .child(rune::text(name.to_owned()).font(text::SMALL).color(color))
-            .on_press(move |s: &mut App, tx: &mut Tx| s.turn_to(tab, tx))
+            .on_press(move |s: &mut App, tx: &mut Tx| match tab {
+                // To what needs the user, whatever was open there.
+                Tab::Home => s.go(Place::Home, tx),
+                Tab::Projects | Tab::Chat => s.turn_to(tab, tx),
+            })
     };
     // As on the icon beside the projects. A phone that was just unlocked doesn't know yet whether there is more.
     let words = match (waiting, unsure) {

@@ -26,7 +26,7 @@ from.
    request stands where you write, and on Home.
 4. **You look at the result** beside the chat. Click a changed line and write a comment, and it goes to the agents.
 5. **Another agent reviews it,** and the Coordinator merges it once that one agrees and the tests have passed.
-6. **You were away?** Home says what needs you, how each project stands and what happened, in one list for all projects.
+6. **You were away?** Home says what needs you, what ended meanwhile and what works now, in all projects. The rest is one click away.
 
 You can also leave the team out and only talk with one agent.
 
@@ -52,7 +52,7 @@ You can also leave the team out and only talk with one agent.
 
 **Keeping the overview**
 
-- Tasks: start, stop and add them on Home, or add one with `/task`.
+- Tasks: start, stop and add them under "Tasks" on Home, or add one with `/task`.
 - [Duels](crates/duel/README.md): several models do the same task. You choose the best without knowing whose it is.
 - [The overview](crates/overview/README.md): a model writes a few sentences about how each project stands. It has no tools, so it can only write.
 - Limits, tokens and cost, by model, project and thread. What a provider doesn't tell is "unknown".
