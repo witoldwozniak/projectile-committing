@@ -67,7 +67,7 @@ function pretend(name: string, slow: () => number) {
 
 	let leave: () => void = () => {}
 	let server = 0
-	const said: { type: string; data: any }[] = []
+	const said: { type: string; data: any; created?: number }[] = []
 	/** A new server, with what the one before wrote down. */
 	const load = () => {
 		leave()
@@ -100,7 +100,7 @@ function pretend(name: string, slow: () => number) {
 		sessions,
 		get: storage.get,
 		/** Something happens in OpenCode. */
-		says: (type: string, data: object) => void said.push({ type, data }),
+		says: (type: string, data: object, created?: number) => void said.push({ type, data, ...(created && { created }) }),
 		manager: undefined! as Manager,
 		load,
 		/** Hears of each step that the plugin wrote down, in the middle of what it does. */
@@ -513,8 +513,15 @@ test("an old turn that ends with an error just as the task goes on doesn't fail 
 			fake.says("session.execution.failed", { sessionID: session, error: { type: "unknown", message: "The connection broke" } })
 			await Bun.sleep(100)
 			expect([way, state(), failed()]).toEqual([way, "working", 0])
-			// The turn that began with the message breaks off too, and that is said.
-			Object.assign(sessions.get(session).time, { busy: Date.now() + 1 })
+			// The turn that begins with the message is there before the end of the old one is heard.
+			const broke = Date.now()
+			await Bun.sleep(3)
+			Object.assign(sessions.get(session).time, { busy: Date.now() })
+			fake.says("session.execution.failed", { sessionID: session, error: { type: "unknown", message: "The connection broke" } }, broke)
+			await Bun.sleep(100)
+			expect([way, state(), failed()]).toEqual([way, "working", 0])
+			// That turn breaks off too, and that is said.
+			await Bun.sleep(3)
 			fake.says("session.execution.failed", { sessionID: session, error: { type: "unknown", message: "The connection broke" } })
 			await until(`the failure, ${way}`, () => state() === "failed", 5000)
 			expect([way, failed()]).toEqual([way, 1])
@@ -550,6 +557,38 @@ test("a Worker isn't reminded while the answer that it waits for is on its way",
 		Object.assign(sessions.get(session).time, { busy: Date.now() })
 		await fake.manager.settle(session, false)
 		expect(told).toEqual([expect.stringContaining("You stopped")])
+	} finally {
+		await fake.stop()
+	}
+})
+
+test("an old turn that breaks off while the Coordinator's word is still written down doesn't fail the task", async () => {
+	const fake = pretend("errors in between", () => 0)
+	const { records, sessions } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+		if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+		const { task, session } = started.value
+		await fake.manager.end(session, "done", "It is there.", "I checked.", [])
+		await fake.manager.look()
+		fake.manager.harness.tell = async () => {}
+		const state = () => records.records.get(task)!.fields.state
+		await Bun.sleep(2)
+		// The task still says that it is done, and whoever hears the error has to wait until the Coordinator's word is written down.
+		const between: string[] = []
+		fake.wrote = async (key) => {
+			if (key !== `sent:${task}` || between.length > 0) return
+			between.push(state())
+			Object.assign(sessions.get(session), { outcome: "failed" })
+			fake.says("session.execution.failed", { sessionID: session, error: { type: "unknown", message: "The connection broke" } })
+			await Bun.sleep(20)
+		}
+		await fake.manager.goOn(folder, COORDINATOR, task, "Once more")
+		fake.wrote = undefined
+		expect(between).toEqual(["done"])
+		await Bun.sleep(100)
+		expect([state(), [...records.records.values()].filter(({ fields }: any) => fields.task === task && fields.what === "failed").length]).toEqual(["working", 0])
 	} finally {
 		await fake.stop()
 	}
