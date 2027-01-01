@@ -99,6 +99,7 @@ function pretend(name: string, slow: () => number) {
 		records,
 		sessions,
 		get: storage.get,
+		set: storage.set,
 		/** Something happens in OpenCode. */
 		says: (type: string, data: object, created?: number) => void said.push({ type, data, ...(created && { created }) }),
 		manager: undefined! as Manager,
@@ -466,7 +467,7 @@ test("a Worker isn't reminded while its command runs or the result is on its way
 		await Bun.sleep(20)
 		await fake.manager.settle(session, false)
 		expect(told).toEqual([])
-		time.idle -= 61 * 60_000
+		await fake.set(`waited:${session}`, { ...(await fake.get(`waited:${session}`)), sum: 61 * 60_000 })
 		await fake.manager.settle(session, false)
 		expect(told.filter((text) => text.includes("> sleep 9"))).toHaveLength(1)
 		told.length = 0
@@ -506,6 +507,108 @@ test("a Worker isn't reminded while its command runs or the result is on its way
 		expect(told).toHaveLength(1)
 	} finally {
 		await fake.stop()
+	}
+})
+
+test("a Worker whose folder is gone is asked like any other", async () => {
+	const fake = pretend("gone", () => 0)
+	const { records, sessions } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const tree = join(home, "gone")
+		fake.manager.harness.tree = async () => (mkdirSync(tree, { recursive: true }), tree)
+		const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x", where: "worktree" })
+		if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+		const { session } = started.value
+		const told: string[] = []
+		fake.manager.harness.tell = async (_, __, text) => void told.push(text)
+		rmSync(tree, { recursive: true })
+		await Bun.sleep(2)
+		Object.assign(sessions.get(session), { outcome: "succeeded" })
+		sessions.get(session).time.idle = Date.now()
+		await fake.manager.look()
+		expect(told).toEqual([expect.stringContaining("is still open")])
+	} finally {
+		await fake.stop()
+	}
+})
+
+test("trouble with one task keeps nobody from looking after the others, and is told once", async () => {
+	const fake = pretend("trouble", () => 0)
+	const { records, sessions } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const all: { task: string; session: string }[] = []
+		for (const goal of ["Break", "Go on"]) {
+			const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal })
+			if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+			all.push(started.value)
+		}
+		const [broken, fine] = all as [(typeof all)[0], (typeof all)[0]]
+		await Bun.sleep(2)
+		Object.assign(sessions.get(fine.session), { outcome: "succeeded" })
+		sessions.get(fine.session).time.idle = Date.now()
+		const told: [string, string][] = []
+		const break_ = () => {
+			const { harness, duels } = fake.manager
+			const find = harness.session
+			harness.session = async (id: string) => {
+				if (id === broken.session) throw new Error("The lamp is broken.")
+				return find(id)
+			}
+			harness.tell = async (to, _, text) => void told.push([to, text])
+			duels.clear = async () => void cleared++
+		}
+		let cleared = 0
+		break_()
+		const troubles = () => [...records.records.values()].filter(({ fields }: any) => fields.task === broken.task && fields.why?.includes("The lamp is broken."))
+		await fake.manager.look()
+		expect(told.filter(([to, text]) => to === fine.session && text.includes("is still open"))).toHaveLength(1)
+		expect(told.filter(([to, text]) => to === COORDINATOR && text.includes("> The lamp is broken."))).toHaveLength(1)
+		expect([cleared, troubles().length]).toEqual([1, 1])
+		await fake.manager.look()
+		expect(told.filter(([to]) => to === COORDINATOR)).toHaveLength(1)
+		// Another server doesn't put it into the timeline a second time.
+		fake.load()
+		break_()
+		await fake.manager.look()
+		expect([cleared, troubles().length]).toEqual([3, 1])
+	} finally {
+		await fake.stop()
+	}
+})
+
+test("a Worker that had left something running and is told to go on after a restart isn't taken for one that was cut off", async () => {
+	for (const way of ["the Coordinator", "the user"] as const) {
+		const fake = pretend(`goes on after a restart ${way}`, () => 0)
+		const { records, sessions } = fake
+		try {
+			records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+			const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+			if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+			const { task, session } = started.value
+			await fake.manager.leaves(session, [{ kind: "shell", shellID: "sh_1", command: "serve" }])
+			await fake.manager.end(session, "done", "It is there.", "I checked.", [])
+			await fake.manager.look()
+			// All of that was before this server.
+			const before = Date.now() - 3 * 3_600_000
+			Object.assign(sessions.get(session), { outcome: "succeeded", time: { created: before, updated: before, busy: before, idle: before + 1 } })
+			fake.load()
+			const told: string[] = []
+			fake.manager.harness.tell = async (to, _, text) => void (to === session && told.push(text))
+			await Bun.sleep(2)
+			if (way === "the user") {
+				records.save("user", "event_userafter", 0, { project: PROJECT, task, who: "user", what: "started", text: "x", at: Date.now() })
+				const now = records.records.get(task)!
+				records.save("user", task, now.revision, { ...now.fields, state: "working" })
+			} else await fake.manager.goOn(folder, COORDINATOR, task, "Once more")
+			await fake.manager.look()
+			await fake.manager.look()
+			expect([way, records.records.get(task)!.fields.state]).toEqual([way, "working"])
+			expect(told.filter((text) => text.includes("OpenCode was ended"))).toEqual([])
+		} finally {
+			await fake.stop()
+		}
 	}
 })
 

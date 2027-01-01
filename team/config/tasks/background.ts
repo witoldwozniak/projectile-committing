@@ -1,6 +1,7 @@
 // What Workers have running in the background when they end their turn, such as a command of the shell tool, which tells them to
 // do so: its result wakes them. OpenCode lists it for a plugin only at that moment, and says afterwards what of it has ended.
 
+import { existsSync } from "node:fs"
 import { git } from "./undo.ts"
 
 /** As OpenCode names it when a session goes idle (`SessionIdleBackground`), and in the event about its end (`Job.Info`). */
@@ -23,6 +24,17 @@ interface Behind {
 	running: Map<string, string>
 	/** When the last of its work ended. The result comes a moment later. */
 	ended: number
+}
+
+/** How long a Worker has waited in all for what it had in the background, in milliseconds, since it last got on, was asked about
+ * it or was told to go on. One short command after another counts together, and the work in between doesn't. */
+export interface Waited {
+	sum: number
+	/** When it last stopped with something running, or 0. */
+	since: number
+	/** When it was last told to go on, and how many commits it had made when this began. */
+	sent: number
+	commits: number
 }
 
 /** Only in memory: when the server ends, so do the commands. OpenCode's own list still calls them running then. */
@@ -63,8 +75,9 @@ export class Background {
 }
 
 /** How many commits were made in a worktree. Its own log tells, so switching to other commits doesn't count, and neither do
- * those that others made. */
+ * those that others made. None in a folder that is gone, because somebody took the worktree away. */
 export async function commitsIn(folder: string): Promise<number> {
+	if (!existsSync(folder)) return 0
 	const { ok, out } = await git(folder, "log", "--walk-reflogs", "--format=%gs", "HEAD")
 	return ok ? out.split("\n").filter((line) => /^commit\b/.test(line)).length : 0
 }

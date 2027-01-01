@@ -99,6 +99,34 @@ test("a command that never ends doesn't keep a task open, and the user hears of 
 	}
 }, LIMIT)
 
+test("a Worker that starts one short command after another is asked too, unless it gets on", async () => {
+	const other = await World.start({ check_every_seconds: 1, look_every_seconds: 0.3, command_minutes: 4 / 60 })
+	try {
+		other.quiet()
+		const { folder } = await other.project("polls")
+		const coordinator = await other.session(folder)
+		const begin = async (goal: string, where: string, ...turns: object[]) => {
+			// Each result has it look once more.
+			other.answers.unshift({ model: "standin", said: `<background-result`, turns: [...turns, behind("sleep 1"), waits] as any, again: true }, { said: "is still open", turns: [behind("sleep 1"), waits], again: true }, { said: `What to do:\n> ${goal}`, turns: [behind("sleep 1"), waits] })
+			const id = /task_[0-9a-f]+/.exec(await other.use(coordinator, "task_start", { goal, where, why: "x" }))![0]
+			return { id, worker: (await other.task(id)).fields.session! }
+		}
+		const questions = async (worker: string) => (await other.messages(worker)).filter(({ text }) => text?.includes("is still open")).length
+		const { id, worker } = await begin("Poll it", "folder")
+		await until("the task to be given up", async () => (await other.task(id)).fields.state === "failed", 50_000)
+		expect(await questions(worker)).toBe(2)
+		await until("the last event", async () => (await other.events(id)).length === 4)
+		expect((await other.events(id)).map(({ what }) => what)).toEqual(["started", "decided", "decided", "failed"])
+		await until("the Coordinator to hear it", async () => (await other.messages(coordinator)).some(({ description }) => description?.startsWith("Waits: Poll it.")))
+		// One that makes a commit each time isn't held up.
+		const busy = await begin("Commit it", "worktree", { tools: [{ name: "shell", input: { command: "git commit -q --allow-empty -m Lit" } }] })
+		await Bun.sleep(12_000)
+		expect([(await other.task(busy.id)).fields.state, await questions(busy.worker)]).toEqual(["working", 0])
+	} finally {
+		await other.stop()
+	}
+}, LIMIT)
+
 test("an attempt in a duel that waits for its command isn't ended as quiet", async () => {
 	const other = await World.start({ check_every_seconds: 1, look_every_seconds: 0.3, duel: { most: 6, keep_days: 7, quiet_minutes: 3 / 60 } })
 	try {

@@ -61,19 +61,32 @@ done already isn't done again. A Worker whose run ended with the server is told 
 most `restarts_a_day` times within a day. When the user's setting "Threads go on after a restart" is off, or nothing happened in
 it for a day, its task waits for the user instead and says why. A worktree whose commands didn't finish is removed and made again, because nobody has worked in it.
 
-A Worker that ends its turn without `task_end` is asked about it, and after `nudges` times its task counts as failed. That doesn't
-hold while something that it started still runs in the background, such as a command of the shell tool, because its result wakes the
-Worker. OpenCode lists that only when a session goes idle (the hook `experimental.idle`), and says with the event
-`experimental.job.updated` what of it has ended (`background.ts`). The result may take half a minute after that. What runs
-longer than `command_minutes` after the Worker stopped may never end, such as a development server. Then the Worker is asked
-whether it does, which counts like any other time, and the timeline and the Coordinator say so. Each answer that it still
-waits gives it that long again, until the count is full. When OpenCode ends, so do the commands, and nothing wakes the
-Worker. So it is told that and goes on, like one that was cut off in the middle of its work.
+A Worker whose turn ends while its task is `working` is asked whether it is done, `nudges` times, and then its task fails. Three
+things are left out of that:
 
-The count begins anew with the user's words, with `task_go_on`, and when the Worker has made a commit since it was last asked:
-long work has several stops, and those that lie behind a commit say nothing about now. Steps alone don't count, because a Worker
-that looks at something and stops again each time would be asked forever. In a folder where others work too, it isn't known
-whose a commit is, so there it doesn't count either.
+- **A turn from before it was told to go on**, whoever told it: the Coordinator with `task_go_on`, the user with a message or by
+  starting the task again, another agent with the answer that it waited for, or a duel that it won. Its last sentence after
+  `task_end` can end in just that moment. An error or a used-up limit of such a turn doesn't count either. That holds for half a
+  minute: after it such a turn is asked about too, so that no task stays open when the message went into the old turn or never
+  came. So when a message went into a turn that then broke off, the timeline says so up to half a minute and one check later.
+- **While something that it started runs in the background**, such as a command of the shell tool, because its result wakes the
+  Worker. OpenCode lists that only when a session goes idle (the hook `experimental.idle`), and says with the event
+  `experimental.job.updated` what of it has ended (`background.ts`). The result may take half a minute after that.
+- **While it waits for the answer of another agent** ("Messages").
+
+A Worker may wait `command_minutes` in all for what it has in the background. One that looks again and again with short commands
+is woken by each, so its waits are added up, without the work in between. After that it is asked whether it leads anywhere, which
+counts like any other time, and the timeline and the Coordinator say so. Then it has that long again, until the count is full.
+When OpenCode ends, so do the commands, and nothing wakes the Worker. So it is told that and goes on, like one that was cut off
+in the middle of its work.
+
+Both counts begin anew with the user's words, with `task_go_on`, and when the Worker has made a commit since: long work has
+several stops, and those that lie behind a commit say nothing about now. Steps alone don't count, because a Worker that looks at
+something and stops again each time would go on forever. In a folder where others work too, it isn't known whose a commit is, so
+there it doesn't count either.
+
+Trouble with one task, such as an error of Git, keeps nobody from looking after the others. It is tried again with each look, and
+the timeline and the Coordinator say it once.
 
 An outage of the network ends no run (`network.ts`). OpenCode tries again for about a minute and a half, and Claude Code's own
 program for three. After that this plugin holds the run in OpenCode's hook `retry`, looks whether anything answers at the
@@ -205,13 +218,6 @@ merge that needs no waiting.
 Between agents they are posts in the tracker, which [Delivery](../../../crates/delivery/README.md) hands on, once, with who
 wrote them. It also holds back agents that start each other again and again. The plugin reads that out of `delivery.json`, tells
 their Coordinator, and has nobody begin or go on in place of a message that is held back.
-
-A Worker whose turn ends while its task is `working` is asked whether it is done, `nudges` times, and then its task fails. A turn
-that began before it was told to go on doesn't count for that, whoever told it: the Coordinator with `task_go_on`, the user with
-a message, the user by starting the task again, or another agent with the answer that it waited for. Its last sentence after
-`task_end` can end in just that moment. An error or a used-up limit of such a turn doesn't count either. That holds for half a
-minute: after it such a turn is asked about too, so that no task stays open when the message went into the old turn or never
-came. So when a message went into a turn that then broke off, the timeline says so up to half a minute and one check later.
 
 A Worker that wrote to other agents may end its turn: its task stays `working` until every answer has come. When whoever was asked
 stops without one, or after 30 minutes, the Worker is told so. A question to the user (`needs_user`) is answered by the user, in

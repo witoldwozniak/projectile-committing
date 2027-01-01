@@ -512,6 +512,8 @@ export class Duels {
 					{ keep: { key: `question:${winner}`, value: "" } },
 					{ keep: { key: `over:${winner}`, value: "" } },
 					{ keep: { key: `nudged:${winner}`, value: "0" } },
+					// The message is on its way from here on (`settle`).
+					{ keep: { key: `sent:${winner}`, value: String(Date.now()) } },
 					{ change: { as, task: winner, session, set: { state: "working" } } },
 					{ tell: { session, id: this.around.message(changed.at, id, "won"), text: won(now, parent !== undefined), label: "Your attempt was chosen", wake: true } },
 					{ keep: { key: `won:${winner}`, value: "yes" } },

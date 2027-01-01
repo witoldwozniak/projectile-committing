@@ -104,10 +104,10 @@ export function result(record: Kept<Task>, state: "done" | "failed" | "needs_use
 	return [`My task ${record.id} ${how}: ${line(record.fields.goal)}`, summary.trim(), ...(check ? [`The check: ${check.trim()}`] : []), ...(pulls.length > 0 ? [`Pull requests: ${pulls.join(", ")}`] : [])].join("\n\n")
 }
 
-/** A Worker went idle and didn't say how its task ended. `running`: what it has had in the background for so many minutes. */
+/** A Worker went idle and didn't say how its task ended. `running`: what it has in the background, after it has waited so many minutes in all. */
 export const nudge = (id: string, running: string[] = [], minutes = 0) =>
 	running.length > 0
-		? `${FROM}\nYou stopped to wait, and your task ${id} is still open. After ${minutes} minutes this still runs in the background:\n${quoted(running.map((one) => line(one, 300)).join("\n"))}\nIf it never ends by itself, such as a development server, or hangs, stop it and go on without waiting. If it only needs more time, end your turn again, and its result wakes you. If the task is done, or can't be done, call \`task_end\` and say so.`
+		? `${FROM}\nYou stopped to wait, and your task ${id} is still open. You have waited for ${minutes} minutes in all for what you have in the background, without a new commit. This runs now:\n${quoted(running.map((one) => line(one, 300)).join("\n"))}\nIf it never ends by itself, such as a development server, or hangs, stop it and go on without waiting. If you look again and again for something that doesn't come, stop that too. If it only needs more time, end your turn again, and its result wakes you. If the task is done, or can't be done, call \`task_end\` and say so.`
 		: `${FROM}\nYou stopped, and your task ${id} is still open. OpenCode knows of nothing that you still have running in the background. If the task is done, or can't be done, call \`task_end\` and say so. Otherwise go on with it.`
 
 /** What the Coordinator of another project gets. */
