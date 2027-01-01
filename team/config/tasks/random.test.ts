@@ -63,7 +63,7 @@ function pretend(name: string, slow: () => number) {
 	}
 	const sessions = new Map<string, any>([[COORDINATOR, { id: COORDINATOR, agent: "coordinator", projectID: "p", location: { directory: folder }, metadata: { [MODE]: MOST }, time: { created: Date.now(), updated: Date.now() } }]])
 	const begins = (id: string) => Object.assign(sessions.get(id), { time: { created: Date.now(), updated: Date.now(), busy: Date.now() } })
-	const options = { base: "main", duel: { most: 6, keep_days: 7, quiet_minutes: 30 }, nudges: 2, answer_minutes: 30, restarts_a_day: 10, last_words_seconds: 60, knock_after_seconds: [5], starts_an_hour: 1000, report_after_idle_minutes: 30, report_every_minutes: 45, look_every_seconds: 1_000_000, check_every_seconds: 0, ready: { builder: { where: "folder", check: "x" }, reviewer: { where: "folder", check: "x" } } }
+	const options = { base: "main", duel: { most: 6, keep_days: 7, quiet_minutes: 30 }, nudges: 2, answer_minutes: 30, command_minutes: 60, restarts_a_day: 10, last_words_seconds: 60, knock_after_seconds: [5], starts_an_hour: 1000, report_after_idle_minutes: 30, report_every_minutes: 45, look_every_seconds: 1_000_000, check_every_seconds: 0, ready: { builder: { where: "folder", check: "x" }, reviewer: { where: "folder", check: "x" } } }
 
 	let leave: () => void = () => {}
 	let server = 0
@@ -439,6 +439,47 @@ test("a Worker whose old turn ends just as it is told to go on isn't reminded", 
 		Object.assign(sessions.get(session).time, { busy: Date.now() })
 		await fake.manager.settle(session, false)
 		expect(told).toHaveLength(1)
+	} finally {
+		await fake.stop()
+	}
+})
+
+test("a Worker isn't reminded while its command runs or the result is on its way, and is after that", async () => {
+	const fake = pretend("background", () => 0)
+	const { records, sessions } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+		if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+		const { session } = started.value
+		const told: string[] = []
+		fake.manager.harness.tell = async (_, __, text) => void told.push(text)
+		const { time } = sessions.get(session)
+		const command = { kind: "shell", sessionID: session, shellID: "sh_1", command: "sleep 9" }
+		await Bun.sleep(2)
+		await fake.manager.leaves(session, [command])
+		time.idle = Date.now()
+		await fake.manager.settle(session, false)
+		// Something else that ends says nothing about this one.
+		fake.says("experimental.job.updated", { info: { ...command, id: "sh_0", shellID: "sh_0", status: "completed" } })
+		fake.says("experimental.job.updated", { info: { ...command, id: "sh_1", status: "running" } })
+		await Bun.sleep(20)
+		await fake.manager.settle(session, false)
+		expect(told).toEqual([])
+		time.idle -= 61 * 60_000
+		await fake.manager.settle(session, false)
+		expect(told.filter((text) => text.includes("> sleep 9"))).toHaveLength(1)
+		told.length = 0
+		time.idle = Date.now()
+		fake.says("experimental.job.updated", { info: { ...command, id: "sh_1", status: "completed" } })
+		await Bun.sleep(20)
+		await fake.manager.settle(session, false)
+		expect(told).toEqual([])
+		// It woke the Worker, which stops again without a word.
+		await fake.manager.leaves(session, [])
+		Object.assign(time, { busy: Date.now() + 1, idle: Date.now() + 2 })
+		await fake.manager.settle(session, false)
+		expect(told).toEqual([expect.stringContaining("is still open")])
 	} finally {
 		await fake.stop()
 	}
