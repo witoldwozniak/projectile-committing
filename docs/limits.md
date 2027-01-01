@@ -46,6 +46,11 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 
 ## The display
 
+- An agent that reads a terminal you share gets at most its newest 1000 lines or 40 kB at once. When you type in another terminal
+  of the same conversation at that moment, it may have to try again. What it has read stays in the conversation after you stop
+  sharing. Should the window crash, the terminal is private again after half a minute at most.
+- Sharing decides what the agent's tool for terminals gives it. The commands that an agent runs are programs of yours, and what those
+  could do is in ["Before you trust it"](../README.md#before-you-trust-it).
 - A PDF that needs a password isn't opened, and the text of a scan isn't recognized.
 - At most 32 MiB of a PDF's text are copied at once, which is about 15,000 full pages. The clipboard would hand over nothing of
   a longer text, so the app copies none of it and says so.

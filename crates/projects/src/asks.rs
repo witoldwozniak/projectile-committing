@@ -1152,7 +1152,7 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
     let title = rune::text(asks).font(text::NAME).color(look.text).nowrap().shrink_by(0.0).key("asks");
     // On a phone the buttons have no room beside it, and it must be read before they are touched.
     let group = || row().flex_wrap().max_w_full().items_center().gap(space::S);
-    let badge = (!in_thread).then(|| look::badge(look, home::project_of(s, record)));
+    let badge = (!in_thread).then(|| look::label(look, home::project_of(s, record)));
     let asked_for = group().child(title).children(badge);
     let stop = can_stop(s, record, task).then(|| stop(s, record, task));
     // Somebody can change the task while it is read.
@@ -1240,7 +1240,7 @@ pub fn proposals<H: ProjectsHost>(s: &H, agent: &str, tasks: &[(&Record, &Task)]
                 .items_center()
                 .gap(space::S)
                 .child(head)
-                .child(look::badge(look, home::project_of(s, tasks[0].0)))
+                .child(look::label(look, home::project_of(s, tasks[0].0)))
                 .child(reject_all(s, key, tasks)),
         )
         .children(missed)

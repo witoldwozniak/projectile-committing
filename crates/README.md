@@ -62,6 +62,9 @@ flowchart TD
   - `recordings/` has conversations as OpenCode told them, for scenes and tests.
 - **`look`** has every color, corner, size, style of text and movement (`motion.rs`), and small elements that all parts share: pictures, badges,
   buttons, marks. `Look::kit()` gives Rune's own components the same look.
+  `Look::state` gives a state its color: only what needs the user and what failed has one, and `look::mark` draws the word
+  of a state with it. No view picks `waits`, `failed` or `done` for the word of a state by itself. Counts and dots that
+  say that something waits still take `waits`.
   What has the keyboard gets its ring with `Ringed::ring`, or `ring_inside` where the edge is cut off. Nothing else sets one: a test in `look`
   reads all crates for it.
 - **`host`** is what a part can ask of the window: go somewhere, show something on the display, put words into the text

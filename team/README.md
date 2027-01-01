@@ -196,6 +196,29 @@ tool. They refuse unless all of this is true:
 - Every commit names the role and session that made it.
 - `check.yml` passed on that commit. It skips pull requests that change only Markdown, so those come to you.
 
+`merge_pull` never waits. When the tests still run, it says so and the coordinator ends its turn, so it can answer you
+meanwhile. The program then looks every 30 seconds, merges by itself once the tests have passed, and wakes the coordinator
+with the result. All of the rules above are looked at again at that moment, and not only when the merge was asked for.
+What ends the waiting without a merge, with a message that says why:
+
+- a new commit, also one that the reviewer approved, a review that asks for changes, or a conflict;
+- a test that failed. It is named, with the address of its run, as soon as it has failed, while the others still run. One
+  that the workflow allows to fail (`continue-on-error`) counts as failed too;
+- your word. The task that made the commits is mostly done by then, and the window has no "Stop" for a task that is done.
+  So delete that task, close the pull request on GitHub, or tell the coordinator to call the merge off. A task that is
+  still open can be stopped or put back, which ends the waiting too;
+- the coordinator calls it off, or its conversation is gone;
+- tests that didn't begin within 2 minutes or end within 45, and a GitHub that didn't answer in 15 minutes of trying. Time
+  in which the computer slept doesn't count. Once GitHub was asked to merge and didn't say what became of it, it is asked
+  on until it answers, because nobody can say "not merged" then.
+
+When several conversations of the coordinator ask for the same merge, the one that asked last hears of it. Calling a merge
+off after GitHub was asked for it, and before it said what became of it, asks for nothing more: the coordinator reads that
+it isn't known yet, and a message tells the end. The same holds when its conversation is gone by then.
+
+A merge that waits survives a restart, and is done once at most ([config/tasks/](config/tasks/README.md), "How everything
+happens once"). `task_list` shows those that wait.
+
 After three reviews that ask for changes, the coordinator asks you.
 
 These are rules, not walls. All roles share one GitHub token, and the builder's commands run as you on this computer, so
@@ -210,10 +233,10 @@ change the tests' workflow file.
 | `config/agents/` | What each role is told and may use. `config/roles.test.ts` tests the rights in OpenCode itself |
 | `config/opencode.json` | The branch, the workflow and the number of rounds, the ready-made tasks and their limits, and what no role may do |
 | `config/tasks/` | Tasks, messages between agents, decisions and reports ([its README](config/tasks/README.md)) |
-| `config/pull-requests/` | `review_pull` and `merge_pull`. `rules.ts` decides, `github.ts` talks to GitHub |
+| `config/pull-requests/` | `review_pull` and `merge_pull`. `rules.ts` decides, `github.ts` talks to GitHub, and `config/tasks/manager.ts` tries a merge again that waits for its tests |
 | `config/links/` | A link inside a project counts as what it leads to, and a search gives out nothing that reading asks about, in every conversation ([its README](config/links/README.md)) |
 | `config/claude-names/` | The models of a Claude subscription have their version in their names |
-| `config/canvas/` | `canvas_show`, `canvas_close` and `canvas_look`, and what the window asks. The calls are in [format/](../format/README.md). `layout.ts` splits the canvas, `files.ts` says which files may be shown, `store.ts` keeps each canvas in OpenCode's plugin storage |
+| `config/canvas/` | `canvas_show`, `canvas_close`, `canvas_look` and `canvas_read`, and what the window asks. The calls are in [format/](../format/README.md). `layout.ts` splits the canvas, `files.ts` says which files may be shown, `shares.ts` knows which terminals the user shares with the agent, `store.ts` keeps each canvas in OpenCode's plugin storage |
 | `front/` | Git for the server, which starts no program that only a repository names ([its README](front/README.md)) |
 | `config/test-server.ts` | A real OpenCode server for the tests |
 | `test-port.ts` | A port that a test's server can have, and another one when somebody else is quicker |

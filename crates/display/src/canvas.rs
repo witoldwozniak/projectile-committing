@@ -50,6 +50,15 @@ impl Side {
     }
 }
 
+/// A terminal that the user shares with the agent of the session.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Shared {
+    /// The harness's id of it.
+    pub terminal: String,
+    /// Grows when the agent wants to read it while another terminal of the session is in use.
+    pub wanted: u64,
+}
+
 /// What one session shows.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Canvas {
@@ -60,6 +69,9 @@ pub struct Canvas {
     pub front: usize,
     /// The share of the first side.
     pub ratio: f32,
+    /// Left out when there is none, and by an older plugin.
+    #[serde(default)]
+    pub shared: Vec<Shared>,
 }
 
 impl Canvas {
@@ -132,6 +144,21 @@ pub enum Ask {
         tab: String,
         until: Time,
     },
+    /// The user shares this terminal with the agent, or ends that.
+    Share {
+        terminal: String,
+        how: How,
+    },
+}
+
+/// What happens to the sharing of a terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    Start,
+    /// The window is still there. Without this it ends by itself.
+    Keep,
+    Stop,
 }
 
 /// A question about the canvas of one session. Send [`Self::command`], then tell [`Canvases::asked`].
@@ -157,6 +184,7 @@ impl Question {
             }
             Ask::Move { tab, side, before: None } => ("move", json!({"session": session, "tab": tab, "side": side})),
             Ask::Terminal { tab, id } => ("terminal", json!({"session": session, "tab": tab, "id": id})),
+            Ask::Share { terminal, how } => ("share", json!({"session": session, "terminal": terminal, "how": how})),
             Ask::TypingIn { tab, until } => ("typing", json!({"session": session, "tab": tab, "until": until})),
         };
         let (session, directory, method) = (session.clone(), self.directory.clone(), method.to_owned());
@@ -330,6 +358,12 @@ impl Canvases {
         self.get(session).is_some_and(|canvas| canvas.tabs().any(|one| one.id == tab && one.closed))
     }
 
+    /// How often the agent wanted this terminal, when the user shares it.
+    pub fn shared(&self, session: &str, terminal: &str) -> Option<u64> {
+        let shared = &self.get(session)?.shared;
+        shared.iter().find(|one| one.terminal == terminal).map(|one| one.wanted)
+    }
+
     /// Whether nobody has seen what an agent showed in this tab.
     pub fn is_unseen(&self, session: &str, tab: &str) -> bool {
         self.unseen.get(session).is_some_and(|unseen| unseen.contains(tab))
@@ -444,6 +478,9 @@ mod tests {
             ("close", Ask::Close { tab: "3".into() }, vec!["1"]),
             ("show-terminal", show(Item::Terminal { name: "Terminal 1".into(), id: None }, false), vec!["4"]),
             ("terminal", Ask::Terminal { tab: "4".into(), id: "pty_lamps".into() }, vec!["4"]),
+            ("share", Ask::Share { terminal: "pty_lamps".into(), how: How::Start }, vec!["4"]),
+            ("share-keep", Ask::Share { terminal: "pty_lamps".into(), how: How::Keep }, vec!["4"]),
+            ("share-stop", Ask::Share { terminal: "pty_lamps".into(), how: How::Stop }, vec!["4"]),
             ("move", Ask::Move { tab: "4".into(), side: 0, before: Some("1".into()) }, vec!["4"]),
         ];
         for (name, ask, front) in asks {
@@ -455,6 +492,8 @@ mod tests {
             assert!(example["request"]["path"].as_str().unwrap().contains(&format!("canvas/{method}?")), "{name}");
             let canvas = Canvas::parse(&example["response"]["body"]["output"]).unwrap();
             assert_eq!(canvas.sides.iter().map(|side| &*side.front().id).collect::<Vec<_>>(), front, "{name}");
+            let shares = canvas.shared.iter().any(|one| one.terminal == "pty_lamps");
+            assert_eq!(shares, ["share", "share-keep"].contains(&name), "{name}");
         }
     }
 

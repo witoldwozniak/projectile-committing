@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { GitHub, repositoryOf } from "./github.ts"
-import { merge, review, signedBy, type Ledger, type Policy, type Standing, type Waiting } from "./rules.ts"
+import { GitHub, repositoryOf, Unanswered } from "./github.ts"
+import { type Book, merge, Pending, review, signedBy, type Ledger, type Policy, type Standing, type Waiting } from "./rules.ts"
 
 const FIRST = "a".repeat(40)
 const SECOND = "b".repeat(40)
 const policy: Policy = { base: "main", check: "check.yml", rounds: 3 }
-const quick: Waiting = { every: 1, start: 20, finish: 60 }
+const quick: Waiting = { every: 1, start: 20, finish: 60, silent: 60, answer: 1000 }
 const signed = (session: string) => `Do a thing\n\nWhy it matters.\n\nRole: builder\nSession: ${session}`
 const signal = new AbortController().signal
 const reviewer = { agent: "reviewer", session: "ses_reviewer", signal }
@@ -28,9 +28,14 @@ function fakeGitHub() {
 		},
 		commits: [{ sha: FIRST, commit: { message: signed("ses_builder") } }],
 		/** What each look at the check finds. The last one stays. */
-		runs: [{ status: "completed", conclusion: "success" as string | null, html_url: "https://github.test/run" }] as
-			| { status: string; conclusion: string | null; html_url: string }[],
+		runs: [{ id: 1, status: "completed", conclusion: "success" as string | null, html_url: "https://github.test/run" }] as
+			| { id?: number; status: string; conclusion: string | null; html_url: string }[],
+		/** The checks of the run, or nothing when GitHub doesn't tell them. */
+		jobs: undefined as { name: string; status: string; conclusion: string | null; html_url: string }[] | undefined,
 		refuseReviews: false,
+		/** The answer to a merge breaks off in the middle. */
+		breakMerge: false,
+		onJobs: undefined as (() => unknown) | undefined,
 		onRun: undefined as (() => Promise<unknown>) | undefined,
 		reviews: [] as any[],
 		merges: [] as any[],
@@ -51,6 +56,8 @@ function fakeGitHub() {
 				const run = state.runs.length > 1 ? state.runs.shift() : state.runs[0]
 				return Response.json({ workflow_runs: run ? [run] : [] })
 			}
+			if (path.startsWith("GET actions/runs/")) state.onJobs?.()
+			if (path.startsWith("GET actions/runs/") && state.jobs) return Response.json({ jobs: state.jobs })
 			if (path === "POST pulls/7/reviews") {
 				if (state.refuseReviews) return new Response("line isn't part of the diff", { status: 422 })
 				state.reviews.push(await request.json())
@@ -58,6 +65,7 @@ function fakeGitHub() {
 			}
 			if (path === "PUT pulls/7/merge") {
 				state.merges.push(await request.json())
+				if (state.breakMerge) return new Response(new ReadableStream({ start: (stream) => stream.enqueue(new TextEncoder().encode('{"sha": "')), pull: (stream) => stream.error(new Error("broken")) }))
 				return Response.json({ sha: "c".repeat(40) })
 			}
 			return new Response("not found", { status: 404 })
@@ -82,6 +90,8 @@ afterEach(() => fake.server.stop(true))
 const judge = (verdict: "approved" | "changes", commit = FIRST, caller = reviewer) =>
 	review(fake.github, policy, ledger, { pull: 7, commit, verdict, summary: "Looked at it." }, caller)
 const land = () => merge(fake.github, policy, ledger, { pull: 7 }, coordinator, quick)
+/** The same later, for a merge that was asked for `ago` milliseconds before, at the commit `head`. */
+const landLater = (ago: number, head = FIRST) => merge(fake.github, policy, ledger, { pull: 7 }, coordinator, quick, undefined, { at: Date.now() - ago, head })
 
 function push(sha: string, message = signed("ses_builder")) {
 	fake.state.pull.head.sha = sha
@@ -132,7 +142,7 @@ describe("merge", () => {
 		expect(fake.state.merges).toEqual([])
 	})
 
-	test("waits for tests that still run", async () => {
+	test("says that the tests still run instead of waiting, and merges once they have passed", async () => {
 		await judge("approved")
 		const html_url = "https://github.test/run"
 		fake.state.runs = [
@@ -140,9 +150,59 @@ describe("merge", () => {
 			{ status: "in_progress", conclusion: null, html_url },
 			{ status: "completed", conclusion: "success", html_url },
 		]
-		await land()
+		const began = Date.now()
+		const first = await land().catch((problem) => problem)
+		expect(first).toBeInstanceOf(Pending)
+		expect([first.run, first.pull.head.sha]).toEqual([html_url, FIRST])
+		await expect(landLater(1)).rejects.toBeInstanceOf(Pending)
+		expect(fake.state.merges).toEqual([])
+		await landLater(2)
+		expect(Date.now() - began).toBeLessThan(2000)
 		expect(fake.state.runQueries).toHaveLength(3)
 		expect(fake.state.merges).toHaveLength(1)
+	})
+
+	test("a check that failed is named at once, while the others still run", async () => {
+		await judge("approved")
+		fake.state.runs = [{ id: 5, status: "in_progress", conclusion: null, html_url: "https://github.test/run" }]
+		fake.state.jobs = [
+			{ name: "team (kills)", status: "completed", conclusion: "failure", html_url: "https://github.test/job/1" },
+			{ name: "check", status: "completed", conclusion: "success", html_url: "https://github.test/job/2" },
+			{ name: "whole", status: "in_progress", conclusion: null, html_url: "https://github.test/job/3" },
+		]
+		for (const attempt of [land, () => landLater(1)]) {
+			const said = await attempt().catch((problem) => problem)
+			expect(said).not.toBeInstanceOf(Pending)
+			expect(said.message).toBe(`"team (kills)" (https://github.test/job/1) failed on ${FIRST}, while other checks of check.yml still run. The builder has to look: https://github.test/run`)
+		}
+		// While none has failed, it waits.
+		fake.state.jobs = fake.state.jobs.slice(1)
+		await expect(land()).rejects.toBeInstanceOf(Pending)
+		// At the end of the run, the ones that failed are named too.
+		fake.state.runs = [{ id: 5, status: "completed", conclusion: "failure", html_url: "https://github.test/run" }]
+		fake.state.jobs = [{ name: "tracker", status: "completed", conclusion: "timed_out", html_url: "https://github.test/job/4" }]
+		await expect(land()).rejects.toThrow(`ended with "failure" on ${FIRST}, in "tracker" (https://github.test/job/4). The builder has to look: https://github.test/run`)
+		expect(fake.state.merges).toEqual([])
+	})
+
+	test("a merge that waited isn't done at another commit than it was asked for, whoever approved that one", async () => {
+		await judge("approved")
+		push(SECOND)
+		await judge("approved", SECOND)
+		await expect(landLater(1)).rejects.toThrow(`has a new commit, ${SECOND}, since its merge was asked for at ${FIRST}`)
+		expect(fake.state.merges).toEqual([])
+		// Asked for anew, it is merged.
+		await land()
+		expect(fake.state.merges[0].sha).toBe(SECOND)
+	})
+
+	test("a merge that waited and was done before a kill is said as done, and not done again", async () => {
+		await judge("approved")
+		Object.assign(fake.state.pull, { state: "closed", merged: true, merge_commit_sha: "c".repeat(40) })
+		expect(await landLater(1)).toBe(`Merged as ${"c".repeat(40)}. https://github.test/pull/7`)
+		await expect(landLater(1, SECOND)).rejects.toThrow("is merged already")
+		await expect(land()).rejects.toThrow("is merged already")
+		expect(fake.state.merges).toEqual([])
 	})
 
 	test.each(["failure", "cancelled", "skipped", "timed_out"])("tests that end with %s stop the merge", async (conclusion) => {
@@ -155,9 +215,13 @@ describe("merge", () => {
 	test("tests that never start or never finish stop the merge", async () => {
 		await judge("approved")
 		fake.state.runs = []
-		await expect(land()).rejects.toThrow("didn't run")
+		// GitHub needs a moment after a push.
+		await expect(land()).rejects.toBeInstanceOf(Pending)
+		await expect(landLater(10)).rejects.toBeInstanceOf(Pending)
+		await expect(landLater(20)).rejects.toThrow("didn't run")
 		fake.state.runs = [{ status: "in_progress", conclusion: null, html_url: "https://github.test/run" }]
-		await expect(land()).rejects.toThrow("haven't finished")
+		await expect(landLater(20)).rejects.toBeInstanceOf(Pending)
+		await expect(landLater(60)).rejects.toThrow("haven't finished")
 		expect(fake.state.merges).toEqual([])
 	})
 
@@ -192,13 +256,67 @@ describe("merge", () => {
 		await expect(merge(fake.github, policy, ledger, { pull: 8 }, coordinator, quick)).rejects.toThrow("hasn't approved")
 	})
 
-	test("stopping the agent ends the wait", async () => {
+	test("stopping the agent ends the call", async () => {
 		await judge("approved")
-		fake.state.runs = [{ status: "in_progress", conclusion: null, html_url: "https://github.test/run" }]
 		const stop = new AbortController()
-		const waiting = merge(fake.github, policy, ledger, { pull: 7 }, { ...coordinator, signal: stop.signal }, { every: 60_000, start: 1, finish: 60_000 })
-		setTimeout(() => stop.abort(new Error("stopped")), 20)
-		await expect(waiting).rejects.toThrow("stopped")
+		fake.state.onRun = async () => stop.abort(new Error("stopped"))
+		await expect(merge(fake.github, policy, ledger, { pull: 7 }, { ...coordinator, signal: stop.signal }, quick)).rejects.toThrow("stopped")
+		expect(fake.state.merges).toEqual([])
+	})
+
+	test("stopping the agent while the checks are read ends the call, and nothing waits", async () => {
+		await judge("approved")
+		fake.state.runs = [{ id: 5, status: "in_progress", conclusion: null, html_url: "https://github.test/run" }]
+		const stop = new AbortController()
+		fake.state.onJobs = () => stop.abort(new Error("stopped"))
+		const said = await merge(fake.github, policy, ledger, { pull: 7 }, { ...coordinator, signal: stop.signal }, quick).catch((problem) => problem)
+		expect(said).not.toBeInstanceOf(Pending)
+		expect(said.message).toBe("stopped")
+	})
+
+	test("the user's word is asked for right before the merge, after everything that takes time", async () => {
+		await judge("approved")
+		let stopped = false
+		const asked: string[][] = []
+		const book: Book = {
+			makers: async () => ["ses_builder"],
+			before: async () => {},
+			after: async () => "",
+			judged: async () => {},
+			wanted: async (makers) => {
+				asked.push(makers)
+				if (stopped) throw new Error("The user stopped it.")
+			},
+		}
+		// While GitHub is asked about the checks, which comes after the look at who made the commits.
+		fake.state.onRun = async () => void (stopped = true)
+		await expect(merge(fake.github, policy, ledger, { pull: 7 }, coordinator, quick, book, { at: Date.now(), head: FIRST })).rejects.toThrow("The user stopped it.")
+		expect(asked).toEqual([["ses_builder"]])
+		expect(fake.state.merges).toEqual([])
+	})
+
+	test("an answer to the merge that breaks off is no refusal: what became of it isn't known", async () => {
+		await judge("approved")
+		fake.state.breakMerge = true
+		const outcomes: unknown[] = []
+		const book: Book = { makers: async () => ["ses_builder"], before: async () => {}, after: async (_, outcome) => (outcomes.push(outcome), ""), judged: async () => {} }
+		const said = await merge(fake.github, policy, ledger, { pull: 7 }, coordinator, quick, book).catch((problem) => problem)
+		expect(said).toBeInstanceOf(Unanswered)
+		expect(outcomes).toEqual(["unsure"])
+		expect(fake.state.merges).toHaveLength(1)
+	})
+
+	test("a GitHub that is down or asked too often is told apart from one that says no", async () => {
+		await judge("approved")
+		const answers = [new Response("down", { status: 502 }), new Response("slow down", { status: 429 }), new Response("limit", { status: 403, headers: { "x-ratelimit-remaining": "0" } }), new Response("no", { status: 403 })]
+		const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => answers.shift()! })
+		const there = new GitHub("own/repo", "secret", `http://127.0.0.1:${other.port}`)
+		try {
+			for (const unanswered of [true, true, true, false]) expect((await there.pull(7, signal).catch((problem) => problem)) instanceof Unanswered).toBe(unanswered)
+		} finally {
+			await other.stop(true)
+		}
+		expect((await new GitHub("own/repo", "secret", "http://127.0.0.1:1").pull(7, signal).catch((problem) => problem)) instanceof Unanswered).toBe(true)
 	})
 })
 

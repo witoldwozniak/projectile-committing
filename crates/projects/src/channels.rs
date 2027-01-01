@@ -499,16 +499,18 @@ fn row_end(button: El) -> El {
 }
 
 /// What stands before a channel's name. It moves while the agent works: dots while a tool runs, a breath while it thinks.
+/// The movement says so, and no color.
 fn sign<H: ProjectsHost>(s: &H, id: &str, doing: Doing, color: rune::Color) -> El {
     let look = s.look();
     let place = row().size(16.0, 22.0).shrink_by(0.0).center().gap(2.0);
     if doing == Doing::Works && runs_tool(s, id) {
-        let dots = (0..3).map(|at| el().size(3.0, 3.0).radius(1.5).fill(look.link).looping(motion::runs(at)));
+        let dots =
+            (0..3).map(|at| el().size(3.0, 3.0).radius(1.5).fill(look.state(Mark::Works)).looping(motion::runs(at)));
         return place.children(dots);
     }
     let hash = rune::text("#").font(text::BODY);
     if doing == Doing::Works {
-        place.child(hash.color(look.link).looping(motion::THINKS))
+        place.child(hash.color(look.state(Mark::Works)).looping(motion::THINKS))
     } else {
         place.child(hash.color(color))
     }
