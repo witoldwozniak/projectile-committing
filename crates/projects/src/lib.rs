@@ -274,6 +274,11 @@ pub trait ProjectsHost: Host {
     /// Has the words of the search `query` marked in the message that opens next.
     fn marks(&mut self, query: &str);
 
+    /// Whether the user has the work of the agents shown in the chat of `session`, beside the messages.
+    fn shows_work(&self, session: &str) -> bool;
+
+    fn show_work(&mut self, session: &str, shows: bool);
+
     /// Whether projects are summed up without a click. `None`: this window has no overview, so nothing is set there.
     fn sums_up(&self) -> Option<bool> {
         None

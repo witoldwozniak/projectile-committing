@@ -21,6 +21,7 @@ and add a word here before you use a new one.
 | **permissions** | What an agent may do without a request: "Ask first", "Accept edits", "Auto", "Full access" | rights, mode |
 | **needs you** | Only you can say how it continues: a request, a question, a choice | waits for you |
 | **working** | An agent is at it right now | works, running, busy |
+| **work** | What an agent does on the way to its words: steps, thoughts, changed files. "Show work", "Hide work" | details, activity, tool calls |
 | **not started** | Nobody has begun it | next |
 | **queued** | It is sent once the agent is done with what it does now | pending |
 | **stopped** | It ended before it was finished, and can continue | stands still, broke off |

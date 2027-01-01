@@ -13,6 +13,12 @@ impl ProjectsHost for Window {
     fn marks(&mut self, query: &str) {
         self.kept.insert("marks".into(), query.into());
     }
+    fn shows_work(&self, session: &str) -> bool {
+        self.kept.get("work").is_some_and(|shown| shown == session)
+    }
+    fn show_work(&mut self, session: &str, shows: bool) {
+        self.kept.insert("work".into(), if shows { session.into() } else { serde_json::Value::Null });
+    }
     // As the overview keeps it.
     fn sums_up(&self) -> Option<bool> {
         Some(self.kept.get("overview").is_none_or(|kept| kept["only_on_click"] != true))
