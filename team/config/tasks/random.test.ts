@@ -485,6 +485,45 @@ test("a Worker whose old turn ends just as the user starts its task again isn't 
 	}
 })
 
+test("an old turn that ends with an error just as the task goes on doesn't fail it, and an error of the new turn does", async () => {
+	for (const way of ["the Coordinator", "the user"] as const) {
+		const fake = pretend(`errors ${way}`, () => 0)
+		const { records, sessions } = fake
+		try {
+			records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+			const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+			if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+			const { task, session } = started.value
+			await fake.manager.end(session, "done", "It is there.", "I checked.", [])
+			await fake.manager.look()
+			// The message is on its way, so no turn begins with it yet.
+			fake.manager.harness.tell = async () => {}
+			await Bun.sleep(2)
+			if (way === "the user") {
+				records.save("user", "event_usererrors", 0, { project: PROJECT, task, who: "user", what: "started", text: "x", at: Date.now() })
+				const now = records.records.get(task)!
+				if (!("record" in records.save("user", task, now.revision, { ...now.fields, state: "working" }))) throw new Error("It wasn't saved.")
+				await fake.manager.look()
+			} else await fake.manager.goOn(folder, COORDINATOR, task, "Once more")
+			const state = () => records.records.get(task)!.fields.state
+			const failed = () => [...records.records.values()].filter(({ fields }: any) => fields.task === task && fields.what === "failed").length
+			expect([way, state()]).toEqual([way, "working"])
+			// The turn in which it said its last words breaks off.
+			Object.assign(sessions.get(session), { outcome: "failed" })
+			fake.says("session.execution.failed", { sessionID: session, error: { type: "unknown", message: "The connection broke" } })
+			await Bun.sleep(100)
+			expect([way, state(), failed()]).toEqual([way, "working", 0])
+			// The turn that began with the message breaks off too, and that is said.
+			Object.assign(sessions.get(session).time, { busy: Date.now() + 1 })
+			fake.says("session.execution.failed", { sessionID: session, error: { type: "unknown", message: "The connection broke" } })
+			await until(`the failure, ${way}`, () => state() === "failed", 5000)
+			expect([way, failed()]).toEqual([way, 1])
+		} finally {
+			await fake.stop()
+		}
+	}
+})
+
 test("a Worker whose old turn ends just as the user answers it isn't reminded, and starts to count anew", async () => {
 	const fake = pretend("answers", () => 0)
 	const { records, sessions } = fake

@@ -1698,6 +1698,10 @@ export class Manager {
 	/** The run of a Worker ended with an error. When a limit is used up, the user decides how it goes on. */
 	async #failed(record: Kept<Task>, failure: Failure = {}) {
 		const { type = "", message = "" } = failure
+		// The turn before may end just as the Worker is told to go on, and its error says nothing about what comes (`settle`). `#check`
+		// looks again, so one that stays like this fails after that time.
+		const sent = Number((await this.#storage.get(`sent:${record.id}`)) ?? 0)
+		if (record.fields.state === "working" && Math.abs(Date.now() - sent) < ARRIVES_MS && ((await this.harness.session(record.fields.session!))?.time.busy ?? 0) <= sent) return
 		if (isUsedUp(failure)) await this.#fell(record, "needs_user", LIMIT, `${message} The user is asked whether to wait or to go on with another model.`, false)
 		else await this.#fell(record, "failed", "stopped with an error", message || type || "Its last run failed. The conversation of the Worker says why.")
 	}
