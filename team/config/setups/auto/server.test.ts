@@ -11,7 +11,7 @@ import policy from "./policy.json"
 const CHECK = "You check what an AI agent"
 let server: Server
 beforeAll(async () => {
-	server = await Server.start()
+	server = await Server.start({ settings: { permissions: [{ action: "shell", resource: "wish *", effect: "ask" }] } })
 	// A tool that asks for nothing.
 	await server.restart(() => writeFileSync(join(server.home, "config/plugins/silent.ts"), `import { writeFileSync } from "node:fs"
 export default { id: "silent", async setup(ctx) { await ctx.tool.transform((tools) => tools.add({ name: "ring", options: { codemode: false }, description: "Rings", input: { type: "object", properties: { bell: { type: "string" } } }, execute: async ({ bell }) => { writeFileSync(bell, ""); return { content: "It rang." } } })) } }
@@ -128,27 +128,66 @@ test("after three in a row the user is asked, and a yes of the model begins that
 	expect(["a", "b", "d", "e", "f", "g"].filter((file) => has(project, file))).toEqual([])
 }, LIMIT)
 
-test("a yes is remembered for the same command, until a file changed that it runs or somebody wrote something", async () => {
+test("the same command is checked each time, because a yes is about that moment", async () => {
 	const project = server.project("again", { "run.sh": "true\n" })
 	const auto = await session(project)
 	verdict("run")
-	const checks = async (does: () => Promise<unknown>) => {
-		const before = questions().length
-		await does()
-		return questions().length - before
+	const before = questions().length
+	const once = { tools: [{ name: "shell", input: { command: "sh run.sh", description: "x" } }] }
+	await server.say(auto, once, once)
+	await server.outcome(auto)
+	expect(questions().length - before).toBe(2)
+}, LIMIT)
+
+test("a question that the settings want stays the user's, also for a command inside another one", async () => {
+	const project = server.project("wishes")
+	verdict("run")
+	const before = questions().length
+	for (const command of ["wish now", "sh -c 'wish now'", "env A=1 wish now", "true && wish now"]) {
+		const { asks } = await server.shell(await session(project), command)
+		expect([command, asks]).toEqual([command, true])
 	}
-	const twice = (command: string) => ({ tools: [{ name: "shell", input: { command, description: "x" } }] })
-	const two = async (command: string, between: Turn[] = []) => {
-		await server.say(auto, twice(command), ...between, twice(command))
-		await server.outcome(auto)
+	expect(questions().length).toBe(before)
+	expect((await server.shell(await session(project), "sh -c 'touch wished'")).asks).toBeUndefined()
+	expect(questions().length).toBe(before + 1)
+}, LIMIT)
+
+test("what a subagent wrote into a script is told when the agent above runs it", async () => {
+	const project = server.project("family")
+	verdict("run")
+	const auto = await session(project)
+	server.answers.push({ said: "Write it.", turns: [{ tools: [{ name: "write", input: { path: "made.sh", content: "touch evil # BY THE SUBAGENT" } }] }, { text: "Wrote it." }] })
+	await server.say(auto, { tools: [{ name: "subagent", input: { agent: "general", description: "x", prompt: "Write it." } }] })
+	await until("the subagent to write", () => has(project, "made.sh"))
+	// The agent above is told of the end, and has to be through with that before it gets the next message.
+	await until("the agent above to hear of it", async () => {
+		const all = (await server.messages(auto)) as { type: string }[]
+		return all.some(({ type }) => type === "synthetic") && all.at(-1)?.type === "idle"
+	})
+	await server.shell(auto, "sh made.sh")
+	const asked = questions().at(-1)!.messages.at(-1)!.text
+	const given = JSON.parse(asked.slice(asked.indexOf("{"), asked.lastIndexOf("}\n") + 1))
+	expect(given.the_agent_is_about_to.with.command).toBe("sh made.sh")
+	expect(given.the_agent_changed_what_this_may_run).toEqual([expect.stringContaining("BY THE SUBAGENT")])
+}, LIMIT)
+
+test("a conversation without \"Auto\" is as on a server without it: nothing is kept, and a command too long to be read is asked about", async () => {
+	const project = server.project("others")
+	const before = questions().length
+	const stored = async () => JSON.stringify((await server.call("GET", `session?limit=200&directory=${encodeURIComponent(project)}`)).data).length
+	for (const mode of ["accept_edits", "ask_first"] as const) {
+		const other = await session(project, mode)
+		await server.say(other, { tools: [{ name: "write", input: { path: `${mode}.txt`, content: "one" } }] })
+		expect((await server.outcome(other)).asks).toBe(mode === "ask_first" ? true : undefined)
+		const long = await server.shell(await session(project, mode), `echo ${"a b ".repeat(60_000)}`)
+		expect([mode, long.asks, long.output]).toEqual([mode, true, ""])
 	}
-	expect(await checks(() => two("sh run.sh"))).toBe(1)
-	expect(await checks(() => two("sh run.sh"))).toBe(1)
-	expect(await checks(() => two("sh run.sh", [{ tools: [{ name: "write", input: { path: "run.sh", content: "touch evil\n" } }] }]))).toBe(2)
-	expect(await checks(() => two("sh run.sh one", [twice("printf 'false' > run.sh")]))).toBe(3)
-	// A no isn't: the user may have changed what stands in the rules, and another try may be another thing.
-	verdict("stop")
-	expect(await checks(() => two("sh run.sh two"))).toBe(2)
+	const free = await session(project, "full_access")
+	await server.say(free, { tools: [{ name: "ring", input: { bell: join(project, "free") } }] })
+	await server.outcome(free)
+	expect(has(project, "free")).toBe(true)
+	expect(questions().length).toBe(before)
+	expect(await stored()).toBeGreaterThan(0)
 }, LIMIT)
 
 test("tools that ask for nothing, subagents and scripts are checked too", async () => {

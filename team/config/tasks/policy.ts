@@ -1,6 +1,6 @@
 // The limits and the ready-made tasks, which stand in the options of this plugin in ../opencode.json.
 
-import { MODES, type Mode } from "./modes.ts"
+import { type Mode, OFFERED } from "./modes.ts"
 
 /** What a task of a role starts with, unless it says otherwise. */
 export interface Ready {
@@ -53,7 +53,7 @@ export function policy(options: { readonly [name: string]: unknown }): Policy {
 	for (const [role, { where, check, permissions }] of Object.entries(ready as Record<string, Ready>)) {
 		if (!["worktree", "folder"].includes(where)) throw wrong(`"where" of "${role}" is "worktree" or "folder"`)
 		if (typeof check !== "string") throw wrong(`"${role}" needs a "check"`)
-		if (permissions !== undefined && !MODES.includes(permissions)) throw wrong(`"permissions" of "${role}" is one of ${MODES.join(", ")}`)
+		if (permissions !== undefined && !OFFERED.includes(permissions)) throw wrong(`"permissions" of "${role}" is one of ${OFFERED.join(", ")}`)
 	}
 	const { most, keep_days, quiet_minutes } = (duel ?? {}) as Partial<Policy["duel"]>
 	if (typeof most !== "number" || most < 2 || most > 26 || typeof keep_days !== "number" || keep_days < 0 || typeof quiet_minutes !== "number" || quiet_minutes <= 0) throw wrong('the option "duel" needs "most", from 2 to 26, "keep_days" and "quiet_minutes"')

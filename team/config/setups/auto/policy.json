@@ -1,6 +1,7 @@
 {
 	"about": "The limits of the check for \"Auto\" (auto.ts). What it stops stands in stops.md.",
 	"wait_ms": 10000,
+	"mode_ms": 2000,
 	"late_at_most": 3,
 	"in_a_row": 3,
 	"in_all": 20,

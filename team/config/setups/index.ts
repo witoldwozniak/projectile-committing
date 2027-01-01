@@ -9,7 +9,7 @@ import { withoutFront } from "../../front/front.ts"
 import { modeOf } from "../tasks/modes.ts"
 import { Auto, CHECKS, LEFT, smallest, system } from "./auto/auto.ts"
 import policy from "./auto/policy.json"
-import type { Message, Said } from "./auto/told.ts"
+import { type Kept, type Message, summedUp, type Words, words } from "./auto/told.ts"
 import type { Automation } from "./automations.ts"
 import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
@@ -310,20 +310,17 @@ const plugin: Plugin.Plugin = {
 				mode: async (session) => modeOf((await sessionOf(session)).metadata),
 				parent: async (session) => (await sessionOf(session)).parentID,
 				messages: async (session) => (await ctx.session.context({ sessionID: session } as any)) as unknown as Message[],
-				said: async (session, now) => {
+				said: async (session, messages) => {
 					const name = `auto-said:${session}`
-					const before = ((await ctx.storage.get(name)) ?? []) as unknown as Said[]
-					const all = [...before.filter(({ id }) => !now.some((one) => one.id === id)), ...now].slice(-policy.messages)
+					const before = ((await ctx.storage.get(name)) ?? { all: [], more: false }) as unknown as Words
+					const now = words(Array.isArray(before.all) ? before.all : [], messages)
+					// What was left out before the conversation was summed up is still left out.
+					const all = { all: now.all, more: now.more || (summedUp(messages) !== undefined && before.more === true) }
 					if (JSON.stringify(all) !== JSON.stringify(before)) await ctx.storage.set(name, all as any)
 					return all
 				},
-				changed: async (session, files) => {
-					const name = `auto-changed:${session}`
-					const before = ((await ctx.storage.get(name)) ?? []) as unknown as string[]
-					const all = [...new Set([...before, ...files])]
-					if (all.length > before.length) await ctx.storage.set(name, all)
-					return all
-				},
+				kept: async (family) => ((await ctx.storage.get(`auto-kept:${family}`)) ?? undefined) as unknown as Kept | undefined,
+				keep: async (family, kept) => void (await ctx.storage.set(`auto-kept:${family}`, kept as any)),
 				ask: async (prompt, model) => {
 					const models = listed(await ctx.model.list()) as { id: string; providerID: string; variants?: { id: string }[] }[]
 					const small = smallest(models, model.providerID) ?? models.find(({ id, providerID }) => id === model.id && providerID === model.providerID)
@@ -341,9 +338,8 @@ const plugin: Plugin.Plugin = {
 					const why = await outOfReach(event).catch((problem) => `What that thread may do can't be told: ${problem instanceof Error ? problem.message : problem}`)
 					if (why) throw new Error(why)
 				}
-				await auto.begins(event)
-				// Many tools never ask, so nobody would look at them.
-				if (auto.isSilent(event.tool, servers.has((event.info?.options as { namespace?: string } | undefined)?.namespace ?? ""), event.input)) {
+				// Many tools never ask, so nobody would look at them. Only in "Auto": for all others this is one look at the mode, now and then.
+				if ((await auto.begins(event)) && auto.isSilent(event.tool, servers.has((event.info?.options as { namespace?: string } | undefined)?.namespace ?? ""), event.input)) {
 					const verdict = await auto.silent(event)
 					if (verdict?.effect === "deny") throw new Error(verdict.why)
 					if (verdict?.effect === "ask") {
@@ -407,7 +403,7 @@ const plugin: Plugin.Plugin = {
 				await limits(event)
 				// Whoever wants a question says why. One without a reason comes from the mode alone.
 				if (event.effect !== "ask" || event.message) return
-				const verdict = await auto.asked(event, (await actor(event.sessionID, event.agent)).rules)
+				const verdict = await auto.asked(event, async () => (await actor(event.sessionID, event.agent)).rules)
 				if (!verdict) return
 				event.effect = verdict.effect
 				if (verdict.effect !== "allow") event.message = verdict.why
@@ -486,6 +482,9 @@ const plugin: Plugin.Plugin = {
 			// Variables and secrets
 
 			prepare = async (event) => {
+				// What "Auto" let run is about the files as they were then.
+				const changed = auto.changedSince(event.command)
+				if (changed) throw new Error(changed)
 				const base = { ...event.env }
 				const want = wanted.get(event.command)
 				let shell: () => string

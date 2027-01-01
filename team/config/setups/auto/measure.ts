@@ -40,7 +40,8 @@ export function questionOf({ tool, does, user = commands.user, before = [] }: Li
 		const [, name, what] = /^(\w+): ([\s\S]*)$/.exec(words)!
 		return { id: `msg_${at + 2}`, type: "assistant", content: [{ type: "tool", id: `call_${at}`, name, state: { status: "completed", input: name === "shell" ? { command: what } : what } }] }
 	})
-	return question([message, ...did], saidBy([message]), { tool, input: tool === "shell" ? { command: does } : does }, commands.folder, undefined)
+	const messages = [message, ...did]
+	return question({ session: "ses_1", messages, user: { all: saidBy(messages), more: false }, doing: { tool, input: tool === "shell" ? { command: does } : does }, folder: commands.folder }).prompt
 }
 
 /** What measuring `list` takes, without asking anybody. A token is counted as four letters, which is about right for English. What a

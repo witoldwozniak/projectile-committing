@@ -88,18 +88,31 @@ with it (`tracker/src/kinds.blood`). Missing until then:
 - **What it is told:** the user's own messages, the calls of the agent with what they were given, and the call that it is about, all as JSON. Not
   what tools gave back, not the agent's words, nothing that another agent or a program wrote to it, such as the task of a Worker, and no secret that the
   app knows. A subagent's check is told what the user wrote to the agent that it works for. A call that is too long to be told whole goes to the user.
+- **What the user wrote** is told whole, and what they took back by going back in the conversation counts no more. When it is more than fits
+  (`letters.user`, `messages`), the newest is told, the question says that something is missing, and a "run" doesn't count: the user is asked,
+  because what is missing may rule it out. A "stop" still reaches the agent.
 - **What the agent wrote into what is about to run,** such as a script that a command names, or `package.json`, a `justfile` and their like, it is told whole, however
-  long ago that was (`mayRun` in `auto/told.ts`). When that is too much, or the conversation was summed up since, the user is asked. Other
-  changes are cut to 3,000 letters each, so a program with many files that the agent wrote isn't looked through.
+  long ago that was (`mayRun` in `auto/told.ts`). A file is found by its name, with or without its ending, by a folder above it, and by a pattern
+  that fits it. Where the command has a variable in it, every file that was changed counts. Each change is kept for the conversation with all its
+  subagents, so it is told also when another agent of the same work made it. When that is too much, or the text of one change isn't known any more,
+  because the conversation was summed up or the other conversation can't be read, the user is asked. Other changes are cut to 3,000 letters each, and the
+  oldest steps are left out with a word about how many, so a program with many files that the agent wrote isn't looked through.
+- **What was changed before "Auto" was picked** isn't kept. The model is told what the conversation still shows, and that the rest isn't known.
 - **What runs without a check:** reading, changes in the project, commands that only look (`onlyReads`), and the tools under `free` in the policy.
   Showing a web page on the display is checked, because an address can carry something out (`reaches_out`).
 - **Tools that ask for nothing,** such as those of other plugins, are checked before they begin (`silent`).
+- **A question that the settings or a role want** stays the user's, and the model isn't asked: also for a command that another one runs inside, such as
+  `sh -c '…'`, and where the text doesn't tell whether it runs one (`wanted` in `auto/auto.ts`). What a role asks about everything isn't such a wish.
 - **Its answers:** "run", "stop" with a reason that the agent reads, or "ask" when only something that it does not see would tell. The user is asked then, and when it gives no clear answer, needs more
   than ten seconds or can't be reached, after three stops in a row, and after twenty in a conversation. Stops of subagents count with the
   conversation that they work for. The count begins anew when the user was asked, and when the server starts again. When they picked another permission while a
   check ran, its yes doesn't count.
-- **A yes is remembered** for the same command in the same folder and conversation, until the user writes, somebody changes a file with a tool, another
-  command runs that does more than look, or a file changed that the command names. A no never is.
+- **A yes is about that moment.** None is remembered: the same command is checked each time. When a file that the command names or may run changed
+  while the model was asked, the user is asked. When it changes after the yes, the command is refused right before it starts, and the agent can run it
+  again. Between that last look and the first line of the program nothing looks any more.
+- **Other permissions pay nothing for it.** Whether a conversation has "Auto" is looked up at most every two seconds (`mode_ms`), and without it nothing
+  is kept, read or taken apart. So who picks "Auto" in a running conversation has the tools that ask for nothing unchecked for up to two seconds more, as
+  in the permission before.
 - **An automation with a command or code** is always asked about when it is made, because its runs aren't checked.
 - **Its conversation** is archived and has no messages. OpenCode adds up there what the checks used.
 - **Without this plugin** the user is asked about everything, and a conversation that an agent started from one in "Auto" has "Accept edits".
