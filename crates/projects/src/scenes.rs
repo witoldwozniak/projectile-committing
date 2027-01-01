@@ -1,6 +1,7 @@
 use super::*;
 use crate::kept::{Dragged, Settled, Target};
 use crate::sample;
+use crate::shelf::List;
 use host::Stage;
 use look::{Look, text};
 use rune::{Cx, col};
@@ -28,6 +29,18 @@ impl ProjectsHost for Window {
     }
     fn stands_on(&self, place: &Place) -> String {
         if matches!(place, Place::Accounts(_)) { "Harbor Garden Orchard".into() } else { String::new() }
+    }
+    // As the window has it: a line of another part among ours.
+    fn more_settings(&self) -> Vec<crate::MoreSettings> {
+        let open = look::button(&self.look, "open-set-up", "Open").label("Open Set up");
+        vec![crate::MoreSettings {
+            key: "set-up",
+            title: "Set up",
+            about: "What the app needs from this computer, and what is missing.",
+            words: "install installed programs email".into(),
+            within: Some("agents"),
+            content: open,
+        }]
     }
     fn arrange(&mut self) {
         // What a scene opened without a conversation stays, unless it was taken off the list.
@@ -158,7 +171,30 @@ pub fn scenes() -> Vec<Scene> {
             edges,
             draw,
         ),
-        Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
+        Scene::new("projects/home", "What waits, what went wrong, what ended, and the lists", WINDOW, start, draw),
+        Scene::new("projects/home-quiet", "Home when nothing needs the user and nothing is new", WINDOW, quiet, draw),
+        Scene::new("projects/home-busy", "Home with 13 projects and much of everything", WINDOW, busy, draw),
+        Scene::new("projects/home-one", "Home with one project, after a night", WINDOW, one_night, draw),
+        Scene::new("projects/home-narrow", "Home in a narrow window", (700.0, 900.0), start, draw),
+        Scene::new("projects/home-phone", "Home on a phone", (390.0, 844.0), at_night_on_a_phone, page),
+        Scene::new("projects/home-works", "Home with what works now opened", WINDOW, works_opened, draw),
+        Scene::new("projects/home-tasks", "The tasks behind Home", WINDOW, |look| on(start(look), List::Tasks), draw),
+        Scene::new(
+            "projects/home-happened",
+            "What happened, behind Home",
+            WINDOW,
+            |look| on(start(look), List::Happened),
+            draw,
+        ),
+        Scene::new("projects/home-reports", "The reports behind Home, one of them opened", WINDOW, reports, draw),
+        Scene::new("projects/home-wrong", "Home after much went wrong", WINDOW, went_wrong, draw),
+        Scene::new(
+            "projects/home-tasks-phone",
+            "The tasks behind Home on a phone",
+            (390.0, 844.0),
+            |look| on(at_night_on_a_phone(look), List::Tasks),
+            page,
+        ),
         Scene::new(
             "projects/early",
             "A request is here before the conversation that it comes from",
@@ -213,10 +249,63 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/usage", "Limits, banked resets, tokens and cost", (1300.0, 900.0), usage, draw),
         Scene::new("projects/usage-phone", "The same on a phone", (375.0, 1100.0), usage_on_a_phone, page),
         Scene::new("projects/old-limits", "Limits that couldn't be read again", (1300.0, 500.0), old_limits, draw),
-        Scene::new("projects/settings", "The settings", (1300.0, 1500.0), settings, draw),
-        Scene::new("projects/settings-wide", "The settings in three columns", (2400.0, 1000.0), settings, draw),
-        Scene::new("projects/settings-narrow", "The settings in one column", (700.0, 1000.0), settings, draw),
-        Scene::new("projects/settings-found", "What fits the words of a search", (1300.0, 500.0), found, draw),
+        Scene::new("projects/settings", "The settings: the list, and the first section", WIDE, settings, draw),
+        Scene::new("projects/settings-agents", "The section for agents", WIDE, |look| section(look, "agents"), draw),
+        Scene::new("projects/settings-explained", "The same with its explanations shown", WIDE, explained, draw),
+        Scene::new(
+            "projects/settings-projects",
+            "The projects as a table",
+            WIDE,
+            |look| section(look, "projects"),
+            draw,
+        ),
+        Scene::new("projects/settings-one", "The same with one project", WIDE, one_project, draw),
+        Scene::new(
+            "projects/settings-notifications",
+            "Notifications and sounds",
+            WIDE,
+            |look| section(look, "notifications"),
+            draw,
+        ),
+        Scene::new(
+            "projects/settings-versions",
+            "Versions, one of them newer",
+            WIDE,
+            |look| section(look, "versions"),
+            draw,
+        ),
+        Scene::new("projects/settings-wide", "The settings in a very wide window", (2400.0, 900.0), settings, draw),
+        Scene::new("projects/settings-narrow", "A narrow window has the list first", NARROW, settings, draw),
+        Scene::new(
+            "projects/settings-narrow-agents",
+            "And then the section, with the way back",
+            NARROW,
+            |look| section(look, "agents"),
+            draw,
+        ),
+        Scene::new(
+            "projects/settings-narrow-projects",
+            "The table without its headings",
+            NARROW,
+            |look| section(look, "projects"),
+            draw,
+        ),
+        Scene::new("projects/settings-phone", "The list on a phone", PHONE, |look| settings(look.for_touch()), page),
+        Scene::new(
+            "projects/settings-phone-general",
+            "A section on a phone",
+            PHONE,
+            |look| section(look.for_touch(), "general"),
+            page,
+        ),
+        Scene::new(
+            "projects/settings-phone-projects",
+            "The projects on a phone",
+            PHONE,
+            |look| section(look.for_touch(), "projects"),
+            page,
+        ),
+        Scene::new("projects/settings-found", "What fits the words of a search", (1300.0, 600.0), found, draw),
         Scene::new("projects/palette", "The command palette", (1300.0, 800.0), palette, draw),
         Scene::new("projects/waiting", "The palette while a question waits", (1300.0, 600.0), waiting, draw),
         Scene::new("projects/search", "The search", (1300.0, 800.0), search, draw),
@@ -333,6 +422,121 @@ pub(crate) fn start(look: Look) -> Window {
     stage.place = Place::Home;
     poll(&mut stage, &mut Tx::default());
     stage
+}
+
+/// The user has seen what failed, and no report asks for anything.
+pub(crate) fn nothing_wrong(stage: &mut Window) {
+    let seen: Vec<String> = crate::wrong::all(stage).iter().map(|wrong| wrong.id().to_owned()).collect();
+    seen.iter().for_each(|id| crate::wrong::sees(stage, id));
+    let reports = stage.store.records.iter().filter(|record| matches!(record.content, tracker::Content::Report(_)));
+    let reports: Vec<tracker::Record> = reports.cloned().collect();
+    for mut record in reports {
+        if let tracker::Content::Report(report) = &mut record.content {
+            report.waits.clear();
+        }
+        record.revision += 1;
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+}
+
+/// Everything was answered, nobody works, and the user has seen what happened.
+pub(crate) fn quiet(look: Look) -> Window {
+    let mut stage = start(look);
+    let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+    asked.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+    stage.hear(Update::Waits(types::Waits::Known));
+    for session in ["ses_land", "ses_night_sky"] {
+        stage.hear(Update::Works { session: session.into(), works: false });
+    }
+    let records = stage.store.records.iter().cloned().map(|mut record| {
+        if let tracker::Content::Task(task) = &mut record.content
+            && matches!(task.state, tracker::TaskState::NeedsUser | tracker::TaskState::Working)
+        {
+            task.state = tracker::TaskState::Done;
+        }
+        record
+    });
+    let records = records.collect();
+    stage.hear_tracker(tracker::Update::All(records));
+    let now = stage.now;
+    keep(&mut stage, |kept| (kept.timeline.last, kept.timeline.line) = (now, now));
+    nothing_wrong(&mut stage);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// `stage` with one of the lists behind Home open.
+pub(crate) fn on(mut stage: Window, list: List) -> Window {
+    crate::shelf::show(&mut stage, list);
+    stage
+}
+
+/// More failed than Home shows at once, and one report asks for something.
+fn went_wrong(look: Look) -> Window {
+    let mut stage = start(look);
+    let task = stage.store.records.iter().find(|record| matches!(record.content, tracker::Content::Task(_)));
+    let task = task.expect("the night has tasks").clone();
+    for (at, goal) in
+        ["Draw the cellar", "Count the stairs", "Translate the signs", "Measure the lamp", "Light the yard"]
+            .into_iter()
+            .enumerate()
+    {
+        let mut record = tracker::Record { id: format!("task_wrong_{at}"), ..task.clone() };
+        if let tracker::Content::Task(task) = &mut record.content {
+            (task.goal, task.state, task.session) = (goal.into(), tracker::TaskState::Failed, None);
+        }
+        record.changed.at = stage.now - at as i64 * bits::HOUR;
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+    stage
+}
+
+fn works_opened(look: Look) -> Window {
+    let mut stage = start(look);
+    stage.part.shelf.works = true;
+    stage
+}
+
+fn reports(look: Look) -> Window {
+    let mut stage = on(start(look), List::Reports);
+    let is_report = |record: &&tracker::Record| matches!(record.content, tracker::Content::Report(_));
+    let report = stage.store.records.iter().find(is_report).expect("a project has one").id.clone();
+    crate::shelf::unfold(&mut stage, report);
+    stage
+}
+
+/// Puts back what happened in the night, which [`work`] leaves out.
+fn with_the_night(stage: &mut Window) {
+    let events = sample::night().into_iter().filter(|record| matches!(record.content, tracker::Content::Event(_)));
+    let ours = |record: &tracker::Record| {
+        record.content.project().is_some_and(|project| stage.store.records.get(project).is_some())
+    };
+    let events: Vec<_> = events.filter(ours).collect();
+    events.into_iter().for_each(|event| stage.hear_tracker(tracker::Update::Record(Box::new(event))));
+}
+
+/// Many projects, several requests, a dozen proposals, and a night with 200 events.
+pub(crate) fn busy(look: Look) -> Window {
+    let mut stage = many(look);
+    with_the_night(&mut stage);
+    for session in ["ses_garden", "ses_harbor", "ses_museum"] {
+        let id = format!("per_{session}");
+        stage.hear(Update::Asked(types::Request { id, session: Some(session.into()), ..recordings::approval() }));
+    }
+    proposes(&mut stage, 12);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+pub(crate) fn one_night(look: Look) -> Window {
+    let mut stage = one(look);
+    with_the_night(&mut stage);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+fn at_night_on_a_phone(look: Look) -> Window {
+    start(look.for_touch())
 }
 
 /// The user wrote something in a conversation of the project Garden, which was deleted while they were elsewhere.
@@ -492,6 +696,35 @@ pub(crate) fn settings(look: Look) -> Window {
     stage.settings.muted.insert(sample::folder("Orchard"));
     turn_to(&mut stage, Place::Settings);
     stage.place = Place::Settings;
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// The sizes of the scenes of the settings.
+const WIDE: (f32, f32) = (1300.0, 900.0);
+const NARROW: (f32, f32) = (700.0, 900.0);
+const PHONE: (f32, f32) = (390.0, 800.0);
+
+/// The settings with the section `key` open.
+fn section(look: Look, key: &str) -> Window {
+    let mut stage = settings(look);
+    settings::open_at(&mut stage, Some(key));
+    stage
+}
+
+fn explained(look: Look) -> Window {
+    let mut stage = section(look, "agents");
+    settings::explain(&mut stage);
+    stage
+}
+
+/// Somebody with one project.
+fn one_project(look: Look) -> Window {
+    let mut stage = Stage::new(State::default(), look, &recordings::lighthouse(), Place::Settings);
+    stage.store.arrange(&[]);
+    stage.part.attach(std::sync::Arc::new(|| {}));
+    turn_to(&mut stage, Place::Settings);
+    settings::open_at(&mut stage, Some("projects"));
     poll(&mut stage, &mut Tx::default());
     stage
 }

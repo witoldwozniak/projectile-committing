@@ -11,11 +11,11 @@ use types::tracker::{Author, Content, Duel, Event, Happened, LeadsTo, Record, Ta
 
 use crate::bits::{self, count, matches};
 use crate::kept::Looked;
-use crate::{ProjectsHost, asks, home, keep, waits};
+use crate::{ProjectsHost, asks, home, keep, shelf, waits, wrong};
 
-/// How many entries come at once.
+/// How many entries the list shows at first, and how many more come at once.
 const STEP: usize = 30;
-/// How many there are at first. The tasks and the projects stand below them.
+/// How many of what ended Home names. All of it is one click away.
 const FEW: usize = 5;
 /// Whoever comes back within this time, in milliseconds, still finds the line where it was.
 const BRIEF: Time = 5 * bits::MINUTE;
@@ -164,6 +164,67 @@ pub fn entries<H: ProjectsHost>(s: &H) -> Vec<Entry<'_>> {
     all.iter_mut().for_each(|entry| entry.events.sort_by_key(|event| event.at));
     all.sort_by_key(|entry| std::cmp::Reverse(entry.at()));
     all
+}
+
+/// Whether the user has to know of `entry` when they come back: it ended while they were away, and not by themselves.
+fn ended(entry: &Entry) -> bool {
+    use Happened::{Failed, Finished, Merged, Undone};
+    entry
+        .ends()
+        .is_some_and(|event| event.who != Author::User && matches!(event.what, Finished | Merged | Failed | Undone))
+}
+
+/// What ended since the user left, on one line each. What failed comes first, then the newest. `None`: nothing did.
+pub fn news<H: ProjectsHost>(s: &H) -> Option<El> {
+    let look = s.look();
+    let line = line(s);
+    // What stands under "Needs you" is said there.
+    let above = waits::tasks_above(s);
+    let all = entries(s);
+    let mut new: Vec<&Entry> = all.iter().filter(|entry| entry.at() > line && ended(entry)).collect();
+    // A task that failed stands by itself, for longer than this line does.
+    new.retain(|entry| !above.contains(entry.key.as_str()) && !wrong::tells(s, &entry.key));
+    if new.is_empty() {
+        return None;
+    }
+    let how = |entry: &Entry| entry.ends().map_or(Mark::Quiet, tells_state);
+    new.sort_by_key(|entry| how(entry) != Mark::Failed);
+    let left = new.len().saturating_sub(FEW);
+    let rows = new.iter().take(FEW).map(|entry| {
+        let ends = entry.ends().expect("only what ended is listed");
+        let title = entry.task.map_or(&*ends.text, |task| &*task.goal);
+        let project = home::names_projects(s).then(|| project_name(s, entry.project));
+        let label = [Some(title), project.as_deref(), Some(word(ends))];
+        let label = label.into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let told = tells(ends, title);
+        let when = bits::when(s.now(), ends.at);
+        let row = leads(s, ends, format!("new-{}", entry.key), &label);
+        row.help(if told.is_empty() { when } else { format!("{when}: {told}") })
+            .w_full()
+            .h(look.row)
+            .gap(space::S)
+            .px(space::S)
+            .child(bits::body(look, bits::flat(title)).truncate().shrink())
+            .children(project.map(|name| look::label(look, &name)))
+            .child(spacer())
+            .child(look::mark(look, how(entry), word(ends)).shrink_by(0.0))
+    });
+    let title = row().px(space::S).child(bits::note(look, "Since you left").role("heading"));
+    let failed = new.iter().skip(FEW).filter(|entry| how(entry) == Mark::Failed).count();
+    let failed = (failed > 0).then(|| format!("{failed} failed"));
+    let more = (left > 0).then(|| {
+        let says = [Some(format!("{left} more")), failed.clone(), Some("open what happened".to_owned())];
+        bits::pressable(look, "all-news", says.into_iter().flatten().collect::<Vec<_>>().join(", "))
+            .w_full()
+            .h(look.row)
+            .px(space::S)
+            .gap(space::S)
+            .child(bits::note(look, format!("{left} more")))
+            .children(failed.map(|words| look::mark(look, Mark::Failed, &words)))
+            .child(bits::glyph(look, &bits::RIGHT, size::ARROW))
+            .on_press(|s: &mut H, tx: &mut Tx| shelf::open(s, shelf::List::Happened, tx))
+    });
+    Some(col().w_full().gap(space::XS).child(title).child(col().w_full().children(rows).children(more)))
 }
 
 fn fits<H: ProjectsHost>(s: &H, entry: &Entry) -> bool {
@@ -431,19 +492,14 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
                 .on_press(move |s: &mut H, _: &mut Tx| *which(&mut s.projects_mut().timeline) += STEP)
         })
     };
-    let shown_new = FEW + state.more.0;
+    let shown_new = STEP + state.more.0;
     let news = new.iter().take(shown_new).map(|entry| view_entry(s, entry));
     let more_new = more("more-new", new.len().saturating_sub(shown_new), |state| &mut state.more.0);
     // First come all new ones, and older ones only when somebody wants them.
     let old: &[&Entry] = if more_new.is_some() { &[] } else { &old };
-    let shown_old = if narrows { FEW + state.more.1 } else { state.more.1 };
+    let shown_old = STEP + state.more.1;
     let olds = old.iter().take(shown_old).map(|entry| view_entry(s, entry));
-    let (is_closed, left_old) = (shown_old == 0, old.len().saturating_sub(shown_old));
-    let more_old = more("more-old", left_old, |state| &mut state.more.1).filter(|_| !is_closed);
-    let earlier = (is_closed && left_old > 0).then(|| {
-        look::button(look, "show-old", "Show earlier")
-            .on_press(|s: &mut H, _: &mut Tx| s.projects_mut().timeline.more.1 = FEW)
-    });
+    let more_old = more("more-old", old.len().saturating_sub(shown_old), |state| &mut state.more.1);
     let rule = || el().grow(1.0).h(size::LINE).fill(look.news);
     let left_off = row()
         .key("left-off")
@@ -463,11 +519,17 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .children(nothing)
         .children(news)
         .children(more_new)
-        .children((line > 0 && !is_closed && !old.is_empty()).then_some(left_off))
+        .children((line > 0 && !old.is_empty()).then_some(left_off))
         .children(olds)
-        .children(more_old)
-        .children(earlier);
-    Some(col().w_full().gap(space::M).child(summary).children(narrows.then(|| filters(s, &all))).child(list))
+        .children(more_old);
+    Some(
+        col()
+            .w_full()
+            .gap(space::M)
+            .child(summary.px(space::S))
+            .children(narrows.then(|| filters(s, &all)))
+            .child(list),
+    )
 }
 
 fn chip<H: ProjectsHost>(s: &H, key: String, words: &str, on: bool) -> El {
@@ -600,18 +662,19 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
     let key = entry.key.clone();
     let steps = (entry.events.len() > 1).then(|| {
         let words = count(entry.events.len(), "step", "steps");
-        bits::pressable(look, format!("steps-{key}"), words.clone())
+        let steps = bits::pressable(look, format!("steps-{key}"), words.clone())
             .expanded(open)
             .px(space::XS)
             .gap(2.0)
             .child(bits::note(look, words))
-            .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, size::ARROW))
-            .on_press(move |s: &mut H, _: &mut Tx| {
-                let unfolded = &mut s.projects_mut().timeline.unfolded;
-                if !unfolded.remove(&key) {
-                    unfolded.insert(key.clone());
-                }
-            })
+            .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, size::ARROW));
+        let steps = if open { steps } else { bits::quiet(look, steps) };
+        steps.on_press(move |s: &mut H, _: &mut Tx| {
+            let unfolded = &mut s.projects_mut().timeline.unfolded;
+            if !unfolded.remove(&key) {
+                unfolded.insert(key.clone());
+            }
+        })
     });
     let head = row()
         .w_full()
@@ -619,7 +682,7 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
         .gap(space::S)
         .child(rune::text(title.to_owned()).font(text::NAME).color(look.text).truncate().shrink())
         .children(is_duel.then(|| look::label(look, "duel")))
-        .child(look::label(look, &project_name(s, entry.project)))
+        .children(home::names_projects(s).then(|| look::label(look, &project_name(s, entry.project))))
         .child(spacer())
         .child(bits::note(look, bits::when(s.now(), last.at)).nowrap());
     // The task's name stands above, so the last thing that happened stands here.
@@ -633,15 +696,12 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
     let state = look::mark(look, tells_state(how), word(how)).shrink_by(0.0);
     let person = (!own && !is_duel).then_some(person);
     let below = row().w_full().items_baseline().gap(space::S).child(state).children(person).child(told).children(steps);
-    let mark = el().size(8.0, 8.0).radius(4.0).mt(6.0).shrink_by(0.0).fill(look.state(tells_state(how)));
     let words = col().grow(1.0).min_w(0.0).gap(2.0).child(head).child(below);
     let line = leads(s, last, format!("entry-{}", entry.key), &says)
         .w_full()
-        .items_start()
-        .gap(space::M)
+        .hover_group()
         .px(space::S)
-        .py(space::XS)
-        .child(mark)
+        .py(space::S)
         .child(words);
     let inside = open.then(|| {
         let steps = entry.events.iter().enumerate().map(|(at, event)| {

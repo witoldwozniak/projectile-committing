@@ -1,7 +1,6 @@
 //! When the program that listens and speaks isn't there, nothing is switched on. A small card over the text box says so, and
 //! the settings say how to get it.
 
-use host::Place;
 use look::{Ringed, corner, size, space, text};
 use rune::{El, Tx, col, row, spacer};
 use voice_wire::Ask;
@@ -50,7 +49,7 @@ pub fn card<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
     let how = look::button(look, &format!("voice-how-{session}"), "How to install it").fill(look.selected);
     let how = how.on_press(move |s: &mut H, tx: &mut Tx| {
         close(s);
-        s.go(Place::Settings, tx);
+        s.voice_settings(tx);
     });
     let done = look::button(look, &format!("voice-missing-close-{session}"), "Close");
     let done = done.on_press(move |s: &mut H, _: &mut Tx| close(s));

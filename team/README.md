@@ -53,14 +53,14 @@ On the computer where you'll use it, Linux with an x64 processor:
 
 Open **Projectile Committing** from the app menu. When a program is missing that the team needs, or Git doesn't know your name, the page
 **Set up** comes first: it says what is missing and gets it with a click, on Fedora with your desktop asking for the password. Elsewhere
-it shows the command. Later the settings have that page under **This computer**. The app starts the team and opens the start screen.
+it shows the command. Later the settings have that page under **Agents**. The app starts the team and opens the start screen.
 Right-click the icon for **New conversation** and **Stop the team**. In KDE, the same menu pins it to the
 taskbar, and System Settings › Keyboard › Shortcuts gives it a key.
 
 Pick a model under the text box, then write what you want done. The coordinator shows you what it talks about on the
 canvas beside the chat, and each builder and reviewer has a canvas in its own thread. They use the coordinator's model, unless
 you ask for another one, or for several at once to compare them. Each builder works in a Git worktree of its own. What they do
-stands in the timeline, and the home screen shows the tasks and how the project stands. You can add tasks yourself, start and
+stands in the timeline, and the home screen leads to the tasks and says how the projects stand. You can add tasks yourself, start and
 stop them, and ask the coordinator in plain words to take a merged task back. How all of this works is in
 [config/tasks/](config/tasks/README.md). When you close the window, the team finishes what it's working on and then ends. Opening the app before that
 brings you back to the same team. A team that waits for your answer hasn't finished, and neither has one with a command
