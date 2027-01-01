@@ -133,6 +133,10 @@ pub trait VoiceHost: Host {
     fn ask_voice(&mut self, ask: Ask);
     /// The folder where the program `voice` has to be, when it isn't there.
     fn lacks_program(&self) -> Option<String>;
+    /// Opens the settings where the voices are.
+    fn voice_settings(&mut self, tx: &mut Tx) {
+        self.go(host::Place::Settings, tx);
+    }
     /// The message with these words of the user's for `session`. The window adds who answers and with what, as it was picked
     /// beside the text box.
     fn message(&mut self, _session: &str, text: String) -> Prompt {
