@@ -206,6 +206,13 @@ Between agents they are posts in the tracker, which [Delivery](../../../crates/d
 wrote them. It also holds back agents that start each other again and again. The plugin reads that out of `delivery.json`, tells
 their Coordinator, and has nobody begin or go on in place of a message that is held back.
 
+A Worker whose turn ends while its task is `working` is asked whether it is done, `nudges` times, and then its task fails. A turn
+that began before it was told to go on doesn't count for that, whoever told it: the Coordinator with `task_go_on`, the user with
+a message, the user by starting the task again, or another agent with the answer that it waited for. Its last sentence after
+`task_end` can end in just that moment. An error or a used-up limit of such a turn doesn't count either. That holds for half a
+minute: after it such a turn is asked about too, so that no task stays open when the message went into the old turn or never
+came. So when a message went into a turn that then broke off, the timeline says so up to half a minute and one check later.
+
 A Worker that wrote to other agents may end its turn: its task stays `working` until every answer has come. When whoever was asked
 stops without one, or after 30 minutes, the Worker is told so. A question to the user (`needs_user`) is answered by the user, in
 the Worker's conversation or through the Coordinator, and not by a message of another Worker. What the Coordinator answers in the
