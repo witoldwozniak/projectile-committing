@@ -26,6 +26,19 @@ The tests need Node, because Playwright runs on it: with bun it lost what the br
 A page may load nothing but what comes with it: the policy in `server.rs` forbids the rest, and the tests fail when a page
 tries.
 
+## Whiteboard
+
+Excalidraw keeps a small picture of each element and copies it onto the board without smoothing. `whiteboard/sharp.ts`
+puts every such copy on whole pixels of the screen. Between two pixels a graphics card takes some columns of the picture
+twice and leaves others out, so letters and edges were doubled or broken, in bands, until the board was zoomed: a board is
+centred when it opens, which is half a pixel off about every second time, and at a scale such as 150 percent whole
+numbers in the file are no whole pixels either.
+
+Chromium's own drawing, which the tests run with, copies cleanly anywhere, so `whiteboard/sharp.test.ts` looks at where
+the copies go. To see the fault itself, start a Chromium that draws with the graphics card, such as with
+`--enable-gpu --use-angle=vulkan --enable-gpu-rasterization`, and open a board whose elements lie at whole numbers in a
+window of an odd and of an even width.
+
 ## Slides, Design, Data and 3D Builds
 
 They need no framework. Each has its editor as one function in `<editor>/<editor>.js`, which gets the element to draw in and
