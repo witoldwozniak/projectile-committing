@@ -600,7 +600,7 @@ impl Records {
     /// Whether the event `id` waits for a word of the user about its task, and nothing else tells them so: its Worker asked and
     /// ended its turn, or the task starts once they agree. An approval is a request of the harness, and a session that was cut
     /// off or has used up its limit says that itself.
-    fn asks_user(&self, id: &str) -> bool {
+    pub fn asks_user(&self, id: &str) -> bool {
         let Some(Record { content: Content::Event(event), made, .. }) = self.get(id) else { return false };
         let task = event.task.as_ref().and_then(|task| Some((task, &self.get(task)?.content)));
         let (Happened::Asked, Some((id, Content::Task(task)))) = (event.what, task) else { return false };
@@ -731,6 +731,47 @@ impl Records {
         });
         edits.max_by_key(|(revision, _)| *revision).map(|(_, text)| text)
     }
+}
+
+/// The question that counts for the task `id`, out of `records` in the order they were made. Who asked it is who made that
+/// record: the tracker says that, and the event only who did it.
+/// What its own Worker asked stands before all that others write about the task, and one that the user answers in words
+/// stands until somebody did.
+pub fn question<'a>(
+    records: impl IntoIterator<Item = &'a Record>,
+    id: &str,
+    task: &Task,
+) -> Option<(&'a Record, &'a Event)> {
+    let waits = task.state == TaskState::NeedsUser;
+    let worker = task.session.as_deref().filter(|_| waits);
+    let leads_there =
+        |event: &Event| matches!((&event.leads_to, worker), (Some(LeadsTo::Session(to)), Some(worker)) if to == worker);
+    let (mut others, mut own, mut open) = (None, None, None);
+    for other in records {
+        let Content::Event(event) = &other.content else { continue };
+        if event.task.as_deref() != Some(id) {
+            continue;
+        }
+        let by = &other.made.by;
+        let by_worker = matches!((by, worker), (Author::Agent(session), Some(worker)) if session == worker);
+        match event.what {
+            Happened::Asked if by_worker => {
+                own = Some((other, event));
+                if event.asks == Some(Asks::Answer) {
+                    open = own;
+                }
+            }
+            Happened::Asked => others = Some((other, event)),
+            Happened::Answered | Happened::Finished | Happened::Failed if by_worker || *by == Author::User => {
+                open = None
+            }
+            Happened::Started if *by == Author::User => open = None,
+            // An agent answered it in the user's place.
+            Happened::Wrote if !by_worker && leads_there(event) => open = None,
+            _ => {}
+        }
+    }
+    open.or(own).or(others)
 }
 
 // The bodies of the HTTP calls

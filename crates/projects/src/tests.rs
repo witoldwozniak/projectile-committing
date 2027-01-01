@@ -1489,6 +1489,7 @@ fn every_switch_on_the_settings_page_changes_its_setting() {
         "enter-1",
         "web-links-1",
         "file-links-1",
+        "show-work",
         "notifications-2",
         "notes",
         "all-sounds",
@@ -2679,6 +2680,50 @@ fn a_thread_that_waits_cannot_be_put_away() {
         let of = menu::Of::Channel(thread.into());
         menu::open(&mut stage, of, format!("channel-{thread}"), rune::Side::Right, &mut Tx::default());
         assert_eq!(drawn(stage).find("menu-put").is_some(), can, "{thread}");
+    }
+}
+
+#[test]
+fn the_menu_of_a_channel_shows_all_work_until_the_setting_does() {
+    let opened = |set: bool| {
+        let mut stage = project(Look::dark());
+        stage.settings.show_work = set;
+        let of = menu::Of::Channel("ses_player_guide".into());
+        let from = "channel-ses_player_guide".to_owned();
+        menu::open(&mut stage, of, from, rune::Side::Right, &mut Tx::default());
+        stage
+    };
+    let mut drawn = drawn(opened(false));
+    assert!(words(&mut drawn).contains("Show all work"));
+    click(&mut drawn, "menu-work");
+    assert!(drawn.state.shows_work("ses_player_guide"));
+    let mut again = opened(false);
+    again.show_work("ses_player_guide", true);
+    assert!(words(&mut super::tests::drawn(again)).contains("Show only the messages"));
+    assert!(super::tests::drawn(opened(true)).find("menu-work").is_none());
+}
+
+#[test]
+fn the_search_finds_what_stands_in_steps_and_names_the_message_once() {
+    use types::{Part, Reply, Step, Update};
+    let mut stage = start(Look::dark());
+    let step = |id: &str| Step {
+        id: id.into(),
+        tool: "shell".into(),
+        input: serde_json::json!({"command": "light --pier"}),
+        output: "The pier is lit".into(),
+        ..Step::default()
+    };
+    let parts =
+        vec![Part::Step(Box::new(step("c1"))), Part::Step(Box::new(step("c2"))), Part::Text { text: "Lit.".into() }];
+    let message = types::Message::Reply(Box::new(Reply { id: "msg_zz".into(), parts, ..Reply::default() }));
+    stage.hear(Update::Message { session: LIGHTHOUSE_COORDINATOR.into(), message: Box::new(message) });
+    for words in ["light --pier", "PIER lit"] {
+        let found = finder::found(&stage, Mode::Search, words);
+        let is = |found: &&finder::Found| matches!(&found.act, finder::Act::Go(Place::Message(on)) if on.message == "msg_zz");
+        let found: Vec<_> = found.iter().filter(is).collect();
+        assert_eq!(found.len(), 1, "{words}");
+        assert!(found[0].note.starts_with("In the work"), "{}", found[0].note);
     }
 }
 
