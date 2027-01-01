@@ -184,3 +184,52 @@ fn the_program_is_asked_once_a_day_and_let_go_after_its_answer() {
     assert_eq!(lines(), "{\"ask\":\"stands\"}\n{\"ask\":\"look\"}\n", "and not again at once");
     assert!(app.updating.program.is_none());
 }
+
+#[test]
+fn a_version_that_became_ready_elsewhere_shows_when_the_user_comes_home() {
+    let mut app = app();
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let (asked, ready) = (folder.join("asked"), folder.join("ready"));
+    // The program says what stands at the moment when it is asked, as `team/update/run.ts` does.
+    let (newer, waits) = (example("newer"), example("waits"));
+    let does = format!(
+        "while read -r line; do echo \"$line\" >> {}; if [ -e {} ]; then echo '{waits}'; else echo '{newer}'; fi; done",
+        asked.display(),
+        ready.display()
+    );
+    app.updating.instead = Some(json!(["sh", "-c", does]).to_string());
+    // It looked a moment ago, so it asks nobody outside by itself.
+    app.focused = false;
+    app.page = Page::Start;
+    let lines = || std::fs::read_to_string(&asked).unwrap_or_default();
+    let polls = |app: &mut App, wanted: usize| {
+        let since = Instant::now();
+        while lines().lines().count() < wanted || app.updating.program.is_some() {
+            assert!(since.elapsed() < Duration::from_secs(20), "{}", lines());
+            poll(app, &mut Tx::default());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    polls(&mut app, 1);
+    assert!(app.updating.state.waits().is_none());
+    // Another window of the team builds it, while the user is in a conversation here.
+    app.page = Page::Talk;
+    poll(&mut app, &mut Tx::default());
+    std::fs::write(&ready, "").unwrap();
+    for _ in 0..20 {
+        poll(&mut app, &mut Tx::default());
+    }
+    assert_eq!(lines(), "{\"ask\":\"stands\"}\n", "nothing is asked while the user is elsewhere");
+    app.page = Page::Start;
+    polls(&mut app, 2);
+    assert_eq!(lines(), "{\"ask\":\"stands\"}\n{\"ask\":\"stands\"}\n");
+    assert!(app.updating.state.waits().is_some(), "the version that waits is known");
+    // Staying there asks nothing more.
+    for _ in 0..20 {
+        poll(&mut app, &mut Tx::default());
+    }
+    assert_eq!(lines().lines().count(), 2);
+    let mut drawn = draw(app);
+    assert!(words(&mut drawn).contains("The new version is ready"));
+}

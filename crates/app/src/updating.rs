@@ -55,6 +55,10 @@ pub struct Part {
     talked: bool,
     /// What the last window left, until it is done.
     back: Option<Back>,
+    /// Home was open at the last frame.
+    home: bool,
+    /// The user came to Home since the program was asked what stands.
+    came_home: bool,
     since: Option<Instant>,
     maximized: bool,
     /// The command of another program than the one that the team names.
@@ -128,8 +132,16 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     s.updating.talked |= s.page == Page::Talk;
     let mut changed = goes_back(s, tx);
     // Without a team there is nobody to ask, and then nothing is said before the user looks at the page.
+    let home = s.page == Page::Start;
+    s.updating.came_home |= !std::mem::replace(&mut s.updating.home, home) && home;
     if !s.updating.begun && s.waker.is_some() && s.updating.command().is_some() {
-        s.updating.begun = true;
+        (s.updating.begun, s.updating.came_home) = (true, false);
+        updates::begin(s);
+    } else if s.updating.came_home && s.updating.begun && s.updating.program.is_none() {
+        // A version can be ready that this window didn't build: another window of the team did, or it was ready a moment after
+        // this one asked. The card is on Home, so what stands is read again when the user comes there, after an answer that
+        // is still to come. That asks nobody outside of this computer.
+        s.updating.came_home = false;
         updates::begin(s);
     }
     while let Some(tell) = s.updating.program.as_ref().and_then(Program::heard) {
