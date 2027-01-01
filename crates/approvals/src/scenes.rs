@@ -64,6 +64,8 @@ pub fn scenes() -> Vec<Scene> {
         scene("approvals/threads-narrow", "Several in a narrow column", (320.0, 200.0), of_threads),
         large("approvals/threads-large", "The same with letters 1.6 times as large", (375.0, 300.0), of_threads),
         scene("approvals/used-up", "A used-up limit with three threads behind it", (760.0, 600.0), used_up),
+        scene("approvals/used-up-here", "It stopped the open conversation", (760.0, 520.0), used_up_here),
+        scene("approvals/used-up-reset", "It has reset since", (760.0, 520.0), used_up_reset),
         scene("approvals/used-up-each", "Each thread goes on in its own way", (760.0, 600.0), used_up_each),
         scene("approvals/used-up-narrow", "The same in a narrow column", (320.0, 680.0), used_up_each),
         // As a row of pictures, with scripts/appears.json: "Building a part" in crates/README.md.
@@ -452,6 +454,33 @@ fn used_up(look: Look) -> Window {
     let mut stage = Stage::new(State::default(), look, &recordings::usage(), Place::Session(HARBOR.into()));
     stage.hear(Update::Catalog { directory: FOLDER.into(), catalog: Ok(models()) });
     opened(ready(stage), HARBOR, LIMIT)
+}
+
+/// It stopped the conversation that is open, and there are many models to go on with.
+fn used_up_here(look: Look) -> Window {
+    let mut stage = used_up(look);
+    let mut catalog = models();
+    let more = ["Broad", "Tall", "Deep"].map(|name| Model {
+        id: name.to_lowercase(),
+        name: name.into(),
+        ..catalog.models[2].clone()
+    });
+    catalog.models.extend(more);
+    let mut stopped: Vec<Session> =
+        stage.store.used_up()[0].sessions.iter().map(|session| (*session).clone()).collect();
+    let here = stopped.remove(0);
+    for session in stopped {
+        stage.hear(Update::Session(Box::new(Session { halted: None, ..session })));
+    }
+    stage.hear(Update::Catalog { directory: here.directory.clone(), catalog: Ok(catalog) });
+    stage.place = Place::Session(here.id);
+    ready(stage)
+}
+
+fn used_up_reset(look: Look) -> Window {
+    let mut stage = used_up_here(look);
+    stage.now = stage.store.used_up()[0].used_up.renews.expect("a time") + 60 * 60 * 1000;
+    ready(stage)
 }
 
 const LIMIT: &str = "used-up-claude-5 hours";

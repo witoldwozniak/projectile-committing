@@ -88,6 +88,8 @@ pub struct State {
 struct Stands {
     /// From [`face`]. `None`: the text box.
     face: Option<String>,
+    /// From [`used_up::terms`], when it is about a limit.
+    terms: Option<u64>,
     /// The request as it was drawn. It can change: the whole call can come later than the approval.
     request: Option<Request>,
     /// [`types::Approval::fits`], found out once, because a card is drawn often.
@@ -111,6 +113,7 @@ struct Stands {
 struct New {
     session: String,
     face: Option<String>,
+    terms: Option<u64>,
     request: Option<Request>,
     outdated: Outdated,
 }
@@ -360,13 +363,24 @@ fn all_used_up<'a, H: ApprovalsHost>(s: &'a H, session: &str) -> Vec<UsedUpBy<'a
     found
 }
 
+/// Whether the card about a limit stands in the text box's place in `session`: when it stopped that one itself, until the person
+/// says "Not now".
+fn takes_the_place<H: ApprovalsHost>(s: &H, session: &str, by: &UsedUpBy) -> bool {
+    let later = s.approvals().plans.get(&used_up::id(by.used_up)).is_some_and(|plan| plan.later.contains(session));
+    !later && by.sessions.iter().any(|stopped| stopped.id == session)
+}
+
+fn has_reset<H: ApprovalsHost>(s: &H, by: &UsedUpBy) -> bool {
+    matches!(used_up::renews(s, by), used_up::Renews::Did(_))
+}
+
 /// Those of them that stand in `place`, as for [`waiting`].
 fn used_up<'a, H: ApprovalsHost>(s: &'a H, place: &str) -> Vec<UsedUpBy<'a>> {
     let (session, is_above) = session_of(place);
     let opened = s.approvals().opened.get(session);
     let mut found = all_used_up(s, session);
     found.retain(|by| {
-        let own = by.sessions.iter().any(|stopped| stopped.id == session);
+        let own = takes_the_place(s, session, by);
         if is_above { !own && opened.is_some_and(|opened| *opened == used_up::id(by.used_up)) } else { own }
     });
     found
@@ -457,12 +471,18 @@ pub fn threads<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Optio
         lines.push((thread.to_owned(), name, first.words(), its.count()));
     }
     for by in all_used_up(s, session) {
-        if !by.sessions.iter().any(|stopped| stopped.id == session) {
+        if !takes_the_place(s, session, &by) {
             let words = match by.sessions.len() {
+                1 if has_reset(s, &by) => "stopped by a limit that has reset, and can continue now".to_owned(),
+                count if has_reset(s, &by) => {
+                    format!("and {} more stopped by a limit that has reset, and can continue now", count - 1)
+                }
                 1 => "stopped, because a limit is used up".to_owned(),
                 count => format!("and {} more stopped, because a limit is used up", count - 1),
             };
-            lines.push((used_up::id(by.used_up), format!("# {}", s.name(&by.sessions[0].id)), words, 0));
+            let is_own = by.sessions.iter().any(|stopped| stopped.id == session);
+            let name = if is_own { session } else { &by.sessions[0].id };
+            lines.push((used_up::id(by.used_up), format!("# {}", s.name(name)), words, 0));
         }
     }
     if lines.is_empty() {
@@ -583,8 +603,12 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<E
         let who = next.session.as_deref().map_or_else(|| "a tool".to_owned(), |asker| s.name(asker));
         format!("Next, {who}: {}", next.words())
     });
-    let after =
-        after.or_else(|| limits.get(usize::from(requests.is_empty())).map(|_| "Next: a limit is used up".into()));
+    let after = after.or_else(|| {
+        limits.get(usize::from(requests.is_empty())).map(|by| {
+            let what = if has_reset(s, by) { "has reset" } else { "is used up" };
+            format!("Next: a limit {what}")
+        })
+    });
     let more = requests.len() + limits.len() - 1;
     let line = after.map(|next| {
         let count = rune::text(format!("{more} more")).font(text::SMALL).color(look.waits).nowrap().shrink_by(0.0);
@@ -980,6 +1004,7 @@ pub fn poll<H: ApprovalsHost>(s: &mut H, on_screen: OnScreen, tx: &mut Tx) -> Po
         tx.animated();
     }
     keep_answers(s);
+    wake_at_reset(s, tx);
     hand_out(s, tx);
     ask_for_models(s);
     let changed = look_at_held(s, tx) | changed | uncovered;
@@ -1040,15 +1065,20 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
     let news = |(session, directory): &(String, String)| {
         let request = waiting(s, session, directory).first().copied();
         let face = face(s, session, directory);
+        let terms = if request.is_some() { None } else { used_up(s, session).first().map(|by| used_up::terms(s, by)) };
         let known = s.approvals().places.get(session);
         // This happens before every frame, and a request can be very large: only one that is new is copied.
         let outdated = request.and_then(|request| s.approvals().outdated.get(&request.id));
         let outdated = outdated.cloned().unwrap_or_default();
-        let same = known
-            .is_some_and(|known| known.face == face && known.request.as_ref() == request && known.outdated == outdated);
+        let same = known.is_some_and(|known| {
+            known.face == face
+                && known.terms == terms
+                && known.request.as_ref() == request
+                && known.outdated == outdated
+        });
         (!same).then(|| {
             let (session, request, outdated) = (session.clone(), request.cloned(), outdated);
-            New { session, face, request, outdated }
+            New { session, face, terms, request, outdated }
         })
     };
     let news: Vec<New> = sessions.iter().filter_map(news).collect();
@@ -1058,7 +1088,7 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
     places.retain(|session, _| stays(session));
     rooms.retain(|session, _| stays(session));
     let (mut changed, mut swapped) = (false, Vec::new());
-    for New { session, face, request, outdated } in news {
+    for New { session, face, terms, request, outdated } in news {
         let known = places.get(&session);
         let same_face = known.is_some_and(|known| known.face == face);
         let before = known.and_then(|known| known.request.as_ref()).filter(|_| same_face);
@@ -1089,7 +1119,7 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         };
         places.insert(
             session,
-            Stands { face, request, fits, evidence, outdated, turn: next, since: None, changed: tells, follows },
+            Stands { face, terms, request, fits, evidence, outdated, turn: next, since: None, changed: tells, follows },
         );
         *turn = next;
     }
@@ -1154,6 +1184,20 @@ fn keep_answers<H: ApprovalsHost>(s: &mut H) {
         waits.iter().any(of) || limits.keys().any(of) || places.keys().any(of)
     });
 }
+
+/// Comes back when a limit renews: the card and the line say something else then.
+fn wake_at_reset<H: ApprovalsHost>(s: &H, tx: &mut Tx) {
+    let ends = s.store().used_up().into_iter().filter_map(|by| match used_up::renews(s, &by) {
+        used_up::Renews::At(at) => u64::try_from(at - s.now()).ok(),
+        used_up::Renews::Did(_) | used_up::Renews::Unknown => None,
+    });
+    // A computer that slept in the meantime didn't count that time.
+    if let Some(left) = ends.min().map(Duration::from_millis) {
+        tx.wake_after(left.min(LOOK_AGAIN));
+    }
+}
+
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
 /// Asks for the models that threads can go on with, once for each folder.
 fn ask_for_models<H: ApprovalsHost>(s: &mut H) {
