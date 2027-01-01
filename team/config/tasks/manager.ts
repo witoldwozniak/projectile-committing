@@ -1620,12 +1620,14 @@ export class Manager {
 	}
 
 	/** Something ended or stopped the work that the Worker didn't say itself. `at`: when the user stopped it. */
-	async #fell(record: Kept<Task>, state: "failed" | "needs_user", what: string, why: string, wake = true, at = 0) {
+	async #fell(record: Kept<Task>, state: "failed" | "needs_user", what: string, why: string, wake = true, at = 0, broke?: { heard: number }) {
 		const session = record.fields.session!
 		const parent = await this.#parentOf(record)
 		await this.#change(record.id, async (now) => {
 			// What came before the user's start doesn't count against it.
 			if (await this.#startsSoon(now, at)) return { steps: [], answer: undefined }
+			// Nor does a run that broke off before the Worker went on. Only here, where nobody has it go on at the same time.
+			if (broke && (await this.#brokeBefore(now, session, broke.heard))) return { steps: [], answer: undefined }
 			// One that was put back isn't about this Worker any more.
 			if (now.fields.session !== session || !["working", "needs_user"].includes(now.fields.state) || now.fields.state === state || this.#followed.get(now.id)?.back) return { steps: [], answer: undefined }
 			const id = newId("post")
@@ -1638,6 +1640,18 @@ export class Manager {
 				answer: undefined,
 			}
 		})
+	}
+
+	/** Whether a run that ended with an error is one from before the Worker was told to go on, so that it says nothing about what
+	 * comes. `heard`: when that end was heard, or 0 when somebody only looked at the session. A run that began after that moment is
+	 * another one. Without such a run, the message may still be on its way, as in `settle`: `#check` looks again, so one that stays
+	 * broken fails when that time is over. */
+	async #brokeBefore({ id }: Kept<Task>, session: string, heard: number): Promise<boolean> {
+		const busy = (await this.harness.session(session))?.time.busy ?? 0
+		if (heard > 0 && busy > heard) return true
+		const sent = Number((await this.#storage.get(`sent:${id}`)) ?? 0)
+		// The clock may have been set back.
+		return Math.abs(Date.now() - sent) < ARRIVES_MS && busy <= sent
 	}
 
 	// What sessions do
@@ -1682,7 +1696,7 @@ export class Manager {
 			this.#cutShort.delete(session)
 			await this.#answered(session)
 		} else if (type === "session.execution.failed") {
-			await this.#failed(record, data.error)
+			await this.#failed(record, data.error, end.at)
 		} else if (type === "session.retry.scheduled") {
 			if (isUsedUp(data.error)) this.#limited.add(session)
 			else this.#limited.delete(session)
@@ -1696,10 +1710,10 @@ export class Manager {
 	}
 
 	/** The run of a Worker ended with an error. When a limit is used up, the user decides how it goes on. */
-	async #failed(record: Kept<Task>, failure: Failure = {}) {
+	async #failed(record: Kept<Task>, failure: Failure = {}, heard = 0) {
 		const { type = "", message = "" } = failure
-		if (isUsedUp(failure)) await this.#fell(record, "needs_user", LIMIT, `${message} The user is asked whether to wait or to go on with another model.`, false)
-		else await this.#fell(record, "failed", "stopped with an error", message || type || "Its last run failed. The conversation of the Worker says why.")
+		if (isUsedUp(failure)) await this.#fell(record, "needs_user", LIMIT, `${message} The user is asked whether to wait or to go on with another model.`, false, 0, { heard })
+		else await this.#fell(record, "failed", "stopped with an error", message || type || "Its last run failed. The conversation of the Worker says why.", true, 0, { heard })
 	}
 
 	/** A session waits for an approval or an answer. */
@@ -1846,6 +1860,9 @@ export class Manager {
 		// something back, so whoever gives it may wait too. Right after an approval the task still says that it waits for the user.
 		const answers = other ? [] : (await this.#awaits(target)).filter(({ to }) => [session, project.id].includes(to))
 		const waits: Step[] = [
+			// The answer is on its way from here on. A turn of the one who waits that ends until it is there says nothing (`settle`).
+			// Before it waits no more, so that one of the two always holds.
+			...(answers.length > 0 && worker ? [{ keep: { key: `sent:${worker.id}`, value: String(Date.now()) } }] : []),
 			...answers.map(({ to }) => ({ keep: { key: `awaits:${target}:${to}`, value: "" } })),
 			...(own && ["working", "needs_user"].includes(own.fields.state) ? [{ keep: { key: `awaits:${session}:${target}`, value: { to: target, at: Date.now() } } }] : []),
 		]
@@ -2503,6 +2520,8 @@ export class Manager {
 		const session = fields.session!
 		await this.#one(`task:${id}`, async () => {
 			if ((await this.#task(id))?.revision !== revision) return
+			// Before the start counts as heard: from then on only this keeps the end of the turn before from counting (`settle`).
+			await this.#storage.set(`sent:${id}`, String(Date.now()))
 			await this.#heardStart(id)
 			const now = beginning(fields)
 			const other = (await this.#storage.get(`begun:${id}`)) !== now
@@ -2519,7 +2538,8 @@ export class Manager {
 				}
 			this.#paused.delete(session)
 			await this.#do(id, [
-				...[["stop", ""], ["question", ""], ["over", ""], ["nudged", "0"], ["revived", ""], ["held", ""], ["begun", now], ["state", "working"]].map(([name, value]) => ({ keep: { key: `${name}:${id}`, value: value! } })),
+				// Once more, because the steps above can take a while.
+				...[["sent", String(Date.now())], ["stop", ""], ["question", ""], ["over", ""], ["nudged", "0"], ["revived", ""], ["held", ""], ["begun", now], ["state", "working"]].map(([name, value]) => ({ keep: { key: `${name}:${id}`, value: value! } })),
 				event(session, { project: fields.project, task: id, who: session, what: "started", text: `Goes on: ${line(fields.goal)}`, why: "The user started it again", leads_to: { session } }, id, revision, "again"),
 				{ tell: { session, id: message(record.changed.at, id, revision, "again"), text: goesOn(record, other), label: "The user has you go on", wake: true } },
 			])
