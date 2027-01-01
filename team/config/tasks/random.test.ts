@@ -444,6 +444,39 @@ test("a Worker whose old turn ends just as it is told to go on isn't reminded", 
 	}
 })
 
+test("a Worker whose old turn ends just as the user starts its task again isn't reminded", async () => {
+	const fake = pretend("starts again", () => 0)
+	const { records, sessions } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+		if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+		const { task, session } = started.value
+		await fake.manager.end(session, "done", "It is there.", "I checked.", [])
+		await fake.manager.look()
+		const told: string[] = []
+		fake.manager.harness.tell = async (_, __, text) => void told.push(text)
+		// The window writes the event first, and then the task.
+		await Bun.sleep(2)
+		records.save("user", "event_userstartsagain", 0, { project: PROJECT, task, who: "user", what: "started", text: "x", at: Date.now() })
+		const now = records.records.get(task)!
+		if (!("record" in records.save("user", task, now.revision, { ...now.fields, state: "working" }))) throw new Error("It wasn't saved.")
+		await fake.manager.look()
+		expect(told).toEqual([expect.stringContaining("The user has you go on with your task")])
+		// The message is still on its way, and only now the turn is over in which it said its last words.
+		await fake.manager.settle(session, false)
+		expect(told).toHaveLength(1)
+		expect(records.records.get(task)!.fields.state).toBe("working")
+		// A turn that began with the message and ends without a word is another thing.
+		await Bun.sleep(2)
+		Object.assign(sessions.get(session).time, { busy: Date.now() })
+		await fake.manager.settle(session, false)
+		expect(told).toEqual([expect.anything(), expect.stringContaining("You stopped")])
+	} finally {
+		await fake.stop()
+	}
+})
+
 test("a Worker whose old turn ends just as the user answers it isn't reminded, and starts to count anew", async () => {
 	const fake = pretend("answers", () => 0)
 	const { records, sessions } = fake
