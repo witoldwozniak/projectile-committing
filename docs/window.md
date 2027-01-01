@@ -3,29 +3,32 @@
 What each area of the window does today. What the app is and how to install it is in the [README](../README.md), and what it should
 become in the [plan](plan.md).
 
-- **Home.** It opens on what needs you in any project (approvals and questions), or on one line that says that nothing does.
-  Below that stand, on one line each, up to five tasks that ended since you left, those that failed first. Then comes how much
-  works right now, and a click on that line names it. A group that has nothing isn't there. After an answer in a
-  conversation, a line above its text box leads to what needs you next.
-- **The lists behind Home.** Everything else is one click away, on a line with its name: Projects, Tasks, What happened,
-  Reports, Overview, Duels, Reminders and Bookmarks. A list opens in Home's place. "Home" above it or Escape leads back, and
+- **Home.** It opens on what needs you in any project (approvals and questions). Below that stands what went wrong: tasks and
+  conversations that failed, and messages that weren't sent. Each stays until you open it or put it away with its "×", or
+  until it goes on, however long that takes. With more than five, a red line says how many more there are and shows them. Then
+  come up to five tasks that ended since you left, and how much works right now, which a click names. A group that has nothing
+  isn't there, and "Nothing needs you." stands there only when nothing waits, nothing went wrong and no report asks for
+  something. After an answer in a conversation, a line above its text box leads to what needs you next.
+- **The lists behind Home.** Everything else is one click away, on a line with its name: Tasks, What happened, Reports,
+  Overview, Duels, Reminders and Bookmarks. A line has a count only for what asks for something or goes on, such as tasks that
+  aren't started, reports that need something from you and reminders that are due. A list opens in Home's place. "Home" above it or Escape leads back, and
   so does the way back from a conversation to the list that was open there. The palette opens most of them too. The buttons
   of a row show under the pointer and with the keyboard. On the phone they are always there, those of a task behind "…".
-  "Projects" says what goes on in each: what's
-  working, what stopped with an error, new replies, and what you wrote and didn't send. "What happened" has all that agents
+  "What happened" has all that agents
   did, with a line where you left off, a search and a filter. "Reports" shows the first sentence of each project's newest
-  report and what it says needs you, and a click shows all of it. The overview says in a few sentences how each project stands. A model writes it from what the project's
+  report and all that it says needs you, and a click shows the rest. The overview says in a few sentences how each project stands. A model writes it from what the project's
   agents reported, with the model that those agents use, while you look at Home and there is something new, or only when you
   ask. It has no tools, so it can do nothing but write.
   While the [work tracker](../format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
   "Ask for a report" has a project's coordinator write one. Both need the team's plugin for tasks, and the window says so
   when the server doesn't have it. A task that gives an agent more than the coordinator may give has to be started twice:
   the second time stands under "Needs you" beside what it gives. "Stop" ends the work on a task at once and removes
-  nothing. For a day after a task was stopped or failed, "Start again" gives it back to the same agent. "New task" adds one. A row
+  nothing. For a day after a task was stopped, or after you saw that it failed, "Start again" gives it back to the same agent. "New task" adds one. A row
   shows more after a click on "Start…" or in its menu (the other mouse button, or "…"): where the agent works, with which
   permissions, and when the task is done. A task that the user hasn't seen like that yet shows it before it can be started.
 - **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
-  put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
+  put both into a folder. A dot marks a project with something new, and under the pointer its icon says what: what needs you,
+  failed, wasn't sent, works or has a new reply. A project is a folder the OpenCode server has a
   conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it
   has in OpenCode, or an icon file in its folder, such as `icon.png` or `public/favicon.svg`, or its first letters.
 - **Duels.** One task goes to several models at once, each in a worktree of its own. You compare what they did without knowing

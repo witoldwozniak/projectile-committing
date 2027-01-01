@@ -153,7 +153,7 @@ pub fn scenes() -> Vec<Scene> {
             edges,
             draw,
         ),
-        Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
+        Scene::new("projects/home", "What waits, what went wrong, what ended, and the lists", WINDOW, start, draw),
         Scene::new("projects/home-quiet", "Home when nothing needs the user and nothing is new", WINDOW, quiet, draw),
         Scene::new("projects/home-busy", "Home with 13 projects and much of everything", WINDOW, busy, draw),
         Scene::new("projects/home-one", "Home with one project, after a night", WINDOW, one_night, draw),
@@ -169,13 +169,7 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("projects/home-reports", "The reports behind Home, one of them opened", WINDOW, reports, draw),
-        Scene::new(
-            "projects/home-projects",
-            "The projects behind Home",
-            WINDOW,
-            |look| on(start(look), List::Projects),
-            draw,
-        ),
+        Scene::new("projects/home-wrong", "Home after much went wrong", WINDOW, went_wrong, draw),
         Scene::new(
             "projects/home-tasks-phone",
             "The tasks behind Home on a phone",
@@ -359,6 +353,21 @@ pub(crate) fn start(look: Look) -> Window {
     stage
 }
 
+/// The user has seen what failed, and no report asks for anything.
+pub(crate) fn nothing_wrong(stage: &mut Window) {
+    let seen: Vec<String> = crate::wrong::all(stage).iter().map(|wrong| wrong.id().to_owned()).collect();
+    seen.iter().for_each(|id| crate::wrong::sees(stage, id));
+    let reports = stage.store.records.iter().filter(|record| matches!(record.content, tracker::Content::Report(_)));
+    let reports: Vec<tracker::Record> = reports.cloned().collect();
+    for mut record in reports {
+        if let tracker::Content::Report(report) = &mut record.content {
+            report.waits.clear();
+        }
+        record.revision += 1;
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+}
+
 /// Everything was answered, nobody works, and the user has seen what happened.
 pub(crate) fn quiet(look: Look) -> Window {
     let mut stage = start(look);
@@ -380,6 +389,7 @@ pub(crate) fn quiet(look: Look) -> Window {
     stage.hear_tracker(tracker::Update::All(records));
     let now = stage.now;
     keep(&mut stage, |kept| (kept.timeline.last, kept.timeline.line) = (now, now));
+    nothing_wrong(&mut stage);
     poll(&mut stage, &mut Tx::default());
     stage
 }
@@ -387,6 +397,26 @@ pub(crate) fn quiet(look: Look) -> Window {
 /// `stage` with one of the lists behind Home open.
 pub(crate) fn on(mut stage: Window, list: List) -> Window {
     crate::shelf::show(&mut stage, list);
+    stage
+}
+
+/// More failed than Home shows at once, and one report asks for something.
+fn went_wrong(look: Look) -> Window {
+    let mut stage = start(look);
+    let task = stage.store.records.iter().find(|record| matches!(record.content, tracker::Content::Task(_)));
+    let task = task.expect("the night has tasks").clone();
+    for (at, goal) in
+        ["Draw the cellar", "Count the stairs", "Translate the signs", "Measure the lamp", "Light the yard"]
+            .into_iter()
+            .enumerate()
+    {
+        let mut record = tracker::Record { id: format!("task_wrong_{at}"), ..task.clone() };
+        if let tracker::Content::Task(task) = &mut record.content {
+            (task.goal, task.state, task.session) = (goal.into(), tracker::TaskState::Failed, None);
+        }
+        record.changed.at = stage.now - at as i64 * bits::HOUR;
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
     stage
 }
 

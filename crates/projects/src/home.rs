@@ -1,28 +1,23 @@
 //! The start screen: what waits for the user, what ended while they were away and what works now, and the lists behind it
-//! ([`shelf`]), with a row for each project and what the tracker knows.
+//! ([`shelf`]) with what the tracker knows. What went wrong is in [`wrong`].
 
 use std::collections::{HashMap, HashSet};
 
 use host::Place;
 use look::{Mark, Part, motion, size, space, text};
-use rune::{El, Side, Span, Tx, col, el, row, spacer};
+use rune::{El, Side, Tx, col, el, row, spacer};
 use types::tracker::{Change, Content, Happened, MessageRef, Record, Reminder, Report, Task, TaskState};
 use types::{Message, State as Doing, Time, Waits};
 
 use crate::asks::Stops;
 use crate::bits;
-use crate::doing::{Goings, Sum, goings, pressing, sums, words};
+use crate::doing::words;
 use crate::{
-    OnDisk, Places, ProjectsHost, asks, finder, first, icons, menu, settled, shelf, steady, task, timeline, waits, work,
+    Places, ProjectsHost, asks, finder, first, menu, settled, shelf, steady, task, timeline, waits, work, wrong,
 };
 
-/// How many channels a project names, and how many tasks its list shows at least before the rest is asked for.
-const NAMED: usize = 4;
+/// How many tasks their list shows at least before the rest is asked for.
 const TASKS: usize = 20;
-/// Where the names of the projects begin, and those of their channels below them.
-const NAMES: f32 = space::S + size::PROJECT + space::S;
-/// With more projects than this, their rows name no channels. The strip has all of them, one click away.
-const MANY: usize = 6;
 
 pub fn view<H: ProjectsHost>(s: &H, mut places: Places) -> El {
     // The lists behind it are Home too: whoever reads there is here.
@@ -30,7 +25,7 @@ pub fn view<H: ProjectsHost>(s: &H, mut places: Places) -> El {
     timeline::watch(s, page)
 }
 
-/// Home itself: what needs the user, what ended while they were away, what works now, and a line for each list.
+/// Home itself: what needs the user, what went wrong, what ended while they were away, what works now, and a line for each list.
 fn front<H: ProjectsHost>(s: &H, mut places: Places) -> El {
     let look = s.look();
     // What waits is seen even before the first message.
@@ -38,12 +33,14 @@ fn front<H: ProjectsHost>(s: &H, mut places: Places) -> El {
     let part = |key: &str, about: f32, content: El| Part { key: key.to_owned(), about, content };
     let mut all: Vec<Part> = Vec::new();
     all.extend(places.update.take().map(|card| part("update", 220.0, col().child(card))));
-    all.push(if first {
+    let wrong = wrong::view(s);
+    all.extend(if first {
         let steps = first::steps(s, places.provider);
-        part("first", 420.0, col().gap(space::S).child(bits::title(look, "First steps")).children(steps))
+        Some(part("first", 420.0, col().gap(space::S).child(bits::title(look, "First steps")).children(steps)))
     } else {
-        part("waits", 200.0, waits(s))
+        waits(s, wrong.is_none() && asking_reports(s) == 0).map(|waits| part("waits", 200.0, waits))
     });
+    all.extend(wrong.map(|wrong| part("wrong", 120.0, wrong)));
     let is_loading = !first && s.store().projects.order().is_empty() && s.store().offline.is_none() && !s.listed();
     all.extend(is_loading.then(|| part("loading", 20.0, bits::note(look, "Loading the projects."))));
     all.extend(timeline::news(s).map(|news| part("news", 220.0, news)));
@@ -59,7 +56,8 @@ fn front<H: ProjectsHost>(s: &H, mut places: Places) -> El {
 
 // What waits
 
-fn waits<H: ProjectsHost>(s: &H) -> El {
+/// `quiet`: nothing else on the page asks for the user either, so it may say that nothing does. `None`: there is nothing to say.
+fn waits<H: ProjectsHost>(s: &H, quiet: bool) -> Option<El> {
     let look = s.look();
     let rows: Vec<El> = waits::all(s).iter().map(|waiting| waits::row(s, waiting)).collect();
     let (none, unsure) = (rows.is_empty(), asks::unsure(s));
@@ -67,13 +65,16 @@ fn waits<H: ProjectsHost>(s: &H) -> El {
         Waits::Unsure if none => Some("Something may need you. The app couldn't find out."),
         Waits::Unsure => Some("Something else may need you. The app couldn't find out."),
         Waits::Unknown => Some("Looking for what needs you."),
-        Waits::Known => (none && unsure.is_none()).then_some("Nothing needs you."),
+        Waits::Known => (none && quiet && unsure.is_none()).then_some("Nothing needs you."),
     };
+    if none && note.is_none() && unsure.is_none() {
+        return None;
+    }
     let notes = note.map(str::to_owned).into_iter().chain(unsure);
     let notes = notes.map(|words| row().px(space::S).child(bits::note(look, words).wrap().shrink().min_w(0.0)));
     let title = (!none).then(|| row().px(space::S).child(bits::title(look, "Needs you")));
     let rows = col().w_full().gap(space::XS).motion(motion::ASIDE).children(rows).children(notes);
-    col().gap(space::S).children(title).child(rows)
+    Some(col().gap(space::S).children(title).child(rows))
 }
 
 // What works now
@@ -134,7 +135,21 @@ fn works_now<H: ProjectsHost>(s: &H) -> Option<El> {
     }
     let open = s.projects().shelf.works;
     let says = format!("{} working", all.len());
-    let head = bits::pressable(look, "works-now", says.clone())
+    // The line is all that there is of them until it is opened, so it says what the user has to know.
+    let odd: Vec<&str> = all
+        .iter()
+        .filter_map(|one| one.words)
+        .filter(|(mark, _)| *mark == Mark::Waits)
+        .map(|(_, words)| words)
+        .collect();
+    let odd = match odd[..] {
+        [] => None,
+        [one] => Some(format!("1 {one}")),
+        // They are all of this kind.
+        [one, ..] => Some(format!("{} {}", odd.len(), one.replace("its agent still works", "their agents still work"))),
+    };
+    let label = [Some(says.clone()), odd.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+    let head = bits::pressable(look, "works-now", label)
         .expanded(open)
         .w_full()
         .h(look.row)
@@ -142,6 +157,7 @@ fn works_now<H: ProjectsHost>(s: &H) -> Option<El> {
         .px(space::S)
         .child(bits::body(look, says))
         .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, size::ARROW))
+        .children(odd.map(|words| look::mark(look, Mark::Waits, &words).truncate().shrink()))
         .on_press(|s: &mut H, _: &mut Tx| {
             let shelf = &mut s.projects_mut().shelf;
             shelf.works = !shelf.works;
@@ -175,78 +191,6 @@ fn works_now<H: ProjectsHost>(s: &H) -> Option<El> {
 /// Whether a row says its project: with only one, all of them would say the same.
 pub fn names_projects<H: ProjectsHost>(s: &H) -> bool {
     s.store().projects.order().len() > 1
-}
-
-// The projects
-
-pub fn projects<H: ProjectsHost>(s: &H) -> El {
-    let look = s.look();
-    let without =
-        asks::without_record(s).map(|words| row().px(space::S).child(bits::note(look, words).wrap().shrink()));
-    let goings = goings(s);
-    let sums = sums(s, &goings);
-    let order = s.store().projects.order().iter();
-    let rows = order.map(|home| project(s, home, sums.get(home).copied().unwrap_or_default(), &goings));
-    col().w_full().gap(space::S).children(rows).children(without)
-}
-
-fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<'a>) -> El {
-    let look = s.look();
-    let name = s.store().projects.name(home).to_owned();
-    let gone = s.folder_is(home) == OnDisk::Gone;
-    let folder = home.to_owned();
-    let says = if gone { "Its folder can't be found".to_owned() } else { sum.words() };
-    // Only the part that needs the user or failed has a color, and the rest of the line stays quiet.
-    let parts = if gone { vec![(Mark::Waits, says.clone())] } else { sum.parts() };
-    let mut spans = Vec::new();
-    let mut at = 0;
-    for (mark, words) in &parts {
-        spans.push(Span::new(at, at + words.len()).color(look.state(*mark)));
-        at += words.len() + ", ".len();
-    }
-    let head = bits::pressable(look, format!("open-{home}"), format!("Open {name}, {says}"))
-        .help(home.to_owned())
-        .w_full()
-        .gap(space::S)
-        .px(space::S)
-        .py(space::XS)
-        .child(icons::icon(s, home, size::PROJECT))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .child(rune::text(name).font(text::NAME).color(look.text).truncate())
-                .child(rune::rich(says, spans).font(text::SMALL).color(look.muted).truncate()),
-        )
-        .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Project(folder.clone()), tx));
-    let card = col().w_full().key(format!("card-{home}")).role("group").min_w(0.0);
-    if s.store().projects.order().len() > MANY {
-        return card.child(head);
-    }
-    let named = pressing(s, home, goings);
-    let none = named.is_empty().then(|| {
-        let words = if s.store().is_loading(home) { "Loading\u{2026}" } else { "No channels yet" };
-        row().pl(NAMES).child(bits::note(look, words))
-    });
-    let rows = named.into_iter().take(NAMED).map(|(id, state)| {
-        let (mark, said) = words(s, id);
-        let aside = match s.store().session(id).filter(|_| state == Doing::Idle) {
-            Some(info) => bits::note(look, bits::ago(s.now(), info.active())).nowrap(),
-            None => look::mark(look, mark, said),
-        };
-        let (name, session) = (s.name(id), id.to_owned());
-        bits::pressable(look, format!("on-card-{id}"), format!("{name}, {said}"))
-            .w_full()
-            .h(bits::low(look, size::LOW))
-            .gap(space::S)
-            .pl(NAMES)
-            .pr(space::S)
-            .child(rune::text("#").font(text::SMALL).color(look.muted))
-            .child(rune::text(name).font(text::SMALL).color(look.text).truncate().grow(1.0).min_w(0.0))
-            .child(aside)
-            .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(session.clone()), tx))
-    });
-    card.child(head).children(none).children(rows)
 }
 
 // What the tracker knows
@@ -516,8 +460,8 @@ pub fn more<H: ProjectsHost>(look: &look::Look, record: &Record, goal: &str) -> 
     menu::button::<H>(button, menu::Of::Task(record.id.clone()), &key)
 }
 
-pub fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
-    let look = s.look();
+/// The newest report of each project, the last one first.
+pub fn newest_reports<H: ProjectsHost>(s: &H) -> Vec<&Record> {
     let mut newest: Vec<&Record> = Vec::new();
     work::did("records");
     // They come in the order they were made.
@@ -527,6 +471,18 @@ pub fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
     }
     let needs = |record: &Record| matches!(&record.content, Content::Report(report) if !report.waits.is_empty());
     newest.retain(|record| needs(record) || !is_removed(s, record));
+    newest
+}
+
+/// How many of them say that they need something from the user.
+pub fn asking_reports<H: ProjectsHost>(s: &H) -> usize {
+    let asks = |record: &&&Record| matches!(&record.content, Content::Report(report) if !report.waits.is_empty());
+    newest_reports(s).iter().filter(asks).count()
+}
+
+pub fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
+    let look = s.look();
+    let newest = newest_reports(s);
     let mut without = asks::can_report(s);
     let can = without.clone();
     without.retain(|home| !newest.iter().any(|record| asks::home_of(s, record) == Some(home)));
@@ -556,26 +512,25 @@ pub fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
     Some(col().w_full().gap(space::S).children(rows).children(without))
 }
 
-/// A report in two or three lines: whose it is, its first sentence, and what it says needs the user. A click shows the rest.
+/// A report in a few lines: whose it is, its first sentence, and all that it says needs the user. A click shows the rest.
 fn report<H: ProjectsHost>(s: &H, record: &Record, report: &Report, ask: Option<El>) -> El {
     let look = s.look();
-    let ((now, now_whole), (waits, waits_whole)) =
-        (bits::first_sentence(&report.now), bits::first_sentence(&report.waits));
-    let more = !(now_whole && waits_whole && report.next.is_empty());
+    let (now, now_whole) = bits::first_sentence(&report.now);
+    let more = !(now_whole && report.next.is_empty());
     let open = more && s.projects().shelf.reports.contains(&record.id);
     let name = project_of(s, record);
     let ago = bits::ago(s.now(), record.made.at);
     let part = |name: Option<&str>, words: &str| {
         (!words.is_empty()).then(|| {
             let name = name.map(|name| bits::note(look, name).w(98.0).shrink_by(0.0));
-            let words = bits::body(look, words).wrap_anywhere().grow(1.0).min_w(0.0);
+            let words = bits::body(look, words).wrap_anywhere().grow(1.0).min_w(0.0).max_w(text::MEASURE);
             row().w_full().gap(space::S).items_baseline().children(name).child(words)
         })
     };
     let parts = if open {
         [part(Some("Now"), &report.now), part(Some("Needs you"), &report.waits), part(Some("Next"), &report.next)]
     } else {
-        [part(None, &now), part(Some("Needs you"), &waits), None]
+        [part(None, &now), part(Some("Needs you"), &report.waits), None]
     };
     let head = row()
         .grow(1.0)

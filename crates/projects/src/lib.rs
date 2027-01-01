@@ -40,6 +40,7 @@ mod usage;
 mod waits;
 mod whence;
 mod work;
+mod wrong;
 
 use host::keys::{self, Shortcut};
 use host::{Host, Place, Scene};
@@ -428,7 +429,8 @@ pub fn turn_to<H: ProjectsHost>(s: &mut H, place: Place) {
         settings::leave(s);
     }
     // Whoever goes to Home wants to see what needs them.
-    s.projects_mut().shelf.turns_to_front();
+    let leaves = s.projects().page == Page::Home;
+    s.projects_mut().shelf.turns_to_front(leaves);
     s.projects_mut().page = match place {
         Place::Usage => Page::Usage,
         Place::Settings => Page::Settings,
@@ -439,9 +441,11 @@ pub fn turn_to<H: ProjectsHost>(s: &mut H, place: Place) {
     }
 }
 
-/// The user went back to Home, which is open again: what they had open there is, too.
+/// The user went back to where they were. When that is Home, what they had open there is open again.
 pub fn came_back<H: ProjectsHost>(s: &mut H) {
-    s.projects_mut().shelf.comes_back();
+    if s.place() == Place::Home {
+        s.projects_mut().shelf.comes_back();
+    }
 }
 
 /// The open page.
@@ -710,6 +714,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= next::poll(s, tx);
     background::poll(s, tx);
     changed |= read_thread(s);
+    changed |= wrong::poll(s);
     changed |= notes::poll(s, tx);
     changed |= steady::poll(s, tx);
     changed | settled::poll(s, tx)
@@ -739,6 +744,9 @@ fn read<H: ProjectsHost>(s: &mut H) {
             kept.colored = true;
             (kept.timeline.last, kept.timeline.line) = (now, now);
         });
+    }
+    if s.projects().kept().failures.since.is_none() {
+        keep(s, |kept| kept.failures.since = Some(now - bits::DAY));
     }
     s.arrange();
     // Until it hears this, the harness leaves the work alone that a restart cut off.

@@ -397,6 +397,27 @@ mod tests {
         }
     }
 
+    /// The number on the tab says that something needs the user, so it can't lead to a list that doesn't have it.
+    #[test]
+    fn the_tab_of_home_leads_to_what_needs_the_user() {
+        let mut drawn = drawn(with_duel(), (390.0, 4000.0));
+        let is_front = |drawn: &mut rune::Runtime<App>| host::words(drawn).contains("Needs you");
+        for leaves in [false, true] {
+            assert!(is_front(&mut drawn));
+            host::click(&mut drawn, "to-duels");
+            run(&mut drawn, 60);
+            assert!(!is_front(&mut drawn) && drawn.find("home-back").is_some());
+            if leaves {
+                host::click(&mut drawn, "tab-chat");
+                run(&mut drawn, 60);
+            }
+            host::click(&mut drawn, "tab-home");
+            run(&mut drawn, 60);
+            assert!(drawn.find("home-back").is_none(), "after the chat: {leaves}");
+        }
+        assert!(is_front(&mut drawn));
+    }
+
     #[test]
     fn a_note_can_be_closed_while_it_still_arrives_and_then_all_is_still() {
         for less in [false, true] {

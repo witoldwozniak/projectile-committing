@@ -11,7 +11,7 @@ Projectile Committing is a desktop app for working with coding agents, without l
 ![The window](window.png)
 
 - **Projects, far left:** a strip of square icons with small corners, one for each project. They can be grouped into folders. A dot marks one with something new.
-- **Home:** the top icon opens the start screen: what waits for the user in all projects, or one quiet line when nothing does, then what ended while they were away and how much works now. Projects, tasks, reports, reminders and the rest are one click away. An overview sums all projects up. A model writes it from what the projects' agents reported, without any tools.
+- **Home:** the top icon opens the start screen: what waits for the user in all projects, then what went wrong, what ended while they were away and how much works now, or one quiet line when nothing asks for them. Tasks, reports, reminders and the rest are one click away, and the projects are on the strip. An overview sums all projects up. A model writes it from what the projects' agents reported, without any tools.
 - **Channels, next to it:** the open project's channels. The one at the top is the main thread with the Coordinator. Below it is one for each thread with a Worker.
 - **Chat and display:** the rest of the window. They swap places whenever the user wants, so either can be in the center with the other on the right.
 
@@ -63,7 +63,7 @@ All springs, times and distances are values in one place, like the colors, and e
 
 ### What happened while the user was away
 
-- Home itself names only what ended while the user was away, on one line each: finished, merged or failed. The rest is one click away.
+- Home itself names only what ended while the user was away, on one line each: finished or merged. What failed stands above that until the user has opened it or put it away, or it goes on. The rest is one click away.
 - "What happened", one click from Home, is a timeline of what all agents did: tasks started, finished and failed, merges, decisions and why they were made, messages between agents, questions and approvals, and what the user did about them.
 - It opens where the user left off, with a line at that place and a short count on top, such as "4 merged, 1 failed, 2 wait for you". What waits for the user stays on top until it's dealt with.
 - What belongs together is one entry that can be opened: a task from its start to its merge, and not twenty steps. A click goes to the message, the change or the thread.

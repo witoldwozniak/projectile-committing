@@ -242,6 +242,8 @@ impl<H: ProjectsHost> Strip<'_, H> {
         let here = self.here == Some(home);
         let slot =
             self.slot(&key, &says, here, Mark { waits: sum.waits, news: news && !here, ..Mark::default() }, icon);
+        // Two projects can have the same name, and the folder tells them apart.
+        let slot = slot.help(format!("{says} ({home})"));
         let slot = self.dragging(slot, dragged);
         menu::opens::<H>(slot, Of::Project(home.to_owned()), key, Side::Right)
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Project(folder.clone()), tx))

@@ -1090,7 +1090,7 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     let mut stage = begin();
     stage.store.arrange(&["/work/lamp".into()]);
     let mut drawn = self::drawn(stage);
-    assert!(drawn.find("first-folder").is_none() && words(&mut drawn).contains("Projects"));
+    assert!(drawn.find("first-folder").is_none());
     click(&mut drawn, "first-conversation");
     assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New("/work/lamp".into()))));
 
@@ -1102,12 +1102,11 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
         stage.store.records.offline = offline.then(|| "It isn't running.".into());
         let mut drawn = host::draw(stage, (1300.0, 900.0), provider);
         let place = drawn.presented("first-conversation").unwrap().0;
-        let card = drawn.presented("to-projects").unwrap().0;
         let [x, y, w, h] = place;
         drawn.pointer_down(x + w / 2.0, y + h / 2.0);
         drawn.frame(1.0 / 60.0);
         assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New("/work/lamp".into()))));
-        (place, card)
+        place
     };
     let all = [nobody_knows, without_provider, with_provider].map(|one| [place(one, false), place(one, true)]);
     let all = all.concat();
@@ -1131,19 +1130,19 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
         }
     }
 
-    // Only a mouse does something at the press, and only here. A finger may be about to scroll, and later a card is as ever.
+    // Only a mouse does something at the press, and only here. A finger may be about to scroll, and later a row is as ever.
     let middle = |drawn: &Runtime<Window>, key: &str| {
         let [x, y, w, h] = drawn.presented(key).unwrap().0;
         (x + w / 2.0, y + h / 2.0)
     };
-    for (key, first) in [("first-conversation", true), ("open-/work/lighthouse", false)] {
+    for (key, first) in [("first-conversation", true), ("waits-per_waits", false)] {
         let made = || {
             let mut stage = if first { begin() } else { start(Look::dark()) };
             if first {
                 stage.store.arrange(&["/work/lamp".into()]);
             }
             stage.done.clear();
-            if first { self::drawn(stage) } else { list(List::Projects, stage) }
+            self::drawn(stage)
         };
         let went = |drawn: &Runtime<Window>| drawn.state.done.iter().any(|done| matches!(done, Done::Went(_)));
         let mut drawn = made();
@@ -1175,8 +1174,8 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     stage.store.waits = types::Waits::Unsure;
     let mut drawn = self::drawn(stage);
     assert!(words(&mut drawn).contains("Something may need you"));
-    assert!(drawn.find("to-projects").is_none(), "no heading over nothing");
-    assert!(self::drawn(start(Look::dark())).find("to-projects").is_some());
+    assert!(drawn.find("to-tasks").is_none(), "no heading over nothing");
+    assert!(self::drawn(start(Look::dark())).find("to-tasks").is_some());
     assert!(!words(&mut self::drawn(start(Look::dark()))).contains("First steps"));
 }
 
@@ -2233,24 +2232,6 @@ fn duels_are_one_click_away_whether_one_runs_or_not() {
     }
 }
 
-#[test]
-fn a_card_is_never_wider_than_the_page() {
-    for width in [240.0, 390.0, 900.0] {
-        // The page alone, as the phone shows it, which large text makes narrower still.
-        let page = |s: &Window, _: &mut rune::Cx<Window>| view_page(s, Places::default());
-        let drawn = host::draw(crate::scenes::on(start(Look::dark()), List::Projects), (width, 3000.0), page);
-        let tree = drawn.accessibility_tree();
-        let cards = tree.nodes.iter().filter(|(_, node)| node.label().is_some_and(|says| says.starts_with("Open ")));
-        let places: Vec<_> = cards.filter_map(|(_, node)| node.bounds()).collect();
-        assert_eq!(places.len(), 5);
-        let widths: Vec<f64> = places.iter().map(|at| at.width().round()).collect();
-        let room = f64::from(width - 2.0 * look::space::XL);
-        assert!(widths.iter().all(|one| *one <= room), "{widths:?} in {room}");
-        assert!(widths[0] >= room.min(240.0), "squeezed: {widths:?} in {room}");
-        assert!(widths.iter().all(|one| *one == widths[0]), "all are as wide: {widths:?}");
-    }
-}
-
 /// What the icon `key` says to a screen reader, which is what its marks say to the eye.
 fn says(drawn: &Runtime<Window>, start: &str) -> Vec<String> {
     let tree = drawn.accessibility_tree();
@@ -2490,6 +2471,7 @@ fn home_says_that_a_task_may_wait_while_the_tracker_is_away() {
     use tracker::Update as Tracked;
     let quiet = |updates: &[Tracked]| {
         let mut stage = project(Look::dark());
+        crate::scenes::nothing_wrong(&mut stage);
         stage.store.records = tracker::Records::default();
         stage.part.asks = asks::Asks::default();
         let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
@@ -2522,7 +2504,7 @@ fn home_says_what_the_server_did_not() {
     stage.hear(Update::Answered(id));
     stage.hear(Update::Waits(types::Waits::Unsure));
     let said = words(&mut drawn(stage));
-    assert!(said.contains("Something else may need you") && !said.lines().any(|line| line == "Nothing."), "{said}");
+    assert!(said.contains("Something else may need you") && !said.contains("Nothing needs you."), "{said}");
 }
 
 #[test]
@@ -5084,8 +5066,16 @@ fn a_task_that_ended_can_be_started_again_for_a_day() {
     assert_eq!(users_word(word).1, Happened::Started);
     assert_eq!((task.state, task.session.as_deref()), (TaskState::Working, Some("ses_first_room")), "the same Worker");
     let mut stage = worked_on(TaskState::Failed, vec![]);
-    stage.now = ended + bits::DAY;
-    assert!(list_in(List::Tasks, all_open(stage), (1300.0, 3000.0)).find(key).is_none());
+    stage.now = ended + 3 * bits::DAY;
+    // Until the user has seen that it failed, and for a day after that.
+    let can = |stage: Window| list_in(List::Tasks, all_open(stage), (1300.0, 3000.0)).find(key).is_some();
+    let later = |seen: types::Time| {
+        let mut stage = worked_on(TaskState::Failed, vec![]);
+        stage.now = ended + 3 * bits::DAY;
+        keep(&mut stage, |kept| _ = kept.failures.at.insert("task_next_0".into(), ended + seen));
+        stage
+    };
+    assert!(can(stage) && can(later(2 * bits::DAY + 1)) && !can(later(2 * bits::DAY)));
 }
 
 #[test]
@@ -5212,6 +5202,7 @@ fn a_task_that_waits_for_the_users_word_is_among_what_waits() {
         let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
         asked.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
         stage.hear(Update::Waits(types::Waits::Known));
+        crate::scenes::nothing_wrong(&mut stage);
         let mut drawn = drawn_in(stage, (1300.0, 3000.0));
         settle(&mut drawn);
         (says(&drawn, "Home").concat(), words(&mut drawn).contains("Nothing needs you."))
@@ -5224,12 +5215,11 @@ fn a_task_that_waits_for_the_users_word_is_among_what_waits() {
 /// click away. A button is known by its key, and the rest by its words.
 #[test]
 fn nothing_that_home_had_is_lost() {
-    use List::{Bookmarks, Duels, Happened, Overview, Projects, Reminders, Reports, Tasks};
+    use List::{Bookmarks, Duels, Happened, Overview, Reminders, Reports, Tasks};
     let update = format!("update-{}", folder("Harbor"));
     let on_reports = ["fold-report_0", "update-/work/lighthouse", &*update];
     let keys: Vec<(Option<List>, &[&str])> = vec![
         (None, &["update-card", "waits-per_waits", "waits-task_next_0", "more-task_next_0", "works-now"]),
-        (Some(Projects), &["open-/work/lighthouse", "on-card-ses_first_room"]),
         (Some(Tasks), &["new-task", "stop-task_next_1", "look-task_next_2", "more-task_next_2", "task-task_next_2"]),
         (Some(Happened), &["narrow", "earlier", "entry-event_023", "left-off"]),
         (Some(Reports), &on_reports),
@@ -5238,9 +5228,8 @@ fn nothing_that_home_had_is_lost() {
         (Some(Reminders), &["marked-reminder_1", "done-reminder_1"]),
         (Some(Bookmarks), &["marked-bookmark_1", "unmark-bookmark_1"]),
     ];
-    let said: [(Option<List>, &[&str]); 5] = [
-        (None, &["Needs you", "Since you left", "failed", "merged"]),
-        (Some(Projects), &["Lighthouse, 2 need you, 1 failed, 2 working, 1 new reply", "needs you"]),
+    let said: [(Option<List>, &[&str]); 4] = [
+        (None, &["Needs you", "Went wrong", "failed", "Since you left", "merged"]),
         (Some(Tasks), &["working", "not started", "failed", "The same test failed three times."]),
         (Some(Happened), &["merged", "Merged after a review.", "4 steps", "Only coordinator"]),
         (Some(Reports), &["Two Workers draw", "Which lamp stands in the first room?", "12 min ago", "No report yet"]),
@@ -5279,6 +5268,28 @@ fn nothing_that_home_had_is_lost() {
         for wanted in wanted {
             assert!(said.contains(wanted), "{wanted:?} isn't on {list:?}: {said}");
         }
+    }
+}
+
+/// The cards of the projects went from Home, because the strip has each of them. So all that a card said and led to is there
+/// or in the channels beside it.
+#[test]
+fn the_strip_and_the_channels_have_what_the_cards_had() {
+    let mut drawn = drawn(start(Look::dark()));
+    let says = says(&drawn, "Lighthouse");
+    assert!(says.contains(&"Lighthouse: 2 need you, 1 failed, 2 working, 1 new reply".to_owned()), "{says:?}");
+    click(&mut drawn, "project-/work/lighthouse");
+    assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::Project("/work/lighthouse".into()))));
+    let in_it = self::drawn(project(Look::dark()));
+    let channels = self::says(&in_it, "");
+    assert!(channels.iter().any(|says| says.contains("first-room") && says.contains("needs you")), "{channels:?}");
+
+    // And why a project can have no tasks is said where somebody looks for them.
+    for list in [List::Tasks, List::Reports] {
+        let mut stage = start(Look::dark());
+        asks::removed(&mut stage, folder("Museum"));
+        let mut drawn = self::list(list, stage);
+        assert!(words(&mut drawn).contains("No tasks or reports for: Museum."), "{list:?}");
     }
 }
 
@@ -5387,6 +5398,181 @@ fn whoever_goes_to_home_sees_what_needs_them() {
     assert!(!shelf::is_open(&stage), "they were on Home itself");
 }
 
+/// The pages for usage and the settings are between Home and the way back there, and a conversation opens no list.
+#[test]
+fn the_way_back_to_a_list_goes_over_other_pages() {
+    let mut stage = crate::scenes::on(start(Look::dark()), List::Tasks);
+    for place in [Place::Usage, Place::Settings, Place::Home] {
+        turn_to(&mut stage, place.clone());
+        stage.place = place;
+    }
+    assert!(!shelf::is_open(&stage));
+    came_back(&mut stage);
+    assert!(shelf::is_open(&stage));
+    turn_to(&mut stage, Place::Usage);
+    stage.place = Place::Session("ses_first_room".into());
+    came_back(&mut stage);
+    assert!(!shelf::is_open(&stage), "the way back led elsewhere");
+}
+
+/// Home with nothing that waits, where nothing went wrong and no report asks for anything.
+fn calm() -> Window {
+    let stage = crate::scenes::quiet(Look::dark());
+    assert!(wrong::all(&stage).is_empty());
+    stage
+}
+
+fn with_failed_task(stage: &mut Window, id: &str, at: types::Time) {
+    let author = tracker::Author::Agent(LIGHTHOUSE_COORDINATOR.into());
+    let task = stage.store.records.iter().find_map(|record| match &record.content {
+        tracker::Content::Task(task) => Some((**task).clone()),
+        _ => None,
+    });
+    let task = tracker::Task {
+        goal: format!("Goal of {id}"),
+        state: tracker::TaskState::Failed,
+        session: None,
+        ..task.expect("the night has tasks")
+    };
+    let record = tracker::sample(id, author, at, tracker::Content::Task(Box::new(task)));
+    stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+}
+
+/// "Nothing needs you." would be a lie while one of these is there, and nothing but Home says it at a glance.
+#[test]
+fn a_conversation_that_failed_and_a_message_that_was_not_sent_are_on_home() {
+    let home = |stage: Window| {
+        let mut drawn = drawn(stage);
+        settle(&mut drawn);
+        let said = words(&mut drawn);
+        (drawn, said)
+    };
+    let (drawn, said) = home(calm());
+    assert!(said.contains("Nothing needs you.") && drawn.find("wrong").is_none(), "{said}");
+
+    // In a project that is listed.
+    let mut stage = calm();
+    let info = stage.store.session("ses_land").unwrap().clone();
+    let failed = types::Session {
+        outcome: Some(types::Outcome::Failed),
+        idle: Some(stage.now),
+        viewed: None,
+        parent: None,
+        ..info
+    };
+    stage.hear(Update::Session(Box::new(failed)));
+    let (mut drawn, said) = home(stage);
+    assert!(said.contains("failed") && !said.contains("Nothing needs you."), "{said}");
+    click(&mut drawn, "wrong-ses_land");
+    assert_eq!(drawn.state.place, Place::Session("ses_land".into()));
+
+    let mut stage = calm();
+    let draft = types::Draft {
+        session: "ses_unsent".into(),
+        directory: "/work/lighthouse".into(),
+        unsent: true,
+        words: Some("Paint the door".into()),
+        was_in: None,
+        replaces: false,
+        afresh: false,
+    };
+    stage.drafts.push(draft);
+    let (drawn, said) = home(stage);
+    assert!(said.contains("not sent") && !said.contains("Nothing needs you."), "{said}");
+    assert!(drawn.find("wrong-ses_unsent").is_some() && drawn.find("put-away-ses_unsent").is_none());
+}
+
+/// A failed task leaves Home when the user opened it or put it away, or when it goes on, and for no other reason.
+#[test]
+fn a_task_that_failed_stays_on_home_until_the_user_has_seen_it() {
+    let row = "wrong-task_broken";
+    let with = || {
+        let mut stage = calm();
+        let now = stage.now;
+        with_failed_task(&mut stage, "task_broken", now);
+        stage
+    };
+    let has = |stage: Window| drawn(stage).find(row).is_some();
+    assert!(has(with()));
+    // Many visits and days later.
+    let mut stage = with();
+    stage.now += 5 * bits::DAY;
+    let now = stage.now;
+    keep(&mut stage, |kept| (kept.timeline.last, kept.timeline.line) = (now, now));
+    assert!(has(stage));
+
+    let mut drawn = drawn(with());
+    settle(&mut drawn);
+    click(&mut drawn, "put-away-task_broken");
+    settle(&mut drawn);
+    assert!(drawn.find(row).is_none() && words(&mut drawn).contains("Nothing needs you."));
+
+    // It has no conversation, so its row in the list of the tasks is all of it, also days later.
+    let mut stage = with();
+    stage.now += 5 * bits::DAY;
+    let mut drawn = self::drawn(stage);
+    settle(&mut drawn);
+    click(&mut drawn, row);
+    settle(&mut drawn);
+    assert!(drawn.find("task-task_broken").is_some() && wrong::all(&drawn.state).is_empty());
+
+    // In its thread the user sees it, whatever led them there.
+    let mut stage = with();
+    let mut record = stage.store.records.get("task_broken").unwrap().clone();
+    let tracker::Content::Task(task) = &mut record.content else { panic!("it is a task") };
+    task.session = Some("ses_land".into());
+    record.revision += 1;
+    stage.hear_tracker(tracker::Update::Record(Box::new(record.clone())));
+    assert_eq!(wrong::all(&stage).len(), 1);
+    stage.place = Place::Session("ses_land".into());
+    poll(&mut stage, &mut Tx::default());
+    assert!(wrong::all(&stage).is_empty());
+
+    let mut stage = with();
+    let tracker::Content::Task(task) = &mut record.content else { panic!("it is a task") };
+    (task.state, task.session) = (tracker::TaskState::Working, None);
+    record.revision += 1;
+    stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    assert!(!has(stage), "it goes on");
+}
+
+/// However many failed, Home says how many it doesn't show, in red, and has all of them after a click.
+#[test]
+fn home_says_how_many_more_failed() {
+    let mut stage = calm();
+    let now = stage.now;
+    (0..8).for_each(|at| with_failed_task(&mut stage, &format!("task_broken_{at}"), now + at));
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let rows =
+        |drawn: &Runtime<Window>| (0..8).filter(|at| drawn.find(&format!("wrong-task_broken_{at}")).is_some()).count();
+    assert_eq!((rows(&drawn), says(&drawn, "3 more failed").len()), (5, 1));
+    click(&mut drawn, "all-wrong");
+    settle(&mut drawn);
+    assert_eq!(rows(&drawn), 8);
+}
+
+/// Whoever reads only the first question of two answers only that one.
+#[test]
+fn what_a_report_needs_from_the_user_is_shown_whole() {
+    let mut stage = calm();
+    let mut record = stage.store.records.get("report_0").unwrap().clone();
+    let tracker::Content::Report(report) = &mut record.content else { panic!("it is a report") };
+    report.now = "It is painted. The door is next.".into();
+    report.waits = "Which color? And may I delete the old lamp?".into();
+    record.revision += 1;
+    stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(said.contains("1 needs something from you") && !said.contains("Nothing needs you."), "{said}");
+    click(&mut drawn, "to-reports");
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(said.contains("Which color? And may I delete the old lamp?"), "{said}");
+    assert!(said.contains("It is painted.") && !said.contains("The door is next."), "{said}");
+}
+
 /// A report that the search found is open, and the palette names the lists.
 #[test]
 fn the_palette_leads_to_the_lists_and_to_a_report() {
@@ -5402,29 +5588,6 @@ fn the_palette_leads_to_the_lists_and_to_a_report() {
     let open = act(&stage, Mode::Search, "second room, once", "once the first one is merged");
     finder::run(&mut stage, open, &mut Tx::default());
     assert!(words(&mut drawn(stage)).contains("The second room, once the first one is merged."));
-}
-
-/// With more of them, what is going on would be far down.
-#[test]
-fn the_cards_name_conversations_for_up_to_six_projects() {
-    let named = |count: usize| {
-        let mut stage = crate::scenes::many(Look::dark());
-        let order: Vec<String> = stage.store.projects.order().iter().take(count).cloned().collect();
-        let others = stage.store.sessions().filter(|info| !order.contains(&info.directory));
-        let others: Vec<String> = others.map(|info| info.id.clone()).collect();
-        others.into_iter().for_each(|id| stage.hear(Update::Gone(id)));
-        stage.hear_tracker(tracker::Update::All(Vec::new()));
-        let project =
-            |home: &String| types::Project { id: home.clone(), directory: home.clone(), ..Default::default() };
-        stage.store.projects = Default::default();
-        stage.hear(Update::Projects(order.iter().map(project).collect()));
-        stage.store.arrange(&order);
-        assert_eq!(stage.store.projects.order().len(), count);
-        let mut drawn = list_in(List::Projects, stage, (1400.0, 3000.0));
-        settle(&mut drawn);
-        drawn.find("on-card-ses_first_room").is_some()
-    };
-    assert_eq!([5, 6, 7, 8].map(named), [true, true, false, false]);
 }
 
 /// Long lists show their beginning, and never hide a task that runs while there is room for it.
@@ -5492,6 +5655,7 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
         let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
         asked.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
         stage.hear(Update::Waits(types::Waits::Known));
+        crate::scenes::nothing_wrong(&mut stage);
         stage
     };
     let task = |s: &mut Window, state: TaskState, session: Option<&str>| {
@@ -5613,7 +5777,7 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
                 hears(s, failed);
             }),
             0,
-            "Nothing needs you.",
+            "Went wrong",
         ),
         (
             "a Worker that asked and works again",
@@ -5643,7 +5807,7 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
                 hears(s, sample::gives("task_next_0", 1, "Which lamp?"));
             }),
             0,
-            "Nothing needs you.",
+            "Went wrong",
         ),
         (
             "a failure of a task that the user didn't start",
@@ -5652,7 +5816,7 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
                 hears(s, sample::gives("task_next_0", 1, "Which lamp?"));
             }),
             0,
-            "Nothing needs you.",
+            "Went wrong",
         ),
         (
             "a failure that somebody asked about before",
@@ -5662,7 +5826,7 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
                 hears(s, started.clone());
             }),
             0,
-            "Nothing needs you.",
+            "Went wrong",
         ),
     ];
     let look = |mut stage: Window| {
@@ -5674,15 +5838,16 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
         let entries: Vec<_> = Vec::new();
         assert_eq!(timeline::summary(&drawn.state, &entries, 0).contains("need"), number > 0);
         assert_eq!(waits::all(&drawn.state).len(), number);
-        (number, words(&mut drawn))
+        let is_quiet = number == 0 && wrong::all(&drawn.state).is_empty();
+        (number, words(&mut drawn), is_quiet)
     };
     for (kind, change, number, says) in &kinds {
         let mut stage = quiet();
         change(&mut stage);
-        let (counted, said) = look(stage);
+        let (counted, said, is_quiet) = look(stage);
         assert_eq!(counted, *number, "{kind}");
         assert!(said.contains(says), "{kind}: {said}");
-        assert_eq!(said.contains("Nothing needs you."), *number == 0, "{kind}");
+        assert_eq!(said.contains("Nothing needs you."), is_quiet, "{kind}");
         if kind.starts_with("a task") || kind.starts_with("a start") {
             assert!(said.contains("Lighthouse: 1 needs you"), "its project shows it too, {kind}: {said}");
         }

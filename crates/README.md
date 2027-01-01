@@ -162,8 +162,9 @@ crashed. A field for something secret must not be among them.
 
 What other parts fill or connect later:
 
-- `projects::Places` holds what stands on the start screen below the projects. The app fills only the overview, in
-  `crates/app/src/view.rs`. The timeline, tasks, reports, bookmarks and reminders then come from the tracker's records.
+- `projects::Places` holds what other parts put on Home: the card of an update, whether an AI provider is connected, the
+  overview and the duels, which the app fills in `crates/app/src/view.rs`. The timeline, tasks, reports, bookmarks and
+  reminders come from the tracker's records, and this part draws them itself.
 - `tracker::Nowhere` refuses every change. It stands in for the tracker in a browser and in tests.
 - The settings page has a place for every setting, but the window acts on few of them yet. Each part acts on its own.
 - `Command::GoOnAfterRestart` is sent once at the start and with each change of `Settings::go_on`. Before the first one the

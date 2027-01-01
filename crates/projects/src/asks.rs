@@ -10,7 +10,7 @@ use types::tracker::{
 };
 use types::{Command, Refusal, ShortcutKind, Ticket, Time, Update};
 
-use crate::{ProjectsHost, bits, home, keep, settled, steady, task, waits, whence};
+use crate::{ProjectsHost, bits, home, keep, settled, steady, task, waits, whence, wrong};
 
 /// How long a report is waited for. An agent has to write it, after what it does now.
 const WAITS: Time = 10 * bits::MINUTE;
@@ -550,9 +550,10 @@ pub fn left<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     task.state == TaskState::Working && task.session.is_none() && s.now() - record.changed.at >= TAKES
 }
 
-/// The task failed or was stopped not long ago, so the user may want it to go on.
+/// The task failed or was stopped not long ago, or the user has only just seen that it failed, so they may want it to go on.
 pub fn ended<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
-    task.state == TaskState::Failed && s.now() - record.changed.at < AGAIN
+    let last = wrong::seen(s, &record.id).unwrap_or_default().max(record.changed.at);
+    task.state == TaskState::Failed && (s.now() - last < AGAIN || wrong::stands(s, record, task))
 }
 
 /// What the user did last with each task, by its id, and when. Only the user can make an event in their name.

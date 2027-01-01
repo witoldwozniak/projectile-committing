@@ -11,7 +11,7 @@ use types::tracker::{Author, Content, Duel, Event, Happened, LeadsTo, Record, Ta
 
 use crate::bits::{self, count, matches};
 use crate::kept::Looked;
-use crate::{ProjectsHost, asks, home, keep, shelf, waits};
+use crate::{ProjectsHost, asks, home, keep, shelf, waits, wrong};
 
 /// How many entries the list shows at first, and how many more come at once.
 const STEP: usize = 30;
@@ -182,7 +182,8 @@ pub fn news<H: ProjectsHost>(s: &H) -> Option<El> {
     let above = waits::tasks_above(s);
     let all = entries(s);
     let mut new: Vec<&Entry> = all.iter().filter(|entry| entry.at() > line && ended(entry)).collect();
-    new.retain(|entry| !above.contains(entry.key.as_str()));
+    // A task that failed stands by itself, for longer than this line does.
+    new.retain(|entry| !above.contains(entry.key.as_str()) && !wrong::tells(s, &entry.key));
     if new.is_empty() {
         return None;
     }
@@ -209,13 +210,17 @@ pub fn news<H: ProjectsHost>(s: &H) -> Option<El> {
             .child(look::mark(look, how(entry), word(ends)).shrink_by(0.0))
     });
     let title = row().px(space::S).child(bits::note(look, "Since you left").role("heading"));
+    let failed = new.iter().skip(FEW).filter(|entry| how(entry) == Mark::Failed).count();
+    let failed = (failed > 0).then(|| format!("{failed} failed"));
     let more = (left > 0).then(|| {
-        bits::pressable(look, "all-news", format!("{left} more, open what happened"))
+        let says = [Some(format!("{left} more")), failed.clone(), Some("open what happened".to_owned())];
+        bits::pressable(look, "all-news", says.into_iter().flatten().collect::<Vec<_>>().join(", "))
             .w_full()
             .h(look.row)
             .px(space::S)
             .gap(space::S)
             .child(bits::note(look, format!("{left} more")))
+            .children(failed.map(|words| look::mark(look, Mark::Failed, &words)))
             .child(bits::glyph(look, &bits::RIGHT, size::ARROW))
             .on_press(|s: &mut H, tx: &mut Tx| shelf::open(s, shelf::List::Happened, tx))
     });

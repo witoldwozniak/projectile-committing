@@ -12,7 +12,6 @@ use crate::{Places, ProjectsHost, asks, bits, home, task, timeline, work};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum List {
-    Projects,
     Tasks,
     Happened,
     Reports,
@@ -24,21 +23,12 @@ pub enum List {
 
 impl List {
     /// In the order of their lines on Home.
-    pub const ALL: [List; 8] = [
-        List::Projects,
-        List::Tasks,
-        List::Happened,
-        List::Reports,
-        List::Overview,
-        List::Duels,
-        List::Reminders,
-        List::Bookmarks,
-    ];
+    pub const ALL: [List; 7] =
+        [List::Tasks, List::Happened, List::Reports, List::Overview, List::Duels, List::Reminders, List::Bookmarks];
 
     /// The key of its content. Its line on Home has it with "to-" before it.
     pub fn key(self) -> &'static str {
         match self {
-            List::Projects => "projects",
             List::Tasks => "tasks",
             List::Happened => "happened",
             List::Reports => "reports",
@@ -52,7 +42,6 @@ impl List {
     /// The key of its page. Each has its own, so that one doesn't open where another was scrolled to.
     fn page(self) -> &'static str {
         match self {
-            List::Projects => "home-projects",
             List::Tasks => "home-tasks",
             List::Happened => "home-happened",
             List::Reports => "home-reports",
@@ -65,7 +54,6 @@ impl List {
 
     pub fn title(self) -> &'static str {
         match self {
-            List::Projects => "Projects",
             List::Tasks => "Tasks",
             List::Happened => "What happened",
             List::Reports => "Reports",
@@ -88,13 +76,19 @@ pub struct Shelf {
     was: Option<List>,
     /// What works right now is listed on Home, and not only counted.
     pub works: bool,
+    /// Everything that went wrong is listed there, and not only the first ones.
+    pub wrong: bool,
     /// The reports that are shown whole, by their records.
     pub reports: HashSet<String>,
 }
 
 impl Shelf {
-    pub fn turns_to_front(&mut self) {
-        self.was = self.open.take();
+    /// `leaves`: Home was open until now. On the way from one other page to the next, what was open there stays known.
+    pub fn turns_to_front(&mut self, leaves: bool) {
+        let open = self.open.take();
+        if leaves {
+            self.was = open;
+        }
     }
 
     pub fn comes_back(&mut self) {
@@ -138,21 +132,22 @@ pub fn unfold<H: ProjectsHost>(s: &mut H, report: String) {
 /// What the line of each list says beside its name.
 #[derive(Default)]
 struct Counts {
-    projects: usize,
     tasks: bool,
     /// Tasks that nobody started.
     next: usize,
     happened: bool,
     reports: bool,
+    /// How many of them say that they need something from the user.
+    asking: usize,
     duels: usize,
-    reminders: usize,
+    reminders: bool,
     /// Reminders whose time has come.
     due: usize,
-    bookmarks: usize,
+    bookmarks: bool,
 }
 
 fn counts<H: ProjectsHost>(s: &H) -> Counts {
-    let mut counts = Counts { projects: s.store().projects.order().len(), ..Counts::default() };
+    let mut counts = Counts::default();
     let parts = types::blind::parts(&s.store().records);
     work::did("records");
     for record in s.store().records.iter() {
@@ -161,18 +156,18 @@ fn counts<H: ProjectsHost>(s: &H) -> Counts {
                 counts.next += usize::from(task.state == TaskState::Next);
             }
             Content::Event(_) => counts.happened = true,
-            Content::Report(report) => counts.reports |= !report.waits.is_empty() || !home::is_removed(s, record),
             Content::Duel(duel) => counts.duels += usize::from(types::blind::is_open(record, duel)),
             Content::Reminder(reminder) if !reminder.done => {
-                counts.reminders += 1;
+                counts.reminders = true;
                 counts.due += usize::from(reminder.at <= s.now());
             }
-            Content::Bookmark(_) => counts.bookmarks += 1,
+            Content::Bookmark(_) => counts.bookmarks = true,
             _ => {}
         }
     }
-    counts.reports |= !asks::can_report(s).is_empty();
-    counts.tasks = task::can_add(s) || !home::listed(s).is_empty();
+    counts.asking = home::asking_reports(s);
+    counts.reports = !home::newest_reports(s).is_empty() || !asks::can_report(s).is_empty();
+    counts.tasks = task::can_add(s) || !home::listed(s).is_empty() || asks::without_record(s).is_some();
     counts
 }
 
@@ -180,35 +175,35 @@ impl Counts {
     /// Whether `list` has anything to show. The overview and the duels are drawn by others, who know that.
     fn has(&self, list: List) -> bool {
         match list {
-            List::Projects => self.projects > 0,
             List::Tasks => self.tasks,
             List::Happened => self.happened,
             List::Reports => self.reports,
             List::Overview | List::Duels => false,
-            List::Reminders => self.reminders > 0,
-            List::Bookmarks => self.bookmarks > 0,
+            List::Reminders => self.reminders,
+            List::Bookmarks => self.bookmarks,
         }
     }
 
-    /// What stands at the end of its line. Only a reminder whose time has come has a color, because the user asked for it.
+    /// What stands at the end of its line: only what asks for something or goes on. How much there is in a list, the list
+    /// shows.
     fn says(&self, list: List) -> Option<(Mark, String)> {
         let quiet = |count: usize, words: String| (count > 0).then_some((Mark::Quiet, words));
         match list {
-            List::Projects => quiet(self.projects, self.projects.to_string()),
             List::Tasks => quiet(self.next, format!("{} not started", self.next)),
             List::Duels => quiet(self.duels, format!("{} open", self.duels)),
             List::Reminders if self.due > 0 => Some((Mark::Waits, format!("{} due", self.due))),
-            List::Reminders => quiet(self.reminders, self.reminders.to_string()),
-            List::Bookmarks => quiet(self.bookmarks, self.bookmarks.to_string()),
-            List::Happened | List::Reports | List::Overview => None,
+            List::Reports if self.asking > 0 => {
+                let needs = if self.asking == 1 { "needs" } else { "need" };
+                Some((Mark::Waits, format!("{} {needs} something from you", self.asking)))
+            }
+            List::Happened | List::Reports | List::Overview | List::Reminders | List::Bookmarks => None,
         }
     }
 }
 
 /// The lists that the palette offers. Whether they have something isn't looked up there, because that goes through all
 /// records. The others are drawn by other parts, which may have nothing to draw.
-pub const OFFERED: [List; 6] =
-    [List::Projects, List::Tasks, List::Happened, List::Reports, List::Reminders, List::Bookmarks];
+pub const OFFERED: [List; 5] = [List::Tasks, List::Happened, List::Reports, List::Reminders, List::Bookmarks];
 
 /// The lines on Home that open the lists.
 pub fn lines<H: ProjectsHost>(s: &H, places: &Places) -> Option<El> {
@@ -245,15 +240,19 @@ pub fn view<H: ProjectsHost>(s: &H, places: &mut Places) -> Option<El> {
     let look = s.look();
     let list = s.projects().shelf.open?;
     let none = || bits::note(look, "None now.");
+    // Whoever looks for those of a project that can have none finds out why.
+    let without =
+        || asks::without_record(s).map(|words| row().px(space::S).child(bits::note(look, words).wrap().shrink()));
     let button = |key: &str, words: &str| look::button(look, key, words);
     let (content, action) = match list {
-        List::Projects => (home::projects(s), None),
         List::Tasks => {
             let add = task::can_add(s).then(|| button("new-task", "New task").on_press(task::add::<H>));
-            (home::tasks(s).unwrap_or_else(none), add)
+            (col().w_full().gap(space::S).child(home::tasks(s).unwrap_or_else(none)).children(without()), add)
         }
         List::Happened => (timeline::view(s).unwrap_or_else(none), None),
-        List::Reports => (home::reports(s).unwrap_or_else(none), None),
+        List::Reports => {
+            (col().w_full().gap(space::S).child(home::reports(s).unwrap_or_else(none)).children(without()), None)
+        }
         List::Overview => match places.overview.take() {
             Some(overview) => (overview, places.overview_action.take()),
             None => (none(), None),
