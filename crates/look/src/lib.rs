@@ -17,8 +17,8 @@ use rune::{Color, TextStyle};
 use rune_kit::{Kit, MarkdownStyle};
 
 pub use elements::{
-    Mark, Ringed, badge, button, choice, choices, icon_button, line_across, line_down, main, mark, picture, project,
-    reaction, ring_over, ringed_link, rings, wrapping_button,
+    Mark, Ringed, badge, button, choice, choices, icon_button, label, line_across, line_down, main, mark, picture,
+    project, reaction, ring_over, ringed_link, rings, wrapping_button,
 };
 pub use page::{Pages, Part, column, page};
 /// Letters that nobody sees. The types need it too, for the line that says what an agent waits for.
@@ -95,6 +95,18 @@ pub mod text {
 
     /// What people and agents say.
     pub const BODY: TextStyle = TextStyle::new(16.0, 400.0).lh(22.0);
+    /// What somebody reads for a while: the running text of a message. The same letters as [`BODY`], with more room
+    /// between the lines, because the eye has to find the next one.
+    pub const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
+    /// How many letters a line of running text has at most. With more, the eye loses the line on its way back.
+    pub const LETTERS: f32 = 75.0;
+    /// How wide a letter of running text is, as a part of its size: Inter, over English sentences with their spaces.
+    pub const LETTER: f32 = 0.44;
+    /// How wide running text is at most. It counts in the points of the window, which grow with the size of text that
+    /// the user has set, so it is as many letters at every size.
+    pub const MEASURE: f32 = LETTERS * LETTER * PROSE.size;
+    /// How wide a letter of [`CODE`] is, as a part of its size. All of them are.
+    pub const CODE_LETTER: f32 = 0.6;
     /// Who says it, and the name of something that is new or open.
     pub const NAME: TextStyle = TextStyle::new(16.0, 600.0).lh(22.0);
     /// Times, notes, and the rows of lists.
@@ -161,8 +173,9 @@ pub struct Look {
     /// The line at the open tab, and a button that is meant to be pressed. The ring is [`Ringed`].
     pub accent: Color,
     pub link: Color,
-    /// Something waits for the user.
+    /// Something waits for the user. The color of a state comes from [`Look::state`].
     pub waits: Color,
+    /// Lines that were added, and a microphone that hears. No state of a thread or a task has it.
     pub done: Color,
     pub failed: Color,
     /// The line where new messages begin.
@@ -340,12 +353,87 @@ mod tests {
         }
     }
 
+    /// Color asks for attention, so only what asks for the user has one. [`Look::state`] decides it for every view.
+    #[test]
+    fn only_what_needs_the_user_and_what_failed_has_a_color() {
+        for look in [Look::dark(), Look::lighter()] {
+            assert_eq!(look.state(Mark::Waits), look.waits);
+            assert_eq!(look.state(Mark::Failed), look.failed);
+            for quiet in [Mark::Works, Mark::Done, Mark::Quiet] {
+                assert_eq!(look.state(quiet), look.muted, "{quiet:?}");
+            }
+            assert!(look.waits != look.failed && look.waits != look.muted && look.failed != look.muted);
+            assert!(![look.waits, look.failed, look.muted].contains(&look.done), "green is for added lines");
+        }
+    }
+
+    /// A state is never told by its color alone. What has the color of another has a sign that the other one hasn't,
+    /// or other words, which `each_state_has_words_of_its_own` in `projects` looks at.
+    #[test]
+    fn what_ended_well_has_a_sign_of_its_own() {
+        assert!(Mark::Done.sign().is_some());
+        for mark in Mark::ALL.into_iter().filter(|mark| *mark != Mark::Done) {
+            assert!(mark.sign().is_none(), "{mark:?}");
+        }
+    }
+
+    /// The word of a state with its sign is one text, so whoever draws it says how it breaks: a sentence wraps where it
+    /// is asked to, and a short word beside a long name is never cut.
+    #[test]
+    fn a_state_with_a_sign_breaks_as_its_place_says() {
+        const SENTENCE: &str = "Allowed. Its variables are in every command.";
+        const NAME: &str = "a-thread-with-a-name-that-is-much-longer-than-its-row";
+        fn view(_: &(), _: &mut rune::Cx<()>) -> rune::El {
+            let look = Look::dark();
+            let wraps = mark(&look, Mark::Done, SENTENCE).wrap().shrink().min_w(0.0);
+            let name = rune::text(NAME).font(text::BODY).truncate().grow(1.0).min_w(0.0);
+            let beside = rune::row().w_full().child(name).child(mark(&look, Mark::Done, "done"));
+            let alone = rune::row().child(mark(&look, Mark::Done, "done"));
+            rune::col().w(200.0).child(rune::row().w_full().child(wraps)).child(beside).child(alone)
+        }
+        let size = (200.0, 400.0);
+        let spec = rune::AppSpec { fonts: FONTS, families: FAMILIES, ..rune::AppSpec::new("test", size, || (), view) };
+        let mut drawn = spec.with_state(()).headless_runtime(size, rune::Env::new(true, 1.0));
+        drawn.frame(0.0);
+        let all = drawn.elements();
+        let rects = |words: &str| -> Vec<[f32; 4]> {
+            all.iter().filter(|one| one.text.as_deref() == Some(words)).map(|one| one.rect).collect()
+        };
+        let [[_, _, wide, high]] = rects(&format!("\u{2713} {SENTENCE}"))[..] else {
+            panic!("the sentence is drawn once")
+        };
+        assert!(wide <= 200.0 && high >= 2.0 * text::SMALL.line_height, "it wraps: {wide} x {high}");
+        let [beside, alone] = rects("\u{2713} done")[..] else { panic!("the word is drawn twice") };
+        assert!(
+            alone[2] > 30.0 && beside[2] == alone[2],
+            "beside a long name it has {}, alone {}",
+            beside[2],
+            alone[2]
+        );
+        assert!(beside[0] + beside[2] <= 200.0, "it ends at {}", beside[0] + beside[2]);
+    }
+
+    /// What needs the user is found at a glance, and the quiet states can still be read. The red of what failed is the
+    /// one of every error, and isn't measured here: on a selected row of the lighter set it has less than 3.
+    #[test]
+    fn every_state_but_the_red_one_can_be_read_on_every_ground() {
+        for look in [Look::dark(), Look::lighter()] {
+            for ground in [look.side, look.chat, look.selected, look.raised, look.sunken] {
+                for mark in Mark::ALL.into_iter().filter(|mark| *mark != Mark::Failed) {
+                    let seen = contrast(look.state(mark), ground);
+                    assert!(seen >= 4.5, "{mark:?} on {ground:?}: {seen}");
+                }
+            }
+        }
+    }
+
     /// Letters are sharpest in whole numbers, and smaller ones can't be read from a desk.
     #[test]
     fn no_text_is_smaller_than_twelve() {
         let kit = Look::dark().kit();
         let theirs = [kit.ty.ui, kit.ty.ui_compact, kit.ty.small, kit.ty.body, kit.ty.text_small, kit.ty.text_xsmall];
-        let ours = [text::BODY, text::NAME, text::SMALL, text::BADGE, text::HEADING, text::TITLE, text::CODE];
+        let ours =
+            [text::BODY, text::PROSE, text::NAME, text::SMALL, text::BADGE, text::HEADING, text::TITLE, text::CODE];
         for style in ours.into_iter().chain(theirs).chain([kit.ty.mono]) {
             assert!(style.size >= 12.0 && style.size.fract() == 0.0 && style.line_height.fract() == 0.0, "{style:?}");
         }

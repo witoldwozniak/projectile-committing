@@ -20,6 +20,7 @@ it, asks for the content through `host::Host`, and says when the user types.
 | `tabs.rs` | The tabs of a side: their menu, and the list of all when the row is full |
 | `shortcuts.rs` | What the keys of the window do here. The list of all is `crates/host/src/keys.rs` |
 | `terminals.rs` | What runs in the terminals, and what they are called |
+| `share.rs` | The user shares a terminal with the agent |
 | `opened.rs` | What the user opened gets the keyboard, and what they press until then |
 | `gate.rs` | What a web page of the project gets, and that nothing leaves it |
 
@@ -210,6 +211,10 @@ DISPLAY=:77 cargo test -p display -- --ignored
 A tab goes by the terminal's id (`terminals.rs`), because a program can give its terminal any name. An agent, and a tab from
 before, has only the name. The window finds the terminal for it once, when exactly one has that name, and tells the plugin.
 
+A terminal is private until the user shares it with the agent of its conversation (`share.rs`). The button says first what the agent
+gets. Only what the plugin says is shown as shared, and only the window that shared it keeps it so: how that ends by itself is in
+[format/](../../format/README.md#the-display).
+
 A terminal can open before the first message of its conversation: the server takes it by the id that the conversation will
 have, and it stays when the conversation begins.
 
@@ -264,7 +269,8 @@ the large area on the left. If it says "Nothing can show here", the server runs 
 4. **The terminal.** Press "+", "New terminal", and run `ls --color`, then `top`. There are colors, and `top` fills the
    space also after you change the size of the window. Ctrl+C ends it. Copy two lines from somewhere, and paste them with
    Ctrl+Shift+V: the lines arrive, and a program that can't tell a paste from typing makes the window ask first. Select a
-   word with a double click, copy it with Ctrl+Shift+C, and paste it into the chat.
+   word with a double click, copy it with Ctrl+Shift+C, and paste it into the chat. Ask the agent what stands in the terminal: it
+   says that you haven't shared it. Press "Share with the agent", then "Share", and ask again. After "Stop sharing" it can't.
 5. **The server goes away.** Leave this window open with the terminal in front. Right-click the icon in the app menu, choose
    **Stop the team**, and open the app again, which starts the team anew. Look at the window that stayed open: it connects by
    itself, the conversation and its tabs are still there, and the terminal says that nothing runs. "Start it" gives a new

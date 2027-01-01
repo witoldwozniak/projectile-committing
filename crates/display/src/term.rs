@@ -18,7 +18,7 @@ use terminal::{
 use types::agents::Terminal;
 use types::{Command, Item};
 
-use crate::{DisplayHost, Focus, Seen, frame, terminals};
+use crate::{DisplayHost, Focus, Seen, frame, share, terminals};
 
 /// How many lines above the screen can be scrolled back to.
 const BACK: usize = 10_000;
@@ -73,6 +73,8 @@ struct Open {
     /// What was typed into it.
     #[cfg(test)]
     typed: std::cell::RefCell<String>,
+    #[cfg(test)]
+    used: Cell<u32>,
 }
 
 impl Open {
@@ -140,6 +142,20 @@ pub fn break_off<H: DisplayHost>(s: &mut H, id: &str) {
     s.display_mut().terminals.open.get_mut(id).expect("it is open").broken = true;
 }
 
+/// Uses the terminal `id` at its size, as a click into it does. The server hands the agent only the one that was used last.
+pub fn uses<H: DisplayHost>(s: &H, id: &str) {
+    let Some(open) = s.display().terminals.open.get(id) else { return };
+    open.session.interact();
+    #[cfg(test)]
+    open.used.set(open.used.get() + 1);
+}
+
+/// How often [`uses`] used it.
+#[cfg(test)]
+pub fn used<H: DisplayHost>(s: &H, id: &str) -> u32 {
+    s.display().terminals.open[id].used.get()
+}
+
 /// Whether the window is attached to the terminal `id`.
 #[cfg(test)]
 pub fn is_open<H: DisplayHost>(s: &H, id: &str) -> bool {
@@ -185,6 +201,8 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
                         broken: false,
                         #[cfg(test)]
                         typed: std::cell::RefCell::default(),
+                        #[cfg(test)]
+                        used: Cell::new(0),
                     };
                     s.display_mut().terminals.open.insert(id.clone(), open);
                 }
@@ -279,9 +297,12 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
         })
     });
     let bar = frame::bar(look)
+        .children(share::mark(s, session, &id))
         .child(rune::text(said.unwrap_or_default()).font(text::SMALL).color(look.waits).truncate().grow(1.0).min_w(0.0))
         .children(broken)
+        .children((runs || share::is_shared(s, session, &id)).then(|| share::button(s, session, &id)))
         .child(end);
+    let asks = share::question(s, session, &id).filter(|_| runs);
     let screen = open.map(|open| screen(look, open));
     let at = |id: &str| id.to_owned();
     let (typed, dragged, wheeled, menued) = (at(&id), at(&id), at(&id), at(&id));
@@ -323,7 +344,13 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
             menu(s, &menued, (p.x, p.y), (w.x, w.y), tx);
         })
         .children(screen);
-    col().w_full().h_full().child(bar).children(question(s, &id)).child(crate::measured::<H>(area, key(&id)))
+    col()
+        .w_full()
+        .h_full()
+        .child(bar)
+        .children(asks)
+        .children(question(s, &id))
+        .child(crate::measured::<H>(area, key(&id)))
 }
 
 /// Gives the keyboard to the terminal `name`, once the window is attached to it and it is drawn.
@@ -946,6 +973,7 @@ mod tests {
                     drawn: 0,
                     broken: false,
                     typed: Default::default(),
+                    used: Cell::new(0),
                 },
                 program,
             )

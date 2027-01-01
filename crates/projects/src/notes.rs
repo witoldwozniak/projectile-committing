@@ -307,12 +307,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     }
     let rows = notes.into_iter().map(|shown| {
         let note = &shown.note;
-        let color = match note.mark {
-            Mark::Waits => look.waits,
-            Mark::Done => look.done,
-            Mark::Failed => look.failed,
-            Mark::Works | Mark::Quiet => look.link,
-        };
+        let color = look.state(note.mark);
         let key = note.key.clone();
         let shut = look::icon_button(look, &format!("close-note-{key}"), "Close", &bits::CLOSE)
             .on_press(move |s: &mut H, _: &mut Tx| close(s, &key));

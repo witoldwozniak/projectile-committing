@@ -183,16 +183,6 @@ fn choice_of(model: &str) -> ModelChoice {
     ModelChoice { provider: provider.into(), id: id.into(), effort: None }
 }
 
-/// The color of a state on this page: only what needs the user and what failed has one. `Look::state` takes its place
-/// once all views get the color of a state from there.
-fn state_color(look: &look::Look, state: Mark) -> rune::Color {
-    match state {
-        Mark::Waits => look.waits,
-        Mark::Failed => look.failed,
-        Mark::Works | Mark::Done | Mark::Quiet => look.muted,
-    }
-}
-
 /// What stands behind the name of each program: its version, and whether there is a newer one, which is a state.
 fn programs<H: ProjectsHost>(s: &H) -> Vec<(String, String, Mark)> {
     let programs = s.projects().kept().updates.programs.iter().map(|(name, program)| {

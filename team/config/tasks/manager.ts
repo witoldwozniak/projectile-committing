@@ -22,7 +22,7 @@ import { refused } from "../setups/threads.ts"
 import { agreed, type Given, given, type Raise, rank, type Rights, RIGHTS, same } from "./raised.ts"
 import { type Author, Conflict, idOf, isUser, type Kept, Later, newId, type Project, Refused, type State, type Task, Tracker, Unreachable } from "./tracker.ts"
 import { look as lookAtUndo, type Look, madeIn, undo } from "./undo.ts"
-import { abroad, added, answered, brief, changed, crossed, goesOn, happened, inShort, held, interrupted, line, noticed, nudge, prepared, question, raised, removed, report, result, settled, unanswered, undoing } from "./words.ts"
+import { abroad, added, answered, brief, changed, crossed, goesOn, happened, inShort, held, interrupted, line, mergeEnded, noticed, nudge, prepared, question, raised, removed, report, result, settled, unanswered, undoing } from "./words.ts"
 
 const HALTED = "The task is done, and the user stopped its Worker, which was doing something more for them. Only the user can have it go on now."
 /** When a run ended, and which messages of the user its agent hadn't read by then. */
@@ -222,6 +222,54 @@ interface Job {
 /** A merge that GitHub was asked for, in the project in the folder `home`. */
 type Landing = Merge & { home: string }
 
+/** A merge that waits for the checks of its pull request. Nobody waits in a call for it: each look tries it again. */
+export interface Wait {
+	repository: string
+	pull: number
+	url: string
+	title: string
+	/** The newest commit when it was asked for. Another one ends the waiting. */
+	head: string
+	home: string
+	/** The Coordinator that asked for it and hears what became of it, and its role. */
+	coordinator: string
+	agent: string
+	why?: string
+	at: number
+	/** The address of the checks' run, once there is one. */
+	run?: string
+	/** The Coordinator called it off when GitHub had been asked to merge and hadn't said what became of it. Nothing more is asked
+	 * for then: it is only found out and told. */
+	off?: true
+	/** What became of it, from when that is certain until the Coordinator was told. */
+	end?: { merged: boolean; text: string; at: number }
+}
+
+/** What a try to merge came to. `later`: GitHub or the tracker gave no answer. Plain data, because OpenCode loads the files of each
+ * plugin apart, so one can't tell the other's errors by their class. */
+export type Tried = { merged: string } | { waits: string | undefined } | { later: string } | { refused: string }
+
+/** What ../pull-requests gives: one try with all its rules, and how long to wait between two and for GitHub, in milliseconds. */
+export interface Merger {
+	attempt(wait: Wait): Promise<Tried>
+	every: number
+	silent: number
+}
+
+/** When a waiting merge is tried next, and how it went so far. */
+interface Tries {
+	next: number
+	/** Tries in a row without an answer, and the pauses between them together. Only these count as the time that nothing answered,
+	 * and not a night in which the computer slept. */
+	failed: number
+	silent: number
+	/** The pause before `next`. */
+	pause: number
+}
+
+/** At most so long between two tries while GitHub doesn't answer. */
+const SILENT_MS = 5 * 60_000
+
 export interface Wish {
 	home: string
 	/** The agent that starts it, or nothing when the user does. */
@@ -291,6 +339,11 @@ export class Manager {
 	readonly #open = new Map<string, { revision: number; history: string }>()
 	/** Merges that a call waits for right now. */
 	readonly #landing = new Set<string>()
+	/** Who tries the merges that wait: one for each folder that ../pull-requests runs in, and any of them does. */
+	readonly #mergers = new Set<Merger>()
+	/** When each of them is tried next, and since when nobody answered for it. A restart tries all at once. */
+	readonly #tries = new Map<string, Tries>()
+	#merging = false
 	/** Tasks that the user started, while that is looked at. */
 	readonly #starting = new Set<string>()
 	/** The Workers that sessions work for, which never changes. */
@@ -1855,17 +1908,17 @@ export class Manager {
 		await this.harness.tell(coordinator.id, message(at, home, String(asked)), report(asked), asked ? "Ask for a report" : "Time for a report", new Pass("a Coordinator"))
 	}
 
-	async list(home: string, session?: string): Promise<{ tasks: Kept<Task>[]; settled: { at: number; from: string; text: string }[] }> {
+	async list(home: string, session?: string): Promise<{ tasks: Kept<Task>[]; settled: { at: number; from: string; text: string }[]; waits: Wait[] }> {
 		const project = await this.tracker.project(home)
 		const [tasks, events] = await Promise.all([this.#tasks(), this.tracker.all<{ project: string; what: What; who: { agent?: string }; text: string; at: number; leads_to?: { session?: string } }>("event")])
 		const own = session === undefined ? undefined : await this.duels.attemptOf(session)
 		const alone = own && tasks.findLast(({ fields }) => fields.session === own)
-		if (alone && (await this.duels.isSilent(alone.id))) return { tasks: [alone], settled: [] }
+		if (alone && (await this.duels.isSilent(alone.id))) return { tasks: [alone], settled: [], waits: [] }
 		const hidden = await this.duels.hidden(tasks)
 		const ours = tasks.filter(({ id, fields }) => fields.project === project.id && !hidden.has(id))
 		const workers = new Set(ours.map(({ fields }) => fields.session).filter(Boolean))
 		const between = events.filter(({ fields }) => fields.project === project.id && fields.what === "wrote" && workers.has(fields.who.agent) && workers.has(fields.leads_to?.session))
-		return { tasks: ours, settled: between.slice(-20).map(({ fields }) => ({ at: fields.at, from: fields.who.agent!, text: fields.text })) }
+		return { tasks: ours, settled: between.slice(-20).map(({ fields }) => ({ at: fields.at, from: fields.who.agent!, text: fields.text })), waits: await this.#waitingMerges(home) }
 	}
 
 	// Merging
@@ -1947,16 +2000,191 @@ export class Manager {
 		if (!token) return
 		for (const landing of await this.#stored<Landing>("merge:")) {
 			if (this.#landing.has(`merge:${landing.repository}#${landing.pull}`)) continue
-			try {
-				const github = new GitHub(landing.repository, token, process.env.PROJECTILE_COMMITTING_GITHUB_API)
-				const pull = await github.pull(landing.pull, AbortSignal.timeout(GITHUB_MS))
-				// It may only say so a moment later. As long as it is open, it can still be merged.
-				if (pull.merged ? !pull.merge_commit_sha : pull.state === "open") continue
-				await this.landed(landing, pull.merged && pull.head.sha === landing.head ? pull.merge_commit_sha! : undefined)
-			} catch (problem) {
-				this.#say(problem)
-			}
+			await this.#whatMerged(landing, token).catch((problem) => this.#say(problem))
 		}
+	}
+
+	async #whatMerged(landing: Landing, token: string) {
+		await this.#becameOf(landing, token)
+	}
+
+	/** Asks GitHub what became of a pull request that it was, or may have been, asked to merge at `head`, without asking for the
+	 * merge again. The commit when it is merged, "not" when it is closed or merged at another commit, "open" when it can still be
+	 * merged, and nothing while GitHub doesn't say the commit yet. A note of the merge is settled with it. */
+	async #becameOf({ repository, pull: number, head }: { repository: string; pull: number; head: string }, token: string): Promise<{ commit: string } | "not" | "open" | undefined> {
+		const github = new GitHub(repository, token, process.env.PROJECTILE_COMMITTING_GITHUB_API)
+		const pull = await github.pull(number, AbortSignal.timeout(GITHUB_MS))
+		// It may only say so a moment later.
+		if (pull.merged && !pull.merge_commit_sha) return undefined
+		// As long as it is open, it can still be merged, so the note stays.
+		if (!pull.merged && pull.state === "open") return "open"
+		const commit = pull.merged && pull.head.sha === head ? pull.merge_commit_sha! : undefined
+		const landing = (await this.#storage.get(`merge:${repository}#${number}`)) as unknown as Landing | undefined
+		if (landing && !this.#landing.has(`merge:${repository}#${number}`)) await this.landed(landing, landing.head === head ? commit : undefined)
+		return commit ? { commit } : "not"
+	}
+
+	// Merges that wait for their checks
+
+	/** ../pull-requests says how a merge is tried. Returns how to take that back. */
+	mergesWith(merger: Merger) {
+		this.#mergers.add(merger)
+		return () => void this.#mergers.delete(merger)
+	}
+
+	/** One after the other for a pull request: the call of a Coordinator, and the look at a merge that waits. */
+	merging<T>(repository: string, pull: number, work: () => Promise<T>): Promise<T> {
+		return this.#one(`merge-wait:${repository}#${pull}`, work)
+	}
+
+	/** The checks still run, so the merge is tried again with each look, until it is certain what becomes of it. One that waits for
+	 * the same commit already keeps the time that it has waited, and goes to whoever asks now. Inside `merging`. */
+	async wait(wait: Wait) {
+		const key = `merge-wait:${wait.repository}#${wait.pull}`
+		const before = (await this.#storage.get(key)) as unknown as Wait | undefined
+		// What became of the one before is told first: it has the same place.
+		if (before?.end) await this.#tellOfMerge(before)
+		else if (before?.head === wait.head) return void (await this.#storage.set(key, { ...wait, at: before.at, ...(before.run && { run: before.run }), ...((wait.why ?? before.why) && { why: wait.why ?? before.why }) } as any))
+		await this.#storage.set(key, wait as any)
+		const [{ every } = { every: 0 }] = this.#mergers
+		this.#tries.set(key, { next: Date.now() + every, failed: 0, silent: 0, pause: every })
+	}
+
+	/** The call of a Coordinator has merged or was refused, so nothing waits any more. Inside `merging`. */
+	async waitsNoMore(repository: string, pull: number) {
+		const key = `merge-wait:${repository}#${pull}`
+		this.#tries.delete(key)
+		if (await this.#storage.get(key)) await this.#storage.remove(key)
+	}
+
+	/** Whether GitHub was asked to merge a pull request and hasn't said what became of it. */
+	async unanswered(repository: string, pull: number): Promise<boolean> {
+		return (await this.#storage.get(`merge:${repository}#${pull}`)) !== undefined
+	}
+
+	/** The Coordinator takes a waiting merge back. Says what became of it. */
+	callOff(repository: string, pull: number): Promise<string> {
+		return this.merging(repository, pull, async () => {
+			const key = `merge-wait:${repository}#${pull}`
+			const wait = (await this.#storage.get(key)) as unknown as Wait | undefined
+			if (!wait) throw new Refused(`No merge of pull request ${pull} waits for its checks, so there is nothing to call off.`)
+			const off = `Called off. Pull request ${pull} isn't merged by itself any more: ${wait.url}`
+			if (wait.end) {
+				await this.waitsNoMore(repository, pull)
+				return `It was over already. ${wait.end.merged ? "It is merged" : "It wasn't merged"}: ${wait.end.text}`
+			}
+			// GitHub may have been asked to merge already, without an answer. Then it is too late to take it back, and only GitHub
+			// knows what became of it.
+			const token = gitHub()
+			const became = (await this.#storage.get(`merge:${repository}#${pull}`)) === undefined ? "open" : token ? await this.#becameOf(wait, token).catch(() => undefined) : undefined
+			if (became === undefined) {
+				await this.#storage.set(key, { ...wait, off: true } satisfies Wait as any)
+				return `Too late to be sure: GitHub was asked to merge pull request ${pull} already and hasn't said what became of it. It isn't asked to merge again. A message says whether it is merged, as soon as GitHub answers: ${wait.url}`
+			}
+			await this.waitsNoMore(repository, pull)
+			return typeof became === "object" ? `Too late: it was merged before this call, as ${became.commit}. ${wait.url}` : off
+		})
+	}
+
+	/** The merges of a project that wait for their checks. */
+	async #waitingMerges(home: string): Promise<Wait[]> {
+		return (await this.#stored<Wait>("merge-wait:")).filter((wait) => wait.home === home && !wait.end).sort((a, b) => a.at - b.at)
+	}
+
+	/** Fails when the user has stopped or removed a task whose commits wait to be merged, since that was asked for. Their word
+	 * counts more than the Coordinator's call. */
+	async stillWanted(sessions: string[], since: number) {
+		for (const session of sessions) {
+			const worker = (await this.#storage.get(`worker:${session}`)) as unknown as Worker | undefined
+			if (!worker) continue
+			const record = await this.#task(worker.task)
+			if (!record) throw new Refused(`The task ${worker.task}, which made these commits, was removed while its merge waited, so it isn't merged. Don't ask for it again unless the user says so.`)
+			const word = await this.#word(record.id)
+			const { fields, changed } = record
+			if ((word?.stopped === "failed" && word.at >= since) || (["failed", "next"].includes(fields.state) && isUser(changed.by) && changed.at >= since))
+				throw new Refused(`The user ${fields.state === "next" ? "put back" : "stopped"} the task ${record.id}, which made these commits, while its merge waited, so it isn't merged. Don't ask for it again unless the user says so.`)
+		}
+	}
+
+	/** Tries the merges that wait. Not waited for, because GitHub may take long to answer. */
+	#lookAtWaits() {
+		if (this.#merging || this.#mergers.size === 0) return
+		this.#merging = true
+		void (async () => {
+			for (const { repository, pull } of await this.#stored<Wait>("merge-wait:"))
+				await this.merging(repository, pull, () => this.#lookAtWait(`merge-wait:${repository}#${pull}`)).catch((problem) => this.#say(problem))
+		})()
+			.catch((problem) => this.#say(problem))
+			.finally(() => (this.#merging = false))
+	}
+
+	async #lookAtWait(key: string) {
+		const wait = (await this.#storage.get(key)) as unknown as Wait | undefined
+		const [merger] = this.#mergers
+		if (!wait || !merger) return
+		if (!wait.end) {
+			const tries = this.#tries.get(key) ?? { next: 0, failed: 0, silent: 0, pause: 0 }
+			if (Date.now() < tries.next) return
+			this.#tries.set(key, tries)
+			const end = await this.#tryToMerge(key, wait, tries, merger)
+			if (!end) return
+			// Before anybody is told: after a kill it is told and not tried again.
+			wait.end = { ...end, at: Date.now() }
+			await this.#storage.set(key, wait as any)
+		}
+		await this.#tellOfMerge(wait)
+		this.#tries.delete(key)
+		await this.#storage.remove(key)
+	}
+
+	/** One try. Returns what became of the merge, or nothing as long as that isn't certain. */
+	async #tryToMerge(key: string, wait: Wait, tries: Tries, { attempt, every, silent }: Merger): Promise<{ merged: boolean; text: string } | undefined> {
+		const { repository, pull, coordinator } = wait
+		const sent = async () => ((await this.#storage.get(`merge:${repository}#${pull}`)) as unknown as Landing | undefined) !== undefined
+		// Nobody would hear of it, and whoever asked for it may have been removed for a reason.
+		const gone = !(await this.harness.session(coordinator))
+		const unwanted = gone ? `The conversation ${coordinator}, which asked for it, is gone.` : wait.off ? "The Coordinator called it off." : undefined
+		const tried = await (async (): Promise<Tried> => {
+			// GitHub was asked to merge, by a try before this one or before a kill, and may have done it without saying so. That is
+			// found out first, and nobody who doesn't want the merge any more has it asked for again.
+			if (unwanted || (await sent())) {
+				if (unwanted && !wait.off && !(await sent())) return { refused: unwanted }
+				const token = gitHub()
+				if (!token) return { later: "GitHub's token is missing." }
+				const became = await this.#becameOf(wait, token)
+				if (became === undefined) return { later: "GitHub doesn't say yet as which commit it was merged." }
+				if (typeof became === "object") return { merged: `Merged as ${became.commit}. ${wait.url}` }
+				if (unwanted) return { refused: unwanted }
+			}
+			return attempt(wait)
+		})().catch((problem): Tried => ({ later: words(problem) }))
+		if ("merged" in tried) return { merged: true, text: tried.merged }
+		if ("refused" in tried) return { merged: false, text: tried.refused }
+		const now = Date.now()
+		if ("waits" in tried) {
+			Object.assign(tries, { next: now + every, failed: 0, silent: 0, pause: every } satisfies Tries)
+			if (tried.waits && tried.waits !== wait.run) await this.#storage.set(key, { ...wait, run: tried.waits } as any)
+			return undefined
+		}
+		if (tries.failed > 0) tries.silent += tries.pause
+		// As long as GitHub was asked to merge and didn't say what became of it, nobody can say "not merged": it is asked on.
+		if (tries.silent >= silent && !wait.off && !(await sent())) return { merged: false, text: `Nothing answered for ${Math.round(tries.silent / MINUTE)} minutes of trying, so it isn't known whether its checks passed. The last answer: ${tried.later}` }
+		tries.pause = Math.min(every * 2 ** ++tries.failed, Math.max(every, Math.min(SILENT_MS, silent)))
+		tries.next = now + tries.pause
+		return undefined
+	}
+
+	/** Wakes the Coordinator that asked for the merge. The same message arrives once, also when this is done again after a kill. */
+	async #tellOfMerge({ repository, pull, url, title, coordinator, home, at, end }: Wait) {
+		// The id has the time of the end, like a message that comes now. OpenCode orders by when it took a message and not by its id
+		// (`seq` in packages/core/src/session/store.ts and inbox.ts), but who reads the conversation may sort by id.
+		if (!end) return
+		const about = `merge-wait:${repository}#${pull}`
+		if (await this.harness.session(coordinator)) return void (await this.#do(about, [{ tell: { session: coordinator, id: message(end.at, about, at, "ended"), text: mergeEnded(pull, url, end.merged, end.text), label: end.merged ? "Merged after its checks" : "Not merged", wake: true } }]))
+		// Nobody is left to tell, so it stands where the user reads. A merge stands there already.
+		if (end.merged) return
+		const project = await this.tracker.project(home)
+		await this.#do(about, [event(coordinator, { project: project.id, who: coordinator, what: "decided", text: `Not merged: ${line(title, 300)}`, why: end.text, leads_to: { pull_request: url } }, about, at)])
 	}
 
 	// Looking after everything
@@ -1985,6 +2213,7 @@ export class Manager {
 			await this.#lookForRemoved(tasks)
 			await this.#tellRaises(tasks)
 			await this.#lookAtHeld()
+			this.#lookAtWaits()
 			if (Date.now() - this.#checked >= this.#policy.check_every_seconds * SECOND) {
 				await this.#askWhatMerged()
 				await this.#check()

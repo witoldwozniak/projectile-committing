@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use host::Place;
-use look::{Part, corner, motion, size, space, text};
-use rune::{Color, El, Side, Tx, col, el, row, spacer};
+use look::{Mark, Part, corner, motion, size, space, text};
+use rune::{Color, El, Side, Span, Tx, col, el, row, spacer};
 use types::tracker::{Change, Content, Happened, MessageRef, Record, Reminder, Task, TaskState};
 use types::{Message, State as Doing, Time, Waits};
 
@@ -141,9 +141,16 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
     let look = s.look();
     let name = s.store().projects.name(home).to_owned();
     let gone = s.folder_is(home) == OnDisk::Gone;
-    let color = if sum.waits > 0 || gone { look.waits } else { look.muted };
     let folder = home.to_owned();
     let says = if gone { "Its folder can't be found".to_owned() } else { sum.words() };
+    // Only the part that needs the user or failed has a color, and the rest of the line stays quiet.
+    let parts = if gone { vec![(Mark::Waits, says.clone())] } else { sum.parts() };
+    let mut spans = Vec::new();
+    let mut at = 0;
+    for (mark, words) in &parts {
+        spans.push(Span::new(at, at + words.len()).color(look.state(*mark)));
+        at += words.len() + ", ".len();
+    }
     let head = bits::pressable(look, format!("open-{home}"), format!("Open {name}, {says}"))
         .help(home.to_owned())
         .w_full()
@@ -155,7 +162,7 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
                 .grow(1.0)
                 .min_w(0.0)
                 .child(rune::text(name).font(text::NAME).color(look.text).truncate())
-                .child(rune::text(says).font(text::SMALL).color(color).truncate()),
+                .child(rune::rich(says, spans).font(text::SMALL).color(look.muted).truncate()),
         )
         .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Project(folder.clone()), tx));
     // What is heard in the first seconds can still move the cards of a new user.
@@ -219,7 +226,7 @@ struct Listed<'a> {
     record: &'a Record,
     task: &'a Task,
     words: &'static str,
-    color: Color,
+    mark: Mark,
     /// Its group, from top to bottom, and its place in there.
     order: u8,
     place: f64,
@@ -247,8 +254,8 @@ impl<'a> Around<'a> {
     }
 
     /// Its place in the list and the words for its state. `None`: it is over, and not worth a row there.
-    fn row<H: ProjectsHost>(&self, s: &H, record: &Record, task: &Task) -> Option<(u8, &'static str, Color, f64)> {
-        let (look, store) = (s.look(), s.store());
+    fn row<H: ProjectsHost>(&self, s: &H, record: &Record, task: &Task) -> Option<(u8, &'static str, Mark, f64)> {
+        let store = s.store();
         let works = works(s, task);
         let no_network = || task.session.as_ref().and_then(|id| store.session(id)).is_some_and(|info| info.no_network);
         // Also when a subagent of its Worker asks.
@@ -261,42 +268,42 @@ impl<'a> Around<'a> {
         // The plugin for tasks puts the session in once an agent has it.
         Some(match (asks::stops(s, record, task), task.state) {
             // One that was stopped just now stays where it was.
-            (Some(Stops::Soon), _) => (1, "stopping…", look.muted, place),
-            (Some(Stops::Not), _) => (1, "stopped, but its agent still works", look.waits, place),
-            (None, _) if self.waiting.contains(&*record.id) => (0, "needs you", look.waits, place),
+            (Some(Stops::Soon), _) => (1, "stopping…", Mark::Quiet, place),
+            (Some(Stops::Not), _) => (1, "stopped, but its agent still works", Mark::Waits, place),
+            (None, _) if self.waiting.contains(&*record.id) => (0, "needs you", Mark::Waits, place),
             (None, TaskState::Working) if asks::left(s, record, task) && !starting => {
-                (1, "not started", look.link, place)
+                (1, "not started", Mark::Quiet, place)
             }
             // It works for the harness, too, while it waits for an approval.
-            (None, TaskState::NeedsUser) if asks() => (0, "needs you", look.waits, place),
-            (None, TaskState::NeedsUser) if works => (1, "working", look.link, place),
-            (None, TaskState::Working) if works && no_network() => (1, "waiting for the network", look.muted, place),
-            (None, TaskState::Working) if task.session.is_some() && !starting => (1, "working", look.link, place),
-            (None, TaskState::Next) if !starting => (2, "not started", look.muted, place),
-            (None, _) if starting || task.state == TaskState::Working => (1, "starting…", look.link, place),
+            (None, TaskState::NeedsUser) if asks() => (0, "needs you", Mark::Waits, place),
+            (None, TaskState::NeedsUser) if works => (1, "working", Mark::Works, place),
+            (None, TaskState::Working) if works && no_network() => (1, "waiting for the network", Mark::Quiet, place),
+            (None, TaskState::Working) if task.session.is_some() && !starting => (1, "working", Mark::Works, place),
+            (None, TaskState::Next) if !starting => (2, "not started", Mark::Quiet, place),
+            (None, _) if starting || task.state == TaskState::Working => (1, "starting…", Mark::Works, place),
             // Of those that ended the last one comes first.
             (None, _) if asks::ended(s, record, task) => {
-                let (words, color) = self.over(s, record);
-                (3, words, color, -record.changed.at as f64)
+                let (words, mark) = self.over(record);
+                (3, words, mark, -record.changed.at as f64)
             }
             _ => return None,
         })
     }
 
     /// The words for a task that came to nothing.
-    fn over<H: ProjectsHost>(&self, s: &H, record: &Record) -> (&'static str, Color) {
+    fn over(&self, record: &Record) -> (&'static str, Mark) {
         let stopped = self.users.get(&*record.id).is_some_and(|(what, _)| *what == Happened::Failed);
-        if stopped { ("stopped", s.look().muted) } else { ("failed", s.look().failed) }
+        if stopped { ("stopped", Mark::Quiet) } else { ("failed", Mark::Failed) }
     }
 }
 
 /// How the task `record` stands, in the words of the list on Home.
-pub fn stands<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> (&'static str, Color) {
+pub fn stands<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> (&'static str, Mark) {
     let around = Around::of(s);
     match (around.row(s, record, task), task.state) {
-        (Some((_, words, color, _)), _) => (words, color),
-        (None, TaskState::Done) => ("done", s.look().done),
-        (None, _) => around.over(s, record),
+        (Some((_, words, mark, _)), _) => (words, mark),
+        (None, TaskState::Done) => ("done", Mark::Done),
+        (None, _) => around.over(record),
     }
 }
 
@@ -318,7 +325,7 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
             continue;
         }
         let task: &Task = task;
-        let Some((order, words, color, place)) = around.row(s, record, task) else { continue };
+        let Some((order, words, mark, place)) = around.row(s, record, task) else { continue };
         if order > WORKS && is_removed(s, record) {
             continue;
         }
@@ -327,7 +334,7 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
         let here = !around.waiting.contains(&*record.id) || talks;
         let stops = here && asks::can_stop(s, record, task);
         let starts = here && asks::can_start(s, record, task);
-        all.push(Listed { record, task, words, color, order, place, stops, starts });
+        all.push(Listed { record, task, words, mark, order, place, stops, starts });
     }
     all.sort_by(|a, b| a.order.cmp(&b.order).then(a.place.total_cmp(&b.place)));
     all
@@ -352,21 +359,21 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
         let now = s.store().records.get(&last.id).filter(|now| matches!(now.content, Content::Task(_)));
         let record: &Record = now.unwrap_or(last);
         let Content::Task(task) = &record.content else { unreachable!("only tasks have rows") };
-        let (words, color) = match task.state {
-            _ if now.is_none() => ("deleted", look.muted),
-            _ if above.contains(&*record.id) => ("needs you", look.waits),
-            TaskState::Done => ("finished", look.done),
-            TaskState::Failed => ("failed", look.failed),
-            _ => ("not in this list any more", look.muted),
+        let (words, mark) = match task.state {
+            _ if now.is_none() => ("deleted", Mark::Quiet),
+            _ if above.contains(&*record.id) => ("needs you", Mark::Waits),
+            TaskState::Done => ("finished", Mark::Done),
+            TaskState::Failed => ("failed", Mark::Failed),
+            _ => ("not in this list any more", Mark::Quiet),
         };
-        listed.push(Listed { record, task, words, color, order: WORKS, place: 0.0, stops: false, starts: false });
+        listed.push(Listed { record, task, words, mark, order: WORKS, place: 0.0, stops: false, starts: false });
     }
     // While the rows keep their places, one that goes on can stand below others.
     let goes_on = listed.iter().rposition(|listed| listed.order <= WORKS).map_or(0, |last| last + 1);
     let shown = steady::shown(s, goes_on.clamp(RESTING, TASKS));
     let left = if s.projects().asks.all { 0 } else { listed.len().saturating_sub(shown) };
     let shown = listed.len() - left;
-    let rows = listed.into_iter().take(shown).map(|Listed { record, task, words, color, stops, starts, .. }| {
+    let rows = listed.into_iter().take(shown).map(|Listed { record, task, words, mark, stops, starts, .. }| {
         let has_room = |line: &str| steady::has_room(s, &record.id, line);
         // While somebody is there no button to start one comes up.
         let starts = starts && has_room("starts");
@@ -387,10 +394,10 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
             .gap(space::S)
             .px(space::S)
             .child(rune::text(task.goal.clone()).font(text::BODY).color(look.text).truncate().shrink())
-            .children((!is_narrow()).then(|| look::badge(look, project_of(s, record))))
+            .children((!is_narrow()).then(|| look::label(look, project_of(s, record))))
             .children(result.map(|words| bits::note(look, words).truncate().shrink_by(2.0).min_w(0.0)))
             .child(spacer())
-            .child(rune::text(words).font(text::SMALL).color(color).nowrap())
+            .child(look::mark(look, mark, words).shrink_by(0.0))
             // With both, nothing of the title would be left there. The menu has it too.
             .children((stops && !(starts && is_narrow())).then(|| asks::stop(s, record, task)))
             .children(ready.then(|| asks::start(s, record, task)))
@@ -478,7 +485,7 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
         let head = row()
             .items_center()
             .gap(space::S)
-            .child(look::badge(look, project_of(s, record)))
+            .child(look::label(look, project_of(s, record)).color(look.text))
             .child(bits::note(look, bits::ago(s.now(), record.made.at)))
             .child(spacer())
             .children(
@@ -498,7 +505,7 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
             row()
                 .items_center()
                 .gap(space::S)
-                .child(look::badge(look, name))
+                .child(look::label(look, name).color(look.text))
                 .child(bits::note(look, "No report yet"))
                 .child(spacer())
                 .child(asks::ask_for_a_report(s, home)),

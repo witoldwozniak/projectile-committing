@@ -39,6 +39,8 @@ become in the [plan](plan.md).
 - **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
   Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
   new one if the conversation is deleted. Finished work folds into one line, and older messages load while you scroll up.
+  What you read stands at the left, in lines of about 75 letters at most, however wide the chat is. Code, changes and
+  tables take more of the width when they need it.
 - **A picture, PDF or text** in a message, attached by you or made by a tool, opens with a click, where links to files
   open. The arrow keys go to the message's other pictures. A file that nothing here can show says so under the pointer.
   A picture that waits in the text box opens over the window with a click too, before you send it.
@@ -128,12 +130,18 @@ become in the [plan](plan.md).
 - **Pages in columns.** Home, usage and the pages that the settings lead to have one column in a narrow window, two
   from about 1000 points and three from about 1600. A section stays whole, and you read down a column and then down the
   next one. The settings always have one column.
+- **Sharing a terminal.** An agent can't read the terminals on the display until you share one with "Share with the agent" above it.
+  The agent of that conversation can then read what stands there, what you can scroll back to and what comes, also passwords and
+  keys. It can't type there. The line above the terminal says that it is shared until you press "Stop sharing", close
+  its tab or the window, or its program ends. After a restart it is private again.
 - **Notes.** While the program that [delivers to agents](../crates/delivery/README.md) runs, small notes in the window say
   what happened elsewhere, instead of the system's notifications. One that asks something has the answers as buttons, and
   waits on Home too until it is answered. When nothing is heard of that program for ten seconds, the window says that
   reactions, replies and the like reach no agent.
 - **Agent, model and effort** are picked in the text box, also in the middle of a conversation, and the list keeps your
-  favorite models. A new choice goes to the server with the next message.
+  favorite models. A new choice goes to the server with the next message. While you chose no model, the button names the
+  one that answers, with "(default)" behind it: the agent's own, otherwise the one that answered last in the conversation,
+  otherwise OpenCode's default. It says "Model" only until that is known.
 - **Approvals and questions** take the text box's place until they're answered. The requests of threads also show up in
   the conversation that started them.
 - **When something fails,** the window says so. If the server goes away, it reconnects by itself, and a message that

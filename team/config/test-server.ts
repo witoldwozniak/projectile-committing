@@ -11,15 +11,16 @@ const headers = { authorization: `Basic ${btoa("opencode:test")}`, "content-type
 export class TestServer {
 	private constructor(
 		readonly home: string,
-		private readonly url: string,
+		readonly url: string,
 		private readonly process: Bun.Subprocess,
 	) {}
 
-	static start(): Promise<TestServer> {
-		return onFreePort((port) => TestServer.#startOn(port))
+	/** `settings` come on top of those in this folder, such as a stand-in for a model. */
+	static start(settings?: object): Promise<TestServer> {
+		return onFreePort((port) => TestServer.#startOn(port, settings))
 	}
 
-	static async #startOn(port: number): Promise<TestServer> {
+	static async #startOn(port: number, settings?: object): Promise<TestServer> {
 		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-test-")))
 		const log = join(home, "server.log")
 		const child = Bun.spawn([join(import.meta.dir, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--port", String(port)], {
@@ -33,6 +34,7 @@ export class TestServer {
 				OPENCODE_DISABLE_FREE_MODELS: "1",
 				OPENCODE_SERVER_PASSWORD: "test",
 				GH_TOKEN: "test",
+				...(settings && { OPENCODE_CONFIG_CONTENT: JSON.stringify(settings) }),
 			},
 			stdout: "ignore",
 			stderr: Bun.file(log),
@@ -66,6 +68,11 @@ export class TestServer {
 
 	call(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
 		return fetch(`${this.url}/api/${path}`, { method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body) })
+	}
+
+	/** A socket of the server, with its sign-in. */
+	socket(path: string): WebSocket {
+		return new WebSocket(`${this.url.replace("http", "ws")}/api/${path}`, { headers } as unknown as string[])
 	}
 
 	async stop() {

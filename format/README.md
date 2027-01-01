@@ -281,6 +281,7 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `open` | `session`, `tab` | `display/open.json` |
 | `close` | `session`, `tab` | `display/close.json` |
 | `terminal` | `session`, `tab`, `id` | `display/show-terminal.json`, `display/terminal.json` |
+| `share` | `session`, `terminal`, `how` | `display/share.json`, `display/share-keep.json`, `display/share-stop.json` |
 | `move` | `session`, `tab`, `side`, `before` | `display/move.json` |
 | `resize` | `session`, `ratio` | `display/resize.json` |
 | `typing` | `session`, `path` or `tab`, `until` | `display/typing.json`, `display/typing-tab.json` |
@@ -296,7 +297,7 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 
 Each but the last nine answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
 examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `typing-tab`,
-`close`, `show-terminal`, `terminal`, `move`. After every change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
+`close`, `show-terminal`, `terminal`, `share`, `share-keep`, `share-stop`, `move`. After every change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
 an older answer never undoes a newer event.
 
 A display has at most two `sides`, from left to right, and `ratio` is the left one's share of the width. Each has tabs, of
@@ -321,6 +322,15 @@ window says so again while it goes on, and a time that has passed ends it. The p
 A tab with a terminal goes by its `id`. An agent names only the `name`, and so does the window for one that was just started. As
 soon as the window knows which one that is, it says so with `terminal`, and the tab keeps it: the programs in terminals can call
 themselves what they want.
+
+`share` lets the agent of the session read a terminal with its tool `canvas_read`, and ends that. `terminal` is OpenCode's id, and
+`how` is `start`, `keep` or `stop`. Only the window calls this, after the user pressed the button: agents have no tool for it, and
+the phone's server doesn't pass it on. The display then has `shared`, a list of `{"terminal", "wanted"}`, which is left out when
+nothing is shared. The plugin keeps it in memory only. The window in which the user shared it says `keep` every ten seconds, and
+after 30 seconds without that the terminal is private again. `keep` never shares one that isn't shared. It also ends when the tab is closed or
+the session is deleted. OpenCode lets a plugin read only the terminal of a session that was used last. When the agent wants
+another one, `wanted` grows, and the window uses that terminal once, as a click into it would. The plugin compares the id before
+it hands out anything.
 
 `beside` hands out a file for a web page of the project, as `data` in base64. An agent may have written the page, so it gets
 only what is in the project once every link is followed, up to 32 MB, and only what a page without scripts can show: pages,

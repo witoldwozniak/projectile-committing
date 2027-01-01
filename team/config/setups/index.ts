@@ -20,6 +20,7 @@ import { tryKey } from "./keys.ts"
 import { loses } from "./made.ts"
 import { close, forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
 import { Pauses } from "./pauses.ts"
+import { explain } from "./refusal.ts"
 import { type Env, hidden, hiddenIn, run } from "./run.ts"
 import { own as ownPass, Secrets } from "./secrets.ts"
 import { Problem } from "./setup.ts"
@@ -320,7 +321,10 @@ const plugin: Plugin.Plugin = {
 				// A command may have written a secret to a file, which another tool then reads.
 				const hide = new Forms(hiding())
 				if (event.status === "completed") event.result = hiddenIn(event.result, hide)
-				else event.error = hiddenIn(event.error, hide)
+				else {
+					explain(event.error, event.tool, (text) => hidden(text, hide))
+					event.error = hiddenIn(event.error, hide)
+				}
 			}))
 			/** The rules of the agent that acts, with those of the settings and without the session's. */
 			const actor = async (sessionID: string, agent: string | undefined): Promise<{ id: string; rules: readonly Rule[] }> => {

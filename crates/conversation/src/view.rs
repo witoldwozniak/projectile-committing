@@ -1,4 +1,5 @@
-//! The rows of a conversation: dense, across the whole width, and only those that can be seen.
+//! The rows of a conversation, and only those that can be seen. What is read stands in a column at the left that is no
+//! wider than the eye follows ([`text::MEASURE`]). What needs the width takes it: code, changes and tables.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -34,13 +35,10 @@ const STEPS: usize = 40;
 const FOLDED: usize = 20;
 /// A message that is only so many lines longer is drawn whole: the button would take about as much room.
 const SLACK: usize = 5;
-/// How wide words are at most: about 90 letters, which are about half as wide as they are high. Longer lines are hard to
-/// follow. Code and tables can be wider.
-const WIDEST: f32 = 90.0 * 0.48 * text::BODY.size;
 /// Names what the menu of selected words adds.
 const MORE: &str = "more";
-/// The widest that a card gets.
-const CARD: f32 = 440.0;
+/// The widest that a card gets: as wide as the words above it, so that both end at the same place.
+const CARD: f32 = text::MEASURE;
 
 /// What all rows of one conversation are drawn with. It is made once for each frame that changes something.
 pub(crate) struct Drawing {
@@ -68,11 +66,32 @@ pub(crate) fn first_mark(id: &str) -> String {
 
 /// How Markdown looks in a message. Under the pointer the whole message gets lighter, about as light as the ground that code
 /// and the heads of tables have elsewhere, so here they stand on a darker one. The frame of code comes from [`with_head`].
+///
+/// Paragraphs, headings, lists and quotes are as wide as one can follow. A table is as wide as what stands in it, up to
+/// the width of the chat.
 fn markdown_style(look: &Look, kit: &Kit) -> MarkdownStyle {
     let mut kit = kit.clone();
     kit.c.layer_01 = look.sunken;
     let none = rune::Color::TRANSPARENT;
-    look::markdown(&kit).code_block(none, none).code_block_padding(space::M, space::S).prose_width(WIDEST)
+    let style = look::markdown(&kit).code_block(none, none).code_block_padding(space::M, space::S);
+    style.body_font(text::PROSE).prose_width(text::MEASURE)
+}
+
+/// Words that aren't Markdown, as wide as those that are.
+fn read(words: El) -> El {
+    words.max_w(text::MEASURE)
+}
+
+/// How wide a block of code or of changes is at most: as wide as the words around it, and as much wider as its longest
+/// line needs. So short code ends where the words end, and long code gets the width of the chat before it scrolls.
+pub(crate) fn room_for(source: &str) -> f32 {
+    /// A tab stands for up to so many letters.
+    const TAB: usize = 8;
+    let letters = |line: &str| line.chars().map(|c| if c == '\t' { TAB } else { 1 }).sum::<usize>();
+    // Two letters more, so that no line scrolls for the width of a wide sign.
+    let longest = source.lines().map(letters).max().unwrap_or(0) + 2;
+    let needs = longest as f32 * text::CODE_LETTER * text::CODE.size + 2.0 * (space::M + size::LINE);
+    needs.max(text::MEASURE)
 }
 
 /// The key of the list of the rows in the chat of `session`.
@@ -713,7 +732,7 @@ fn disguised(look: &Look, words: &str) -> Option<El> {
     let found = links::disguised(words);
     let line = |(says, leads): (String, String)| {
         let words = format!("Careful: \u{201c}{says}\u{201d} leads to {leads}");
-        rune::text(words).font(text::SMALL).color(look.waits).selectable(true).wrap_anywhere()
+        read(rune::text(words).font(text::SMALL).color(look.waits).selectable(true).wrap_anywhere())
     };
     (!found.is_empty()).then(|| col().w_full().pt(space::XS).children(found.into_iter().map(line)))
 }
@@ -745,6 +764,7 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
         .html_as_text(true)
         .wrap_anywhere(true)
         .scroll_wide(true)
+        .diff_frame(|card, diff| card.w_full().max_w(room_for(diff.source)))
         .windowed(bounds::is_cut(words))
         // For a pointer that rests on it, and for a screen reader.
         .link_help(|address| Some(format!("Leads to {address}")))
@@ -797,6 +817,7 @@ fn with_head<H: ConversationHost>(look: &Look, on: &On, card: El, code: &CodeFra
     col()
         .key(format!("code-{}", code.index))
         .w_full()
+        .max_w(room_for(code.source))
         .radius(corner::ROW)
         .fill(look.sunken)
         .border(size::LINE, look.line)
@@ -828,6 +849,7 @@ fn editor<H: ConversationHost>(s: &H, d: &Drawing, id: &str, writing: &Writing) 
     let about = rune::text(about);
     col()
         .w_full()
+        .max_w(text::MEASURE)
         .gap(space::XS)
         .on_escape(move |s: &mut H, _: &mut Tx| {
             s.conversation_mut().room_mut(&stop.session).edits.remove(&stop.message);
@@ -887,14 +909,14 @@ fn is_long_of_program<H: ConversationHost>(s: &H, d: &Drawing, message: &UserMes
 /// The first two lines of a folded message.
 fn first_lines(look: &Look, words: &str) -> El {
     let words = words.split_whitespace().take(80).collect::<Vec<_>>().join(" ");
-    rune::text(look::plain(&words)).font(text::BODY).color(look.muted).wrap_anywhere().max_lines(2)
+    read(rune::text(look::plain(&words)).font(text::PROSE).color(look.muted).wrap_anywhere().max_lines(2))
 }
 
 /// Whether `words` take clearly more than [`FOLDED`] lines in a chat that is `width` wide.
 fn is_long(words: &str, width: f32) -> bool {
     // Before the first frame nobody knows the width.
     let lines =
-        if width > 0.0 { state::height(words, width) / text::BODY.line_height } else { words.lines().count() as f32 };
+        if width > 0.0 { state::height(words, width) / text::PROSE.line_height } else { words.lines().count() as f32 };
     lines > (FOLDED + SLACK) as f32
 }
 
@@ -907,7 +929,7 @@ fn shortened<H: ConversationHost>(s: &H, d: &Drawing, id: &str, said: El) -> (El
         let now = s.clock();
         s.conversation_mut().room_mut(&session).toggle(&fold, now);
     });
-    let said = if open { said } else { said.max_h(FOLDED as f32 * text::BODY.line_height).clip_y() };
+    let said = if open { said } else { said.max_h(FOLDED as f32 * text::PROSE.line_height).clip_y() };
     (said, Some(row().pt(space::XS).child(button)))
 }
 
@@ -1314,7 +1336,7 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
         } else {
             format!("Trying again at {}: {}", crate::when::clock(retry.at, d.offset), retry.message)
         };
-        inside.push(rune::text(words).font(text::SMALL).color(look.waits).wrap_anywhere());
+        inside.push(read(rune::text(words).font(text::SMALL).color(look.waits).wrap_anywhere()));
     }
     // What failed after the answer was written would otherwise be out of sight, and the answer would mislead.
     if !turn.live && !open {
@@ -1375,7 +1397,7 @@ fn failure_line(look: &Look, words: &str) -> El {
         .child(
             el().shrink_by(0.0).pt(3.0).child(icon(&shared::CIRCLE_EXCLAMATION, size::SMALL_SIGN).color(look.failed)),
         )
-        .child(words.shrink().min_w(0.0))
+        .child(read(words).shrink().min_w(0.0))
 }
 
 /// Why a reply ended early. What somebody stopped is no error.
@@ -1384,7 +1406,7 @@ fn reason(look: &Look, failure: &Failure) -> El {
         return failure_line(look, &failure.message);
     }
     let words = rune::text(failure.message.clone()).font(text::BODY).color(look.muted).selectable(true);
-    row().w_full().py(space::XS).child(words.wrap_anywhere().shrink().min_w(0.0))
+    row().w_full().py(space::XS).child(read(words.wrap_anywhere()).shrink().min_w(0.0))
 }
 
 /// Whether a tool runs right now.
@@ -1517,7 +1539,7 @@ fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, labe
             .w_full()
             .pl(space::XS + size::SMALL_SIGN + space::S)
             .pb(space::S)
-            .child(words.wrap_anywhere().shrink().min_w(0.0))
+            .child(read(words.wrap_anywhere()).shrink().min_w(0.0))
     });
     col().w_full().child(line).child(fold(format!("inside-{key}"), open, inside))
 }
@@ -1696,7 +1718,7 @@ fn aside<H: ConversationHost>(s: &H, id: &str, words: &str, about: Option<&str>)
                 .justify_center()
                 .child(icon(&shared::INFO, size::SMALL_SIGN).color(look.muted)),
         )
-        .child(words.shrink().min_w(0.0))
+        .child(read(words).shrink().min_w(0.0))
         .children(leads.map(|session| {
             small_button(look, &format!("about-{id}"), "Open")
                 .label(label)
@@ -1735,7 +1757,7 @@ fn compaction_row<H: ConversationHost>(s: &H, d: &Drawing, one: &Compaction) -> 
                 .justify_center()
                 .child(icon(&shared::COLLAPSE, size::SMALL_SIGN).color(color)),
         )
-        .child(rune::text(words).font(text::SMALL).color(color).wrap().shrink().min_w(0.0))
+        .child(read(rune::text(words).font(text::SMALL).color(color).wrap()).shrink().min_w(0.0))
         .children(runs.then(|| dots(look)))
         .on_press(move |s: &mut H, _: &mut Tx| {
             let now = s.clock();

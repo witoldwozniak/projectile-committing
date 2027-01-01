@@ -9,7 +9,7 @@ use rune::{Align, El, HasPopup, Key, Side, Span, TextEdit, Tx, col, el, row};
 use types::agents::When;
 use types::{Colors, Command, FileLinks, Notifications, Settings, Sound, WebLinks};
 
-use super::{Models, change, choice_of, for_all, look_for_versions, model, programs, state_color};
+use super::{Models, change, choice_of, for_all, look_for_versions, model, programs};
 use crate::{ProjectsHost, bits, icons, menu};
 
 /// The key of the page.
@@ -623,12 +623,11 @@ fn versions<H: ProjectsHost>(s: &H, models: &Models) -> (Vec<Line>, Vec<Line>) {
     };
     let refused = versions.refused.as_ref().map(|why| {
         let words = format!("The versions couldn't be read: {why}");
-        let words =
-            rune::text(words).font(text::SMALL).color(state_color(look, look::Mark::Failed)).wrap().role("alert");
+        let words = rune::text(words).font(text::SMALL).color(look.state(look::Mark::Failed)).wrap().role("alert");
         Line::new("versions-refused", "", "", words.w_full())
     });
     let programs = programs(s).into_iter().map(|(name, words, state)| {
-        let state = rune::text(words.clone()).font(text::BODY).color(state_color(look, state)).wrap();
+        let state = rune::text(words.clone()).font(text::BODY).color(look.state(state)).wrap();
         Line::new(format!("version-{name}"), name, "", state).offers([&*words]).also("version update program")
     });
     let fresh = updates.models.iter().filter(|(_, at)| s.now() - **at < super::NEWS);
