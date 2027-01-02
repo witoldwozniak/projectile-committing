@@ -88,3 +88,16 @@ fn it_stands_in_the_conversation_and_in_the_one_above_it() {
         assert_eq!(crate::denied(&stage, session).is_some(), is_there, "{session}");
     }
 }
+
+#[test]
+fn each_line_says_where_it_would_have_run() {
+    let mut stage = denied(Look::dark());
+    let own = stage.store.session("ses_player_guide").unwrap().directory.to_string();
+    let one = one_denied("per_push", "ses_player_guide", "git push", stage.now);
+    let other = Denied { id: "per_other".into(), folder: "/work/gar\u{202e}den".into(), ..one.clone() };
+    let here = Denied { folder: own.clone(), ..one };
+    stage.hear(Update::Overdue(Overdue { waits: Vec::new(), denied: vec![here, other] }));
+    let said = words(&mut home(stage));
+    assert!(said.contains(&format!("In {own}")), "{said}");
+    assert!(said.contains("In another folder: /work/gar⟨U+202E⟩den"), "{said}");
+}
