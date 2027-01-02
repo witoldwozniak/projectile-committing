@@ -3,7 +3,7 @@ use look::Look;
 use rune::Runtime;
 
 use crate::scenes::{NOW, Window, draw, example, tell, window};
-use crate::{Ask, EVERY, SOONER, Tell, breaks, due, hear, look};
+use crate::{Ask, EVERY, SOONER, Tell, breaks, due, hear, look, stands};
 
 fn open(home: bool, tells: &[&str]) -> Runtime<Window> {
     drawn(window(Look::dark(), home, tells), (640.0, 900.0), draw)
@@ -155,4 +155,36 @@ fn a_program_that_ends_ends_the_build_too() {
     s.frame(0.1);
     assert!(words(&mut s).contains("has ended") && !s.state.state.is_busy());
     s.update(|s, _| hear(s, Tell::Ended { problem: None }));
+}
+
+#[test]
+fn why_a_look_failed_stays_until_somebody_has_looked_again() {
+    let mut s = window(Look::dark(), false, &["failed"]);
+    let Tell::Stands(failed) = tell("failed") else { panic!("the example says what stands") };
+    // What stands is read again, and that answer never names a reason.
+    let mut again = *failed.clone();
+    again.problem = None;
+    stands(&mut s, again.clone());
+    assert_eq!(s.state.stands.as_ref().unwrap().problem, failed.problem);
+    assert!(words(&mut drawn(s, (640.0, 900.0), draw)).contains("GitHub can't be reached"));
+    // The same after a build, which says what stands without having looked.
+    let mut s = window(Look::dark(), false, &["failed"]);
+    hear(&mut s, Tell::Stands(Box::new(again.clone())));
+    assert_eq!(s.state.stands.as_ref().unwrap().problem, failed.problem);
+    // Somebody looked since, here or in another window, and it worked.
+    again.looked = again.looked.map(|at| at + 1);
+    stands(&mut s, again);
+    assert_eq!(s.state.stands.as_ref().unwrap().problem, None);
+}
+
+#[test]
+fn the_answer_to_what_stands_is_no_answer_to_a_look() {
+    let mut s = window(Look::dark(), true, &["newer"]);
+    s.now = NOW + EVERY;
+    look(&mut s);
+    let Tell::Stands(now) = tell("newer") else { panic!("the example says what stands") };
+    stands(&mut s, *now);
+    assert!(s.state.is_busy(), "the look still goes on");
+    hear(&mut s, tell("newer"));
+    assert!(!s.state.is_busy());
 }

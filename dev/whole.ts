@@ -380,6 +380,7 @@ async function run() {
 		await window.click({ key: "prompt" })
 		await window.type(DRAFT)
 		await window.see({ text: DRAFT })
+		// The window may have asked what stands before the new version was put there. Coming to Home reads it again.
 		await window.click({ key: "to-home" })
 		await window.see({ key: "update-restart" })
 	})
