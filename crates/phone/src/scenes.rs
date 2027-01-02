@@ -397,6 +397,27 @@ mod tests {
         }
     }
 
+    /// The number on the tab says that something needs the user, so it can't lead to a list that doesn't have it.
+    #[test]
+    fn the_tab_of_home_leads_to_what_needs_the_user() {
+        let mut drawn = drawn(with_duel(), (390.0, 4000.0));
+        let is_front = |drawn: &mut rune::Runtime<App>| host::words(drawn).contains("Needs you");
+        for leaves in [false, true] {
+            assert!(is_front(&mut drawn));
+            host::click(&mut drawn, "to-duels");
+            run(&mut drawn, 60);
+            assert!(!is_front(&mut drawn) && drawn.find("home-back").is_some());
+            if leaves {
+                host::click(&mut drawn, "tab-chat");
+                run(&mut drawn, 60);
+            }
+            host::click(&mut drawn, "tab-home");
+            run(&mut drawn, 60);
+            assert!(drawn.find("home-back").is_none(), "after the chat: {leaves}");
+        }
+        assert!(is_front(&mut drawn));
+    }
+
     #[test]
     fn a_note_can_be_closed_while_it_still_arrives_and_then_all_is_still() {
         for less in [false, true] {
@@ -966,6 +987,11 @@ mod tests {
             app.heard.records.offline = None;
             app.go(Place::Home, &mut tx);
             let mut drawn = drawn(app, (390.0, 4000.0));
+            let has_line = drawn.find("to-duels").is_some();
+            assert_eq!(has_line, words.is_some());
+            if has_line {
+                host::click(&mut drawn, "to-duels");
+            }
             let shown = host::words(&mut drawn);
             assert_eq!(shown.contains("compared and decided on the computer"), words.is_some(), "{shown}");
             assert!(words.is_none_or(|words| shown.lines().any(|line| line == words)), "{shown}");
@@ -1178,7 +1204,7 @@ mod tests {
             for says in says {
                 assert!(shown.contains(says), "{kind}: {says} in {shown}");
             }
-            assert_eq!(shown.contains("Nothing."), number == 0, "{kind}: {shown}");
+            assert_eq!(shown.contains("Nothing needs you."), number == 0, "{kind}: {shown}");
             // The numbers after "Home", from top to bottom.
             let numbers = |drawn: &mut rune::Runtime<App>| -> Vec<usize> {
                 let words = host::words(drawn);

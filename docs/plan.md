@@ -11,7 +11,7 @@ Projectile Committing is a desktop app for working with coding agents, without l
 ![The window](window.png)
 
 - **Projects, far left:** a strip of square icons with small corners, one for each project. They can be grouped into folders. A dot marks one with something new.
-- **Home:** the top icon opens the start screen: what waits for the user in all projects, and an overview that sums them up. A model writes it from what the projects' agents reported, without any tools.
+- **Home:** the top icon opens the start screen: what waits for the user in all projects, then what went wrong, what ended while they were away and how much works now, or one quiet line when nothing asks for them. Tasks, reports, reminders and the rest are one click away, and the projects are on the strip. An overview sums all projects up. A model writes it from what the projects' agents reported, without any tools.
 - **Channels, next to it:** the open project's channels. The one at the top is the main thread with the Coordinator. Below it is one for each thread with a Worker.
 - **Chat and display:** the rest of the window. They swap places whenever the user wants, so either can be in the center with the other on the right.
 
@@ -23,7 +23,7 @@ The style follows Discord. The picture shows it.
 - Corners are small everywhere: 8 for project icons, 6 for reactions and menus, 4 for rows, buttons and the text box, none for columns and tabs. These are values in one place, so they can be made sharper at once. Only people and agents have round pictures.
 - Messages are rows at the left of the chat, not bubbles: a picture, a colored name, a small label with the model or the project, the time, then the text. Running text is at most about 75 letters wide, at every size of text, with a line and a half for each line. Cards are as wide at most. Code and changes are as wide as the text, and as much wider as their longest line needs, up to the width of the chat. A table is as wide as what stands in it. A reply shows the message it answers above it, joined by a line. A red line marks where new messages begin.
 - Dark by default: `#121214` for the icons and channels, `#1A1A1E` for the chat, `#2C2C30` for what is selected, `#222327` for the text box and buttons, `#28282D` for lines. A lighter dark set comes with it: `#2C2D31`, `#323339`, `#414248`, `#393A40`, `#3C3D43`.
-- Color is for what asks for the user: yellow for "needs you" and red for "failed", in the list of threads, on Home and on the cards of threads in the chat. A state that asks nothing, such as "working", "done" or "new reply", is grey. No state is told by its color alone: each has its word, and "done" a check mark. In a line that names several states, only the part that needs the user or failed has a color. One place decides this for every view (`Look::state`). The colors of names, of projects' pictures and of added and removed lines say something else, and stay.
+- Color is for what asks for the user: yellow for "needs you" and red for "failed", in the list of threads, on Home and on the cards of threads in the chat. A state that asks nothing, such as "working", "done" or "new reply", is grey. No state is told by its color alone: each has its word, and "done" a check mark. In a line that names several states, only the part that needs the user or failed has a color. One place decides this for every view (`Look::state`). No name has a color near these two. The colors of names, of projects' pictures and of added and removed lines say something else, and stay.
 - What says where something belongs, such as the project of a task on Home, is a quiet word behind it, not a label in capitals.
 - Discord's logo, font, icons and sounds aren't used. The font is an open one.
 
@@ -63,10 +63,19 @@ All springs, times and distances are values in one place, like the colors, and e
 
 ### What happened while the user was away
 
-- Home has a timeline of what all agents did: tasks started, finished and failed, merges, decisions and why they were made, messages between agents, questions and approvals, and what the user did about them.
+- Home itself names only what ended while the user was away, on one line each: finished or merged. What failed stands above that until the user has opened it or put it away, or it goes on. The rest is one click away.
+- "What happened", one click from Home, is a timeline of what all agents did: tasks started, finished and failed, merges, decisions and why they were made, messages between agents, questions and approvals, and what the user did about them.
 - It opens where the user left off, with a line at that place and a short count on top, such as "4 merged, 1 failed, 2 wait for you". What waits for the user stays on top until it's dealt with.
 - What belongs together is one entry that can be opened: a task from its start to its merge, and not twenty steps. A click goes to the message, the change or the thread.
 - It can be narrowed to a project, an agent or a kind of event, and searched.
+
+### What the chat shows
+
+- **Only the messages:** what the user wrote, and what an agent says to them, also between two steps. Everything else is one step away and not in sight: steps, thoughts, changed files, notes, what programs and Workers write to an agent, and turns without words for the user.
+- **What needs the user is always in sight:** a request, a question, an error, a used-up limit, a task that failed or waits for them, and that an agent works right now. When it isn't clear whether something needs them, it stays.
+- **What an agent wrote stands in quotation marks** where the app itself says something, and only what a Worker of that task, the conversation that gave it or the project's Coordinator wrote down counts there.
+- **All that an agent says in one turn stands under one name,** and not only its last words. An answer often says only what is new since the words before it, and words that vanish while one reads them would make the chat jump.
+- **"Show work"** on a message opens the steps behind it in their place. The menu of a channel shows all work there, and a setting shows it everywhere.
 
 ### What can be done with a message
 
@@ -424,7 +433,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Conversation**
 
 - Problem: the message view is OpenCode Desktop's, and nothing can be done with a message.
-- Check: scenes for a streaming reply, a finished turn folded to one line, each kind of tool step, a failed step, a Worker's card, a card of changed files, a table, code, reactions from both sides, a reply thread closed and open, an edited message, and a conversation of 5,000 messages that loads older ones while scrolling and draws only what is visible. Input tests that every action under "What can be done with a message" is stored in the tracker's format.
+- Check: scenes for a streaming reply, a Coordinator's channel with only the messages and with all work, the work of one answer opened, what needs the user among hidden work, each kind of tool step, a failed step, a Worker's card, a card of changed files, a table, code, reactions from both sides, a reply thread closed and open, an edited message, and a conversation of 5,000 messages that loads older ones while scrolling and draws only what is visible. Input tests that every action under "What can be done with a message" is stored in the tracker's format.
 - Scope: showing messages and acting on them. No writing of new ones, except the menu's own. The same view is used in the chat and for a thread in the display.
 - Pointers: `rune-kit`'s Markdown and `DiffView`; "What the window looks like" below; T3 Code's `apps/web/src/components/chat` for tool steps.
 - Carries out: whose chat view the app uses, what can be done with a message.

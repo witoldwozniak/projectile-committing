@@ -303,8 +303,9 @@ fn a_program_that_ends_by_itself_is_said_and_nothing_looks_as_if_it_listened() {
 #[test]
 fn the_settings_page_has_the_voices() {
     let (mut drawn, _) = window(program(""));
-    drawn.update(|s, tx| s.go(host::Place::Settings, tx));
+    drawn.update(|s, tx| s.voice_settings(tx));
     frame(&mut drawn);
+    assert!(drawn.find("to-settings-of-voice").is_some(), "it has a name in the list");
     drawn.update(|s, _| s.ask_voice(Ask::Stop));
     assert!(drawn.state.voice.program.is_none(), "looking at the page starts nothing");
     assert!(host::words(&mut drawn).contains("Show the voices"));

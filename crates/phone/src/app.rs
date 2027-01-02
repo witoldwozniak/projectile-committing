@@ -1248,6 +1248,12 @@ impl projects::ProjectsHost for App {
     fn marks(&mut self, query: &str) {
         ::conversation::marks(self, query);
     }
+    fn shows_work(&self, session: &str) -> bool {
+        ::conversation::shows_work(self, session)
+    }
+    fn show_work(&mut self, session: &str, shows: bool) {
+        ::conversation::show_work(self, session, shows);
+    }
     fn projects(&self) -> &projects::State {
         &self.projects
     }
@@ -1256,6 +1262,10 @@ impl projects::ProjectsHost for App {
     }
     fn focused(&self) -> bool {
         self.visible
+    }
+    fn open_chats(&self) -> Vec<String> {
+        // It stays behind the tab "Chat".
+        self.open.iter().cloned().collect()
     }
     fn listed(&self) -> bool {
         self.listed

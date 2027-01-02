@@ -67,7 +67,7 @@ function pretend(name: string, slow: () => number) {
 
 	let leave: () => void = () => {}
 	let server = 0
-	const said: { type: string; data: any }[] = []
+	const said: { type: string; data: any; created?: number }[] = []
 	/** A new server, with what the one before wrote down. */
 	const load = () => {
 		leave()
@@ -100,7 +100,7 @@ function pretend(name: string, slow: () => number) {
 		sessions,
 		get: storage.get,
 		/** Something happens in OpenCode. */
-		says: (type: string, data: object) => void said.push({ type, data }),
+		says: (type: string, data: object, created?: number) => void said.push({ type, data, ...(created && { created }) }),
 		manager: undefined! as Manager,
 		load,
 		/** Hears of each step that the plugin wrote down, in the middle of what it does. */
@@ -439,6 +439,164 @@ test("a Worker whose old turn ends just as it is told to go on isn't reminded", 
 		Object.assign(sessions.get(session).time, { busy: Date.now() })
 		await fake.manager.settle(session, false)
 		expect(told).toHaveLength(1)
+	} finally {
+		await fake.stop()
+	}
+})
+
+test("a Worker whose old turn ends just as the user starts its task again isn't reminded", async () => {
+	const fake = pretend("starts again", () => 0)
+	const { records, sessions } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+		if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+		const { task, session } = started.value
+		await fake.manager.end(session, "done", "It is there.", "I checked.", [])
+		await fake.manager.look()
+		const told: string[] = []
+		fake.manager.harness.tell = async (_, __, text) => void told.push(text)
+		// The window writes the event first, and then the task.
+		await Bun.sleep(2)
+		records.save("user", "event_userstartsagain", 0, { project: PROJECT, task, who: "user", what: "started", text: "x", at: Date.now() })
+		const now = records.records.get(task)!
+		if (!("record" in records.save("user", task, now.revision, { ...now.fields, state: "working" }))) throw new Error("It wasn't saved.")
+		// The turn in which it said its last words is over in the moment when the start counts as heard, and nothing else is written down yet.
+		let early = 0
+		fake.wrote = async (key) => {
+			if (key !== `heard:${task}` || early++) return
+			await fake.manager.settle(session, false)
+		}
+		await fake.manager.look()
+		fake.wrote = undefined
+		expect(early).toBe(1)
+		expect(told).toEqual([expect.stringContaining("The user has you go on with your task")])
+		// Or only now, while the message is still on its way.
+		await fake.manager.settle(session, false)
+		expect(told).toHaveLength(1)
+		expect(records.records.get(task)!.fields.state).toBe("working")
+		// A turn that began with the message and ends without a word is another thing.
+		await Bun.sleep(2)
+		Object.assign(sessions.get(session).time, { busy: Date.now() })
+		await fake.manager.settle(session, false)
+		expect(told).toEqual([expect.anything(), expect.stringContaining("You stopped")])
+	} finally {
+		await fake.stop()
+	}
+})
+
+test("an old turn that ends with an error just as the task goes on doesn't fail it, and an error of the new turn does", async () => {
+	for (const way of ["the Coordinator", "the user"] as const) {
+		const fake = pretend(`errors ${way}`, () => 0)
+		const { records, sessions } = fake
+		try {
+			records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+			const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+			if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+			const { task, session } = started.value
+			await fake.manager.end(session, "done", "It is there.", "I checked.", [])
+			await fake.manager.look()
+			// The message is on its way, so no turn begins with it yet.
+			fake.manager.harness.tell = async () => {}
+			await Bun.sleep(2)
+			if (way === "the user") {
+				records.save("user", "event_usererrors", 0, { project: PROJECT, task, who: "user", what: "started", text: "x", at: Date.now() })
+				const now = records.records.get(task)!
+				if (!("record" in records.save("user", task, now.revision, { ...now.fields, state: "working" }))) throw new Error("It wasn't saved.")
+				await fake.manager.look()
+			} else await fake.manager.goOn(folder, COORDINATOR, task, "Once more")
+			const state = () => records.records.get(task)!.fields.state
+			const failed = () => [...records.records.values()].filter(({ fields }: any) => fields.task === task && fields.what === "failed").length
+			expect([way, state()]).toEqual([way, "working"])
+			// The turn in which it said its last words breaks off.
+			Object.assign(sessions.get(session), { outcome: "failed" })
+			fake.says("session.execution.failed", { sessionID: session, error: { type: "unknown", message: "The connection broke" } })
+			await Bun.sleep(100)
+			expect([way, state(), failed()]).toEqual([way, "working", 0])
+			// The turn that begins with the message is there before the end of the old one is heard.
+			const broke = Date.now()
+			await Bun.sleep(3)
+			Object.assign(sessions.get(session).time, { busy: Date.now() })
+			fake.says("session.execution.failed", { sessionID: session, error: { type: "unknown", message: "The connection broke" } }, broke)
+			await Bun.sleep(100)
+			expect([way, state(), failed()]).toEqual([way, "working", 0])
+			// That turn breaks off too, and that is said.
+			await Bun.sleep(3)
+			fake.says("session.execution.failed", { sessionID: session, error: { type: "unknown", message: "The connection broke" } })
+			await until(`the failure, ${way}`, () => state() === "failed", 5000)
+			expect([way, failed()]).toEqual([way, 1])
+		} finally {
+			await fake.stop()
+		}
+	}
+})
+
+test("a Worker isn't reminded while the answer that it waits for is on its way", async () => {
+	const fake = pretend("answer on its way", () => 0)
+	const { records, sessions } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+		if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+		const { task, session } = started.value
+		const told: string[] = []
+		fake.manager.harness.tell = async (to, _, text) => void (to === session && told.push(text))
+		const nobody = async () => {}
+		await fake.manager.send(folder, session, "coordinator", "Red or blue?", undefined, nobody)
+		// It may end its turn until the answer comes.
+		await fake.manager.settle(session, false)
+		expect(told).toEqual([])
+		await Bun.sleep(2)
+		// Somebody looks at the Worker in the moment when it waits no more, and the rest of the answer isn't written down yet.
+		let between = 0
+		fake.wrote = async (key) => {
+			if (!key.startsWith(`awaits:${session}:`) || between++) return
+			await fake.manager.settle(session, false)
+		}
+		await fake.manager.send(folder, COORDINATOR, session, "Blue.", undefined, nobody)
+		fake.wrote = undefined
+		expect([between > 0, told]).toEqual([true, []])
+		// Delivery hasn't brought the answer yet, and somebody looks at the Worker, which has done nothing since.
+		await fake.manager.settle(session, false)
+		expect(told).toEqual([])
+		expect(records.records.get(task)!.fields.state).toBe("working")
+		// A turn that began with the answer and ends without a word is another thing.
+		await Bun.sleep(2)
+		Object.assign(sessions.get(session).time, { busy: Date.now() })
+		await fake.manager.settle(session, false)
+		expect(told).toEqual([expect.stringContaining("You stopped")])
+	} finally {
+		await fake.stop()
+	}
+})
+
+test("an old turn that breaks off while the Coordinator's word is still written down doesn't fail the task", async () => {
+	const fake = pretend("errors in between", () => 0)
+	const { records, sessions } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+		if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+		const { task, session } = started.value
+		await fake.manager.end(session, "done", "It is there.", "I checked.", [])
+		await fake.manager.look()
+		fake.manager.harness.tell = async () => {}
+		const state = () => records.records.get(task)!.fields.state
+		await Bun.sleep(2)
+		// The task still says that it is done, and whoever hears the error has to wait until the Coordinator's word is written down.
+		const between: string[] = []
+		fake.wrote = async (key) => {
+			if (key !== `sent:${task}` || between.length > 0) return
+			between.push(state())
+			Object.assign(sessions.get(session), { outcome: "failed" })
+			fake.says("session.execution.failed", { sessionID: session, error: { type: "unknown", message: "The connection broke" } })
+			await Bun.sleep(20)
+		}
+		await fake.manager.goOn(folder, COORDINATOR, task, "Once more")
+		fake.wrote = undefined
+		expect(between).toEqual(["done"])
+		await Bun.sleep(100)
+		expect([state(), [...records.records.values()].filter(({ fields }: any) => fields.task === task && fields.what === "failed").length]).toEqual(["working", 0])
 	} finally {
 		await fake.stop()
 	}

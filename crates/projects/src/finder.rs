@@ -10,12 +10,13 @@ use look::{corner, motion, size, space, text};
 use rune::{Align, Color, El, FileDialogOptions, Key, ScrollSpec, TextEdit, Tx, col, row};
 use rune_kit::markdown::{Block, parse_cached};
 use types::tracker::{Content, MessageRef};
-use types::{Message, Time};
+use types::{Message, Part, Time};
 
 use crate::bits;
 use crate::doing::{is_away, rests, whole_words, words};
 use crate::moves::{self, Move};
 use crate::settings::{marked, plain, plainly, sought};
+use crate::shelf::{self, List};
 use crate::{ProjectsHost, channels, columns, general, home_open, list, menu, paths, settings, task, timeline, work};
 
 /// The most that is listed of one kind.
@@ -109,6 +110,8 @@ pub enum Act {
     Folder(String),
     /// Opens the dialog for a new task.
     AddTask,
+    /// Opens this list of Home, for a report at the one with this id.
+    List(List, Option<String>),
 }
 
 #[derive(Clone)]
@@ -320,7 +323,14 @@ impl Index {
         };
         // These are only looked for: without words there would be far too many.
         let said = |all: &[Entry]| -> Vec<Found> {
-            let all = all.iter().filter(|_| !words.is_empty()).filter(fits).take(MOST);
+            // What a message says and the steps behind it stand one after the other. All lead to it, so once is enough.
+            let mut before = None;
+            let all = all.iter().filter(|_| !words.is_empty()).filter(fits).filter(|entry| {
+                let again = entry.found.group == MESSAGES && before == Some(&entry.found.act);
+                before = Some(&entry.found.act);
+                !again
+            });
+            let all = all.take(MOST);
             // Not from a copy of the whole entry, which can have a very long text.
             let cut = |entry: &Entry| {
                 let Found { group, title, note, act, off } = &entry.found;
@@ -430,6 +440,9 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
         add("New task", "Something for an agent to do", Act::AddTask);
     }
     add("Home", "What needs you", Act::Go(Place::Home));
+    for list in shelf::OFFERED.into_iter().filter(|_| !s.store().projects.order().is_empty()) {
+        add(list.title(), "On Home", Act::List(list, None));
+    }
     add("Usage", "/usage", Act::Go(Place::Usage));
     add("AI providers", "Connect services with models", Act::Go(Place::Accounts(None)));
     add("Settings", &keys::SETTINGS.shown(), Act::Go(Place::Settings));
@@ -514,16 +527,32 @@ fn messages<H: ProjectsHost>(s: &H) -> Vec<Entry> {
                 Message::Reply(reply) => (reply.text(), reply.created),
                 Message::Notice(_) | Message::Compaction(_) => continue,
             };
+            let on = MessageRef { session: info.id.clone(), message: message.id().to_owned() };
+            let entry = |text: String, note: String| {
+                let act = Act::Go(Place::Message(on.clone()));
+                Entry {
+                    lower: plainly(&text),
+                    found: Found { group: MESSAGES, title: text, note, act, off: false },
+                    at,
+                }
+            };
+            let note = format!("#{name} {}", bits::when(now, at));
             let text = match edits.get(&(info.id.as_str(), message.id())) {
                 Some(None) => continue,
                 Some(Some(newer)) => (*newer).to_owned(),
                 None => written,
             };
             let text = types::naming::shown(&text);
-            let on = MessageRef { session: info.id.clone(), message: message.id().to_owned() };
-            let note = format!("#{name} {}", bits::when(now, at));
-            let found = Found { group: MESSAGES, title: text, note, act: Act::Go(Place::Message(on)), off: false };
-            all.push(Entry { lower: plainly(&found.title), found, at });
+            all.push(entry(text, note.clone()));
+            // What stands in its work comes after what it says.
+            let Message::Reply(reply) = message else { continue };
+            let work = reply.parts.iter().filter_map(|part| match part {
+                Part::Step(step) => Some(step.searched()),
+                Part::Reasoning { text, .. } => Some(text.trim().to_owned()),
+                Part::Text { .. } => None,
+            });
+            let work = work.filter(|words| !words.is_empty());
+            all.extend(work.map(|words| entry(words, format!("In the work, {note}"))));
         }
     }
     all.sort_by_key(|entry| std::cmp::Reverse(entry.at));
@@ -617,16 +646,20 @@ fn happened<H: ProjectsHost>(s: &H) -> Vec<Entry> {
     let mut all = Vec::new();
     work::did("records");
     for record in s.store().records.iter() {
-        let (at, title, place) = match &record.content {
-            Content::Event(event) => (event.at, event.text.clone(), timeline::place_of(s, event)),
-            Content::Task(task) => (record.changed.at, task.goal.clone(), task.session.clone().map(Place::Session)),
-            Content::Report(report) => (record.made.at, format!("{} {}", report.now, report.next), Some(Place::Home)),
-            Content::Bookmark(mark) => (record.made.at, mark.note.clone(), Some(Place::Message(mark.on.clone()))),
+        let go = |place: Option<Place>| place.map(Act::Go);
+        let (at, title, act) = match &record.content {
+            Content::Event(event) => (event.at, event.text.clone(), go(timeline::place_of(s, event))),
+            Content::Task(task) => (record.changed.at, task.goal.clone(), go(task.session.clone().map(Place::Session))),
+            Content::Report(report) => {
+                let act = Act::List(List::Reports, Some(record.id.clone()));
+                (record.made.at, format!("{} {}", report.now, report.next), Some(act))
+            }
+            Content::Bookmark(mark) => (record.made.at, mark.note.clone(), go(Some(Place::Message(mark.on.clone())))),
             _ => continue,
         };
-        if let Some(place) = place {
+        if let Some(act) = act {
             let note = format!("{}, {}", record.content.kind(), bits::when(now, at));
-            let found = Found { group: HAPPENED, title, note, act: Act::Go(place), off: false };
+            let found = Found { group: HAPPENED, title, note, act, off: false };
             all.push(Entry { lower: plainly(&found.title), found, at });
         }
     }
@@ -655,6 +688,13 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
         Act::Put(session, false) => channels::put(s, &session, false, tx),
         Act::Mute(home, muted) => menu::mute(s, &home, muted),
         Act::AddTask => task::add(s, tx),
+        Act::List(list, report) => {
+            s.go(Place::Home, tx);
+            shelf::open(s, list, tx);
+            if let Some(report) = report {
+                shelf::unfold(s, report);
+            }
+        }
         Act::Press(keys::SWAP) => columns::swap(s, tx),
         Act::Press(keys::CHANNELS) => crate::toggle_channels(s),
         Act::Press(key) => s.press(key, tx),

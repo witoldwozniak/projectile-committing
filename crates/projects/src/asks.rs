@@ -10,7 +10,7 @@ use types::tracker::{
 };
 use types::{Command, Refusal, ShortcutKind, Ticket, Time, Update};
 
-use crate::{ProjectsHost, bits, home, keep, settled, steady, task, waits, whence};
+use crate::{ProjectsHost, bits, home, keep, settled, steady, task, waits, whence, wrong};
 
 /// How long a report is waited for. An agent has to write it, after what it does now.
 const WAITS: Time = 10 * bits::MINUTE;
@@ -61,10 +61,8 @@ pub struct Asks {
     listed: bool,
     /// The user's words about tasks that came to nothing, by the ids of their events. They are taken back.
     untrue: Vec<String>,
-    /// Home lists all tasks, and not only the first.
+    /// The list of the tasks shows all of them, and not only the first.
     pub all: bool,
-    /// The same for the reports.
-    pub all_reports: bool,
     /// Whether the end of what scrolls in a thread is in sight, for each that didn't fit.
     ends: HashMap<String, bool>,
     /// Those whose end was in sight at least once.
@@ -428,6 +426,8 @@ pub fn ask_for_a_report<H: ProjectsHost>(s: &H, home: &str) -> El {
     let button = small(look, &format!("update-{home}"), "Ask for a report")
         .help("Asks the project's coordinator for a report")
         .on_press(move |s: &mut H, _: &mut Tx| ask(s, &home));
+    // Beside the reason why it has to be pressed again it stays in sight.
+    let button = if words.is_none() { bits::quiet(look, button) } else { button };
     row()
         .items_center()
         .gap(space::S)
@@ -550,9 +550,10 @@ pub fn left<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     task.state == TaskState::Working && task.session.is_none() && s.now() - record.changed.at >= TAKES
 }
 
-/// The task failed or was stopped not long ago, so the user may want it to go on.
+/// The task failed or was stopped not long ago, or the user has only just seen that it failed, so they may want it to go on.
 pub fn ended<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
-    task.state == TaskState::Failed && s.now() - record.changed.at < AGAIN
+    let last = wrong::seen(s, &record.id).unwrap_or_default().max(record.changed.at);
+    task.state == TaskState::Failed && (s.now() - last < AGAIN || wrong::stands(s, record, task))
 }
 
 /// What the user did last with each task, by its id, and when. Only the user can make an event in their name.
@@ -991,44 +992,9 @@ fn name_of<H: ProjectsHost>(s: &H, author: &Author) -> String {
     }
 }
 
-/// The question that counts for the task. Who asked it is who made that record: the tracker says that, and the event only who
-/// did it.
-/// What its own Worker asked stands before all that others write about the task, and one that the user answers in words
-/// stands until somebody did.
+/// The question that counts for the task ([`tracker::question`]).
 fn newest<'a, H: ProjectsHost>(s: &'a H, record: &Record, task: &Task) -> Option<(&'a Record, &'a Event)> {
-    let waits = task.state == TaskState::NeedsUser;
-    let worker = task.session.as_deref().filter(|_| waits);
-    let (mut others, mut own, mut open) = (None, None, None);
-    // They come in the order they were made.
-    for other in s.store().records.iter() {
-        let Content::Event(event) = &other.content else { continue };
-        if event.task.as_ref() != Some(&record.id) {
-            continue;
-        }
-        let by = &other.made.by;
-        let by_worker = matches!((by, worker), (Author::Agent(session), Some(worker)) if session == worker);
-        match event.what {
-            Happened::Asked if by_worker => {
-                own = Some((other, event));
-                if event.asks == Some(tracker::Asks::Answer) {
-                    open = own;
-                }
-            }
-            Happened::Asked => others = Some((other, event)),
-            Happened::Answered | Happened::Finished | Happened::Failed if by_worker || *by == Author::User => {
-                open = None
-            }
-            Happened::Started if *by == Author::User => open = None,
-            // An agent answered it in the user's place.
-            Happened::Wrote if !by_worker && leads_to(event, worker) => open = None,
-            _ => {}
-        }
-    }
-    open.or(own).or(others)
-}
-
-fn leads_to(event: &Event, session: Option<&str>) -> bool {
-    matches!((&event.leads_to, session), (Some(LeadsTo::Session(to)), Some(session)) if to == session)
+    tracker::question(s.store().records.iter(), &record.id, task)
 }
 
 /// Whether the Worker of the task is held back until the user agrees to what the task gives now. Only the Worker itself says

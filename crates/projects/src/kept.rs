@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use types::{Decided, Time};
 
+use crate::wrong;
+
 /// The name that it is kept under.
 pub const PART: &str = "projects";
 
@@ -39,9 +41,12 @@ pub struct Kept {
     pub succeeds: BTreeMap<String, String>,
     /// Up to when the user has read a thread. The harness keeps it for conversations only.
     pub read: BTreeMap<String, Time>,
+    /// When the user last wrote in a thread, by its session. Only its messages say it, and those come once it is opened.
+    pub wrote: BTreeMap<String, Time>,
     /// When this was first kept. What ended before that isn't news.
     pub since: Time,
     pub timeline: Looked,
+    pub failures: wrong::Seen,
     pub updates: Updates,
     /// What each task gave when the user had their last word about it, by its id: each part by its name.
     pub agreed: BTreeMap<String, BTreeMap<String, String>>,
