@@ -8,6 +8,7 @@ import { join } from "node:path"
 import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
 import { inFront, started } from "../../front/front.ts"
 import { mustRun, onFreePort } from "../../test-port.ts"
+import { withFloor } from "./floor.ts"
 import { marked, TOKEN } from "./ours.ts"
 import type { Rule } from "./tracker.ts"
 
@@ -174,7 +175,7 @@ export class Server {
 				...marked({ OPENCODE_SERVER_PASSWORD: PASSWORD, ...this.#given }),
 				...(this.#pass && { [TOKEN]: PASS_TOKEN }),
 				// Not in opencode.json, so that the model is there when a test breaks that file.
-				OPENCODE_CONFIG_CONTENT: JSON.stringify({
+				OPENCODE_CONFIG_CONTENT: (ours ? withFloor : String)(JSON.stringify({
 					update: "disable",
 					share: "disabled",
 					model: "standin/standin",
@@ -186,7 +187,7 @@ export class Server {
 							models: { standin: { name: "Stand-in" } },
 						},
 					},
-				}),
+				})),
 			}),
 			stdout: Bun.file(join(this.home, "server.log")),
 			stderr: Bun.file(join(this.home, "server-errors.log")),

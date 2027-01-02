@@ -11,12 +11,14 @@ import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
 import { denied, deniedInside, type Rule } from "./denied.ts"
 import { Direnv, type Envrc, shown } from "./direnv.ts"
+import { Floor } from "./floor.ts"
 import { Forms } from "./forms.ts"
 import { changes, isKept, names, PERHAPS, WHY, writesGuarded } from "./guard.ts"
 import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
 import { kept as setupThatCounts } from "./kept.ts"
 import { tryKey } from "./keys.ts"
+import { folderOf, type Where } from "./looking.ts"
 import { loses } from "./made.ts"
 import { close, forCommands, gitHub, hold, inPlace, serverOnly, takeGitHub, values } from "./ours.ts"
 import { Pauses } from "./pauses.ts"
@@ -107,21 +109,45 @@ const plugin: Plugin.Plugin = {
 
 		// First of all, so that no folder is ever without a limit: until the rest is there, nothing is allowed. A start that
 		// fails isn't passed on, because OpenCode would take this away with the rest.
+		/** What a tool meets before it runs, whether it asks for something or not. */
+		let before: Parameters<typeof ctx.tool.hook<"execute.before">>[1] | undefined
 		let decide: Parameters<typeof ctx.permission.hook<"evaluate">>[1] | undefined
 		let failed: string | undefined
 		let starting: Promise<void> | undefined
 		let tried = 0
+		/** Two starts at once would register everything twice. */
+		let trying = false
 		const started = async () => {
-			if (failed && Date.now() - tried >= AGAIN_MS) void attempt()
+			if (failed && !trying && Date.now() - tried >= AGAIN_MS) void attempt()
 			await Promise.race([starting, Bun.sleep(START_MS)])
 			return failed ?? "it hasn't started yet. Try again"
 		}
+		const nothing = (why: string | undefined) => `What agents may do in this folder can't be told, so nothing is allowed: ${why}. Tell the user. The next call tries again by itself.`
 		await ctx.permission.hook("evaluate", async (event) => {
 			const why = decide ? undefined : await started()
 			if (decide) return decide(event)
 			event.effect = "deny"
-			event.message = `What agents may do in this folder can't be told, so nothing is allowed: ${why}. Tell the user. The next call tries again by itself.`
+			event.message = nothing(why)
 		})
+		/** Some tools ask for no permission, so each one is stopped here too. OpenCode asks only the hooks that were there when the call
+		 * began, so this one stays, and the start says what it does. */
+		let gated = false
+		const floor = new Floor(ctx)
+		const gate = async () => {
+			if (gated) return
+			await ctx.tool.hook("execute.before", async (event) => {
+				const why = before ? undefined : await started()
+				if (!before) throw new Error(nothing(why))
+				const held = await floor.holds()
+				if (held) throw new Error(nothing(held))
+				return before(event)
+			})
+			gated = true
+			// From here on these two decide, and the rule from outside can go. When that fails, the next call tries it again and says why.
+			void floor.lift().catch((problem) => console.error("setups: the rule from outside still holds in this folder:", problem))
+		}
+		// When this fails, the start below tries it again, and says why.
+		await gate().catch(() => {})
 		let prepare: Parameters<typeof ctx.shell.hook<"create.before">>[1] | undefined
 		await ctx.shell.hook("create.before", (event) => {
 			for (const name of serverOnly()) delete event.env[name]
@@ -230,6 +256,7 @@ const plugin: Plugin.Plugin = {
 		const hiding = () => [...secrets.values, ...values().map((value) => value.replace(/^PROTON_PASS_PERSONAL_ACCESS_TOKEN=/, "")), ...tracker.tokens()].filter((value) => value.length >= SHORTEST || secrets.values.includes(value))
 
 		const start = async (keep: (registration: Registration) => void) => {
+			await gate()
 			await settings.remember()
 			await file.begin(ctx.storage)
 
@@ -298,7 +325,7 @@ const plugin: Plugin.Plugin = {
 
 			/** The commands of agents as they were written, by their thread and call: a permission is asked for in parts. Some
 			 * providers count their calls from the beginning in each thread. */
-			const written = new Map<string, string>()
+			const written = new Map<string, { command: string; where: Where }>()
 			const callOf = ({ sessionID, id }: { sessionID: string; id: string }) => `${sessionID} ${id}`
 			/** Commands that OpenCode is going to start: the calls that want one, and what ends each shell that was made for it.
 			 * OpenCode doesn't say for which call it makes a shell, and two agents can want the same command at the same moment. */
@@ -312,15 +339,15 @@ const plugin: Plugin.Plugin = {
 				wanted.delete(command)
 				for (const end of want.ends) end(want.well)
 			}
-			keep(await ctx.tool.hook("execute.before", async (event) => {
+			const beginning: NonNullable<typeof before> = async (event) => {
 				if (/^(opencode_session|automation)_/.test(event.tool)) {
 					const why = await outOfReach(event).catch((problem) => `What that thread may do can't be told: ${problem instanceof Error ? problem.message : problem}`)
 					if (why) throw new Error(why)
 				}
 				if (event.tool !== "shell") return
-				const command = (event.input as { command?: unknown }).command
+				const { command, workdir } = event.input as { command?: unknown; workdir?: unknown }
 				if (typeof command === "string") {
-					written.set(callOf(event), command)
+					written.set(callOf(event), { command, where: { directory, ...(typeof workdir === "string" && { workdir }) } })
 					const want = wanted.get(command) ?? { calls: new Set(), ends: [], well: false }
 					wanted.set(command, want)
 					want.calls.add(callOf(event))
@@ -334,10 +361,10 @@ const plugin: Plugin.Plugin = {
 					if (typeof command === "string") over(callOf(event), command, false)
 					throw problem instanceof Problem ? new Error(`The command didn't run. ${problem.message} Tell the user.`) : problem
 				}
-			}))
+			}
 			keep(await ctx.tool.hook("execute.after", async (event) => {
 				// Also when the user refused it, or its session is gone.
-				const command = written.get(callOf(event))
+				const command = written.get(callOf(event))?.command
 				if (command !== undefined) over(callOf(event), command, event.status === "completed")
 				written.delete(callOf(event))
 				if (event.tool === "opencode_session_create" && event.status === "completed") {
@@ -376,7 +403,10 @@ const plugin: Plugin.Plugin = {
 				}
 				/** A command that OpenCode runs later on its own, each time that something happens. It is only asked for once. */
 				const automation = event.action === "shell" && event.metadata?.automation !== undefined && typeof event.metadata.command === "string" ? event.metadata.command : undefined
-				const whole = automation ?? (event.source && written.get(callOf({ sessionID: event.sessionID, id: event.source.id })))
+				const call = automation === undefined && event.source ? written.get(callOf({ sessionID: event.sessionID, id: event.source.id })) : undefined
+				const whole = automation ?? call?.command
+				/** The folders that a path in the command can be meant from. */
+				const places = [...new Set([directory, ...(call ? [folderOf(call.where)] : [])])]
 				/** What the rules of the agent leave to the user. */
 				let ask: string | undefined
 				try {
@@ -384,7 +414,7 @@ const plugin: Plugin.Plugin = {
 					await settings.remember()
 					const { id, rules } = await actor(event.sessionID, event.agent)
 					const asked = { action: event.action, resources: event.resources, opaque }
-					const why = denied(rules, asked) ?? (await settings.denied(id, rules, asked, event.action === "shell" ? (whole ?? event.resources.join("\n")) : undefined))
+					const why = denied(rules, asked) ?? (await settings.denied(id, rules, asked, event.action === "shell" ? (whole ?? event.resources.join("\n")) : undefined, call?.where))
 					if (why) return refuse(why)
 					for (const command of event.action === "shell" ? [...event.resources, ...(whole ? [whole] : [])] : []) {
 						const inside = deniedInside(rules, command)
@@ -412,19 +442,19 @@ const plugin: Plugin.Plugin = {
 				if (event.action !== "shell") return
 				const commands = [...event.resources, ...(whole ? [whole] : [])]
 				try {
-					const touched = commands.map((command) => names(command, directory))
+					const touched = commands.flatMap((command) => places.map((place) => names(command, place)))
 					if (touched.includes("deny")) return refuse(WHY)
 					if (touched.includes("ask")) ask = PERHAPS
 					const own = settings.own()
-					if (commands.some((command) => changes(command, directory, own))) ask = SETTINGS
-					else if (commands.some((command) => writesGuarded(command, directory, home))) ask = GUARDED
+					if (commands.some((command) => places.some((place) => changes(command, place, own)))) ask = SETTINGS
+					else if (commands.some((command) => places.some((place) => writesGuarded(command, place, home)))) ask = GUARDED
 					if (automation !== undefined) {
 						const names = Object.keys(file.of(home).all.secrets).filter((name) => new RegExp(`\\b${name}\\b`).test(automation))
 						if (names.length > 0) return refuse(`This automation would run without ${names.join(" and ")}: an automation's command gets no secrets, because its output can't be kept clean of them. Run it with the shell tool instead.`)
 					}
 					const reason = event.metadata?.reason
-					const { effect, why } = judge({ parts: event.resources, whole, tools: reaches(file.of(home).all.tools), real: realProgram, ...(typeof reason === "string" && { opaque: reason }) })
-					ask ??= commands.map((command) => loses(command, directory)).find(Boolean)
+					const { effect, why } = judge({ parts: event.resources, whole, tools: reaches(file.of(home).all.tools), real: realProgram, where: call?.where, ...(typeof reason === "string" && { opaque: reason }) })
+					ask ??= commands.flatMap((command) => places.map((place) => loses(command, place))).find(Boolean)
 					if (!effect && !ask) return
 					event.effect = effect ?? "ask"
 					event.message = why ?? ask
@@ -643,7 +673,8 @@ const plugin: Plugin.Plugin = {
 				// A thread begins, or goes on after the server was started again: its secrets are read now.
 				if (!told.has(sessionID)) secrets.forget()
 				void endsSoon(sessionID).catch((problem) => console.error("setups: the user isn't told that the agents' token ends:", problem instanceof Error ? problem.message : problem))
-				await Promise.all([switching(), tell(sessionID)]).catch((problem) => console.error("setups: a thread wasn't told of its setup:", problem))
+				// While the rule from outside holds, OpenCode leaves out tools that the agent has.
+				await Promise.all([floor.holds(), switching(), tell(sessionID)]).catch((problem) => console.error("setups: a thread wasn't told of its setup:", problem))
 			}))
 
 			keep(await ctx.tool.transform((tools) => {
@@ -680,7 +711,8 @@ const plugin: Plugin.Plugin = {
 
 			const lookAround = async () => {
 				await switching()
-				const problems = [...(await settings.problems()), ...(commandProblem ? [commandProblem] : [])]
+				const held = await floor.holds()
+				const problems = [...(held ? [`Agents may do nothing in this folder but what their own rules allow: ${hidden(held, hiding())}. This tries again by itself.`] : []), ...(await settings.problems()), ...(commandProblem ? [commandProblem] : [])]
 				let envrc: Envrc | undefined
 				try {
 					envrc = (await environment(directory, process.env)).envrc
@@ -718,6 +750,7 @@ const plugin: Plugin.Plugin = {
 			const stamp = () => [String(file.version), ...["justfile", "Justfile", ".justfile"].map((name) => join(directory, name)).map((path) => (existsSync(path) ? statSync(path).mtimeMs : 0))].join(" ")
 			let last = stamp()
 			let working = false
+			before = beginning
 			decide = deciding
 			answers = { look: lookAround }
 			const timer = setInterval(async () => {
@@ -745,6 +778,7 @@ const plugin: Plugin.Plugin = {
 		let stop: (() => void) | undefined
 		const attempt = () => {
 			tried = Date.now()
+			trying = true
 			starting = (async () => {
 				const registrations: Registration[] = []
 				try {
@@ -756,6 +790,8 @@ const plugin: Plugin.Plugin = {
 					prepare = undefined
 					// What this start did would be there twice after the next one.
 					for (const registration of registrations) await registration.dispose()
+				} finally {
+					trying = false
 				}
 			})()
 			return starting

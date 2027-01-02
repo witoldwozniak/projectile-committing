@@ -211,9 +211,11 @@ DISPLAY=:77 cargo test -p display -- --ignored
 A tab goes by the terminal's id (`terminals.rs`), because a program can give its terminal any name. An agent, and a tab from
 before, has only the name. The window finds the terminal for it once, when exactly one has that name, and tells the plugin.
 
-A terminal is private until the user shares it with the agent of its conversation (`share.rs`). The button says first what the agent
-gets. Only what the plugin says is shown as shared, and only the window that shared it keeps it so: how that ends by itself is in
-[format/](../../format/README.md#the-display).
+A terminal is private until the user shares it with the agent of its conversation (`share.rs`). One click on the button
+does that, and what the agent gets stands under the pointer. The line above the terminal says "Sharing…" and "Stopping…" until the
+plugin has answered, because the agent may be able to read it then, and a click on "Stop sharing" counts also before the answer.
+A click right after the button came, moved or got another meaning does nothing. Only the window that shared a terminal keeps it so:
+how that ends by itself is in [format/](../../format/README.md#the-display).
 
 A terminal can open before the first message of its conversation: the server takes it by the id that the conversation will
 have, and it stays when the conversation begins.
@@ -270,7 +272,7 @@ the large area on the left. If it says "Nothing can show here", the server runs 
    space also after you change the size of the window. Ctrl+C ends it. Copy two lines from somewhere, and paste them with
    Ctrl+Shift+V: the lines arrive, and a program that can't tell a paste from typing makes the window ask first. Select a
    word with a double click, copy it with Ctrl+Shift+C, and paste it into the chat. Ask the agent what stands in the terminal: it
-   says that you haven't shared it. Press "Share with the agent", then "Share", and ask again. After "Stop sharing" it can't.
+   says that you haven't shared it. Press "Share with the agent" and ask again. After "Stop sharing" it can't.
 5. **The server goes away.** Leave this window open with the terminal in front. Right-click the icon in the app menu, choose
    **Stop the team**, and open the app again, which starts the team anew. Look at the window that stayed open: it connects by
    itself, the conversation and its tabs are still there, and the terminal says that nothing runs. "Start it" gives a new

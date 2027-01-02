@@ -355,6 +355,15 @@ fn hears_shared(s: &mut Window, revision: u64, wanted: Option<u64>) {
     hear(s, &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) }, &mut Tx::default());
 }
 
+/// The user shared the terminal, and the plugin hasn't answered yet.
+fn sharing_terminal(look: Look) -> Window {
+    let mut stage = one(look, Item::Terminal { name: "Terminal 1".into(), id: Some("pty_1".into()) });
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::share::start(&mut stage, &(ROOT.into(), "pty_1".into()));
+    serve(&mut stage);
+    stage
+}
+
 /// The agent of the conversation can read the terminal.
 fn shared_terminal(look: Look) -> Window {
     let mut stage = one(look, Item::Terminal { name: "Terminal 1".into(), id: Some("pty_1".into()) });
@@ -362,16 +371,6 @@ fn shared_terminal(look: Look) -> Window {
     serve(&mut stage);
     stage
 }
-
-/// The user reads what sharing means.
-#[cfg(not(target_arch = "wasm32"))]
-fn asks_to_share(look: Look) -> Window {
-    let mut stage = one(look, Item::Terminal { name: "Terminal 1".into(), id: Some("pty_1".into()) });
-    share::ask_first(&mut stage, "pty_1");
-    stage
-}
-#[cfg(target_arch = "wasm32")]
-use shared_terminal as asks_to_share;
 
 fn no_plugin(look: Look) -> Window {
     let mut stage = shows(look, &[]);
@@ -845,13 +844,19 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new(
-            "display/terminal-share",
-            "What the agent gets, before a terminal is shared",
-            ONE,
-            asks_to_share,
+            "display/terminal-narrow",
+            "The same with little room",
+            NARROW,
+            |look| one(look, Item::Terminal { name: "Terminal 1".into(), id: None }),
             draw,
         ),
-        Scene::new("display/terminal-share-narrow", "The same with little room", NARROW, asks_to_share, draw),
+        Scene::new(
+            "display/terminal-sharing",
+            "A terminal right after the click that shares it",
+            ONE,
+            sharing_terminal,
+            draw,
+        ),
         Scene::new("display/terminal-shared", "A terminal that the agent can read", ONE, shared_terminal, draw),
         Scene::new("display/terminal-shared-narrow", "The same with little room", NARROW, shared_terminal, draw),
         Scene::new("display/web", "A web page, with a picture in place of the browser", ONE, page, draw),

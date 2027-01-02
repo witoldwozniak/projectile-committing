@@ -12,6 +12,7 @@ import type { Plugin } from "@opencode/plugin"
 import { GitHub } from "../pull-requests/github.ts"
 import type { Merge } from "../pull-requests/rules.ts"
 import { match } from "../setups/denied.ts"
+import { Background, commitsIn, type Waited, type Work } from "./background.ts"
 import { branchOf, brief as briefForAttempt, Duels, LIMIT, ownBranch, SESSION as DUEL } from "./duels.ts"
 import { type Choice, DEFAULT, type Failure, Harness, Pass, type Session } from "./harness.ts"
 import { granted, loosens, type Mode, MODE, modeOf, MODES, rules } from "./modes.ts"
@@ -353,6 +354,10 @@ export class Manager {
 	readonly #spoken = new Map<string, number>()
 	/** What the user wrote to each conversation and its agent hasn't read, by the ids of the messages. */
 	readonly #unread = new Map<string, Set<string>>()
+	/** What went wrong the last time that a task was looked after, so that it is said once. */
+	readonly #troubles = new Map<string, string>()
+	/** What sessions left running when they ended their turn. */
+	readonly #background = new Background()
 	/** The sessions whose run tries a used-up limit again. */
 	readonly #limited = new Set<string>()
 	/** Workers that have ended their task, and when, until their run is over. */
@@ -439,6 +444,7 @@ export class Manager {
 			withModel,
 			endedByUser: (task: Kept<Task>) => manager.#endedByUser(task),
 			works,
+			runsBehind: (session: string) => manager.#background.of(session).running.size > 0,
 			message,
 			home: async (project: string) => (await manager.tracker.all<Project>("project")).find(({ id }) => id === project)?.fields.directory,
 		}
@@ -1510,20 +1516,71 @@ export class Manager {
 		return { at, unread: [...(this.#unread.get(session) ?? [])] }
 	}
 
+	/** A run of `session` is over, and it left this running in the background. */
+	async leaves(session: string, work: readonly Work[]) {
+		this.#background.idle(session, work)
+		const worker = (await this.#storage.get(`worker:${session}`)) as unknown as Worker | undefined
+		if (!worker) return
+		const [key, waits] = [`behind:${session}`, work.length > 0]
+		// Known after a restart too, which ends all of it.
+		const waited = (await this.#storage.get(key)) === true
+		if (waited !== waits) await this.#storage.set(key, waits)
+		await this.#one(`waited:${session}`, async () => {
+			if (waits || (await this.#storage.get(`waited:${session}`))) await this.#storage.set(`waited:${session}`, (await this.#waited(session, worker, waited)) as any)
+		})
+	}
+
+	/** How long a Worker has waited until now. OpenCode says when it last rested: from the end of its last run (`idle`) to the start
+	 * of the next one (`busy`), or until now. So no work is counted, also when a question at the end of a turn has the same run go
+	 * on, which changes neither of the two. `behind`: whether something ran in the background while it rested. */
+	async #waited(session: string, { task, alone, directory }: Worker, behind: boolean): Promise<Waited> {
+		const sent = Number((await this.#storage.get(`sent:${task}`)) ?? 0)
+		const known = (await this.#storage.get(`waited:${session}`)) as unknown as Waited | undefined
+		// It begins anew when the Worker is told to go on, whether or not that message ever comes.
+		const { sum, until, commits } = known?.sent === sent ? known : { sum: 0, until: sent, commits: alone ? await commitsIn(directory) : 0 }
+		const { busy = 0, idle = 0 } = (await this.harness.session(session))?.time ?? {}
+		// What ran before this server ended with the one before.
+		const rested = behind && idle >= BORN ? (busy > idle ? busy : Date.now()) - Math.max(idle, until) : 0
+		return { sum: sum + Math.max(0, rested), until: Date.now(), sent, commits }
+	}
+
+	/** Whether the message that has a Worker go on may still be on its way, so that the turn before says nothing about its task.
+	 * `busy`: when its last turn began. */
+	async #isSent(task: string, busy = 0): Promise<boolean> {
+		const sent = Number((await this.#storage.get(`sent:${task}`)) ?? 0)
+		// The clock may have been set back.
+		return Math.abs(Date.now() - sent) < ARRIVES_MS && busy <= sent
+	}
+
+	/** Whether a Worker stopped to wait for something in the background that ended with an earlier server. Nothing wakes it any
+	 * more, unless somebody has just had it go on. */
+	async #waitsForNothing(task: string, { id, time }: Session): Promise<boolean> {
+		return time.idle !== undefined && time.idle < BORN && (time.busy ?? 0) <= time.idle && (await this.#storage.get(`behind:${id}`)) === true && !(await this.#isSent(task, time.busy))
+	}
+
+	/** How often a Worker was asked why it stopped, and how many commits it had made by then. With a new one it has got on since, so
+	 * the count begins anew. Only a commit counts: with steps alone, one that looks at something and stops again each time would be
+	 * asked forever. In a folder where others work too, it isn't known whose a commit is. */
+	async #askedBefore({ id }: Kept<Task>, session: string): Promise<{ count: number; commits: number }> {
+		const worker = (await this.#storage.get(`worker:${session}`)) as unknown as Worker | undefined
+		const commits = worker?.alone ? await commitsIn(worker.directory) : 0
+		const [count = 0, before = commits] = String((await this.#storage.get(`nudged:${id}`)) ?? 0).split(" ").map(Number)
+		return { count: commits > before ? 0 : count, commits }
+	}
+
 	/** A run of `session` is over, and it went well. Asks a Worker that didn't end its task about it, and gives it up after
-	 * some times. */
+	 * some times. `busy`: it left something running in the background, which wakes it. */
 	async settle(session: string, busy: boolean) {
 		const end = this.#ends(session)
 		const record = await this.taskOf(session)
 		if (record && !busy) await this.#restsAgain(record, session, end)
-		if (!record || record.fields.state !== "working" || busy || this.#waits.get(session)?.size) return
+		if (!record || record.fields.state !== "working" || this.#waits.get(session)?.size) return
 		if (await this.#storage.get(`start:${record.id}`)) return
 		// This run is from before that start. Asked why it stopped, the Worker would be given up before it hears that it goes on.
 		if (await this.#startsSoon(record)) return
 		// The turn before may end just then. When the message came into that turn, `#check` looks after the Worker later.
-		const sent = Number((await this.#storage.get(`sent:${record.id}`)) ?? 0)
-		// The clock may have been set back.
-		if (Math.abs(Date.now() - sent) < ARRIVES_MS && ((await this.harness.session(session))?.time.busy ?? 0) <= sent) return
+		const { busy: began = 0 } = (await this.harness.session(session))?.time ?? {}
+		if (await this.#isSent(record.id, began)) return
 		const awaits = await this.#awaits(session)
 		if (awaits.length > 0) {
 			const over: Waiting[] = []
@@ -1536,12 +1593,43 @@ export class Manager {
 		}
 		// It waits for a token, and goes on when that comes. That isn't its fault, so it isn't counted.
 		if (await this.#waitsForToken(session)) return
-		const key = `nudged:${record.id}`
-		const count = Number((await this.#storage.get(key)) ?? 0)
+		// It stopped to wait for a command, whose result wakes it.
+		const { running, ended } = this.#background.of(session)
+		const minutes = this.#policy.command_minutes
+		const worker = (await this.#storage.get(`worker:${session}`)) as unknown as Worker | undefined
+		const again = (waited: Waited) => this.#one(`waited:${session}`, () => this.#storage.set(`waited:${session}`, { ...waited, sum: 0, until: Date.now() } as any))
+		const waited = running.size > 0 && worker ? await this.#waited(session, worker, true) : undefined
+		if (waited) {
+			if (waited.sum < minutes * MINUTE) return
+			const commits = worker!.alone ? await commitsIn(worker!.directory) : 0
+			// It has got on since.
+			if (commits > waited.commits) return void (await again({ ...waited, commits }))
+		}
+		if (running.size === 0 && Math.abs(Date.now() - ended) < ARRIVES_MS && began < ended) return
+		const { count, commits } = await this.#askedBefore(record, session)
 		if (count < this.#policy.nudges) {
-			// With `sent`, because the user's words begin a new count without changing the task, and OpenCode takes each id only once.
-			if (await this.#wake(session, message(record.changed.at, record.id, record.revision, sent, count), nudge(record.id), "Asked how the task ended")) await this.#storage.set(key, String(count + 1))
-		} else await this.#fell(record, "failed", "ended without a result", "It stopped several times without saying whether the task is done.")
+			// With `sent`, because the user's words begin a new count without changing the task, and OpenCode takes each id only once. The
+			// same goes for a new commit.
+			const same = [record.id, record.revision, Number((await this.#storage.get(`sent:${record.id}`)) ?? 0), count, commits]
+			if (!(await this.#wake(session, message(record.changed.at, ...same), nudge(record.id, [...running.values()], minutes), "Asked how the task ended"))) return
+			await this.#storage.set(`nudged:${record.id}`, `${count + 1} ${commits}`)
+			if (!waited) return
+			await again({ ...waited, commits })
+			await this.#tellOfWait(record, [...running.values()], same)
+		} else if (running.size > 0) await this.#fell(record, "failed", "ended without a result", `It stopped several times without saying whether the task is done, and has waited ${minutes} minutes more for what it had in the background: ${line([...running.values()].join("; "), 300)}`)
+		else await this.#fell(record, "failed", "ended without a result", "It stopped several times without saying whether the task is done.")
+	}
+
+	/** The user and the Coordinator hear that a Worker waits for something that may never come. */
+	async #tellOfWait(record: Kept<Task>, running: string[], same: (string | number)[]) {
+		const session = record.fields.session!
+		const parent = await this.#parentOf(record)
+		const what = `waits for what it has in the background, for ${this.#policy.command_minutes} minutes in all without a new commit`
+		const why = `Its Worker was asked whether that leads anywhere. This runs now: ${line(running.join("; "), 300)}`
+		await this.#do(record.id, [
+			event(session, { project: record.fields.project, task: record.id, who: session, what: "decided", text: `${line(record.fields.goal)}: ${what}`, why, leads_to: { session } }, ...same, "waits"),
+			...(parent ? [{ tell: { session: parent, id: message(Date.now(), ...same, "waits"), text: happened(record, what, why), label: inShort(record, what, why), wake: false, about: session } }] : []),
+		])
 	}
 
 	/** A command of `session` was refused because a token isn't there yet. A subagent isn't woken by itself, so whoever started it is. */
@@ -1587,7 +1675,7 @@ export class Manager {
 		const { id } = record
 		const session = worker.id
 		const now = await this.harness.session(session)
-		if (!now || !died(now) || (await this.#storage.get(`start:${id}`)) || (await this.#storage.get(`question:${id}`))) return
+		if (!now || !(died(now) || (await this.#waitsForNothing(id, now))) || (await this.#storage.get(`start:${id}`)) || (await this.#storage.get(`question:${id}`))) return
 		const { created, busy, idle, updated } = now.time
 		const cut = String(busy ?? created)
 		const why = staysCut() ?? (Date.now() - Math.max(created, busy ?? 0, idle ?? 0, updated) > DAY ? "Nothing has happened in it for more than a day." : undefined)
@@ -1694,9 +1782,7 @@ export class Manager {
 	async #brokeBefore({ id }: Kept<Task>, session: string, heard: number): Promise<boolean> {
 		const busy = (await this.harness.session(session))?.time.busy ?? 0
 		if (heard > 0 && busy > heard) return true
-		const sent = Number((await this.#storage.get(`sent:${id}`)) ?? 0)
-		// The clock may have been set back.
-		return Math.abs(Date.now() - sent) < ARRIVES_MS && busy <= sent
+		return this.#isSent(id, busy)
 	}
 
 	// What sessions do
@@ -1705,10 +1791,14 @@ export class Manager {
 		this.#listening?.end.abort()
 		const listening = new AbortController()
 		this.#listening = { to: ctx, end: listening }
-		const types = ["session.execution.started", "session.execution.failed", "session.execution.interrupted", "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled", "session.inbox.delivered", "session.inbox.cancelled", "session.retry.scheduled"] as const
+		const types = ["session.execution.started", "session.execution.failed", "session.execution.interrupted", "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled", "session.inbox.delivered", "session.inbox.cancelled", "session.retry.scheduled", "experimental.job.updated"] as const
 		void (async () => {
 			for await (const event of ctx.event.subscribe({ types: [...types], signal: listening.signal } as any)) {
 				const { type, data, created } = event as unknown as { type: string; data: any; created: number }
+				if (type === "experimental.job.updated") {
+					this.#background.hears(data.info.sessionID, data.info, data.info.status === "running")
+					continue
+				}
 				const session = data.sessionID ?? data.form?.sessionID
 				if (type.startsWith("session.inbox.")) {
 					this.#unread.get(session)?.delete(data.inboxID)
@@ -2656,29 +2746,65 @@ export class Manager {
 
 	/** Compares each open task with its session, for what wasn't heard. */
 	async #check() {
-		await this.#tokensCame()
-		for (const session of [...this.#ending.keys()]) if (!(await this.#endLate(session))) this.#ending.delete(session)
-		for (const record of await this.#tasks()) {
-			const { state, session } = record.fields
-			// One that the user has just started again gets another Worker in a moment, so nobody looks after the one before.
-			if (!session || (state !== "working" && state !== "needs_user") || this.#starting.has(record.id) || (await this.#storage.get(`start:${record.id}`))) continue
-			const worker = await this.harness.session(session)
-			if (!worker) await this.#fell(record, "failed", "lost its Worker", "The conversation of the Worker was deleted.")
-			else if (state === "working" && this.#waits.get(session)?.size) await this.#waiting(record)
-			// One that waited for an approval too: the request ended with its run.
-			else if (died(worker) && (state === "working" || unfinished(worker))) {
-				if (Date.now() - BORN >= this.#policy.check_every_seconds * SECOND) await this.#one(`session:${session}`, () => this.#revive(record, worker))
-			}
-			// Right after a change, a message that has it go on may still be on its way.
-			else if (Date.now() - record.changed.at < this.#policy.check_every_seconds * SECOND) continue
-			else if (state === "working" && !works(worker) && worker.outcome === "succeeded") await this.#one(`session:${session}`, () => this.settle(session, false))
-			else if (state === "working" && !works(worker) && worker.outcome === "failed")
-				await this.#one(`session:${session}`, async () => {
-					// It may be heard by now, or go on already.
-					const [now, failed] = [await this.#task(record.id), await this.harness.session(session)]
-					if (now?.fields.state === "working" && now.fields.session === session && failed && !works(failed) && failed.outcome === "failed") await this.#failed(now, await this.harness.failure(session))
-				})
+		await this.#safely("tokens", () => this.#tokensCame())
+		for (const session of [...this.#ending.keys()]) await this.#safely(session, async () => void ((await this.#endLate(session)) || this.#ending.delete(session)))
+		for (const record of await this.#tasks()) await this.#safely(record.id, () => this.#checkOne(record), record)
+	}
+
+	/** Trouble with one task keeps nobody from looking after the others. It is tried again with the next look. */
+	async #safely(about: string, work: () => Promise<void>, record?: Kept<Task>) {
+		try {
+			await work()
+			this.#troubles.delete(about)
+		} catch (problem) {
+			if (this.#contexts.size === 0) throw problem
+			const text = words(problem)
+			if (this.#troubles.get(about) === text) return
+			this.#troubles.set(about, text)
+			console.error(`tasks: ${about} couldn't be looked after:`, problem)
+			// That something doesn't answer passes by itself, and then nobody could be told either.
+			if (record && !(problem instanceof Unreachable)) await this.#tellTrouble(record, text).catch((more) => this.#say(more))
 		}
+	}
+
+	/** The user and the Coordinator hear once of each trouble with a task. Nothing is asked of its session, which may be the trouble. */
+	async #tellTrouble(record: Kept<Task>, why: string) {
+		const { project, session, goal } = record.fields
+		const home = (await this.tracker.all<Project>("project")).find(({ id }) => id === project)?.fields.directory
+		// What is told of an attempt in a duel waits for the choice.
+		const coordinator = home && !(await this.duels.isSilent(record.id)) ? await this.harness.coordinator(home) : undefined
+		const what = "couldn't be looked after"
+		await this.#do(record.id, [
+			event(session!, { project, task: record.id, who: session!, what: "decided", text: `${line(goal)}: ${what}`, why: `${line(why, 300)} It is tried again and again.`, leads_to: { session: session! } }, record.id, why, "trouble"),
+			...(coordinator ? [{ tell: { session: coordinator.id, id: message(record.made.at, record.id, why, "trouble"), text: happened(record, what, why), label: inShort(record, what, why), wake: false, about: session } }] : []),
+		])
+	}
+
+	async #checkOne(record: Kept<Task>) {
+		const { state, session } = record.fields
+		// One that the user has just started again gets another Worker in a moment, so nobody looks after the one before.
+		if (!session || (state !== "working" && state !== "needs_user") || this.#starting.has(record.id) || (await this.#storage.get(`start:${record.id}`))) return
+		const worker = await this.harness.session(session)
+		if (!worker) await this.#fell(record, "failed", "lost its Worker", "The conversation of the Worker was deleted.")
+		else if (state === "working" && this.#waits.get(session)?.size) await this.#waiting(record)
+		// One that waited for an approval too: the request ended with its run.
+		else if ((died(worker) && (state === "working" || unfinished(worker))) || (state === "working" && (await this.#waitsForNothing(record.id, worker)))) {
+			if (Date.now() - BORN >= this.#policy.check_every_seconds * SECOND) await this.#one(`session:${session}`, () => this.#revive(record, worker))
+		}
+		// Right after a change, a message that has it go on may still be on its way.
+		else if (Date.now() - record.changed.at < this.#policy.check_every_seconds * SECOND) return
+		else if (state === "working" && !works(worker) && worker.outcome === "succeeded")
+			await this.#one(`session:${session}`, async () => {
+				// The result of a command may just have woken it.
+				const now = await this.harness.session(session)
+				if (now && !works(now)) await this.settle(session, false)
+			})
+		else if (state === "working" && !works(worker) && worker.outcome === "failed")
+			await this.#one(`session:${session}`, async () => {
+				// It may be heard by now, or go on already.
+				const [now, failed] = [await this.#task(record.id), await this.harness.session(session)]
+				if (now?.fields.state === "working" && now.fields.session === session && failed && !works(failed) && failed.outcome === "failed") await this.#failed(now, await this.harness.failure(session))
+			})
 	}
 
 	get #deliverys() {

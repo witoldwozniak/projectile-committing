@@ -313,6 +313,7 @@ const plugin: Plugin.Plugin = {
 
 		// A Worker that stops without ending its task is asked about it before it goes to sleep.
 		await ctx.session.hook("experimental.idle", async ({ sessionID, background }) => {
+			await manager.leaves(sessionID, background).catch((problem) => console.error("tasks: what a Worker has in the background isn't known:", words(problem)))
 			if (!manager.tracker.runs) return
 			await manager.settle(sessionID, background.length > 0).catch((problem) => console.error("tasks: a Worker wasn't asked how its task ended:", words(problem)))
 		})

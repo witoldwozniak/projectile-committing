@@ -80,7 +80,7 @@ test("ordinary commands aren't held up", () => {
 		"find . -name '*.md' | xargs -I{} sh -c 'wc -l {}'",
 		'git push -u origin "$BRANCH"',
 		'git commit -m "$MESSAGE"',
-		"gh pr view $N --json title",
+		"N=7; gh pr view $N --json title",
 		"source $HOME/.venv/bin/activate && pytest",
 		". ./env.sh",
 		"bash scripts/build.sh --release",
