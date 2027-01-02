@@ -36,29 +36,24 @@ type Key = (String, String);
 #[derive(Default)]
 pub struct Sharing {
     mine: HashMap<Key, Mine>,
-    /// What the plugin was told and hasn't answered, but for [`How::Keep`].
+    /// What the plugin was told and hasn't answered, but for [`How::Keep`]. Until it has, nothing more is done about that
+    /// terminal, unless the user ends the sharing.
     told: HashMap<Ticket, (Key, How)>,
-    /// The terminal in front on each side, and whether its button ends the sharing.
-    front: Vec<Option<(String, bool)>>,
+    /// The terminal in front on each side, as it was drawn last.
+    front: Vec<Option<(String, Stands)>>,
     /// When a button came on screen, moved, got another meaning or was pressed, on the window's clock.
     changed: Option<f64>,
 }
 
-struct Mine {
-    /// The user shares it, or ends that.
-    wants: bool,
-    /// When the plugin was told last that it is still shared.
-    told: Time,
-    /// The plugin said that it is shared. When it no longer does, that is over.
-    begun: bool,
-    /// How often the agent wanted this one while another one was in use.
-    wanted: u64,
-    /// The plugin may still share it after it was told to stop: a start that waits for its turn there isn't stopped by that.
-    doubt: bool,
-    /// The plugin couldn't be told to stop. Until then it ends by itself.
-    ends: Option<Time>,
-    /// The connection broke before the plugin answered, and the user hasn't heard of that.
-    lost: bool,
+#[derive(Clone, Copy)]
+enum Mine {
+    /// The user shares it. `told`: when the plugin heard last that this is still so. `wanted`: how often the agent wanted this one
+    /// while another one was in use.
+    On { told: Time, wanted: u64 },
+    /// The plugin was told to stop. `again`: it has to be told once more, because it may come to an earlier start after that.
+    Ends { again: bool },
+    /// It couldn't be told to stop, and ends the sharing by itself until then.
+    Lapses { at: Time },
 }
 
 /// How a terminal stands, as far as this window can tell.
@@ -72,30 +67,42 @@ pub enum Stands {
     Ends,
 }
 
-impl Sharing {
-    /// The connection was lost, and with it each answer that was on its way. The plugin hears at once what still holds.
-    pub fn gap(&mut self) {
-        self.told.clear();
-        for mine in self.mine.values_mut() {
-            mine.told = Time::MIN;
-            if !mine.wants || !mine.begun {
-                mine.lost |= mine.wants;
-                (mine.wants, mine.doubt, mine.ends) = (false, true, None);
-            }
-        }
-    }
-
-    fn waits(&self, key: &Key, how: How) -> bool {
-        self.told.values().any(|(of, told)| of == key && *told == how)
+impl Stands {
+    /// Whether the button ends the sharing.
+    fn ends(self) -> bool {
+        self != Stands::Private
     }
 }
 
+impl Sharing {
+    fn waits(&self, key: &Key) -> bool {
+        self.told.values().any(|(of, _)| of == key)
+    }
+}
+
+/// The connection was lost, and with it each answer that was on its way. The plugin hears at once what still holds.
+pub fn gap<H: DisplayHost>(s: &mut H) {
+    for (key, mine) in s.display().sharing.mine.clone() {
+        let next = match mine {
+            Mine::On { .. } if stands(s, &key.0, &key.1) == Stands::Begins => {
+                s.say("The terminal couldn't be shared. The connection broke.".to_owned());
+                Mine::Ends { again: true }
+            }
+            Mine::On { wanted, .. } => Mine::On { told: Time::MIN, wanted },
+            Mine::Ends { .. } | Mine::Lapses { .. } => Mine::Ends { again: true },
+        };
+        s.display_mut().sharing.mine.insert(key, next);
+    }
+    s.display_mut().sharing.told.clear();
+}
+
 pub fn stands<H: DisplayHost>(s: &H, session: &str, id: &str) -> Stands {
-    let shared = s.display().canvases.shared(session, id).is_some();
-    match s.display().sharing.mine.get(&(session.to_owned(), id.to_owned())) {
-        Some(mine) if !mine.wants => Stands::Ends,
-        _ if shared => Stands::Shared,
-        Some(mine) if !mine.begun => Stands::Begins,
+    let sharing = &s.display().sharing;
+    let key = (session.to_owned(), id.to_owned());
+    match sharing.mine.get(&key) {
+        Some(Mine::Ends { .. } | Mine::Lapses { .. }) => Stands::Ends,
+        _ if s.display().canvases.shared(session, id).is_some() => Stands::Shared,
+        Some(Mine::On { .. }) if sharing.waits(&key) => Stands::Begins,
         _ => Stands::Private,
     }
 }
@@ -110,27 +117,23 @@ fn tell<H: DisplayHost>(s: &mut H, (session, id): &Key, how: How) {
 /// The user shares the terminal.
 pub fn start<H: DisplayHost>(s: &mut H, key: &Key) {
     let told = s.now();
-    let mine = Mine { wants: true, told, begun: false, wanted: 0, doubt: false, ends: None, lost: false };
-    s.display_mut().sharing.mine.insert(key.clone(), mine);
+    s.display_mut().sharing.mine.insert(key.clone(), Mine::On { told, wanted: 0 });
     tell(s, key, How::Start);
 }
 
 fn stop<H: DisplayHost>(s: &mut H, key: &Key) {
-    let told = s.now();
     let sharing = &mut s.display_mut().sharing;
-    let begins = sharing.waits(key, How::Start);
-    let new = Mine { wants: false, told, begun: true, wanted: 0, doubt: false, ends: None, lost: false };
-    let mine = sharing.mine.entry(key.clone()).or_insert(new);
-    // Only one that is sent after the start is through settles it, in whatever order the answers come.
-    mine.doubt = begins && !mine.begun;
-    (mine.wants, mine.ends) = (false, None);
+    // What is on its way is a start.
+    let again = sharing.waits(key);
+    sharing.mine.insert(key.clone(), Mine::Ends { again });
     tell(s, key, How::Stop);
 }
 
-/// The window closes.
-pub fn quit<H: DisplayHost>(s: &mut H) {
-    let mine: Vec<_> = s.display().sharing.mine.keys().cloned().collect();
-    mine.iter().for_each(|key| stop(s, key));
+/// The window closes. It calls this until everything is saved, and the plugin hears each thing once.
+pub fn quit<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
+    for (key, mine) in s.display().sharing.mine.clone() {
+        if let Mine::On { .. } = mine { stop(s, &key) } else { follow(s, &key, tx) }
+    }
 }
 
 /// The plugin answered, or couldn't be asked. `None`: this was about something else, or went well. Otherwise what the user hears,
@@ -140,45 +143,40 @@ pub fn answered<H: DisplayHost>(
     ticket: Ticket,
     answer: Result<(), &DisplayRefusal>,
 ) -> Option<Option<String>> {
-    let now = s.now();
-    let sharing = &mut s.display_mut().sharing;
-    let (key, how) = sharing.told.remove(&ticket)?;
+    let at = s.now().saturating_add(LEASE);
+    let (key, how) = s.display_mut().sharing.told.remove(&ticket)?;
     let Err(why) = answer else { return None };
-    // An event said already how it went.
-    let Some(mine) = sharing.mine.get_mut(&key) else { return Some(None) };
+    let shared = s.display().canvases.shared(&key.0, &key.1).is_some();
     let says = match why {
         DisplayRefusal::NoPlugin => "It works when you open the app from its icon.",
         DisplayRefusal::Refused(why) | DisplayRefusal::Failed(why) => why,
     };
-    if how == How::Start {
-        if !mine.wants || mine.begun {
-            return Some(None);
+    let mine = &mut s.display_mut().sharing.mine;
+    let (next, says) = match (how, mine.get(&key)) {
+        // An event said already that it is shared.
+        (How::Start, Some(Mine::On { .. })) if !shared => {
+            // When it failed, only the answer may be lost.
+            let next = matches!(why, DisplayRefusal::Failed(_)).then_some(Mine::Ends { again: true });
+            (next, Some(format!("The terminal couldn't be shared. {says}")))
         }
-        let says = format!("The terminal couldn't be shared. {says}");
-        if matches!(why, DisplayRefusal::Failed(_)) {
-            // Only the answer may be lost.
-            (mine.wants, mine.doubt) = (false, true);
-        } else {
-            sharing.mine.remove(&key);
+        // Without the plugin no agent can read one.
+        (How::Stop, Some(Mine::Ends { .. })) if *why == DisplayRefusal::NoPlugin => (None, None),
+        (How::Stop, Some(Mine::Ends { again: false })) => {
+            let words = "The agent may be able to read the terminal for half a minute more, because stopping failed.";
+            (Some(Mine::Lapses { at }), Some(format!("{words} {says}")))
         }
-        return Some(Some(says));
-    }
-    if mine.wants {
-        return Some(None);
-    }
-    if *why == DisplayRefusal::NoPlugin {
-        // Without it no agent can read one.
-        sharing.mine.remove(&key);
-        return Some(None);
-    }
-    mine.ends = Some(now.saturating_add(LEASE));
-    Some(Some(format!(
-        "The agent may be able to read the terminal for half a minute more, because stopping failed. {says}"
-    )))
+        _ => return Some(None),
+    };
+    match next {
+        Some(next) => mine.insert(key, next),
+        None => mine.remove(&key),
+    };
+    Some(says)
 }
 
-/// A button can get another meaning where it stands. When the sharing ends by itself, a click on "Stop sharing" must not share it.
-fn notice<H: DisplayHost>(s: &mut H) {
+/// Returns whether the line above a terminal in front says something else now. Its button can get another meaning where it stands:
+/// when the sharing ends by itself, a click on "Stop sharing" must not share it.
+fn notice<H: DisplayHost>(s: &mut H) -> bool {
     let here = s.here();
     let canvas = here.as_ref().and_then(|session| s.display().canvases.get(session));
     let front = canvas.iter().flat_map(|canvas| &canvas.sides).map(|side| {
@@ -187,78 +185,62 @@ fn notice<H: DisplayHost>(s: &mut H) {
             Item::Terminal { name, id } => terminals::find(s, session, name, id.as_deref()).ok(),
             _ => None,
         };
-        terminal.map(|one| (one.id.clone(), stands(s, session, &one.id) != Stands::Private))
+        terminal.map(|one| (one.id.clone(), stands(s, session, &one.id)))
     });
-    let front = front.collect();
-    if s.display().sharing.front != front {
-        let clock = s.clock();
-        let sharing = &mut s.display_mut().sharing;
-        (sharing.front, sharing.changed) = (front, Some(clock));
+    let front: Vec<_> = front.collect();
+    let clock = s.clock();
+    let sharing = &mut s.display_mut().sharing;
+    let means = |side: &Option<(String, Stands)>| side.as_ref().map(|(id, stands)| (id.clone(), stands.ends()));
+    if !front.iter().map(means).eq(sharing.front.iter().map(means)) {
+        sharing.changed = Some(clock);
     }
+    let changed = sharing.front != front;
+    sharing.front = front;
+    changed
 }
 
-/// Runs before each frame.
-pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
+/// Runs before each frame. Returns whether something changed that is drawn.
+pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     if s.store().offline.is_none() {
         let mine: Vec<Key> = s.display().sharing.mine.keys().cloned().collect();
         mine.iter().for_each(|key| follow(s, key, tx));
     }
-    notice(s);
+    notice(s)
 }
 
 /// Brings together what the user wants for this terminal and what the plugin says.
 fn follow<H: DisplayHost>(s: &mut H, key: &Key, tx: &mut Tx) {
     let now = s.now();
     let (session, id) = key;
+    if s.display().sharing.waits(key) {
+        return;
+    }
     let shared = s.display().canvases.shared(session, id);
-    let is_current = s.display().canvases.is_current(session);
     let runs = |talk: &types::Talk| talk.terminals.iter().any(|one| one.id == *id && one.runs);
     let runs = s.store().talk(session).is_some_and(runs);
-    let sharing = &mut s.display_mut().sharing;
-    let waits = sharing.waits(key, How::Start) || sharing.waits(key, How::Stop);
-    let mine = sharing.mine.get_mut(key).expect("nobody else takes one out");
-    if std::mem::take(&mut mine.lost) {
-        s.say("The terminal couldn't be shared. The connection broke.".to_owned());
-        return follow(s, key, tx);
-    }
-    if !mine.wants {
-        if let Some(ends) = mine.ends {
-            if now < ends {
-                return wake_at(now, ends, tx);
+    let mine = &mut s.display_mut().sharing.mine;
+    match (mine.get_mut(key), shared) {
+        (Some(Mine::Lapses { at }), _) if now < *at => wake_at(now, *at, tx),
+        (Some(Mine::Ends { again: true }), _) => stop(s, key),
+        // Its program ended.
+        (Some(Mine::On { .. }), Some(_)) if !runs => stop(s, key),
+        (Some(Mine::On { told, wanted }), Some(wants)) => {
+            let uses = wants > *wanted;
+            *wanted = wants;
+            let due = now >= told.saturating_add(AGAIN);
+            if due {
+                *told = now;
             }
-            sharing.mine.remove(key);
-        } else if is_current && !waits && mine.doubt {
-            stop(s, key);
-        } else if is_current && !waits {
-            // When it is still shared, another window did that.
-            sharing.mine.remove(key);
+            wake_at(now, *told + AGAIN, tx);
+            if uses {
+                term::uses(s, id);
+            }
+            if due {
+                tell(s, key, How::Keep);
+            }
         }
-        return;
-    }
-    let Some(wanted) = shared else {
-        // Somebody ended it, or it never began.
-        if mine.begun || (is_current && !waits) {
-            sharing.mine.remove(key);
-        }
-        return;
-    };
-    // Its program ended, or somebody ended it.
-    if !runs {
-        return stop(s, key);
-    }
-    mine.begun = true;
-    let uses = wanted > mine.wanted;
-    mine.wanted = wanted;
-    let due = now >= mine.told.saturating_add(AGAIN);
-    if due {
-        mine.told = now;
-    }
-    wake_at(now, mine.told + AGAIN, tx);
-    if uses {
-        term::uses(s, id);
-    }
-    if due {
-        tell(s, key, How::Keep);
+        // It is over. When it is still shared, another window did that.
+        _ => _ = mine.remove(key),
     }
 }
 
@@ -283,13 +265,14 @@ pub fn mark<H: DisplayHost>(s: &H, session: &str, id: &str) -> Option<El> {
 /// The button that shares the terminal with one click, and ends that in the same place.
 pub fn button<H: DisplayHost>(s: &H, session: &str, id: &str) -> El {
     let look: &Look = s.look();
-    let shared = stands(s, session, id) != Stands::Private;
-    let words = if shared { "Stop sharing" } else { SHARE };
+    let ends = stands(s, session, id).ends();
+    let words = if ends { "Stop sharing" } else { SHARE };
     let (session, id) = (session.to_owned(), id.to_owned());
     let button = look::button(look, "terminal-share", words).h(look.icon);
-    let button = if shared { button.w(WIDTH).min_w(LEAST).shrink_by(1000.0).center() } else { button.min_w(WIDTH) };
+    let button = if ends { button.w(WIDTH).min_w(LEAST).shrink_by(1000.0).center() } else { button.min_w(WIDTH) };
     // The keyboard stays in the terminal, so what is typed there next presses nothing here.
-    let button = button.preserve_focus_on_press(true).on_press(move |s: &mut H, _: &mut Tx| press(s, &session, &id));
+    let button =
+        button.preserve_focus_on_press(true).on_press(move |s: &mut H, _: &mut Tx| press(s, &session, &id, ends));
     // It hears of the first place, and of each other one.
     let button = button.on_layout_tx(|s: &mut H, _, tx: &mut Tx| {
         let clock = s.clock();
@@ -297,12 +280,17 @@ pub fn button<H: DisplayHost>(s: &H, session: &str, id: &str) -> El {
         // Nothing is drawn differently for it.
         tx.live_only();
     });
-    if shared { button } else { button.label(format!("{SHARE}. {GETS}")).help(GETS) }
+    if ends { button } else { button.label(format!("{SHARE}. {GETS}")).help(GETS) }
 }
 
-/// Does what the button says. The second click of a double click is no answer to what the first one did, and a click right after
-/// the button came under the pointer was meant for what stood there before.
-fn press<H: DisplayHost>(s: &mut H, session: &str, id: &str) {
+/// Does what the button said when it was drawn (`ends`), or nothing when that is over. The second click of a double
+/// click is no answer to what the first one did, and a click right after the button came under the pointer was meant for what stood
+/// there before.
+fn press<H: DisplayHost>(s: &mut H, session: &str, id: &str, ends: bool) {
+    let stands = stands(s, session, id);
+    if stands.ends() != ends {
+        return;
+    }
     let now = s.clock();
     if let Some(since) = &mut s.display_mut().sharing.changed {
         let stood = Duration::from_secs_f64((now - *since).max(0.0));
@@ -312,5 +300,10 @@ fn press<H: DisplayHost>(s: &mut H, session: &str, id: &str) {
     }
     s.display_mut().sharing.changed = Some(now);
     let key = (session.to_owned(), id.to_owned());
-    if stands(s, session, id) == Stands::Private { start(s, &key) } else { stop(s, &key) }
+    match stands {
+        Stands::Private => start(s, &key),
+        Stands::Begins | Stands::Shared => stop(s, &key),
+        // It is on its way.
+        Stands::Ends => {}
+    }
 }
