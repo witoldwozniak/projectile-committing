@@ -1,15 +1,39 @@
 // What has to be true before a pull request is approved or merged. The roles decide what to do; this decides what they
 // can't skip.
 
-import { type Commit, type GitHub, GitHubRefused, type LineComment, type Pull, Unanswered } from "./github.ts"
+import { type Commit, type GitHub, GitHubRefused, type LineComment, type Pull, type Run, Unanswered } from "./github.ts"
 
 export interface Policy {
-	/** The branch that pull requests go into. */
+	/** The branch that pull requests go into, when neither `own` nor GitHub names one. */
 	base: string
-	/** The workflow file whose run has to pass, such as `check.yml`. */
+	/** The workflow file whose run has to pass in every project that has it, such as `check.yml`. */
 	check: string
 	/** Reviews that ask for changes before the matter goes to the user. */
 	rounds: number
+	/** What is set for this project by its name. It counts before everything else. */
+	own?: Own
+}
+
+interface Own {
+	base?: string
+	check?: string
+	/** `"reviewed"`: a change of the workflows needs the reviewer and no user, like every other change. */
+	workflow_changes?: "reviewed"
+}
+
+/** What holds for a repository: the options of the plugin, with those that it has under its own name in `repositories`. They stand
+ * in the app's own files, which neither a pull request nor an agent changes. */
+export function policyFor(options: { readonly [name: string]: unknown }, repository = ""): Policy {
+	const { repositories = {}, base, check, rounds: most } = options
+	// GitHub doesn't tell capital letters apart in a name. What is set mustn't be missed for one.
+	const entry = Object.entries(repositories as Record<string, Record<string, unknown>>).find(([name]) => name.toLowerCase() === repository.toLowerCase())?.[1]
+	const { rounds = most, ...own } = entry ?? {}
+	if (typeof base !== "string" || typeof check !== "string" || typeof rounds !== "number")
+		throw new Error('pull-requests: the options "base", "check" and "rounds" are required')
+	const fits = { base: (it: unknown) => typeof it === "string", check: (it: unknown) => typeof it === "string", workflow_changes: (it: unknown) => it === "reviewed" }
+	for (const [name, value] of Object.entries(own))
+		if (!(name in fits) || !fits[name as keyof typeof fits](value)) throw new Error(`pull-requests: "${name}" of "${repository}" in the option "repositories" isn't right`)
+	return { base, check, rounds, ...(entry && { own }) }
 }
 
 export interface Standing {
@@ -65,9 +89,9 @@ export interface Caller {
 
 /** How long a merge waits for its checks, in milliseconds. Nobody waits inside a call: ../tasks/manager.ts looks again. */
 export interface Waiting {
-	/** Between two looks at a running check. Each look is up to four calls, and GitHub allows 5,000 an hour. */
+	/** Between two looks at a running check. Each look is mostly six calls, and GitHub allows 5,000 an hour. */
 	every: number
-	/** For a check to show up at all: GitHub needs a moment after a push. */
+	/** For a check to show up at all: GitHub needs a moment after a push. So long after the last one appeared, no other is expected. */
 	start: number
 	/** For a check to finish. */
 	finish: number
@@ -92,6 +116,8 @@ export class Pending extends Error {
 		readonly pull: Pull,
 		/** The address of their run, once there is one. */
 		readonly run: string | undefined,
+		/** Which ones, as the end of "The reviewer approved it, and …". */
+		readonly still: string,
 	) {
 		super(`The checks of pull request ${pull.number} haven't ended yet.`)
 	}
@@ -129,8 +155,9 @@ function mustBeOpen(pull: Pull, policy: Policy) {
 	if (pull.merged) throw new Error(`Pull request ${pull.number} is merged already.`)
 	if (pull.state !== "open") throw new Error(`Pull request ${pull.number} is ${pull.state}, not open.`)
 	if (pull.draft) throw new Error(`Pull request ${pull.number} is a draft. The builder has to mark it as ready.`)
-	if (pull.base.ref !== policy.base)
-		throw new Error(`Pull request ${pull.number} goes into ${pull.base.ref}, not ${policy.base}.`)
+	// Only who runs the repository can change its default branch.
+	const base = policy.own?.base ?? pull.base.repo?.default_branch ?? policy.base
+	if (pull.base.ref !== base) throw new Error(`Pull request ${pull.number} goes into ${pull.base.ref}, not ${base}.`)
 	if (pull.commits > MOST_COMMITS)
 		throw new Error(`Pull request ${pull.number} has ${pull.commits} commits. More than ${MOST_COMMITS} can't be checked.`)
 }
@@ -230,12 +257,12 @@ export async function merge(
 	const found = await github.commits(input.pull, caller.signal)
 	const commits = makers(found)
 	const by = book ? await book.makers(found, pull) : [...new Set(commits.map((maker) => maker.session))]
-	await checked(github, policy, pull, caller.signal, waiting, asked ? Date.now() - asked.at : 0)
-	// Meanwhile, another pull request may have been merged, or the approval taken back.
-	const now = await github.pull(input.pull, caller.signal)
+	const { passed, still } = await checked(github, policy, pull, caller.signal, waiting, asked ? Date.now() - asked.at : 0)
+	// Meanwhile, another pull request may have been merged, the approval taken back, or a test started again.
+	const [now] = await Promise.all([github.pull(input.pull, caller.signal), still()])
 	mustBeOpen(now, policy)
 	if (now.head.sha !== head) throw new Error(`The newest commit is ${now.head.sha} by now, not ${head}. It needs a new review.`)
-	mustNotConflict(now, policy)
+	mustNotConflict(now)
 	const reviewer = await approval()
 	await book?.wanted?.(by)
 	caller.signal.throwIfAborted()
@@ -246,7 +273,7 @@ export async function merge(
 		signature(caller.agent, caller.session),
 	]
 	const title = `${pull.title} (#${pull.number})`
-	const approved = `The reviewer approved ${head.slice(0, 7)}, and ${policy.check} passed on it.`
+	const approved = `The reviewer approved ${head.slice(0, 7)}, and ${listed(passed)} passed on it.`
 	const merging: Merge = {
 		repository: github.repository,
 		pull: input.pull,
@@ -270,23 +297,52 @@ export async function merge(
 		throw problem
 	}
 	const said = await book?.after(merging, { commit: merged.sha })
-	return `Merged as ${merged.sha}. ${pull.html_url}${said ? `\n${said}` : ""}`
+	return `Merged as ${merged.sha}. ${pull.html_url}\n${approved}${said ? `\n${said}` : ""}`
 }
 
-function mustNotConflict({ number, mergeable }: Pull, policy: Policy) {
+function mustNotConflict({ number, mergeable, base: { ref } }: Pull) {
 	if (mergeable === false)
 		throw new Error(
-			`Pull request ${number} conflicts with ${policy.base}. The builder has to merge origin/${policy.base} into its ` +
+			`Pull request ${number} conflicts with ${ref}. The builder has to merge origin/${ref} into its ` +
 				"branch and push. Then it needs a new review.",
 		)
 }
 
-/** Whether the check has passed on exactly this commit. Fails with what stands in the way, or with `Pending` while it runs. */
-async function checked(github: GitHub, policy: Policy, pull: Pull, signal: AbortSignal, waiting: Waiting, waited: number) {
-	const sha = pull.head.sha
-	const run = await github.run(policy.check, sha, signal)
-	if (run?.status === "completed" && run.conclusion === "success") return
-	if (run) {
+/** "a", "a and b", "a, b and c" */
+const listed = (names: string[]) => (names.length < 2 ? names.join() : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`)
+
+/** What decides what the tests are: the workflows, and the actions that they share, which may lie in any folder. */
+const WORKFLOWS = /^\.github\/(workflows|actions)\/|(^|\/)action\.ya?ml$/
+
+/**
+ * Whether the tests have passed on exactly this commit. Returns the workflows that counted, and how to make sure right before
+ * the merge that nothing has changed about them. Fails with what stands in the way, or with `Pending` while they run.
+ *
+ * Which workflows count is read from the branch that the pull request goes into, and never from the pull request: the one that
+ * is set for the project, otherwise the usual one if the project has it, otherwise all that ran for the pull request.
+ */
+async function checked(github: GitHub, policy: Policy, pull: Pull, signal: AbortSignal, waiting: Waiting, waited: number): Promise<{ passed: string[]; still: () => Promise<void> }> {
+	const { number, head: { sha }, base: { ref } } = pull
+	const byUser = `the user can merge it on GitHub: ${pull.html_url}`
+	const there = await github.workflows(ref, signal)
+	const own = policy.own?.check
+	if (own !== undefined && !there.includes(own))
+		throw new Error(`This project has no workflow ${own} on ${ref}, though that is set as its tests. So nothing shows that pull request ${number} passed them, and it isn't merged. The user has to correct the name in the option "repositories" of team/config/opencode.json, or ${byUser}`)
+	if (there.length === 0)
+		throw new Error(`No tests can be found for this project: there is no workflow in .github/workflows on ${ref}. So pull request ${number} isn't merged here, but ${byUser}`)
+	await mustLeaveWorkflows(github, policy, pull, signal, byUser)
+
+	const named = own ?? (there.includes(policy.check) ? policy.check : undefined)
+	const look = async () => [...(await github.runs(pull.head, signal))].filter(([name]) => named === undefined || name === named)
+	const runs = await look()
+	const passed: string[] = []
+	const running: { name: string; url: string }[] = []
+	const problems: string[] = []
+	for (const [name, run] of runs) {
+		if (run.status === "completed" && run.conclusion === "success") {
+			passed.push(name)
+			continue
+		}
 		// One check that failed is enough: the others can't make it good, so nobody waits for them. Only to say it sooner and by
 		// name: without this answer the run itself says it at its end.
 		const jobs = await github.jobs(run.id, signal).catch(() => [])
@@ -295,19 +351,85 @@ async function checked(github: GitHub, policy: Policy, pull: Pull, signal: Abort
 		const failed = jobs.filter((job) => job.status === "completed" && FAILED.includes(job.conclusion ?? ""))
 		const names = failed.map((job) => `"${job.name}" (${job.html_url})`).join(", ")
 		if (run.status === "completed")
-			throw new Error(`The tests ended with "${run.conclusion}" on ${sha}${names && `, in ${names}`}. The builder has to look: ${run.html_url}`)
-		if (failed.length > 0)
-			throw new Error(`${names} failed on ${sha}, while other checks of ${policy.check} still run. The builder has to look: ${run.html_url}`)
-	} else {
+			problems.push(
+				`${name} ended with "${run.conclusion}" on ${sha}${names && `, in ${names}`}. ` +
+					(FAILED.includes(run.conclusion ?? "") ? `The builder has to look: ${run.html_url}` : `That doesn't count as passed (${run.html_url}). If it is right this way, ${byUser}${named === undefined ? `\nIf ${name} isn't among the tests of this project, the user can also name the workflow that is, in the option "repositories" of team/config/opencode.json: "${github.repository}": { "check": "${there.find((one) => one !== name) ?? "test.yml"}" }` : ""}`),
+			)
+		else if (failed.length > 0) problems.push(`${names} failed on ${sha}, while other checks of ${name} still run. The builder has to look: ${run.html_url}`)
+		else running.push({ name, url: run.html_url })
+	}
+	if (problems.length > 0) throw new Error(problems.join("\n"))
+
+	if (runs.length === 0) {
 		// GitHub runs no tests while there is a conflict.
-		mustNotConflict(waited >= waiting.start ? await github.pull(pull.number, signal) : pull, policy)
+		mustNotConflict(waited >= waiting.start ? await github.pull(number, signal) : pull)
 		if (waited >= waiting.start)
 			throw new Error(
-				`${policy.check} didn't run on ${sha}. It may skip some changes, such as those to Markdown files only. ` +
-					"Then this pull request needs the user.",
+				named === undefined
+					? `No tests can be found for pull request ${number}: none of the workflows on ${ref} (${listed(there)}) ran for it on ${sha}. Only those with the trigger "pull_request" do, and they may skip some changes. So it isn't merged here, but ${byUser}`
+					: `${named} didn't run on ${sha}. It may skip some changes, such as those to Markdown files only. Then this pull request needs the user, who can merge it on GitHub: ${pull.html_url}`,
 			)
+		throw new Pending(pull, undefined, `${named ?? "no workflow"} ${named ? "hasn't" : "has"} begun on it yet`)
 	}
-	if (waited >= waiting.finish)
-		throw new Error(`The tests haven't finished after ${Math.round(waited / 60_000)} minutes: ${run?.html_url}. Nobody waits for them any more: call \`merge_pull\` again to do so.`)
-	throw new Pending(pull, run?.html_url)
+	// At the first look, so that nobody waits for tests that can't count, and at the last one.
+	if (waited === 0 || running.length === 0) await mustBeFor(github, pull, runs.map(([, run]) => run), signal, waiting)
+	if (running.length > 0) {
+		const which = running.map(({ name, url }) => `${name} (${url})`)
+		if (waited >= waiting.finish)
+			throw new Error(`The tests haven't finished after ${Math.round(waited / 60_000)} minutes: ${listed(which)}. Nobody waits for them any more: call \`merge_pull\` again to do so.`)
+		const [first] = running
+		throw new Pending(pull, first!.url, running.length === 1 ? `${first!.name} still runs on it (${first!.url})` : `${listed(which)} still run on it`)
+	}
+	// One that isn't on that branch, such as one that was removed there since, can stand in the way and shows nothing.
+	const counted = passed.filter((name) => there.includes(name))
+	if (counted.length === 0)
+		throw new Error(`No tests can be found for pull request ${number}: ${listed(passed)} passed on ${sha}, but isn't on ${ref}. So it isn't merged here, but ${byUser}`)
+	// Nothing says how many there should be, and one that begins a moment later may be the one with the tests.
+	if (named === undefined && !(Date.now() - Math.max(...runs.map(([, run]) => Date.parse(run.created_at))) >= waiting.start))
+		throw new Pending(pull, runs[0]![1].html_url, `${listed(counted)} passed on it, but other workflows may still begin`)
+	const ends = (all: typeof runs) => all.map(([name, { id, status, conclusion }]) => [name, id, status, conclusion].join()).sort().join("\n")
+	return {
+		passed: counted,
+		still: async () => {
+			if (ends(await look()) !== ends(runs)) throw new Pending(pull, runs[0]![1].html_url, "its tests have just begun anew")
+		},
+	}
+}
+
+/**
+ * A run counts only for the pull request and the base that it ran for. GitHub doesn't document that a run says either, so they
+ * have to follow from what else is known. When they don't, the tests have to run again.
+ */
+async function mustBeFor(github: GitHub, pull: Pull, runs: Run[], signal: AbortSignal, waiting: Waiting) {
+	const { number, head: { sha }, base: { ref } } = pull
+	const times = runs.map((run) => Date.parse(run.created_at))
+	const again = (why: string, first = "", when = "") =>
+		new Error(`It can't be told whether the tests on ${sha} ran for pull request ${number} as it is now: ${why}. So they have to run again for it. ${first}The builder has to push a new commit${when}, which then needs a new review.`)
+	const siblings = await github.from(pull.head, signal)
+	if (!siblings.some((one) => one.number === number)) throw again("GitHub doesn't name it among the pull requests of its branch")
+	for (const one of siblings) {
+		const other = one.number !== number
+		// One that was open when a run began, or that still stands at the same commit, may be what it ran for. The comparisons are
+		// written so that a time that can't be read counts as "may be".
+		const open = (at: number) => !(Date.parse(one.created_at) > at) && (one.closed_at === null || one.head.sha === sha || !(Date.parse(one.closed_at) < at))
+		if (other && !times.some(open)) continue
+		const close = other && one.closed_at === null ? `Pull request ${one.number} has to be closed first. ` : ""
+		if (other && one.base.ref !== ref) throw again(`pull request ${one.number} from the same branch goes into ${one.base.ref}`, close)
+		const changes = await github.baseChanges(one.number, signal)
+		if (!changes) throw again(`pull request ${one.number} has too many events to look through`, close)
+		// A run begins a moment after what it runs for.
+		if (changes.some((change) => times.some((at) => !(at - change > waiting.start))))
+			throw again(`the base of pull request ${one.number} was changed shortly before they ran, or later`, close, " a few minutes after that change or later")
+	}
+}
+
+/** A pull request can't decide itself what tests it. */
+async function mustLeaveWorkflows(github: GitHub, policy: Policy, pull: Pull, signal: AbortSignal, byUser: string) {
+	if (policy.own?.workflow_changes === "reviewed") return
+	const { count, paths } = await github.files(pull.number, signal)
+	const changed = [...new Set(paths.filter((path) => WORKFLOWS.test(path)))]
+	if (changed.length > 0)
+		throw new Error(`Pull request ${pull.number} changes the workflows that test it (${listed(changed)}), so their result doesn't count for it. It isn't merged here, but ${byUser}`)
+	if ((pull.changed_files ?? 0) > count)
+		throw new Error(`Pull request ${pull.number} changes ${pull.changed_files} files, and GitHub names only ${count} of them, so it can't be told whether it changes its own tests. It isn't merged here, but ${byUser}`)
 }

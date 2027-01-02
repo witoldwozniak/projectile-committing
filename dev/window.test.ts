@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Window } from "./window.ts"
+import { clicked, Window } from "./window.ts"
 
 const folder = mkdtempSync(join(tmpdir(), "projectile-committing-window-"))
 afterEach(() => rmSync(folder, { recursive: true, force: true }))
@@ -22,4 +22,8 @@ test("a question to a window that is gone already is refused, and doesn't wait f
 	const said = await Promise.race([window.all({ key: "x" }).catch((problem: Error) => problem.message), Bun.sleep(1000).then(() => "nothing")])
 	server.close()
 	expect(said).toBe("The window is gone.")
+})
+
+test("the line of a click has the time first, as the lines of the window's trace have it", () => {
+	expect(clicked(1798877998458, { key: "to-tasks" }, [93, 66, 760, 34])).toBe('click 1798877998458 {"key":"to-tasks"} at [93,66,760,34]')
 })

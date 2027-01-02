@@ -1524,6 +1524,7 @@ impl Host for App {
         self.agents.message_id()
     }
     fn go(&mut self, place: Place, tx: &mut Tx) {
+        ::host::trace::did(&format!("goes to {}", place.kind()));
         back::goes(self, &place);
         // Whoever goes to a conversation wants to see it, also in a window with room for the chat or the display only.
         self.projects.canvas_first = false;

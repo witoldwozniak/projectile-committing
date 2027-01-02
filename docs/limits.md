@@ -35,6 +35,9 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   doesn't say which ones those are.
 - Two windows that are open on the same question of a Worker can both send an answer when Enter is pressed in both within a
   moment. The second one then goes into the work that the first began.
+- The team merges only what workflows of GitHub Actions have tested for the pull request itself. A project whose tests run elsewhere,
+  or only when something is pushed, has none that it can find, so you merge there on GitHub. The same goes for a pull request that changes the
+  workflows, and for one where a workflow was skipped ([more](../team/README.md#use-it)).
 - An agent that takes a task up itself right after your start can choose or replace its role, model and place without a
   warning, such as the project's own folder in place of a worktree. The same goes for a task that was taken up while no
   window was open. Its rights, its goal and its check are always said beside the buttons to start and to stop it.
