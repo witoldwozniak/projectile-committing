@@ -372,7 +372,8 @@ test.each([
 	await until("the window", () => windows().length === 1)
 	await until("the line", () => lines().length > 0)
 	const line = lines().at(-1)!
-	expect(line).toMatchObject({ says: expect.stringMatching(/^Agents can't push or merge yet: /), set_up: true, hides: true, again: pass !== undefined })
+	expect(line.says).toMatch(/^Agents can't push or merge yet: /)
+	expect(line).toMatchObject({ set_up: true, hides: true, again: pass !== undefined })
 	expect(line.says).toContain(why)
 	expect(written("tokens")).not.toContain("hunter2")
 	const session = await ask("session", { agent: "builder", location: { directory: project() } })
@@ -442,7 +443,8 @@ test("agents' temporary files are where nobody else can look, and other programs
 
 test("an MCP server gets nothing that opens something, unless its settings name it", async () => {
 	program("pass-cli", `case "$*" in *command-center-github*) echo ghp_test;; pst*) exit 1;; *) echo pst_agents::KEY;; esac`)
-	program("looks", `env > "$HOME/$1.new"; mv "$HOME/$1.new" "$HOME/$1"; exec sleep 60`)
+	// Without its token the one that wants it ends, and OpenCode starts it again with that.
+	program("looks", `env > "$HOME/$1.new"; mv "$HOME/$1.new" "$HOME/$1"; [ "$1" = plain ] || [ "$LAMP_GITHUB" = ghp_test ] || exit 1; exec sleep 60`)
 	const servers = {
 		plain: { type: "local", command: ["looks", "plain"] },
 		named: { type: "local", command: ["looks", "named"], environment: { LAMP_GITHUB: "{env:GH_TOKEN}" } },
@@ -725,9 +727,11 @@ const steps = () => written("starting").trim().split("\n").filter(Boolean).map((
 
 /** Proton Pass that says nothing until the file `unlocked` is there and somebody asks again. */
 const LOCKED = `echo "$*" >> "$HOME/asked"; [ -e "$HOME/unlocked" ] || exec sleep 60; case "$*" in *command-center-github*) echo ghp_test;; "agent list"*) exit 1;; *) echo pst_agents::KEY;; esac`
-const asked = () => written("asked").trim().split("\n").filter(Boolean)
+/** What the team asked for, and not what the plugin finds out about the program. */
+const asked = () => written("asked").split("\n").filter((line) => line.startsWith("item view"))
 /** What agents are told of the tokens at the next message. */
 async function brief(text: string) {
+	told.length = 0
 	const session = await ask("session", { agent: "builder", location: { directory: project() } })
 	await ask(`session/${session.id}/prompt`, { text })
 	const found = () => told.find((all) => all.includes(text) && !all.includes("You name conversations"))

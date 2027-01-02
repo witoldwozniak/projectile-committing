@@ -9,6 +9,9 @@ become in the [plan](plan.md).
   come up to five tasks that ended since you left, and how much works right now, which a click names. A group that has nothing
   isn't there, and "Nothing needs you." stands there only when nothing waits, nothing went wrong and no report asks for
   something. After an answer in a conversation, a line above its text box leads to what needs you next.
+- **While Proton Pass is locked,** the app opens all the same. A yellow line at the top of each page then says what can't be done until you
+  unlock it, and "Try again" asks once more. It goes by itself. What you can live without, such as a token that was never set
+  up, can be put away ([more](../team/README.md)).
 - **The lists behind Home.** Everything else is one click away, on a line with its name: Tasks, What happened, Reports,
   Overview, Duels, Reminders and Bookmarks. A line has a count only for what asks for something or goes on, such as tasks that
   aren't started, reports that need something from you and reminders that are due. A list opens in Home's place. "Home" above it or Escape leads back, and

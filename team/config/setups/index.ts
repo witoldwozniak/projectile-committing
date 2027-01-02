@@ -533,7 +533,7 @@ const plugin: Plugin.Plugin = {
 			 * or message, when all are there. */
 			let switched: Promise<unknown> | undefined
 			const switching = () =>
-				(switched ??= Promise.all([ctx.mcp.transform(switchServers), ctx.skill.transform(switchSkills)]).then(async (registrations) => {
+				(switched ??= Promise.all([ctx.mcp.transform(switchServers), ctx.skill.transform(switchSkills), ctx.mcp.transform(placeToken)]).then(async (registrations) => {
 					registrations.forEach(keep)
 					// OpenCode goes through them a moment later.
 					for (let tries = 0; !through && tries < 100; tries++) await Bun.sleep(20)
@@ -546,8 +546,17 @@ const plugin: Plugin.Plugin = {
 				servers.clear()
 				for (const [name, { disabled }] of editor.list()) servers.set(name, !disabled)
 				for (const [name, on] of Object.entries(switches("servers"))) editor.update(name, (server) => void (server.disabled = !on))
-				// One whose settings name the token for GitHub gets it here when it came after the start.
+			}
+			/** A server whose settings name the token for GitHub gets it here when that came after the start. */
+			const placeToken: Parameters<typeof ctx.mcp.transform>[0] = (editor) => {
 				for (const [name] of editor.list()) editor.update(name, (server) => void Object.assign(server, inPlace({ ...server })))
+			}
+			/** The same without a message. Before OpenCode has added the servers it would come too early and find none. */
+			const placing = async () => {
+				for (let tries = 0; tries < 50; tries++) {
+					if ((await ctx.mcp.list()).data.length > 0) return keep(await ctx.mcp.transform(placeToken))
+					await Bun.sleep(200)
+				}
 			}
 			const switchSkills: Parameters<typeof ctx.skill.transform>[0] = (editor) => {
 				for (const [id, on] of Object.entries(switches("skills"))) if (!on) editor.remove(id)
@@ -622,11 +631,11 @@ const plugin: Plugin.Plugin = {
 				toldOf = ends
 			}
 			/** A token came: what was found out without it doesn't hold any more, and an MCP server that wants it starts with it. */
+			let placed: Promise<void> | undefined
 			const came = tokens().onChange((which) => {
 				looked = undefined
 				if (which === "github" && gitHub())
-					void switching()
-						.then(() => ctx.mcp.reload())
+					void (placed ? ctx.mcp.reload() : (placed = placing()))
 						.catch((problem) => console.error("setups: the MCP servers don't have the token for GitHub yet:", problem instanceof Error ? problem.message : problem))
 			})
 			keep({ dispose: async () => came() })

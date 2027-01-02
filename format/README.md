@@ -14,6 +14,7 @@ of one exchange, and the tests of every side read the same files: `crates/types/
 | Agents and tracker | MCP over HTTP | [The tools of agents](#the-tools-of-agents) |
 | Window and the program that delivers to agents | A file with the settings | [The settings](#the-settings) |
 | Window and what sets this computer up | Lines of JSON over the input and output of a program | [Setting up](#setting-up) |
+| Window and the team's start program | Lines over an input of the window, and the team's socket | [Missing tokens](#missing-tokens) |
 | Window and the program that serves the phone | The same, and the colors of the projects in another | [The settings](#the-settings) |
 
 Which conversation of a project is the one with its Coordinator, the window, the program that delivers and the tasks' plugin
@@ -420,6 +421,16 @@ does.
   `shows` said beside the button: when that is another by now, nothing is done, and the `problem` says so. `wrote` are the lines that
   the step writes, and `link` is a page that the user has to go to for the step to go on. At its end come the `rows` anew and then `ended`, with the `problem` when it didn't work.
 - What was typed is never written to a log or into a message, also not when a line can't be read.
+
+## Missing tokens
+
+`team/start.ts` writes the line `tokens <JSON>` to each window when something changes about the two tokens that Proton Pass keeps, and
+to a new window what holds then. `tokens.json` has an example of each. The window shows `says` above everything else, or takes it away when
+it gets `null`. `trying` says that Proton Pass is being asked again, `again` that the button "Try again" makes sense, `set_up` that the
+page "Set up" helps, and `hides` that the user may put the line away. A token is never in it.
+
+The button sends `{"kind": "tokens"}` to the team's socket. Whatever else is in that request is left out, and the answer is `ok`, whether
+Proton Pass gives the tokens or not: that is told by the next line.
 
 ## Updating
 

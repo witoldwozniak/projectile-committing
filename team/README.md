@@ -31,8 +31,8 @@ On the computer where you'll use it, Linux with an x64 processor:
    | Actions | Read | Seeing whether the tests passed |
 
    Save it in Proton Pass, in the vault `Agents`, as an item `command-center-github` (the program's
-   old name) with a field `token`. The start script reads it from there and doesn't write it down. Without it the team
-   starts all the same, and agents commit their work but can't push, review or merge. The window and the agents say so.
+   old name) with a field `token`. The team reads it from there once it runs, and doesn't write it down. Without it
+   agents commit their work but can't push, review or merge. The window and the agents say so.
 3. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents, the one for
    voice and the work tracker, and puts **Projectile Committing** in the app menu. It first says what is missing, how long it takes and how much space
    it needs. The tracker is written in Blood, whose own installer it runs if you say yes.
@@ -74,9 +74,20 @@ A start that can't write its data, for a full disk, a disk that is read-only or 
 (`room.ts`), and again when the disk gets full while it starts. From the app menu, each problem of a start can be tried again
 in its window. A team that hangs is said after five seconds.
 
-When the start waits for something outside, such as Proton Pass that is locked, a small window says so within two seconds
-(`starting.ts`). Any other start shows it only after three seconds, so a normal one never does. That can be left out, and the page "Set up" gets it later. Without a word Proton Pass is waited for two minutes in
-all. Closing that window ends the start. Several clicks during a start open one window, and a click while the app is being set up
+**No start waits for Proton Pass.** The window opens as soon as OpenCode's server runs, and the team's token for GitHub and the agents'
+sign-in at Proton Pass are fetched beside that (`tokens.ts`). Proton Pass has two minutes for both, which is time to unlock it. Until then:
+
+- A `git push`, a `gh` command, a review, a merge, and any command in a project with secrets wait for their token. All else runs.
+- After four seconds without an answer a line at the top of the window says that Proton Pass may be locked and what can't be done until
+  then. "Try again" asks it once more. The line goes by itself when the tokens are there. Nobody has to answer it.
+- After the two minutes, what needs a token is refused and says why. A Worker that was refused isn't asked why it stopped, its task
+  stays open, and it goes on by itself when the token comes.
+- When Proton Pass is signed out, isn't installed or lacks the item, the line says so at once, with the way to "Set up". Then nobody waits.
+
+`pass-cli` is used only while it is the same program as when the app was opened. After an update of it, open the app again.
+
+A start that takes longer than three seconds for something else, or asks for something, such as your name for Git, shows a small window
+(`starting.ts`). Closing that window ends the start. Several clicks during a start open one window, and a click while the app is being set up
 brings that window to the front. Only the first start needs the internet.
 
 When OpenCode's server ends by itself, such as when the memory was full, the team ends what the commands of agents left

@@ -97,12 +97,19 @@ export class Tokens {
 			const found = this.#found[which]
 			if (!found) await this.#expect(which)
 			else {
-				await this.#give(which, found)
-				this.#missing.delete(which)
+				try {
+					await this.#give(which, found)
+					this.#missing.delete(which)
+				} catch (problem) {
+					if (this.around.signal.aborted) throw problem
+					// A wrong one, such as in the variable for it, doesn't keep the team from its start.
+					delete this.#found[which]
+					await this.#set(which, { stands: "none", says: WITHOUT[which](words(problem)), again: true })
+				}
 			}
 		}
 		this.around.changed()
-		void this.#ask(again ? BOTH : BOTH.filter((which) => this.#missing.has(which)))
+		void this.#ask(BOTH.filter((which) => again || this.#missing.get(which)?.stands === "comes"))
 	}
 
 	/** The server ended. */
