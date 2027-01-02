@@ -29,6 +29,9 @@ function programs(folder: string, script: (name: string) => string) {
  * one that nobody is signed in to. */
 export const standIns = (folder: string) => programs(folder, (name) => `case "$*" in --version|version) echo "${name} 9.9.9";; *) echo "nobody is signed in to this stand-in" >&2; exit 1;; esac`)
 
+/** `path` without the folders that have one of these programs, for a test in which it isn't installed. */
+export const without = (names: string[], path = process.env.PATH ?? "") => path.split(":").filter((folder) => !names.some((name) => existsSync(join(folder, name)))).join(":")
+
 /** A folder for the front of the `PATH`, and what was started in it since the last time that somebody asked. */
 export function guard() {
 	const folder = mkdtempSync(join(tmpdir(), "projectile-committing-sign-ins-"))

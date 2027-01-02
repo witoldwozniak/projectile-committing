@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { SIGN_INS, standIns } from "./sign-ins.ts"
+import { SIGN_INS, standIns, without } from "./sign-ins.ts"
 
 let home: string
 beforeEach(() => void (home = mkdtempSync(join(tmpdir(), "projectile-committing-sign-ins-test-"))))
@@ -46,6 +46,13 @@ test("a test with stand-ins passes, and its own ones stay", () => {
 	expect([failed, says]).toEqual([false, expect.any(String)])
 	expect(Bun.spawnSync([join(bin, "pass-cli"), "--version"]).stdout.toString()).toBe("pass-cli 9.9.9\n")
 	expect(Bun.spawnSync([join(bin, "pass-cli"), "info"]).exitCode).toBe(1)
+})
+
+test("where a program isn't to be installed, every folder with one is left out", () => {
+	standIns(join(home, "a"))
+	mkdirSync(join(home, "b"))
+	expect(without(["pass-cli", "lamp"], `${home}/a:${home}/b:${home}/none`)).toBe(`${home}/b:${home}/none`)
+	expect(Bun.which("pass-cli", { PATH: without(["pass-cli"]) })).toBeNull()
 })
 
 test("nothing stays of what stood in front", () => {

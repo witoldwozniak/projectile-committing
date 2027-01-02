@@ -9,7 +9,7 @@ import { dirname, join } from "node:path"
 import { HOLDS } from "../dev/for-tests.ts"
 import { send } from "./control.ts"
 import { START } from "./desktop/files.ts"
-import { standIns } from "./sign-ins.ts"
+import { standIns, without } from "./sign-ins.ts"
 import { layOut } from "./stand-in-app.ts"
 import { shown, waits } from "./terminals.ts"
 import { testPort } from "./test-port.ts"
@@ -146,13 +146,16 @@ function program(name: string, script: string) {
 const GIVES = join(import.meta.dir, "../dev/for-tests.ts")
 const serverWith = (more: object) => ({ [HOLDS]: JSON.stringify({ OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, ...more }) }) })
 
+/** Without the app that whoever runs this has installed: a test takes its stand-in away to have none. */
+const OTHERS = without(["projectile-committing", "projectile-committing-delivery", "projectile-committing-tracker", "projectile-committing-phone"])
+
 function start(...given: (string | Record<string, string>)[]) {
 	const args = given.filter((each) => typeof each === "string")
 	const extra = Object.assign({}, ...given.filter((each) => typeof each === "object"))
 	const child = Bun.spawn([process.execPath, "--preload", GIVES, script, ...args], {
 		cwd: home,
 		env: {
-			PATH: `${join(home, "bin")}:${process.env.PATH}`,
+			PATH: `${join(home, "bin")}:${OTHERS}`,
 			HOME: home,
 			PROJECTILE_COMMITTING_PORT: String(port),
 			PROJECTILE_COMMITTING_QUIET_MS: "1500",
@@ -362,7 +365,7 @@ test.each([
 	if (pass) program("pass-cli", pass)
 	else rmSync(join(home, "bin/pass-cli"))
 	program("projectile-committing", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"; echo "$PROJECTILE_COMMITTING_NO_GITHUB" > "$HOME/said"; echo x >> "$HOME/windows"; exec sleep 60`)
-	start("--desktop")
+	start("--desktop", pass ? {} : { PATH: `${join(home, "bin")}:${without(["pass-cli"], OTHERS)}` })
 	await until("the window", () => windows().length === 1)
 	expect(written("said")).toStartWith("Agents can't push or merge yet: ")
 	expect(written("said")).toContain(why)
@@ -1724,7 +1727,7 @@ function openApp(extra: Record<string, string> = {}) {
 	rmSync(join(home, "bin/projectile-committing"), { force: true })
 	const { PATH: _, ...env } = process.env
 	const child = Bun.spawn([join(kept().app, "projectile-committing")], {
-		env: { ...env, PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, XDG_DATA_HOME: undefined, PROJECTILE_COMMITTING_PORT: String(port), PROJECTILE_COMMITTING_QUIET_MS: "500", ...serverWith({}), BUN_OPTIONS: `--preload=${GIVES}`, ...extra },
+		env: { ...env, PATH: `${join(home, "bin")}:${OTHERS}`, HOME: home, XDG_DATA_HOME: undefined, PROJECTILE_COMMITTING_PORT: String(port), PROJECTILE_COMMITTING_QUIET_MS: "500", ...serverWith({}), BUN_OPTIONS: `--preload=${GIVES}`, ...extra },
 		stdio: ["ignore", "ignore", "inherit"],
 	})
 	started.push(child)
