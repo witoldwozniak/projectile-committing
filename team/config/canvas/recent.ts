@@ -79,6 +79,7 @@ const ENDINGS = kinds.filter(({ name }) => !COMMON.includes(name)).flatMap(({ en
 export class Recent {
 	/** The search that runs or has ended, and when it did. */
 	#search: { found: Promise<Listed>; ended?: number } | undefined
+	/** What the last search found, whether somebody fetched it or not. */
 	#last: Listed = { files: [], looking: false, more: false }
 	/** The last change of what is remembered. The next one waits for it. */
 	#turn: Promise<unknown> = Promise.resolve()
@@ -88,14 +89,18 @@ export class Recent {
 		private readonly storage: Storage,
 		private readonly find: (directory: string) => Promise<Found> = search,
 		private readonly waits = WAITS_MS,
+		private readonly fresh = FRESH_MS,
 	) {}
 
 	async list(): Promise<Listed> {
-		if (!this.#search || (this.#search.ended !== undefined && Date.now() - this.#search.ended > FRESH_MS)) {
+		if (!this.#search || (this.#search.ended !== undefined && Date.now() - this.#search.ended > this.fresh)) {
 			const search: { found: Promise<Listed>; ended?: number } = { found: this.#collect() }
 			this.#search = search
 			const ends = () => void (search.ended = Date.now())
-			search.found.then(ends, ends)
+			search.found.then((found) => {
+				this.#last = found
+				ends()
+			}, ends)
 		}
 		const search = this.#search
 		const found = await Promise.race([search.found, Bun.sleep(this.waits)]).catch((problem) => {
@@ -105,12 +110,14 @@ export class Recent {
 		if (!found) return { ...this.#last, looking: true }
 		// Told once. The next question looks again.
 		if (this.#search === search) this.#search = undefined
-		return (this.#last = found)
+		return found
 	}
 
 	/** An agent showed `path`, or the user wrote in it. */
 	shown(path: string): Promise<void> {
-		return this.#change((paths) => (!known(path) || path.startsWith(`${FOLDER}/`) || paths.includes(path) ? paths : [path, ...paths]))
+		if (!known(path) || path.startsWith(`${FOLDER}/`)) return Promise.resolve()
+		// To the front again, because the last ones are forgotten when there are too many.
+		return this.#change((paths) => (paths[0] === path ? paths : [path, ...paths.filter((other) => other !== path)]))
 	}
 
 	/** The file or folder `from` is `to` now. */
@@ -190,7 +197,10 @@ async function search(directory: string): Promise<Found> {
 	return (await new Repository(directory).ending(ENDINGS)) ?? (await walk(directory, ""))
 }
 
-/** The files in the folder `from` and below it. No link is followed, and neither hidden folders nor installed packages are looked at. */
+/** Folders with what programs put there, which Git would leave out. */
+const NOT_MADE = ["node_modules", "dist", "target"]
+
+/** The files in the folder `from` and below it. No link is followed, and neither hidden folders nor those of programs are looked at. */
 export async function walk(directory: string, from: string, most = ENTRIES): Promise<Found> {
 	const paths: string[] = []
 	let [folders, seen] = [[from], 0]
@@ -205,7 +215,7 @@ export async function walk(directory: string, from: string, most = ENTRIES): Pro
 				if (++seen > most) return { paths, all: false }
 				const path = folder === "" ? entry.name : `${folder}/${entry.name}`
 				if (!entry.isDirectory()) paths.push(path)
-				else if (!entry.name.startsWith(".") && entry.name !== "node_modules") below.push(path)
+				else if (!entry.name.startsWith(".") && !NOT_MADE.includes(entry.name)) below.push(path)
 			}
 		}
 		folders = below

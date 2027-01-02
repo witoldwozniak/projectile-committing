@@ -21,6 +21,8 @@ const FEW: usize = 5;
 const ROWS: usize = 100;
 /// How soon it is asked again while the plugin still looks, in seconds.
 const AGAIN: f64 = 1.0;
+/// How long a pointer that lies still counts as somebody who is about to click, in seconds.
+const RESTS: f64 = 10.0;
 
 const ALL: &str = "recent-all";
 const FIND: &str = "recent-find";
@@ -50,8 +52,19 @@ struct Listed {
 pub struct Recent {
     /// By the folder. What was found before stays there until the next answer.
     known: HashMap<String, Result<Listed, String>>,
-    /// The session whose page is on screen, and when its folder is asked about again. `None`: when the page comes again.
-    looks: Option<(String, Option<f64>)>,
+    /// What came while somebody was at the page with the pointer. It waits until they are gone, because rows that come and go
+    /// would move what they are about to click.
+    late: HashMap<String, Result<Listed, String>>,
+    /// When a folder is asked about again, because the plugin still looked.
+    again: HashMap<String, f64>,
+    /// The session whose page is on screen.
+    page: Option<String>,
+    /// Whether was asked since it came.
+    is_asked: bool,
+    /// When the pointer moved last on the page, and on what stands below it, while it is there.
+    over: [Option<f64>; 2],
+    /// The threads that stood on the page when the pointer came. They stay for as long.
+    threads: Vec<String>,
     /// The session whose page shows all of them.
     all: Option<String>,
     /// What is looked for among them.
@@ -61,33 +74,105 @@ pub struct Recent {
 impl Recent {
     /// Something may have changed since.
     pub fn gap(&mut self) {
-        self.looks = None;
+        self.is_asked = false;
     }
 
     /// As if the user had pressed "All" and typed `words`.
     pub(crate) fn shows_all(&mut self, session: &str, words: &str) {
         (self.all, self.words) = (Some(session.to_owned()), TextEdit::new(words));
+        self.settles();
     }
 
     fn closes(&mut self) {
         (self.all, self.words) = (None, TextEdit::default());
+        self.settles();
+    }
+
+    /// Shows what waited. Returns whether there was something.
+    fn settles(&mut self) -> bool {
+        let waited = !self.late.is_empty();
+        self.known.extend(self.late.drain());
+        waited
+    }
+
+    fn is_held(&self) -> bool {
+        self.over.iter().any(Option::is_some)
+    }
+
+    /// The threads that keep their places now.
+    pub fn held_threads(&self) -> Option<&[String]> {
+        self.is_held().then_some(&*self.threads)
     }
 }
 
+/// Where the pointer is noticed.
+#[derive(Clone, Copy)]
+pub enum At {
+    Page,
+    /// What is open. It moves too when the page above it grows.
+    Below,
+}
+
+/// Notices the pointer on `el`. One that lay there already when the page came isn't about to click.
+pub fn watch<H: DisplayHost>(el: El, session: &str, at: At) -> El {
+    let session = session.to_owned();
+    let el = el.on_hover_change(move |s: &mut H, over, _: &mut Tx| {
+        if !over {
+            let recent = &mut s.display_mut().recent;
+            recent.over[at as usize] = None;
+            if !recent.is_held() {
+                recent.settles();
+            }
+        }
+    });
+    el.on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| {
+        if !s.display().recent.is_held() {
+            let threads = offers::at_work(s, &session).into_iter().map(|(thread, _)| thread.id.clone()).collect();
+            s.display_mut().recent.threads = threads;
+        }
+        let clock = s.clock();
+        s.display_mut().recent.over[at as usize] = Some(clock);
+        // Nothing is drawn differently for it.
+        tx.live_only();
+    })
+}
+
+/// Lets what waited onto the page once nobody is there. Returns whether something is drawn differently.
+fn releases<H: DisplayHost>(s: &mut H, page: Option<&String>, tx: &mut Tx) -> bool {
+    let now = s.clock();
+    let recent = &mut s.display_mut().recent;
+    if recent.page.as_ref() != page {
+        (recent.page, recent.is_asked, recent.over) = (page.cloned(), false, [None; 2]);
+        return recent.settles();
+    }
+    let Some(moved) = recent.over.iter().flatten().copied().reduce(f64::max) else { return false };
+    if now < moved + RESTS {
+        tx.wake_after(Duration::from_secs_f64(moved + RESTS - now));
+        return false;
+    }
+    recent.over = [None; 2];
+    recent.settles();
+    true
+}
+
 /// Asks what there is when the page comes on screen, and for a folder that nothing is known of already before that, so that the
-/// rows are there with the page and nothing moves under the pointer.
-pub fn need<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
+/// rows are there with the page. Returns whether something is drawn differently.
+pub fn need<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let page = offers::offers(s);
+    let released = releases(s, page.as_ref(), tx);
+    asks(s, page, tx);
+    released
+}
+
+fn asks<H: DisplayHost>(s: &mut H, page: Option<String>, tx: &mut Tx) {
     // The phone only reads, and its server doesn't pass this question on.
     if !s.writes() {
         return;
     }
-    let (page, now) = (offers::offers(s), s.clock());
+    let now = s.clock();
     let recent = &mut s.display_mut().recent;
     if recent.all.is_some() && recent.all != page {
         recent.closes();
-    }
-    if page.is_none() {
-        recent.looks = None;
     }
     let Some(session) = page.clone().or_else(|| s.here()) else { return };
     // Before the display is known, nobody knows whether the plugin is there.
@@ -99,24 +184,17 @@ pub fn need<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     if state.asked.values().any(|asked| *asked == Asked::Recent(directory.clone())) {
         return;
     }
-    let known = state.recent.known.get(&directory);
-    let is_due = match &state.recent.looks {
-        Some((of, at)) if *of == session => match at {
-            Some(at) if now < *at => {
-                tx.wake_after(Duration::from_secs_f64(at - now));
-                false
-            }
-            Some(_) => true,
-            None => false,
-        },
-        _ => page.is_some() || known.is_none(),
-    };
-    if !is_due {
-        return;
+    let recent = &state.recent;
+    match recent.again.get(&directory) {
+        Some(at) if now < *at => return tx.wake_after(Duration::from_secs_f64(at - now)),
+        Some(_) => {}
+        None if page.is_some() && !recent.is_asked => {}
+        None if recent.known.contains_key(&directory) || recent.late.contains_key(&directory) => return,
+        None => {}
     }
-    if page.is_some() {
-        s.display_mut().recent.looks = Some((session.clone(), None));
-    }
+    let recent = &mut s.display_mut().recent;
+    recent.again.remove(&directory);
+    recent.is_asked |= page.is_some();
     let method = "recent".to_owned();
     let command = Command::Display { session, directory: directory.clone(), method, input: json!({}) };
     request(s, command, Asked::Recent(directory));
@@ -131,16 +209,22 @@ pub fn answered<H: DisplayHost>(s: &mut H, directory: String, answer: &Result<Va
     };
     let again = s.clock() + AGAIN;
     let recent = &mut s.display_mut().recent;
-    if let Ok(Listed { looking: true, .. }) = &listed {
-        if let Some((_, at)) = &mut recent.looks {
-            *at = Some(again);
-        }
-        // It has less than what was found before.
-        if matches!(recent.known.get(&directory), Some(Ok(known)) if !known.files.is_empty()) {
+    if matches!(&listed, Ok(listed) if listed.looking) {
+        recent.again.insert(directory.clone(), again);
+        // It may have less than what was found before.
+        let known = recent.late.get(&directory).or_else(|| recent.known.get(&directory));
+        if matches!(known, Some(Ok(known)) if !known.files.is_empty()) {
             return;
         }
+    } else {
+        recent.again.remove(&directory);
     }
-    recent.known.insert(directory, listed);
+    if recent.is_held() {
+        recent.late.insert(directory, listed);
+    } else {
+        recent.late.remove(&directory);
+        recent.known.insert(directory, listed);
+    }
 }
 
 /// How long ago that was, in a few words.
@@ -178,8 +262,8 @@ fn entry<H: DisplayHost>(s: &H, session: &str, file: &File, files: &[File]) -> E
     let look: &Look = s.look();
     let is_like = |other: &&File| (&other.name, &other.kind) == (&file.name, &file.kind);
     let name = if files.iter().filter(is_like).nth(1).is_some() { &file.path } else { &file.name };
-    // An agent may have chosen it, so letters that nobody sees are spelled out.
-    let name = look::unseen::spelled(name);
+    // An agent may have chosen it, so letters that nobody sees and line breaks are spelled out.
+    let name = look::unseen::name(name);
     let when = ago(s.now(), file.changed);
     let says = format!("{name}, {}, changed {when}", file.kind);
     let key = format!("recent-{}", file.path);

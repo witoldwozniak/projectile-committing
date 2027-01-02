@@ -158,6 +158,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, is_empty: bool) -> El {
         None => within.child(lists),
     };
     let sheet = col().key("display-sheet").w_full().min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false });
+    let sheet = recent::watch::<H>(sheet, session, recent::At::Page);
     if is_empty {
         let within = within.min_h_frac(1.0).py(space::XL);
         // The search stays at the top, however few rows are left below it.
@@ -270,9 +271,10 @@ fn shells<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Vec<El> {
     std::iter::once(new).chain(running).collect()
 }
 
-/// The threads that work or need the user, those that need them first. The others stand in the list of channels.
-fn threads<H: DisplayHost>(s: &H, session: &str) -> Vec<El> {
-    let (store, look) = (s.store(), s.look());
+/// The threads that work or need the user, those that need them first. The others stand in the list of channels. While somebody
+/// is at the page with the pointer, those that stood there stay in their places, and no other one comes.
+pub fn at_work<'a, H: DisplayHost>(s: &'a H, session: &str) -> Vec<(&'a Session, Doing)> {
+    let store = s.store();
     let threads = store.threads(session);
     // Nothing is asked about a conversation without threads.
     let asks = if threads.is_empty() { Vec::new() } else { store.questions() };
@@ -281,15 +283,30 @@ fn threads<H: DisplayHost>(s: &H, session: &str) -> Vec<El> {
         if is_asked { Doing::Waits } else { store.state(&thread.id, None) }
     };
     let mut threads: Vec<(&Session, Doing)> = threads.into_iter().map(|thread| (thread, doing(thread))).collect();
-    threads.retain(|(_, doing)| matches!(doing, Doing::Waits | Doing::Works));
-    threads.sort_by_key(|(_, doing)| *doing);
-    let threads = threads.into_iter().map(|(thread, doing)| {
-        let (mark, state) = if doing == Doing::Waits { (Mark::Waits, "needs you") } else { (Mark::Works, "working") };
+    if let Some(held) = s.display().recent.held_threads() {
+        let place = |thread: &Session| held.iter().position(|id| *id == thread.id);
+        threads.retain(|(thread, _)| place(thread).is_some());
+        threads.sort_by_key(|(thread, _)| place(thread));
+    } else {
+        threads.retain(|(_, doing)| matches!(doing, Doing::Waits | Doing::Works));
+        threads.sort_by_key(|(_, doing)| *doing);
+    }
+    threads
+}
+
+fn threads<H: DisplayHost>(s: &H, session: &str) -> Vec<El> {
+    let look = s.look();
+    let threads = at_work(s, session).into_iter().map(|(thread, doing)| {
+        let doing = match doing {
+            Doing::Waits => Some((Mark::Waits, "needs you")),
+            Doing::Works => Some((Mark::Works, "working")),
+            _ => None,
+        };
         // The title is the agent's or the user's words, so letters that nobody sees are spelled out.
         let name = format!("# {}", look::unseen::spelled(&s.name(&thread.id)));
-        let says = format!("{name}, {state}");
+        let says = doing.map_or_else(|| name.clone(), |(_, state)| format!("{name}, {state}"));
         let entry = look::quiet_entry(look, &format!("open-chat-{}", thread.id), &says, &name).pl(space::S);
-        let entry = entry.child(look::mark(look, mark, state).shrink_by(0.0));
+        let entry = entry.children(doing.map(|(mark, state)| look::mark(look, mark, state).shrink_by(0.0)));
         opens::<H>(entry, session, Item::Chat { session: thread.id.clone() })
     });
     threads.collect()

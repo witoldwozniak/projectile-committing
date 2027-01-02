@@ -57,10 +57,10 @@ test("what was changed last comes first, with its kind and a name without the en
 for (const has of ["Git", "no Git"])
 	test(`the files of the code don't bury what somebody made, with ${has}`, async () => {
 		write("README.md", "docs/guide.md", "data/rooms.csv", "package.json", "src/lamp.html", "map.svg", "tests/board.excalidraw", "src/__tests__/a.sheet.json", "contest/plan.excalidraw")
-		write("node_modules/lamp/logo.excalidraw", "ignored/old.excalidraw", ".projectile/new/rooms.csv", ".projectile/new/lamp.png", ".projectile/new/tests/b.md")
+		write("node_modules/lamp/logo.excalidraw", "dist/lamp.excalidraw", "src/target/lamp.excalidraw", "ignored/old.excalidraw", ".projectile/new/rooms.csv", ".projectile/new/lamp.png", ".projectile/new/tests/b.md")
 		if (has === "Git") {
 			write(".gitignore")
-			writeFileSync(join(home, ".gitignore"), "node_modules\nignored\n")
+			writeFileSync(join(home, ".gitignore"), "node_modules\nignored\ndist\ntarget\n")
 			git("init", "-q")
 			git("add", "contest")
 		}
@@ -81,8 +81,13 @@ test("a document counts once an agent showed it or the user wrote in it, whereve
 	expect(await paths(it)).toContain("papers/plan.md")
 	// Another server starts.
 	expect(await paths()).toContain("papers/plan.md")
-	await Promise.all(Array.from({ length: 250 }, (_, at) => it.shown(`docs/${at}.md`)))
-	expect(kept.get(SHOWN + home)).toHaveLength(200)
+	await Promise.all(Array.from({ length: 150 }, (_, at) => it.shown(`docs/${at}.md`)))
+	// One that is in use isn't forgotten, however long ago it was shown first.
+	await it.shown("papers/plan.md")
+	await Promise.all(Array.from({ length: 150 }, (_, at) => it.shown(`more/${at}.md`)))
+	const remembered = kept.get(SHOWN + home) as string[]
+	expect(remembered).toHaveLength(200)
+	expect(remembered.filter((path) => path === "papers/plan.md")).toHaveLength(1)
 })
 
 test("what is gone isn't there, nor what a link leads to outside of the project", async () => {
@@ -133,6 +138,20 @@ test("nobody waits for a long search, and it is told once it ends", async () => 
 	// The next time it looks again.
 	await it.list()
 	expect(searches).toBe(2)
+})
+
+test("what a search found that ended unseen is there at once, also when it is looked for again", async () => {
+	write("a.excalidraw")
+	const find = async () => {
+		await Bun.sleep(100)
+		return { paths: ["a.excalidraw"], all: true }
+	}
+	// Nothing counts as fresh.
+	const it = new Recent(home, storage, find, 10, -1)
+	expect(await it.list()).toEqual({ files: [], looking: true, more: false })
+	await Bun.sleep(500)
+	const { files, looking } = await it.list()
+	expect([files.map(({ path }) => path), looking]).toEqual([["a.excalidraw"], true])
 })
 
 test("a search that fails says so, and the next one begins anew", async () => {

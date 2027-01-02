@@ -4562,6 +4562,9 @@ fn one_that_is_gone_says_so_and_goes_from_the_list() {
     assert!(
         drawn.state.done.iter().any(|done| matches!(done, Done::Said(words) if words.contains("There is no file")))
     );
+    assert_eq!(offered(&drawn).len(), 5, "nothing moves under the pointer");
+    drawn.pointer_move(450.0, 5.0);
+    (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
     assert_eq!(offered(&drawn), [""; 0]);
 }
 
@@ -4628,6 +4631,7 @@ fn two_of_one_name_and_kind_are_told_apart_by_their_paths() {
         file("pier/plan.md", "plan", "document"),
         file("plan.excalidraw", "plan", "whiteboard"),
         file("turned.md", hidden, "document"),
+        file("two.md", "one\n\ttwo", "document"),
     ];
     stage.kept.insert(MADE.into(), json!(files));
     stage.part.recent.gap();
@@ -4637,6 +4641,7 @@ fn two_of_one_name_and_kind_are_told_apart_by_their_paths() {
     {
         assert!(says.contains(name), "{name}: {says}");
     }
+    assert!(says.contains("one\u{27e8}U+000A\u{27e9}\u{27e8}U+0009\u{27e9}two, document"), "{says}");
 }
 
 #[test]
@@ -4712,4 +4717,79 @@ fn where_nothing_can_be_changed_nobody_asks_for_recent_files() {
     stage.kept.insert(READS_ONLY.into(), json!(true));
     poll(&mut stage, &mut Tx::default());
     assert!(!asked(&stage).iter().any(|(method, _)| method == "recent"));
+}
+
+/// The plugin answered before the page was there that it still looks. It is asked again until it is through.
+#[test]
+fn a_slow_search_that_ends_before_the_page_opens_has_its_rows_there_with_it() {
+    let mut stage = guide(Look::dark());
+    stage.part.recent = Default::default();
+    let asks = |s: &Window| asked(s).iter().filter(|(method, _)| method == "recent").count();
+    let before = asks(&stage);
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(asks(&stage), before + 1);
+    let ticket = Ticket(stage.done.len() as u64);
+    let answer = Ok(json!({"files": [], "looking": true, "more": false}));
+    hear(&mut stage, &Update::Display { ticket: Some(ticket), session: ROOT.into(), answer }, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(asks(&stage), before + 1, "not at once");
+    let now = stage.now;
+    let made = json!({"path": FILES[0].0, "name": FILES[0].1, "kind": FILES[0].2, "changed": now});
+    stage.kept.insert(MADE.into(), json!([made]));
+    stage.clock += 1.1;
+    serve(&mut stage);
+    assert_eq!(asks(&stage), before + 2);
+    serve(&mut stage);
+    assert_eq!(asks(&stage), before + 2, "it is through");
+    // Nothing answers any more.
+    stage.part.plus.insert(ROOT.to_owned(), 0);
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(offered(&drawn(stage, (900.0, 1100.0))).len(), 1);
+}
+
+#[test]
+fn what_comes_late_waits_until_the_pointer_is_gone() {
+    /// How the pointer stops counting.
+    #[derive(Debug, PartialEq)]
+    enum Ends {
+        Leaves,
+        Rests,
+    }
+    // On the page, and on the document that the page would push down.
+    for (on, is_plus) in [("new-Document", false), ("new-Document", true), ("", true)] {
+        for ends in [Ends::Leaves, Ends::Rests] {
+            let mut drawn = drawn(if is_plus { plus(Look::dark()) } else { shows(Look::dark(), &[]) }, (900.0, 1100.0));
+            drawn.poll = Some(|s, _, tx| poll(s, tx));
+            let (x, y) = if on.is_empty() { (450.0, 1000.0) } else { drawn.find(on).unwrap() };
+            drawn.pointer_move(x, y);
+            drawn.frame(1.0 / 60.0);
+            let stood = height(&drawn, "new-Document");
+            drawn.update(|s, _| {
+                with_made(s, 3);
+                at_work(s);
+            });
+            drawn.frame(1.0 / 60.0);
+            assert_eq!(offered(&drawn), [""; 0], "{on} {ends:?}");
+            assert!(drawn.find("open-chat-ses_stairs").is_none());
+            assert_eq!(height(&drawn, "new-Document"), stood);
+            if ends == Ends::Leaves {
+                drawn.pointer_move(450.0, 5.0);
+            } else {
+                drawn.state.clock += 10.1;
+                drawn.update(|s, tx| _ = poll(s, tx));
+            }
+            (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+            assert_eq!(offered(&drawn).len(), 3, "{on} {ends:?}");
+            assert!(drawn.find("open-chat-ses_stairs").is_some());
+        }
+    }
+}
+
+/// A pointer that lay there when the page came isn't about to click.
+#[test]
+fn what_comes_late_is_there_at_once_when_nobody_moves_the_pointer() {
+    let mut drawn = drawn(shows(Look::dark(), &[]), (900.0, 1100.0));
+    drawn.update(|s, _| with_made(s, 3));
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(offered(&drawn).len(), 3);
 }

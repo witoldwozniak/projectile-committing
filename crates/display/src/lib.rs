@@ -1012,11 +1012,11 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     }
     keep_reading(s, tx);
     offers::need(s, tx);
-    recent::need(s, tx);
+    let released = recent::need(s, tx);
     terminals::look(s, tx);
     let seen = seen(s);
     terminals::keep(s, &seen);
-    let mut unmarked = false;
+    let mut unmarked = released;
     for seen in &seen {
         if seen.tab.is_some() && matches!(seen.item, Item::File { .. }) {
             browse::need(s, &seen.session, &seen.directory, &seen.item);
