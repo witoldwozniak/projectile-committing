@@ -19,6 +19,11 @@ export interface Opens {
 	old?: boolean
 }
 
+/** For a folder in which a new sign-in is only tried: `pass-cli` keeps the key of that session in the folder, and it goes with it.
+ * Usually it makes one in the kernel's keyring for each folder, which stays there for days when the sign-in is refused or the
+ * sign-out fails (https://protonpass.github.io/pass-cli/get-started/configuration/#secure-key-storage). */
+export const KEY_IN_FOLDER = { PROTON_PASS_KEY_PROVIDER: "fs" }
+
 export const markOf = (token: string) => createHash("sha256").update(token).digest("hex")
 
 export function opensIn(text: string | undefined): Opens | undefined {

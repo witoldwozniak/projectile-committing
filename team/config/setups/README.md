@@ -145,6 +145,25 @@ gets it, and no other program that this OpenCode starts.
 day, and the project's timeline says it a week before, both from the last start or click. When the list looks different from what
 the documentation of `pass-cli` says, the page says that the day isn't known.
 
+### What `pass-cli` leaves behind
+
+`pass-cli` encrypts what it keeps in its session folder, and on Linux the key for that is in the kernel's keyring
+([documentation](https://protonpass.github.io/pass-cli/get-started/configuration/#secure-key-storage)). As its source says
+(2.8.2, `keyring.rs`):
+
+- **Each session folder has a key of its own,** named after the folder's path: `cli-local-key:<hash>@ProtonPassCLI`. Any command
+  makes it, also `pass-cli info` where nobody is signed in. Only `--version` and `--help` don't.
+- **Only signing out takes it away.** Deleting the folder leaves it there, until it expires about 3 days after its last use.
+- **All keyrings of a user hold 20,000 bytes,** if nobody raised that, and each of these keys takes about 150. When they are full, other
+  programs fail: no container of that user starts any more (`crun: join keyctl: Disk quota exceeded`).
+- **The keyring is empty after a restart of the computer.** The next command finds a session without its key, deletes it and says "Local
+  encryption key not found but local data exists. Forcing logout for security." Then only signing in again helps. The agents'
+  sign-in is made again by itself once the app has their token. For that, you have to be signed in.
+
+So the app uses two folders and no more: yours, and `proton-pass` for all agents. Where a new token is only tried, the key stays in
+the folder that is deleted afterwards (`KEY_IN_FOLDER` in `opens.ts`). And no test starts the real `pass-cli`, because each
+has a new home, and with it a new folder ([sign-ins.ts](../../sign-ins.ts)).
+
 ## Try it
 
 `bun test config/setups` in `team/` starts a real OpenCode server with stand-ins for the model, the tools, Proton Pass and

@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule, type StandIn, standIn } from "../../dev/model.ts"
+import { standIns } from "../sign-ins.ts"
 import { mustRun, onFreePort } from "../test-port.ts"
 
 const headers = { authorization: `Basic ${btoa("opencode:test")}`, "content-type": "application/json" }
@@ -65,6 +66,7 @@ beforeAll(async () => {
 			return answer({ content: [{ type: "text", text: "{}" }] })
 		},
 	})
+	standIns(join(home, "bin"))
 	await onFreePort(serve)
 }, 40_000)
 
@@ -74,7 +76,7 @@ async function serve(on: number) {
 	server = Bun.spawn([join(import.meta.dir, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--port", String(port)], {
 		cwd: home,
 		env: {
-			PATH: process.env.PATH,
+			PATH: `${join(home, "bin")}:${process.env.PATH}`,
 			HOME: home,
 			OPENCODE_CONFIG_DIR: import.meta.dir,
 			OPENCODE_CONFIG_PROJECT_DISABLE: "1",

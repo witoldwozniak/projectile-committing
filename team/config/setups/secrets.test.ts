@@ -36,7 +36,7 @@ const problem = async (of: Promise<unknown>) => of.then(() => expect.unreachable
 beforeEach(() => {
 	home = mkdtempSync(join(tmpdir(), "projectile-committing-secrets-"))
 	mkdirSync(file(".local/share/projectile-committing"), { recursive: true })
-	writeFileSync(file("pass-cli"), `#!/bin/bash\necho "$*" >> "$STANDINS/log"\n${PROGRAMS["pass-cli"]}\n`)
+	writeFileSync(file("pass-cli"), `#!/bin/bash\necho "$*" >> "$STANDINS/log"\necho "$1 $PROTON_PASS_SESSION_DIR $PROTON_PASS_KEY_PROVIDER" >> "$STANDINS/folders"\n${PROGRAMS["pass-cli"]}\n`)
 	chmodSync(file("pass-cli"), 0o755)
 	shared = { all: new Set() }
 })
@@ -101,6 +101,24 @@ test("a check says that it works and until when, or what is wrong, and never sho
 	expect(await one.check()).toEqual({ state: "works", ends: day(90) })
 	// Only looked: nothing was made, changed or deleted, and no token was an argument.
 	for (const call of calls()) expect(call).toMatch(/^(info|login|logout|item view pass:\/\/\S+|agent list --output human)$/)
+})
+
+test("only the user's and the agents' own folder get a key in the kernel's keyring, however often a token is tried", async () => {
+	const one = secrets()
+	for (const token of ["pst_wrong::KEY", "pst_other::KEY", PASS_TOKEN]) {
+		saves(token)
+		await one.check().catch(() => {})
+		await one.read(LAMP).catch(() => {})
+		await one.signIn()
+	}
+	const used = readFileSync(file("folders"), "utf8").split("\n").filter(Boolean).map((line) => line.split(" "))
+	const agents = join(home, ".local/share/projectile-committing/proton-pass")
+	// Nothing is named for the user's.
+	expect(new Set(used.filter(([, , key]) => key === "").map(([, folder]) => folder))).toEqual(new Set(["", agents]))
+	// The others are those where a token is tried. Each keeps its key with it, and is gone.
+	const tried = used.filter(([, , key]) => key !== "")
+	expect(tried.map(([command, , key]) => [command, key])).toEqual([["login", "fs"], ["login", "fs"], ["login", "fs"], ["logout", "fs"]])
+	for (const [, folder] of tried) expect([folder!.startsWith(`${agents}-try-`), existsSync(folder!)]).toEqual([true, false])
 })
 
 test("a renewed token takes the place of the one before, also while that one's sign-in still works", async () => {

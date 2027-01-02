@@ -6,7 +6,7 @@
 
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
-import { itemOf, markOf, type Opens, OPENS, opensIn, references } from "../config/setups/opens.ts"
+import { itemOf, KEY_IN_FOLDER, markOf, type Opens, OPENS, opensIn, references } from "../config/setups/opens.ts"
 import { Problem } from "../problem.ts"
 import { knows, names, PASS, pass, passed, reread, RPC, save, server, type Place } from "./proton.ts"
 import type { At, Row } from "./rows.ts"
@@ -147,7 +147,7 @@ async function opened(at: At, name: string, items: string[]) {
 /** Reads each secret with the new sign-in, in a folder of its own that is gone afterwards. The values go nowhere. */
 async function tried(at: At, token: string, wanted: string[]) {
 	const folder = mkdtempSync(join(at.home, "proton-pass-try-"))
-	const own = { PROTON_PASS_SESSION_DIR: folder, PROTON_PASS_AGENT_REASON: "Projectile Committing tries whether agents can read it" }
+	const own = { PROTON_PASS_SESSION_DIR: folder, ...KEY_IN_FOLDER, PROTON_PASS_AGENT_REASON: "Projectile Committing tries whether agents can read it" }
 	try {
 		await passed(at, "Proton Pass doesn't take the new sign-in.", ["login"], undefined, { ...own, PROTON_PASS_PERSONAL_ACCESS_TOKEN: token })
 		for (const reference of wanted) await passed(at, `Agents can't read ${reference} with the new sign-in, so the one before stays.`, ["item", "view", reference], undefined, own)

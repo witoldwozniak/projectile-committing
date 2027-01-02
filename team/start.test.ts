@@ -9,6 +9,7 @@ import { dirname, join } from "node:path"
 import { HOLDS } from "../dev/for-tests.ts"
 import { send } from "./control.ts"
 import { START } from "./desktop/files.ts"
+import { standIns } from "./sign-ins.ts"
 import { layOut } from "./stand-in-app.ts"
 import { shown, waits } from "./terminals.ts"
 import { testPort } from "./test-port.ts"
@@ -85,6 +86,7 @@ beforeEach(async () => {
 	writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.com\n")
 	program("gh", "exit 0")
 	program("pass-cli", "echo ghp_test")
+	standIns(join(home, "bin"))
 	program("notify-send", `printf '%s\\n' "$*" >> "$HOME/notices"`)
 	program("projectile-committing-tracker", "exit 1")
 	writeFileSync(join(home, "delivery.ts"), DELIVERY)

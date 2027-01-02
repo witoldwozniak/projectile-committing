@@ -10,7 +10,7 @@ import { createHash } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-import { OPENS, readOpens } from "./opens.ts"
+import { KEY_IN_FOLDER, OPENS, readOpens } from "./opens.ts"
 import { shared, TOKEN } from "./ours.ts"
 import { type Env, hidden, run } from "./run.ts"
 import { AGENTS_TOKEN, dataFolder, Problem } from "./setup.ts"
@@ -137,8 +137,8 @@ export class Secrets {
 	async #tried(token: string): Promise<string | undefined> {
 		const folder = mkdtempSync(`${this.folder}-try-`)
 		try {
-			const refused = await this.#login(token, folder)
-			if (refused === undefined) await this.#pass(["logout"], {}, folder)
+			const refused = await this.#login(token, folder, KEY_IN_FOLDER)
+			if (refused === undefined) await this.#pass(["logout"], KEY_IN_FOLDER, folder)
 			return refused
 		} finally {
 			rmSync(folder, { recursive: true, force: true })
@@ -240,9 +240,9 @@ export class Secrets {
 	}
 
 	/** Why it isn't taken. */
-	async #login(token: string, folder = this.folder): Promise<string | undefined> {
+	async #login(token: string, folder = this.folder, more: Env = {}): Promise<string | undefined> {
 		this.token.all.add(token)
-		const login = await this.#pass(["login"], { PROTON_PASS_PERSONAL_ACCESS_TOKEN: token }, folder)
+		const login = await this.#pass(["login"], { ...more, PROTON_PASS_PERSONAL_ACCESS_TOKEN: token }, folder)
 		return login.exit === 0 ? undefined : this.#said(login)
 	}
 

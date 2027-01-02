@@ -9,6 +9,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
+import { standIns } from "../../sign-ins.ts"
 import { mustRun, onFreePort, testPort } from "../../test-port.ts"
 import { WAKES } from "./harness.ts"
 import { type Author, type Kept, newId, type Task } from "./tracker.ts"
@@ -278,6 +279,7 @@ export class World {
 		const git = Bun.which("git")!
 		world.#program("git", `case " $* " in *" fetch "*|*" push "*) exec ${git} -c "url.${home}/.insteadOf=https://github.com/own/" "$@";; esac; exec ${git} "$@"`)
 		world.#program("gh", "exit 0")
+		standIns(join(home, "bin"))
 		for (const name of ["pw-play", "notify-send"]) world.#program(name, "exit 0")
 		world.#program("systemd-inhibit", "cat > /dev/null")
 		// The team's own settings, with the plugins by their full paths.
