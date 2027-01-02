@@ -15,6 +15,7 @@ pub mod keys;
 pub mod random;
 mod scene;
 mod stage;
+pub mod trace;
 
 pub use scene::Scene;
 pub use stage::{Done, Drawn, Stage, click, draw, words};
@@ -204,6 +205,26 @@ pub enum Place {
     SetUp,
     /// The accounts at services with models, with this service open to sign in to.
     Accounts(Option<String>),
+}
+
+impl Place {
+    /// What kind of place it is, without which project or conversation: see [`trace`].
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Place::Home => "home",
+            Place::Project(_) => "a project",
+            Place::New(_) => "a new conversation",
+            Place::Afresh(_) => "a main channel begun again",
+            Place::Session(_) => "a conversation",
+            Place::Message(_) => "a message",
+            Place::Request(_) => "a request",
+            Place::Usage => "usage",
+            Place::Settings => "settings",
+            Place::Setup(_) => "what agents work with",
+            Place::SetUp => "what the app needs",
+            Place::Accounts(_) => "accounts",
+        }
+    }
 }
 
 /// Where something new is shown.

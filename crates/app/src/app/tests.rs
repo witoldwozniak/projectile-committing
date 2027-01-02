@@ -6438,3 +6438,20 @@ fn a_click_and_a_letter_take_the_marks_of_the_search_away() {
         assert_eq!(marks(&drawn), 0, "clicks: {clicks}");
     }
 }
+
+/// The trace of a run on GitHub is public, so it says what kind of place the window went to and not which one.
+#[test]
+fn the_trace_says_where_the_window_goes_without_naming_it() {
+    let mut app = app();
+    ::host::trace::heard();
+    let secret = "ses_the_harbor_at_night";
+    for place in
+        [Place::Home, Place::Session(secret.into()), Place::Project("/home/somebody/harbor".into()), Place::Usage]
+    {
+        app.go(place, &mut Tx::default());
+    }
+    let said = ::host::trace::heard();
+    let goes: Vec<&String> = said.iter().filter(|line| line.starts_with("goes to ")).collect();
+    assert_eq!(goes, ["goes to home", "goes to a conversation", "goes to a project", "goes to usage"]);
+    assert!(said.iter().all(|line| !line.contains("harbor")), "{said:?}");
+}
