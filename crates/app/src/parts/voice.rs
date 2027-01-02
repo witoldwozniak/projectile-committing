@@ -87,12 +87,20 @@ fn goes_on(ask: &Ask) -> bool {
     }
 }
 
+/// The section of the settings with the voices, by its key there.
+pub const SECTION: &str = "settings-of-voice";
+
 impl VoiceHost for App {
     fn voice(&self) -> &State {
         &self.voice.state
     }
     fn voice_mut(&mut self) -> &mut State {
         &mut self.voice.state
+    }
+    fn voice_settings(&mut self, tx: &mut Tx) {
+        self.go(host::Place::Settings, tx);
+        // The settings show one section at a time.
+        ::projects::show_setting(self, SECTION.into());
     }
     fn ask_voice(&mut self, ask: Ask) {
         if matches!(ask, Ask::Listen { .. }) {

@@ -88,6 +88,14 @@ impl ProjectsHost for App {
     fn focused(&self) -> bool {
         self.focused
     }
+    fn on_screen(&self) -> Vec<String> {
+        self.chats()
+    }
+    fn open_chats(&self) -> Vec<String> {
+        // A narrow window can show only the display, and the chat is open behind it.
+        let here = (self.page == Page::Talk).then(|| self.here().to_owned());
+        here.into_iter().chain(super::display::chats(self)).collect()
+    }
     fn listed(&self) -> bool {
         self.lists == (true, true)
     }
@@ -162,13 +170,18 @@ impl ProjectsHost for App {
         let voice = MoreSettings {
             key: "voice",
             title: "Voice",
+            about: "",
             words: super::voice::words(self),
+            within: None,
             content: super::voice::settings(self),
         };
+        // A line among what agents work with, which leads to the page.
         let computer = MoreSettings {
-            key: "computer",
-            title: "This computer",
-            words: format!("Set up What the app needs from this computer install missing {}", ::setup::words(self)),
+            key: "set-up",
+            title: "Set up",
+            about: "What the app needs from this computer, and what is missing.",
+            words: format!("install installed programs {}", ::setup::words(self)),
+            within: Some("agents"),
             content: crate::setting_up::setting(self),
         };
         vec![voice, computer]

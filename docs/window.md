@@ -3,21 +3,32 @@
 What each area of the window does today. What the app is and how to install it is in the [README](../README.md), and what it should
 become in the [plan](plan.md).
 
-- **Home.** It opens on what needs you in any project (approvals and questions). Below that stands what happened since you
-  left, each task with what came out of it, then the tasks, and a card for each project with what goes on there: what's
-  working, what stopped with an error, new replies, and what you wrote and didn't send. After an answer in a conversation, a
-  line above its text box leads to what needs you next. The overview says in a few sentences how each project stands. A model writes it from what the project's
+- **Home.** It opens on what needs you in any project (approvals and questions). Below that stands what went wrong: tasks and
+  conversations that failed, and messages that weren't sent. Each stays until you open it or put it away with its "×", or
+  until it goes on, however long that takes. With more than five, a red line says how many more there are and shows them. Then
+  come up to five tasks that ended since you left, and how much works right now, which a click names. A group that has nothing
+  isn't there, and "Nothing needs you." stands there only when nothing waits, nothing went wrong and no report asks for
+  something. After an answer in a conversation, a line above its text box leads to what needs you next.
+- **The lists behind Home.** Everything else is one click away, on a line with its name: Tasks, What happened, Reports,
+  Overview, Duels, Reminders and Bookmarks. A line has a count only for what asks for something or goes on, such as tasks that
+  aren't started, reports that need something from you and reminders that are due. A list opens in Home's place. "Home" above it or Escape leads back, and
+  so does the way back from a conversation to the list that was open there. The palette opens most of them too. The buttons
+  of a row show under the pointer and with the keyboard. On the phone they are always there, those of a task behind "…".
+  "What happened" has all that agents
+  did, with a line where you left off, a search and a filter. "Reports" shows the first sentence of each project's newest
+  report and all that it says needs you, and a click shows the rest. The overview says in a few sentences how each project stands. A model writes it from what the project's
   agents reported, with the model that those agents use, while you look at Home and there is something new, or only when you
   ask. It has no tools, so it can do nothing but write.
   While the [work tracker](../format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
   "Ask for a report" has a project's coordinator write one. Both need the team's plugin for tasks, and the window says so
   when the server doesn't have it. A task that gives an agent more than the coordinator may give has to be started twice:
   the second time stands under "Needs you" beside what it gives. "Stop" ends the work on a task at once and removes
-  nothing. For a day after a task was stopped or failed, "Start again" gives it back to the same agent. "New task" adds one. A row
+  nothing. For a day after a task was stopped, or after you saw that it failed, "Start again" gives it back to the same agent. "New task" adds one. A row
   shows more after a click on "Start…" or in its menu (the other mouse button, or "…"): where the agent works, with which
   permissions, and when the task is done. A task that the user hasn't seen like that yet shows it before it can be started.
 - **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
-  put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
+  put both into a folder. A dot marks a project with something new, and under the pointer its icon says what: what needs you,
+  failed, wasn't sent, was stopped, works or has a new reply. A thread that is done is no news. A project is a folder the OpenCode server has a
   conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it
   has in OpenCode, or an icon file in its folder, such as `icon.png` or `public/favicon.svg`, or its first letters.
 - **Duels.** One task goes to several models at once, each in a worktree of its own. You compare what they did without knowing
@@ -32,10 +43,18 @@ become in the [plan](plan.md).
   main channel with the next new one. When the server has no agent with the role "coordinator", the first conversation is
   called "general" and nothing else differs.
   Below the channels are the threads that the main one started (OpenCode's subagents), each with what it is up to: first what needs you, then
-  what failed, what is working, and what is done. "Archive all finished" stands beside their heading once there are two of
-  those. The threads of another channel stand below that. What is finished goes to the archive after a day or by a click, which can be undone, and
-  comes back when something happens in it. A thread takes its work from the channel that started it. You can answer its
+  what failed, what is working, and what stopped. One that answered you says "new reply" until you read it. All that are done stand
+  behind one line, such as "17 done". A click opens them in place and closes them again, and "Archive all finished" stands beside the
+  line once there are two. The threads of another channel stand below that, with a line of their own. While the pointer is
+  on the list, no row moves away under it, and a new thread stands below the line until the pointer leaves. A thread takes its work from the channel that started it. You can answer its
   requests there, and it has a text box only while its task waits for an answer from you.
+- **The archive.** A thread that is done goes there by itself: when its pull request is merged, or the one that it reviewed, and
+  without a pull request after an hour. One whose pull request waits stays among the done ones, however long that takes, and so does an
+  attempt in a duel until you have chosen. Nobody tells the window that a pull request was closed without a merge, so that counts as
+  waiting too, and "Archive all finished" clears those. A thread stays while it is working, failed, needs you, has a reply that you didn't read
+  or is open, and for an hour after you wrote there. What stopped goes after a quiet day, and so does a channel, unless one of its threads stays. You can archive and
+  restore each with a click, and undo that. Nothing is deleted, and what works again comes back by itself. The phone has the same
+  list, and knows by itself what is open and read there.
 - **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
   Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
   new one if the conversation is deleted. Older messages load while you scroll up.
@@ -121,12 +140,27 @@ become in the [plan](plan.md).
   palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
   What nobody tells is "unknown". The settings page also shows new versions of OpenCode, Claude Code and Codex, and new
   models. The app looks for them once a day, unless you switch that off, and installs nothing.
+  The settings show one section at a time: General, Agents, Projects, Notifications, Voice and Versions. Their names stand
+  in a list at the left, and the one that is open beside it, in one column: each setting on a line, with its name at the
+  left and its control at the right. In a narrow window and on the phone the list comes first, a name opens its section in
+  its place, and "Settings" above it leads back. The page opens on the section that was open last in this window. Lines
+  that belong together form a group with room around it. An explanation stands only where a name doesn't say enough, or
+  where it says what a choice costs. "Show explanations" beside the heading of a section shows the rest below each line,
+  for a finger and the keyboard too, until it is switched off again. The rest also shows under the pointer, is read by a
+  screen reader with the control, and stands below a line that the search found. The projects are a
+  table with a line for each: its model for new channels, and whether it notifies. A sentence above it says which model
+  "Same as all projects" is now. The pages "AI providers", "Usage",
+  "Environment" and "Set up" open from lines under Agents.
   The search on the settings page finds a setting by its name, its explanation, its choices and by other words for it, such
-  as "zoom" for "Size", and also what is on the pages that the settings lead to. Ctrl+F goes to it, and the palette finds
-  the same settings.
-- **Pages in columns.** Home, usage, the settings and the pages that they lead to have one column in a narrow window, two
+  as "zoom" for "Size", and also what is on the pages that the settings lead to. It looks through all sections, whichever is
+  open. Ctrl+F goes to it, Enter opens the section of what was found first and puts the keyboard at that line, and the heading
+  above what was found opens its section too. The palette finds the same settings and opens the section at the line too.
+  Each section and each line has a name that stays the same (`crates/projects/src/settings/page.rs`, `sections`): the
+  sections are `general`, `agents`, `projects`, `notifications`, `voice` and `versions`, and a line is, for example, `size`
+  or `go-on`.
+- **Pages in columns.** Usage and the pages that the settings lead to have one column in a narrow window, two
   from about 1000 points and three from about 1600. A section stays whole, and you read down a column and then down the
-  next one.
+  next one. Home with its lists and the settings always have one column.
 - **Sharing a terminal.** An agent can't read the terminals on the display until you share one with "Share with the agent" above it.
   The agent of that conversation can then read what stands there, what you can scroll back to and what comes, also passwords and
   keys. It can't type there. The line above the terminal says that it is shared until you press "Stop sharing", close

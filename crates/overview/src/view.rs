@@ -44,7 +44,9 @@ fn reads<H: OverviewHost>(s: &H) -> Option<&str> {
 /// Why nobody can sum up anything now, when that isn't about one project. The reports are there all the same.
 fn held_up<H: OverviewHost>(s: &H) -> Option<&'static str> {
     if s.overview().cannot {
-        return Some("Projects can't be summed up here. The agents' reports are further below.");
+        return Some(
+            "Projects can't be summed up here. The agents' reports are on Home, under \u{201c}Reports\u{201d}.",
+        );
     }
     s.store().offline.is_some().then_some("There is no connection right now, so nothing new is summed up.")
 }

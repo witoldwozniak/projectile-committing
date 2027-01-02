@@ -79,6 +79,7 @@ fn can_lead(s: &App, place: &Place) -> bool {
 fn lead(s: &mut App, place: Place, tx: &mut Tx) {
     s.back.goes = true;
     s.go(place, tx);
+    ::projects::came_back(s);
     s.back.goes = false;
 }
 

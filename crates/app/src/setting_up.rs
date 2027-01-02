@@ -5,8 +5,8 @@
 use std::sync::mpsc::Receiver;
 
 use host::{Host as _, Place};
-use look::{Look, space, text};
-use rune::{AppSpec, ColorScheme, Cx, El, Tx, Waker, col, row};
+use look::Look;
+use rune::{AppSpec, ColorScheme, Cx, El, Tx, Waker};
 use setup::{Ask, SetupHost, State, Tell, Typed};
 
 use crate::app::{App, NAME, Page};
@@ -149,15 +149,8 @@ pub fn poll(s: &mut App) -> bool {
 /// The line in the settings that opens the page.
 pub fn setting(s: &App) -> El {
     let look = host::Host::look(s);
-    let open = look::button(look, "open-set-up", "Open").fill(look.raised);
-    let open = open.on_press(|s: &mut App, tx: &mut Tx| s.go(Place::SetUp, tx));
-    let words = col().grow(1.0).min_w(0.0).child(rune::text("Set up").font(text::BODY).color(look.text)).child(
-        rune::text("What the app needs from this computer, and what is missing.")
-            .font(text::SMALL)
-            .color(look.muted)
-            .wrap(),
-    );
-    row().w_full().min_h(40.0).items_center().gap(space::L).child(words).child(open)
+    let open = look::button(look, "open-set-up", "Open").label("Open Set up");
+    open.on_press(|s: &mut App, tx: &mut Tx| s.go(Place::SetUp, tx))
 }
 
 // Before there is a team

@@ -973,16 +973,34 @@ fn a_picture_in_a_text_box_opens_large_and_the_draft_stays() {
 
 /// The Worker in the thread `session` has a task, which is in this state now. The first `revision` is 1.
 fn has_task(drawn: &mut Runtime<App>, session: &str, state: TaskState, revision: u64) {
+    has_task_since(drawn, session, state, revision, 1);
+}
+
+fn has_task_since(drawn: &mut Runtime<App>, session: &str, state: TaskState, revision: u64, at: types::Time) {
     use types::tracker::{Author, Content, Project, ProjectState, Record, Task, Update, sample};
     let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
         "place": {"folder": "/work"}, "check": "", "state": state, "session": session, "position": 1.0}))
     .unwrap();
-    let task = Record { revision, ..sample("task_lamp", Author::User, 1, Content::Task(Box::new(task))) };
+    let task = Record { revision, ..sample("task_lamp", Author::User, at, Content::Task(Box::new(task))) };
     let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
     let project = sample("project_work", Author::User, 1, Content::Project(is));
     let update = if revision == 1 { Update::All(vec![project, task]) } else { Update::Record(Box::new(task)) };
     drawn.state.store.records.apply(update);
     frame(drawn);
+}
+
+/// Home doesn't tell of it again.
+#[test]
+fn whoever_has_a_failed_thread_on_the_display_has_seen_it() {
+    let seen = |drawn: &Runtime<App>| {
+        let kept = drawn.state.kept.part(::projects::PART);
+        kept.is_some_and(|kept| kept["failures"]["at"]["task_lamp"].is_number())
+    };
+    for (beside, sees) in [(THREAD, true), (THERE, false)] {
+        let (mut drawn, _asked) = window(beside, "/work");
+        has_task_since(&mut drawn, THREAD, TaskState::Failed, 1, crate::app::now_ms());
+        assert_eq!(seen(&drawn), sees, "{beside} is on the display");
+    }
 }
 
 /// A thread has a text box while its task waits for the user, also here.

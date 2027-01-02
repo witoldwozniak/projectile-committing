@@ -28,17 +28,20 @@ mod sample;
 mod scenes;
 mod settings;
 mod settled;
+mod shelf;
 mod steady;
 mod strip;
 mod task;
 #[cfg(test)]
 mod tests;
+mod tidy;
 mod timeline;
 mod travel;
 mod usage;
 mod waits;
 mod whence;
 mod work;
+mod wrong;
 
 use host::keys::{self, Shortcut};
 use host::{Host, Place, Scene};
@@ -69,6 +72,7 @@ pub use notes::{
 pub use scenes::scenes;
 pub use settings::More as MoreSettings;
 pub use settings::{delivered as delivered_versions, delivers, rest, rests};
+pub use settings::{hits as setting_hits, show as show_setting};
 pub use strip::view as strip;
 
 use kept::Kept;
@@ -97,6 +101,7 @@ pub struct State {
     /// Where the user started Git, until the answer comes.
     gits: std::collections::HashMap<types::agents::Ticket, String>,
     timeline: timeline::State,
+    shelf: shelf::Shelf,
     usage: usage::State,
     versions: settings::Versions,
     settings: settings::Page,
@@ -105,6 +110,7 @@ pub struct State {
     asks: asks::Asks,
     background: background::Shown,
     settled: settled::Settled,
+    tidy: tidy::Tidy,
     steady: steady::Steady,
     tasks: task::Tasks,
     next: next::Next,
@@ -202,6 +208,19 @@ pub trait ProjectsHost: Host {
 
     /// Whether the window has the focus, so that the user sees what is on it.
     fn focused(&self) -> bool;
+
+    /// The sessions whose chats are on screen.
+    fn on_screen(&self) -> Vec<String> {
+        match self.place() {
+            Place::Session(session) => vec![session],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The sessions whose chats are open, also while something else is in front of them. Their threads stay out of the archive.
+    fn open_chats(&self) -> Vec<String> {
+        self.on_screen()
+    }
 
     /// Whether the harness has said which projects and conversations there are.
     fn listed(&self) -> bool;
@@ -382,9 +401,8 @@ pub enum Provider {
     Connected,
 }
 
-/// What other parts draw on the start screen, below what waits. What is going on stands above the projects, and what
-/// was below them. What the tracker knows this part draws itself where a place is `None`. One that has nothing has no
-/// heading either.
+/// What other parts draw on the start screen. What the projects, the tracker and the harness know this part draws itself.
+/// Each list has a line on Home that opens it ([`shelf`]), and one that has nothing has no line either.
 #[derive(Default)]
 pub struct Places {
     /// A newer version of the app. It stands above everything, without a heading, and mostly there is none.
@@ -395,32 +413,8 @@ pub struct Places {
     pub overview: Option<El>,
     /// The button beside its heading.
     pub overview_action: Option<El>,
-    /// Tasks that run, and the button that asks for a report. The "Tasks" part fills it.
-    pub tasks: Option<El>,
-    /// What happened while the user was away.
-    pub timeline: Option<El>,
-    /// What the projects last reported, the user's bookmarks and reminders.
-    pub reports: Option<El>,
     /// Duels that run or wait for the choice, and which model wins how often.
     pub duels: Option<El>,
-    pub bookmarks: Option<El>,
-    pub reminders: Option<El>,
-}
-
-impl Places {
-    /// Each place that has something, with its key and its heading, from top to bottom.
-    pub fn filled(self) -> Vec<(&'static str, &'static str, El)> {
-        let all = [
-            ("overview", "Overview", self.overview),
-            ("duels", "Duels", self.duels),
-            ("tasks", "Tasks", self.tasks),
-            ("reports", "Reports", self.reports),
-            ("timeline", "What happened since you left", self.timeline),
-            ("reminders", "Reminders", self.reminders),
-            ("bookmarks", "Bookmarks", self.bookmarks),
-        ];
-        all.into_iter().filter_map(|(key, title, content)| Some((key, title, content?))).collect()
-    }
 }
 
 /// The window shows something else now: see [`comes`]. It has to call this each time, once [`Host::place`] says where.
@@ -455,6 +449,9 @@ pub fn turn_to<H: ProjectsHost>(s: &mut H, place: Place) {
     if leaves {
         settings::leave(s);
     }
+    // Whoever goes to Home wants to see what needs them.
+    let leaves = s.projects().page == Page::Home;
+    s.projects_mut().shelf.turns_to_front(leaves);
     s.projects_mut().page = match place {
         Place::Usage => Page::Usage,
         Place::Settings => Page::Settings,
@@ -462,6 +459,13 @@ pub fn turn_to<H: ProjectsHost>(s: &mut H, place: Place) {
     };
     if place == Place::Usage {
         usage::ask(s);
+    }
+}
+
+/// The user went back to where they were. When that is Home, what they had open there is open again.
+pub fn came_back<H: ProjectsHost>(s: &mut H) {
+    if s.place() == Place::Home {
+        s.projects_mut().shelf.comes_back();
     }
 }
 
@@ -682,6 +686,7 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
     background::hear(s, update);
     rename::hear(s, update);
     list::hear(s, update);
+    tidy::hear(s, update);
     if let Update::Gone(session) = update {
         finder::gone(s, session);
     }
@@ -701,6 +706,7 @@ pub fn shows_itself<H: ProjectsHost>(s: &H, update: &Update) -> bool {
 pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &tracker::Update, _: &mut Tx) {
     asks::hear_tracker(s, update);
     task::hear_tracker(s, update);
+    tidy::hear_tracker(s, update);
     finder::stirred(s);
 }
 
@@ -730,7 +736,10 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= task::poll(s);
     changed |= next::poll(s, tx);
     background::poll(s, tx);
-    changed |= read_thread(s);
+    // Before what is opened counts as read: a thread stays in the list when it is opened there.
+    changed |= tidy::poll(s, tx);
+    changed |= read_threads(s);
+    changed |= wrong::poll(s);
     changed |= notes::poll(s, tx);
     changed |= steady::poll(s, tx);
     changed | settled::poll(s, tx)
@@ -761,6 +770,9 @@ fn read<H: ProjectsHost>(s: &mut H) {
             (kept.timeline.last, kept.timeline.line) = (now, now);
         });
     }
+    if s.projects().kept().failures.since.is_none() {
+        keep(s, |kept| kept.failures.since = Some(now - bits::DAY));
+    }
     s.arrange();
     // Until it hears this, the harness leaves the work alone that a restart cut off.
     let go_on = s.settings().go_on;
@@ -768,15 +780,19 @@ fn read<H: ProjectsHost>(s: &mut H) {
 }
 
 /// A thread that is on screen counts as read.
-fn read_thread<H: ProjectsHost>(s: &mut H) -> bool {
-    let Place::Session(open) = s.place() else { return false };
-    let thread = s.store().session(&open).filter(|info| info.parent.is_some());
-    let Some(idle) = thread.filter(|info| s.focused() && doing::unread(s, info)).and_then(|info| info.idle) else {
+fn read_threads<H: ProjectsHost>(s: &mut H) -> bool {
+    if !s.focused() {
         return false;
-    };
-    keep(s, |kept| {
-        kept.read.insert(open, idle);
+    }
+    let threads = s.on_screen().into_iter().filter_map(|open| {
+        let info = s.store().session(&open).filter(|info| info.parent.is_some() && doing::unread(s, info))?;
+        Some((open, info.idle?))
     });
+    let threads: Vec<(String, types::Time)> = threads.collect();
+    if threads.is_empty() {
+        return false;
+    }
+    keep(s, |kept| kept.read.extend(threads));
     true
 }
 
@@ -803,6 +819,8 @@ pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
         finder::open(s, Mode::Search, tx);
     } else if keys::SETTINGS.is(ev, tx) {
         s.go(Place::Settings, tx);
+    } else if ev.key == Key::Escape && ev.mods == rune::Mods::NONE && s.place() == Place::Home && shelf::is_open(s) {
+        shelf::close(s, tx);
     } else if keys::SWAP.is(ev, tx) && talks {
         columns::swap(s, tx);
     } else if keys::CHANNELS.is(ev, tx) && open(s).is_some() {
@@ -820,7 +838,7 @@ pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Opens the channel below the open one, or above it.
 fn next_channel<H: ProjectsHost>(s: &mut H, back: bool, tx: &mut Tx) {
     let (Some(home), Place::Session(open)) = (open(s), s.place()) else { return };
-    let all = channels::in_order(s, &home);
+    let all = channels::on_screen(s, &home);
     let at = all.iter().position(|id| *id == open);
     let next = match at {
         Some(at) if back => at.checked_sub(1),
