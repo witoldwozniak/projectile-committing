@@ -270,7 +270,7 @@ the large area on the left. If it says "Nothing can show here", the server runs 
    space also after you change the size of the window. Ctrl+C ends it. Copy two lines from somewhere, and paste them with
    Ctrl+Shift+V: the lines arrive, and a program that can't tell a paste from typing makes the window ask first. Select a
    word with a double click, copy it with Ctrl+Shift+C, and paste it into the chat. Ask the agent what stands in the terminal: it
-   says that you haven't shared it. Press "Share with the agent", then "Share", and ask again. After "Stop sharing" it can't.
+   says that you haven't shared it. Press "Share with the agent" and ask again. After "Stop sharing" it can't.
 5. **The server goes away.** Leave this window open with the terminal in front. Right-click the icon in the app menu, choose
    **Stop the team**, and open the app again, which starts the team anew. Look at the window that stayed open: it connects by
    itself, the conversation and its tabs are still there, and the terminal says that nothing runs. "Start it" gives a new

@@ -302,7 +302,6 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
         .children(broken)
         .children((runs || share::is_shared(s, session, &id)).then(|| share::button(s, session, &id)))
         .child(end);
-    let asks = share::question(s, session, &id).filter(|_| runs);
     let screen = open.map(|open| screen(look, open));
     let at = |id: &str| id.to_owned();
     let (typed, dragged, wheeled, menued) = (at(&id), at(&id), at(&id), at(&id));
@@ -344,13 +343,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
             menu(s, &menued, (p.x, p.y), (w.x, w.y), tx);
         })
         .children(screen);
-    col()
-        .w_full()
-        .h_full()
-        .child(bar)
-        .children(asks)
-        .children(question(s, &id))
-        .child(crate::measured::<H>(area, key(&id)))
+    col().w_full().h_full().child(bar).children(question(s, &id)).child(crate::measured::<H>(area, key(&id)))
 }
 
 /// Gives the keyboard to the terminal `name`, once the window is attached to it and it is drawn.

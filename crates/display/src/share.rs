@@ -4,9 +4,10 @@
 //! ([`AGAIN`]), and only the window in which the user shared it says that: after a restart every terminal is private again.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use look::{Look, space, text};
-use rune::{El, Tx, col, row};
+use rune::{El, Tx, row};
 use types::Time;
 
 use crate::canvas::{Ask, How};
@@ -15,13 +16,23 @@ use crate::{DisplayHost, term, wake_at};
 /// How often the plugin is told that a terminal is still shared. Its `LEASE_MS` is three times as long.
 const AGAIN: Time = 10_000;
 
-/// What the user shared in this window, and what they are asked about.
+const SHARE: &str = "Share with the agent";
+/// What that means, under the pointer and for a screen reader. All of it is in `docs/window.md`.
+const GETS: &str = "It can read all of this terminal, also passwords";
+/// How wide [`SHARE`] is. "Stop sharing" is as wide, so that it is wherever that was clicked.
+const WIDTH: f32 = 180.0;
+/// With little room it gives some of that to the words that say that the terminal is shared.
+const LEAST: f32 = 118.0;
+
+/// What the user shared in this window.
 #[derive(Default)]
 pub struct Sharing {
     /// By the session and the terminal's id.
     mine: HashMap<(String, String), Mine>,
-    /// The terminal of which the user reads what sharing it means, by its id.
-    asks: Option<String>,
+    /// Those of the conversation on screen that are shared, as the button says it.
+    shown: Vec<String>,
+    /// When that changed, or the button was pressed, on the window's clock.
+    changed: Option<f64>,
 }
 
 struct Mine {
@@ -52,7 +63,6 @@ fn tell<H: DisplayHost>(s: &mut H, session: &str, id: &str, how: How) {
 fn start<H: DisplayHost>(s: &mut H, session: &str, id: &str) {
     let mine = Mine { told: s.now(), begun: false, wanted: 0 };
     let sharing = &mut s.display_mut().sharing;
-    sharing.asks = None;
     sharing.mine.insert((session.to_owned(), id.to_owned()), mine);
     tell(s, session, id, How::Start);
 }
@@ -70,6 +80,13 @@ pub fn quit<H: DisplayHost>(s: &mut H) {
 
 /// Runs before each frame.
 pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
+    let canvas = s.here().and_then(|session| s.display().canvases.get(&session));
+    let shown: Vec<String> = canvas.iter().flat_map(|canvas| &canvas.shared).map(|one| one.terminal.clone()).collect();
+    if s.display().sharing.shown != shown {
+        let clock = s.clock();
+        let sharing = &mut s.display_mut().sharing;
+        (sharing.shown, sharing.changed) = (shown, Some(clock));
+    }
     if s.store().offline.is_some() {
         return;
     }
@@ -125,45 +142,28 @@ pub fn mark<H: DisplayHost>(s: &H, session: &str, id: &str) -> Option<El> {
     })
 }
 
-/// The button that shares the terminal, and ends that.
+/// The button that shares the terminal with one click, and ends that in the same place.
 pub fn button<H: DisplayHost>(s: &H, session: &str, id: &str) -> El {
     let look: &Look = s.look();
     let shared = is_shared(s, session, id);
-    let words = if shared { "Stop sharing" } else { "Share with the agent" };
+    let words = if shared { "Stop sharing" } else { SHARE };
     let (session, id) = (session.to_owned(), id.to_owned());
-    look::button(look, "terminal-share", words).h(look.icon).on_press(move |s: &mut H, _: &mut Tx| {
-        if is_shared(s, &session, &id) {
-            return stop(s, &session, &id);
-        }
-        if s.display().sharing.asks.as_ref() == Some(&id) {
-            s.display_mut().sharing.asks = None;
-        } else {
-            ask_first(s, &id);
-        }
-    })
+    let button = look::button(look, "terminal-share", words).h(look.icon);
+    let button = if shared { button.w(WIDTH).min_w(LEAST).shrink_by(1000.0).center() } else { button.min_w(WIDTH) };
+    // The keyboard stays in the terminal, so what is typed there next presses nothing here.
+    let button = button.preserve_focus_on_press(true).on_press(move |s: &mut H, _: &mut Tx| press(s, &session, &id));
+    if shared { button } else { button.label(format!("{SHARE}. {GETS}")).help(GETS) }
 }
 
-/// Has the user read what the agent gets.
-pub fn ask_first<H: DisplayHost>(s: &mut H, id: &str) {
-    s.display_mut().sharing.asks = Some(id.to_owned());
-}
-
-/// What the agent gets, before the user shares it.
-pub fn question<H: DisplayHost>(s: &H, session: &str, id: &str) -> Option<El> {
-    let look: &Look = s.look();
-    let asks = s.display().sharing.asks.as_deref() == Some(id) && !is_shared(s, session, id);
-    asks.then(|| {
-        let says = "The agent of this conversation can then read what this terminal shows now, all that you can scroll \
-                    back to, and what comes until you stop sharing. That can include passwords and keys. What it reads \
-                    goes to its AI provider and stays in the conversation.";
-        let says = rune::text(says).font(text::BODY).color(look.text).wrap().w_full();
-        let no = look::button(look, "share-no", "Cancel").h(look.icon);
-        let no = no.on_press(|s: &mut H, _: &mut Tx| s.display_mut().sharing.asks = None);
-        let (session, id) = (session.to_owned(), id.to_owned());
-        let yes = look::button(look, "share-yes", "Share").h(look.icon).fill(look.selected);
-        let yes = yes.on_press(move |s: &mut H, _: &mut Tx| start(s, &session, &id));
-        let answers = row().w_full().gap(space::S).child(rune::spacer()).child(no).child(yes);
-        let asks = col().key("terminal-share-asks").role("alert").w_full().shrink_by(0.0);
-        asks.gap(space::S).px(space::M).py(space::S).fill(look.raised).child(says).child(answers)
-    })
+/// Does what the button says. The second click of a double click is no answer to what the first one did.
+fn press<H: DisplayHost>(s: &mut H, session: &str, id: &str) {
+    let now = s.clock();
+    if let Some(since) = &mut s.display_mut().sharing.changed {
+        let stood = Duration::from_secs_f64((now - *since).max(0.0));
+        if !look::motion::press_counts(since, now, stood) {
+            return;
+        }
+    }
+    s.display_mut().sharing.changed = Some(now);
+    if is_shared(s, session, id) { stop(s, session, id) } else { start(s, session, id) }
 }

@@ -157,9 +157,11 @@ become in the [plan](plan.md).
   from about 1000 points and three from about 1600. A section stays whole, and you read down a column and then down the
   next one. Home with its lists and the settings always have one column.
 - **Sharing a terminal.** An agent can't read the terminals on the display until you share one with "Share with the agent" above it.
-  The agent of that conversation can then read what stands there, what you can scroll back to and what comes, also passwords and
-  keys. It can't type there. The line above the terminal says that it is shared until you press "Stop sharing", close
-  its tab or the window, or its program ends. After a restart it is private again.
+  One click is enough, and nothing asks first. The agent of that conversation can then read what the terminal shows now, all that
+  you can scroll back to, and what comes until you stop. That can include passwords and keys. What it reads goes to its AI
+  provider and stays in the conversation. It can't type there. The line above the terminal says that it is shared until you press
+  "Stop sharing" in the same place, close its tab or the window, or its program ends. A double click counts as one click. After
+  a restart it is private again.
 - **Notes.** While the program that [delivers to agents](../crates/delivery/README.md) runs, small notes in the window say
   what happened elsewhere, instead of the system's notifications. One that asks something has the answers as buttons, and
   waits on Home too until it is answered. When nothing is heard of that program for ten seconds, the window says that

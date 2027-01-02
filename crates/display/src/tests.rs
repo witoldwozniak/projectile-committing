@@ -282,31 +282,101 @@ fn shares(stage: &Window) -> Vec<String> {
     calls.collect()
 }
 
+/// A terminal on screen with the window's own polling, and its clock at ten seconds.
+fn watched_terminal() -> Runtime<Window> {
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
+    stage.clock = 10.0;
+    poll(&mut stage, &mut Tx::default());
+    drawn(stage, LONE)
+}
+
+/// The plugin's answer, and a frame with it.
+fn says_shared(drawn: &mut Runtime<Window>, revision: u64, wanted: Option<u64>) {
+    drawn.update(|s, tx| {
+        hears_shared(s, revision, wanted);
+        poll(s, tx);
+    });
+    drawn.frame(1.0 / 60.0);
+}
+
 #[test]
-fn a_terminal_is_shared_only_after_the_user_read_what_the_agent_gets() {
-    let mut drawn = drawn(one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None }), LONE);
-    assert!(!words(&mut drawn).contains("Shared with the agent"));
-    click_later(&mut drawn, "terminal-share");
+fn one_click_shares_a_terminal_and_the_next_one_in_the_same_place_ends_it() {
+    let mut drawn = watched_terminal();
     let says = words(&mut drawn);
-    for part in ["shows now", "scroll back to", "until you stop sharing", "passwords and keys"] {
-        assert!(says.contains(part), "{part}: {says}");
-    }
-    click_later(&mut drawn, "share-no");
-    assert!(drawn.find("terminal-share-asks").is_none());
-    assert_eq!(shares(&drawn.state), [""; 0], "nothing is shared so far");
+    assert!(says.contains("Share with the agent. It can read all of this terminal, also passwords"), "{says}");
+    assert!(!says.contains("Shared with the agent"));
+    let rect = |drawn: &Runtime<Window>| {
+        drawn.elements().into_iter().find(|one| one.path.ends_with("terminal-share")).expect("it is drawn").rect
+    };
+    let before = rect(&drawn);
     click_later(&mut drawn, "terminal-share");
-    click_later(&mut drawn, "share-yes");
     assert_eq!(shares(&drawn.state), ["start"]);
     assert!(!words(&mut drawn).contains("Shared with the agent"), "the plugin hasn't said so");
-    drawn.update(|s, _| hears_shared(s, 2, Some(0)));
-    drawn.frame(1.0 / 60.0);
+    says_shared(&mut drawn, 2, Some(0));
     let says = words(&mut drawn);
     assert!(says.contains("Shared with the agent") && says.contains("Stop sharing"), "{says}");
+    assert_eq!(rect(&drawn), before, "wherever it was clicked, the next click ends it");
+    drawn.state.clock += 1.0;
     click_later(&mut drawn, "terminal-share");
-    assert_eq!(shares(&drawn.state).last().unwrap(), "stop");
-    drawn.update(|s, _| hears_shared(s, 3, None));
-    drawn.frame(1.0 / 60.0);
-    assert!(words(&mut drawn).contains("Share with the agent"));
+    assert_eq!(shares(&drawn.state), ["start", "stop"]);
+    says_shared(&mut drawn, 3, None);
+    assert!(words(&mut drawn).contains("Share with the agent."));
+}
+
+/// However fast or slowly the plugin answers in between.
+#[test]
+fn a_double_click_shares_once_or_stops_once() {
+    for (wanted, did, other) in [(None, "start", Some(0)), (Some(0), "stop", None)] {
+        for answers_after in [0, 1, 3] {
+            let mut drawn = watched_terminal();
+            if wanted.is_some() {
+                says_shared(&mut drawn, 2, wanted);
+                drawn.state.clock += 1.0;
+            }
+            // Somebody goes on clicking: each click begins the time anew.
+            for clicks in 0..6 {
+                click_later(&mut drawn, "terminal-share");
+                if clicks == answers_after {
+                    says_shared(&mut drawn, 3, other);
+                }
+                drawn.state.clock += 0.3;
+            }
+            assert_eq!(shares(&drawn.state), [did], "answered after click {answers_after}");
+            drawn.state.clock += 0.6;
+            click_later(&mut drawn, "terminal-share");
+            assert_eq!(shares(&drawn.state).len(), 2, "a click of its own counts");
+        }
+    }
+    // The answer takes longer than a double click, and the next click comes right after it.
+    let mut drawn = watched_terminal();
+    click_later(&mut drawn, "terminal-share");
+    drawn.state.clock += 2.0;
+    says_shared(&mut drawn, 2, Some(0));
+    drawn.state.clock += 0.1;
+    click_later(&mut drawn, "terminal-share");
+    assert_eq!(shares(&drawn.state), ["start"]);
+}
+
+#[test]
+fn what_is_typed_into_a_terminal_never_shares_it_or_stops_that() {
+    let typed = |drawn: &mut Runtime<Window>| {
+        for key in [rune::Key::Text(" ".into()), rune::Key::Enter, rune::Key::Tab, rune::Key::Text(" ".into())] {
+            let event = KeyEvent { key, mods: rune::Mods::NONE };
+            drawn.key(event.clone());
+            drawn.key_up(event);
+            drawn.state.clock += 1.0;
+            drawn.frame(1.0 / 60.0);
+        }
+    };
+    let mut drawn = watched_terminal();
+    click(&mut drawn, "terminal-pty_1");
+    typed(&mut drawn);
+    assert_eq!(shares(&drawn.state), [""; 0]);
+    click_later(&mut drawn, "terminal-share");
+    says_shared(&mut drawn, 2, Some(0));
+    assert!(drawn.elements().iter().any(|one| one.focused && one.path.ends_with("terminal-pty_1")), "it stays there");
+    typed(&mut drawn);
+    assert_eq!(shares(&drawn.state), ["start"]);
 }
 
 #[test]
@@ -325,7 +395,6 @@ fn only_the_window_that_shared_a_terminal_keeps_it_shared() {
         poll(&mut stage, &mut Tx::default());
         let mut drawn = drawn(stage, LONE);
         click_later(&mut drawn, "terminal-share");
-        click_later(&mut drawn, "share-yes");
         drawn
     };
     let mut drawn = share();
@@ -369,8 +438,8 @@ fn the_window_uses_a_shared_terminal_when_the_agent_wants_to_read_it() {
     };
     assert_eq!(uses(&mut drawn.state, 2, 1), 0, "another window shares it");
     hears_shared(&mut drawn.state, 3, None);
+    drawn.state.clock += 1.0;
     click_later(&mut drawn, "terminal-share");
-    click_later(&mut drawn, "share-yes");
     let s = &mut drawn.state;
     assert_eq!([(4, 0), (5, 1), (6, 1), (7, 2)].map(|(revision, wanted)| uses(s, revision, wanted)), [0, 1, 1, 2]);
 }
