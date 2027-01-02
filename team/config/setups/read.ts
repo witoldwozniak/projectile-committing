@@ -8,6 +8,8 @@ export interface Word {
 	fixed: boolean
 	/** The same for what stands behind the last `/`, so that `$HOME/bin/gh` names a program. */
 	sure: boolean
+	/** The variable behind each `\0`, where it is one and nothing else. */
+	holes?: (string | undefined)[]
 }
 
 /** Stands in a text for what only running it would tell. */
@@ -25,6 +27,8 @@ export interface Simple {
 	assigns: boolean
 	/** What they are set to. */
 	values: Word[]
+	/** The names of them, in the same order. */
+	names: string[]
 	/** What it is given as input in the command itself (`<<` and `<<<`). */
 	input: string[]
 }
@@ -60,8 +64,9 @@ export function read(source: string, depth = 0): Script {
 	let quoted = false
 	let at = 0
 
-	const add = (text: string, fixed = true) => {
+	const add = (text: string, fixed = true, name?: string) => {
 		word ??= { text: "", fixed: true, sure: true }
+		if (text === HOLE) word.holes = [...(word.holes ?? []), name]
 		word.text += text
 		word.fixed &&= fixed
 		word.sure = text.includes("/") ? fixed : word.sure && fixed
@@ -81,6 +86,7 @@ export function read(source: string, depth = 0): Script {
 		else if (simple.words.length === 0 && done.fixed && RESERVED.has(done.text)) return
 		else if (simple.words.length === 0 && /^[A-Za-z_]\w*(\[[^\]]*\])?\+?=/.test(done.text)) {
 			simple.assigns = true
+			simple.names.push(/^\w+/.exec(done.text)![0])
 			simple.values.push({ ...done, text: done.text.slice(done.text.indexOf("=") + 1) })
 		}
 		else simple.words.push(done)
@@ -140,11 +146,11 @@ export function read(source: string, depth = 0): Script {
 			at += 2
 			const inside = upTo("{", "}")
 			for (const nested of inside.matchAll(/\$\((.*)\)|`([^`]*)`/gs)) inner(nested[1] ?? nested[2] ?? "")
-			return add(HOLE, false)
+			return add(HOLE, false, /^[A-Za-z_]\w*$/.test(inside) ? inside : undefined)
 		}
 		const name = /^\$([A-Za-z_]\w*|[0-9@*#?$!-])/.exec(source.slice(at, at + 200))
 		at += name ? name[0].length : 1
-		return name ? add(HOLE, false) : add("$")
+		return name ? add(HOLE, false, name[1]) : add("$")
 	}
 	const heredocs = () => {
 		for (const { delimiter, plain, of } of waiting.splice(0)) {
@@ -248,7 +254,7 @@ export function read(source: string, depth = 0): Script {
 }
 
 function empty(): Simple {
-	return { words: [], redirects: false, targets: [], assigns: false, values: [], input: [] }
+	return { words: [], redirects: false, targets: [], assigns: false, values: [], names: [], input: [] }
 }
 
 /** Adds the character at `at` in `$'…'`, and returns how long it was written. */

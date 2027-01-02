@@ -172,7 +172,7 @@ function standIn(does: string) {
 	script = join(home, "team/start.ts")
 	const opencode = join(home, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
 	mkdirSync(dirname(opencode), { recursive: true })
-	for (const file of [...START, "config/pull-requests/github.ts", "config/setups/opens.ts", "config/setups/ours.ts", "config/setups/setup.ts"]) {
+	for (const file of [...START, "config/pull-requests/github.ts", "config/setups/floor.ts", "config/setups/opens.ts", "config/setups/ours.ts", "config/setups/setup.ts"]) {
 		mkdirSync(dirname(join(home, "team", file)), { recursive: true })
 		copyFileSync(join(import.meta.dir, file), join(home, "team", file))
 	}
@@ -536,9 +536,10 @@ test("nothing that the user set for another OpenCode reaches the team", async ()
 	expect(await agents()).toBe(wanted)
 	for (const program of ["window", "delivery"]) expect([program, written(`${program}-has`)]).toEqual([program, "OPENCODE_SERVER_URL "])
 	expect(["usual", "by_file", "by_content", "by_folder", "other.db"].filter((name) => existsSync(join(home, name)))).toEqual([])
-	// A program that the server starts has what the server has, but for its password. The server itself may let nobody look.
+	// A program that the server starts has what the server has, but for its password, and for the rule from outside its folder: that one
+	// comes as OPENCODE_CONFIG_CONTENT and is for no other OpenCode. The server itself may let nobody look.
 	await until("the program that looks", () => written("server-has") !== "")
-	expect(written("server-has").trim().split(" ")).toEqual(["OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_PROJECT_DISABLE", "OPENCODE_DISABLE_FREE_MODELS", "OPENCODE_DISABLE_MODELS_FETCH"])
+	expect(written("server-has").trim().split(" ")).toEqual(["OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_PROJECT_DISABLE", "OPENCODE_DISABLE_FREE_MODELS", "OPENCODE_DISABLE_MODELS_FETCH"])
 	writeFileSync(join(home, "close"), "")
 	expect(await team.exited).toBe(0)
 })

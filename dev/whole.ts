@@ -180,17 +180,16 @@ async function installed(display: string) {
 	endWindow()
 	await team.exited
 	const { app, next } = places(data)
-	const opens = (commit: string) => `echo ${commit} >> "$HOME/opened"\n${readFileSync(join(home, "bin/projectile-committing"), "utf8").split("\n").slice(1).join("\n")}`
-	layOut(app, app, ONE, opens(ONE))
+	const opens = (commit: string, first = "") => `${first}echo ${commit} >> "$HOME/opened"\n${readFileSync(join(home, "bin/projectile-committing"), "utf8").split("\n").slice(1).join("\n")}`
+	// The one that waits takes the place of the first at its start, so it comes only once that runs. The window asks for it right away.
+	layOut(app, app, ONE, opens(ONE, `mv "${next}.later" "${next}"\n`))
 	layOut(next, app, TWO, opens(TWO))
 	// Somebody looked just now, so nobody asks the real GitHub.
 	mkdirSync(join(data, "update"))
 	writeFileSync(join(data, "update/found.json"), JSON.stringify({ at: Date.now(), installed: ONE, why: [] }))
-	// It takes the place of the first at its start, so it comes only once that runs.
 	renameSync(next, `${next}.later`)
 	Bun.spawn([join(app, "projectile-committing")], { cwd: home, env: { ...env, BUN_OPTIONS: `--preload=${join(import.meta.dir, "for-tests.ts")}` }, stdio: ["ignore", Bun.file(join(pictures!, "restart.log")), "ignore"], detached: true }).unref()
 	await until("the first version", async () => existsSync(join(home, "opened")))
-	renameSync(`${next}.later`, next)
 	window = await Window.at(join(home, "window.sock"), display)
 }
 const [ONE, TWO] = ["1".repeat(40), "2".repeat(40)]
@@ -483,6 +482,8 @@ async function tidy() {
 	endWindow()
 	await until("the end of the teams", async () => teams().length === 0)
 	for (const log of ["server.log", "delivery.log", "tracker.log"]) if (existsSync(join(data, log))) copyFileSync(join(data, log), join(pictures!, log))
+	const written = existsSync(join(data, "logs")) ? readdirSync(join(data, "logs")).sort() : []
+	writeFileSync(join(pictures!, "windows.log"), written.map((log) => `== ${log}\n${readFileSync(join(data, "logs", log), "utf8")}`).join("\n"))
 	await Promise.all([model.stop(), github.stop(), pulls.stop(true)])
 	rmSync(home, { recursive: true, force: true })
 }
@@ -500,7 +501,7 @@ async function stopped(signal: string) {
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => void stopped(signal))
 mkdirSync(pictures, { recursive: true })
 // What an earlier run left there. Anything else stays.
-for (const name of readdirSync(pictures)) if (/^(\d\d-.*\.png|stopped\.png|(start|restart|server|delivery|tracker)\.log)$/.test(name)) rmSync(join(pictures, name))
+for (const name of readdirSync(pictures)) if (/^(\d\d-.*\.png|stopped\.png|(start|restart|windows|server|delivery|tracker)\.log)$/.test(name)) rmSync(join(pictures, name))
 let failed = false
 try {
 	prepare()

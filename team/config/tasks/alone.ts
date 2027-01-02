@@ -61,7 +61,7 @@ export function refusesCommand(command: string, directory: string, branch: strin
 			const paths = step.text.split(/[\s'"`;|&()<>=,[\]{}]+/).filter((word) => word.includes("/") || word === "..")
 			if (paths.some((path) => leads(resolve(folder, path)))) return ALONE
 		}
-		if (step.kind !== "command") continue
+		if (step.kind !== "command" || step.words.length === 0) continue
 		let words = step.words
 		// `env X=1 git push` runs what stands behind it.
 		const first = programOf(words[0]!)
