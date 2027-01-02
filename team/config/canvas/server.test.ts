@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Tracker } from "../tasks/stand-ins.ts"
 import { TestServer } from "../test-server.ts"
+import { type Canvas, tabs } from "./layout.ts"
 
 let server: TestServer
 const plan = { kind: "file", path: "plan.md" }
@@ -185,6 +186,31 @@ test("a new file goes to the trash with its conversation and comes back", async 
 	}
 })
 
+test("a document is offered again once the user wrote in it or kept it, and goes along with its name", async () => {
+	const recent = async () => {
+		for (let tries = 0; ; tries++) {
+			const { files, looking } = (await rpc("recent", {})).body.output
+			if (!looking || tries > 50) return files.map(({ path }: { path: string }) => path) as string[]
+			await Bun.sleep(100)
+		}
+	}
+	const [session, path] = ["ses_writes", "written.md"]
+	writeFileSync(join(server.home, path), "# Written")
+	await rpc("show", { session, item: { kind: "file", path }, beside: false })
+	await rpc("typing", { session, path, until: 0 })
+	// To look at it isn't enough: whoever goes through the files of the project opens many.
+	expect(await recent()).not.toContain(path)
+	await rpc("typing", { session, path, until: Date.now() + 1000 })
+	expect(await recent()).toContain(path)
+	await rpc("rename", { session, path, name: "again.md" })
+	expect(await recent()).toContain("again.md")
+	const fresh = await withNew("Fresh.md")
+	expect(await recent()).toContain(fresh.path)
+	await rpc("keep", { session: fresh.session, path: fresh.path })
+	expect(await recent()).toContain("Fresh.md")
+	expect(await recent()).not.toContain(fresh.path)
+})
+
 test("a new file that is kept moves into the project, and its tab with it", async () => {
 	const { session, path } = await withNew("Kept.md")
 	const before = (await rpc("read", { session })).body.output
@@ -195,3 +221,24 @@ test("a new file that is kept moves into the project, and its tab with it", asyn
 	expect((await rpc("read", { session })).body.output).toEqual(moved)
 	expect((await rpc("keep", { session, path: "Kept.md" })).body.message).toContain("in the project already")
 })
+
+// The last one, because the others have another server then.
+test("the tabs of the user and of an agent are there again after the server was killed", async () => {
+	const made = await server.call("POST", "session", { location: { directory: server.home } })
+	const begun = ((await made.json()) as { data: { id: string } }).data.id
+	const items = [plan, { kind: "file", path: "notes.md" }, { kind: "folder", path: "" }, { kind: "changes", since: "last_commit" }]
+	// One has begun, and the other has no message yet.
+	const before: unknown[] = []
+	for (const session of [begun, "ses_not_begun"]) {
+		for (const item of items) await rpc("show", { session, item, beside: item.kind === "changes" })
+		before.push((await rpc("read", { session })).body.output)
+	}
+	await server.killAndStart()
+	for (const [at, session] of [begun, "ses_not_begun"].entries()) {
+		expect((await rpc("read", { session })).body.output).toEqual(before[at])
+		expect(tabs(before[at] as Canvas)).toHaveLength(4)
+	}
+	// What the plugin does when it starts goes on after its first answer.
+	await Bun.sleep(1000)
+	expect((await rpc("read", { session: "ses_not_begun" })).body.output).toEqual(before[1])
+}, 60_000)

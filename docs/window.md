@@ -83,6 +83,12 @@ become in the [plan](plan.md).
   While nothing is on it, it is closed and the chat has its room. A button in the heading opens it.
   Chat and display swap places with a button or a key. The list of conversations can be
   dragged wider and narrower at its edge. In a narrow window it folds behind a button, and a narrower one shows the chat or the display, with a button to switch.
+- **Recent.** An empty display and "+" offer the files that were changed last, to open them again: documents, whiteboards, sheets,
+  presentations, designs, 3D builds and tables of data. "All" has the others, with a search by name, folder and kind. What you
+  made here and haven't kept yet is among them, what an agent showed, and what you wrote in. Of the project's other files only those
+  count that are made for the display, such as a whiteboard, and not in a folder for tests: a README or a table of the code would
+  bury the rest, and is in "Files". Below that are the threads that work or need you. What
+  changes in both lists while you move the pointer there waits until it is gone or lies still, so nothing moves under a click. The phone doesn't have this list.
 - **Comments on lines.** In a file and in the changes, a plus beside the line under the pointer begins a comment, and so do a click on
   the number of a line and a drag over several. You write it below these lines, and "Add to message" puts it into the text box. What
   you wrote stays there when you press Escape or go elsewhere, until you add it or click "Discard".

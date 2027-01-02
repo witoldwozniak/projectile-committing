@@ -1,7 +1,7 @@
 // The examples in format/display, tried in their order on OpenCode itself. The window's tests read the same files.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { TestServer } from "../test-server.ts"
 
@@ -30,6 +30,25 @@ test("the plugin answers as the format says", async () => {
 		const answer = await server.call(request.method, path, request.body)
 		const text = (await answer.text()).replaceAll(server.home, "/work/lighthouse")
 		expect({ name, status: answer.status, body: JSON.parse(text) }).toMatchObject({ name, ...response })
+	}
+})
+
+test("what was made can be opened again, as the format says", async () => {
+	const { request, response } = await Bun.file(join(import.meta.dir, "../../../format/display/recent.json")).json()
+	const folder = join(server.home, "harbor")
+	for (const { path, changed } of response.body.output.files) {
+		mkdirSync(join(folder, path, ".."), { recursive: true })
+		writeFileSync(join(folder, path), "{}")
+		utimesSync(join(folder, path), changed / 1000, changed / 1000)
+	}
+	writeFileSync(join(folder, "README.md"), "# Harbor")
+	const path = request.path.replace(/^\/api\//, "").replace(encodeURIComponent("/work/lighthouse"), encodeURIComponent(folder))
+	for (let tries = 0; ; tries++) {
+		const answer = await server.call(request.method, path, request.body)
+		const got = { status: answer.status, body: (await answer.json()) as any }
+		// The plugin of another folder comes a moment later, and the search can take longer than an answer.
+		if (tries < 50 && (got.status !== 200 || got.body.output.looking)) await Bun.sleep(100)
+		else return expect(got).toEqual(response)
 	}
 })
 

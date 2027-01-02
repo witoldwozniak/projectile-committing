@@ -289,6 +289,7 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `beside` | `path` | `display/beside.json` |
 | `keep` | `session`, `path` | `display/keep.json` |
 | `trash` | nothing | `display/trash.json` |
+| `recent` | nothing | `display/recent.json` |
 | `told` | `ids` | `display/told.json` |
 | `folder` | `path`, `name` | `display/folder.json` |
 | `rename` | `session`, `path`, `name` | `display/rename.json` |
@@ -296,7 +297,7 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `discard` | `path` | `display/discard.json` |
 | `back` | `session`, `id` | `display/back.json` |
 
-Each but the last nine answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
+Each but the last ten answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
 examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `typing-tab`,
 `close`, `show-terminal`, `terminal`, `share`, `share-keep`, `share-stop`, `move`. After every change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
 an older answer never undoes a newer event.
@@ -355,6 +356,15 @@ what Git has noted for the next one. What was there goes to the trash, and `id` 
 deleted. `back` puts that one back to where it was, unless somebody changed the file since. The user threw it away, so its days
 begin at once, and no conversation brings it back. `keep` moves a new file into the session's folder, under the next free name when its own is taken,
 and changes its tabs, which `changed` brings.
+
+`recent` lists what was made in the session's folder and can be opened again, the one that was changed last first: at most 500
+files, each with its `path`, its `name` without the ending, its `kind` as in `team/config/canvas/kinds.json`, and when it was
+`changed`, in milliseconds since 1970. What counts is all of these kinds in `.projectile/new/`, what an agent showed or the user
+wrote in on the display, and of the rest of the project the whiteboards, sheets, presentations, designs and 3D builds that
+Git knows or would take, but not those in folders for tests. Other documents and tables of data don't count, because a project
+is full of them. What is gone isn't there, nor what a link leads to outside of the folder. The answer comes within a moment:
+with `looking`, the search goes on and the files are those of the last one, so the window asks again. `more` says that not
+all of them are here.
 
 The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals, the chats of
 other sessions, and the results of a duel, which only the user opens, with the names that `types::Item` has. A web page
