@@ -87,7 +87,7 @@ function prepare() {
 	// The program that delivers asks it for the limits of a subscription, and nobody has one here.
 	program("claude", "exit 1")
 	program("systemd-inhibit", "cat > /dev/null")
-	program("projectile-committing", `echo $$ > "$HOME/window.pid"\nexec ${join(programs!, "projectile-committing")} --inspect-socket "$HOME/window.sock" "$@"`)
+	program("projectile-committing", `echo $$ > "$HOME/window.pid"\nPROJECTILE_COMMITTING_TRACE=1 exec ${join(programs!, "projectile-committing")} --inspect-socket "$HOME/window.sock" "$@"`)
 	for (const name of NAMES.slice(1)) program(name, `exec ${join(programs!, name)} "$@"`)
 
 	mkdirSync(project, { recursive: true })
@@ -380,6 +380,7 @@ async function run() {
 		await window.click({ key: "prompt" })
 		await window.type(DRAFT)
 		await window.see({ text: DRAFT })
+		// The window may have asked what stands before the new version was put there. Coming to Home reads it again.
 		await window.click({ key: "to-home" })
 		await window.see({ key: "update-restart" })
 	})

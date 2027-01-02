@@ -168,7 +168,15 @@ export class Tracker {
 /** GitHub as far as the tools use it, for the repository `own/lamps`. */
 export class GitHubStandIn {
 	pulls = new Map<number, any>()
-	/** The run of the checks, or nothing when none has begun. */
+	/** The workflows on `main`. */
+	workflows = ["check.yml"]
+	/** What every pull request changes, as far as GitHub names it. */
+	files: string[] = ["lamp.txt"]
+	/** The runs of other workflows than the first, by their names. */
+	others: Record<string, { status: string; conclusion: string | null }> = {}
+	/** When the runs began. Long ago, so that no other is waited for. */
+	began = Date.now() - 3_600_000
+	/** The run of the first workflow, or nothing when none has begun. */
 	check: { status: string; conclusion: string | null } | undefined = { status: "completed", conclusion: "success" }
 	/** The checks of that run, each with its own end. */
 	jobs: { name: string; status: string; conclusion: string | null; html_url: string }[] = []
@@ -196,8 +204,22 @@ export class GitHubStandIn {
 				const [, number, rest] = /\/repos\/own\/lamps\/pulls\/(\d+)(\/\w+)?$/.exec(new URL(request.url).pathname) ?? []
 				this.asked++
 				if (this.down) return new Response("Bad Gateway", { status: 502 })
-				if (request.url.includes("/actions/workflows/check.yml/runs")) return Response.json({ workflow_runs: this.check ? [{ id: 1, ...this.check, html_url: "https://github.test/run" }] : [] })
+				if (request.url.includes("/contents/.github/workflows?")) return Response.json(this.workflows.map((name) => ({ name, type: "file" })))
+				const { searchParams } = new URL(request.url)
+				const all = [...this.pulls.values()]
+				if (request.url.includes("/pulls?")) return Response.json(all.filter(({ head }) => `own:${head.ref}` === searchParams.get("head")).map(({ commits, ...info }) => info))
+				if (/\/issues\/\d+\/events\?/.test(request.url)) return Response.json([])
+				if (request.url.includes("/actions/runs?")) {
+					const [usual = "check.yml"] = this.workflows
+					const runs = Object.entries({ ...(this.check && { [usual]: this.check }), ...this.others })
+					const of = { head_repository: { full_name: "own/lamps" }, created_at: new Date(this.began).toISOString() }
+					// Each pull request has runs of its own, also when two of them have the same commit.
+					const same = all.filter(({ head }) => head.sha === searchParams.get("head_sha"))
+					return Response.json({ workflow_runs: same.flatMap(({ head }) => runs.map(([name, run], at) => ({ id: at + 1, path: `.github/workflows/${name}`, head_branch: head.ref, ...of, ...run, html_url: `https://github.test/run${at === 0 ? "" : at + 1}` }))) })
+				}
 				if (request.url.includes("/actions/runs/1/jobs")) return Response.json({ jobs: this.jobs })
+				if (/\/actions\/runs\/\d+\/jobs/.test(request.url)) return Response.json({ jobs: [] })
+				if (/\/pulls\/\d+\/files\?/.test(request.url)) return Response.json(this.files.map((filename) => ({ filename })))
 				const pull = this.pulls.get(Number(number))
 				if (!pull) return new Response("Not Found", { status: 404 })
 				const { commits, ...info } = pull
@@ -225,7 +247,7 @@ export class GitHubStandIn {
 	open(number: number, title: string, commits: { sha: string; message: string }[]) {
 		this.pulls.set(number, {
 			number, title, state: "open", draft: false, mergeable: true, merged: false, merge_commit_sha: null,
-			html_url: `https://github.com/own/lamps/pull/${number}`, head: { sha: commits.at(-1)!.sha }, base: { ref: "main" },
+			html_url: `https://github.com/own/lamps/pull/${number}`, head: { sha: commits.at(-1)!.sha, ref: `change-${number}`, repo: { full_name: "own/lamps" } }, created_at: new Date(this.began).toISOString(), closed_at: null, base: { ref: "main" },
 			commits: commits.map(({ sha, message }) => ({ sha, commit: { message } })),
 		})
 	}

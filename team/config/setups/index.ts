@@ -21,6 +21,7 @@ import { tryKey } from "./keys.ts"
 import { folderOf, type Where } from "./looking.ts"
 import { loses } from "./made.ts"
 import { close, forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
+import { patience } from "./patience.ts"
 import { Pauses } from "./pauses.ts"
 import { explain } from "./refusal.ts"
 import { type Env, hidden, hiddenIn, run } from "./run.ts"
@@ -128,10 +129,9 @@ const plugin: Plugin.Plugin = {
 		})
 		/** Some tools ask for no permission, so each one is stopped here too. OpenCode asks only the hooks that were there when the call
 		 * began, so this one stays, and the start says what it does. */
-		let gated = false
+		let gate: Promise<unknown> | undefined
 		const floor = new Floor(ctx)
-		const gate = async () => {
-			if (gated) return
+		const gated = () => (gate ??= (async () => {
 			await ctx.tool.hook("execute.before", async (event) => {
 				const why = before ? undefined : await started()
 				if (!before) throw new Error(nothing(why))
@@ -139,12 +139,14 @@ const plugin: Plugin.Plugin = {
 				if (held) throw new Error(nothing(held))
 				return before(event)
 			})
-			gated = true
 			// From here on these two decide, and the rule from outside can go. When that fails, the next call tries it again and says why.
 			void floor.lift().catch((problem) => console.error("setups: the rule from outside still holds in this folder:", problem))
-		}
+		})().catch((problem) => {
+			gate = undefined
+			throw problem
+		}))
 		// When this fails, the start below tries it again, and says why.
-		await gate().catch(() => {})
+		await Promise.race([gated().catch(() => {}), Bun.sleep(START_MS)])
 		let prepare: Parameters<typeof ctx.shell.hook<"create.before">>[1] | undefined
 		await ctx.shell.hook("create.before", (event) => {
 			for (const name of serverOnly()) delete event.env[name]
@@ -243,8 +245,9 @@ const plugin: Plugin.Plugin = {
 		/** Everything that no output may show: the project's secrets, and the sign-ins of the server and the tracker. */
 		const hiding = () => [...secrets.values, ...values().map((value) => value.replace(/^PROTON_PASS_PERSONAL_ACCESS_TOKEN=/, "")), ...tracker.tokens()].filter((value) => value.length >= SHORTEST || secrets.values.includes(value))
 
-		const start = async (keep: (registration: Registration) => void) => {
-			await gate()
+		/** `still` fails once this start took too long and isn't the one that counts any more. */
+		const start = async (keep: (registration: Registration) => void, still: () => void) => {
+			await gated()
 			await settings.remember()
 			await file.begin(ctx.storage)
 
@@ -438,6 +441,7 @@ const plugin: Plugin.Plugin = {
 
 			// Variables and secrets
 
+			still()
 			prepare = async (event) => {
 				const base = { ...event.env }
 				const want = wanted.get(event.command)
@@ -692,6 +696,7 @@ const plugin: Plugin.Plugin = {
 			const stamp = () => [String(file.version), ...["justfile", "Justfile", ".justfile"].map((name) => join(directory, name)).map((path) => (existsSync(path) ? statSync(path).mtimeMs : 0))].join(" ")
 			let last = stamp()
 			let working = false
+			still()
 			before = beginning
 			decide = deciding
 			answers = { look: lookAround }
@@ -723,10 +728,23 @@ const plugin: Plugin.Plugin = {
 			trying = true
 			starting = (async () => {
 				const registrations: Registration[] = []
+				let over = false
+				const still = () => {
+					if (over) throw new Error("it took too long")
+				}
+				const keep = (registration: Registration) => {
+					if (over) void registration.dispose()
+					still()
+					registrations.push(registration)
+				}
 				try {
-					stop = await start((registration) => registrations.push(registration))
+					const starts = start(keep, still)
+					// What goes wrong after that is nobody's any more.
+					starts.catch(() => {})
+					stop = await Promise.race([starts, Bun.sleep(patience.start_ms).then(() => Promise.reject(new Error(`it took longer than ${patience.start_ms / 1000} seconds`)))])
 					failed = undefined
 				} catch (problem) {
+					over = true
 					failed = `the plugin for the setup didn't start (${hidden(problem instanceof Error ? problem.message : String(problem), hiding())})`
 					console.error("setups: the plugin didn't start:", failed)
 					prepare = undefined

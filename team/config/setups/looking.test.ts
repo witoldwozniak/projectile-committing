@@ -6,6 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realp
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { judge, KNOWN, type Reach, reaches } from "./judge.ts"
+import { patience } from "./patience.ts"
 import reads from "./reads.json"
 import { onlyReads } from "./settings.ts"
 
@@ -43,6 +44,9 @@ test("everyday looking needs no question", () => {
 			"git status --porcelain=v2 -uno",
 			"git log --oneline -10",
 			"git log -n 5 --stat",
+			"git diff --submodule=log",
+			"git log -p --diff-merges=first-parent",
+			"git show --diff-merges=off",
 			"git log -n5 --format='%h %s' main..HEAD -- src",
 			"git log --graph --all --decorate --since='2 days ago'",
 			"git log -p -1 --author me",
@@ -195,7 +199,7 @@ test("a folder counts only when it is certain", () => {
 })
 
 test("a variable stands only for the plain words that the script gives it", () => {
-	for (const command of ["N='7 --web'; gh pr view $N", "N='-R example.com/a/b'; gh pr view $N", "N=--web; gh pr view $N", "N=7; read N; gh pr view $N", "N=7; printf -vN x; gh pr view $N", "N=7; N=$(cat a.txt); gh pr view $N", "N=7; N+=x; gh pr view $N", "for n in 1 --web; do gh pr view $n; done", "for n in 1 *; do gh pr view $n; done", "gh pr view $N", 'gh pr view "$N"', "gh pr view 7 -R $X", 'gh pr view 7 -R "$X"', "X=example.com/a/b; gh pr view 7 -R $X", "X=example.com; gh pr view https://$X/a/b/pull/1", "echo 7 | xargs gh pr view", "X=x; git log --output=$X", "X=HEAD; git show $X", "N=7; gh pr view ${N/7/8}", "HOME=7; gh pr view $HOME"]) expect([command, free(command)[0]]).toEqual([command, false])
+	for (const command of ["N='7 --web'; gh pr view $N", "N='-R example.com/a/b'; gh pr view $N", "N=--web; gh pr view $N", "N=7; read N; gh pr view $N", "N=7; printf -vN x; gh pr view $N", "N=7; N=$(cat a.txt); gh pr view $N", "N=7; N+=x; gh pr view $N", "for n in 1 --web; do gh pr view $n; done", "for n in 1 *; do gh pr view $n; done", "gh pr view $N", 'gh pr view "$N"', "gh pr view 7 -R $X", 'gh pr view 7 -R "$X"', "X=example.com/a/b; gh pr view 7 -R $X", "X=example.com; gh pr view https://$X/a/b/pull/1", "echo 7 | xargs gh pr view", "X=x; git log --output=$X", "X=HEAD; git show $X", "N=7; gh pr view ${N/7/8}", "HOME=7; gh pr view $HOME", "_=7; gh pr view $_", "REPLY=7; gh pr view $REPLY", "RANDOM=7; gh pr view $RANDOM", "SECONDS=7; gh pr view $SECONDS"]) expect([command, free(command)[0]]).toEqual([command, false])
 	for (const command of ["N=7; gh pr view $N", "N=7 M=8; gh pr view $N; gh pr diff ${M} --name-only", "for n in 7 8; do gh run view $n --log-failed; done", 'for b in one two; do gh pr list --head "fix/$b"; done']) expect([command, free(command)[0]]).toEqual([command, true])
 })
 
@@ -233,11 +237,11 @@ test("the settings of a repository name no program that looking would start", ()
 		return free("git status")
 	}
 	try {
-		for (const text of ["[core]\n\tfsmonitor = ./watch.sh", "[core] fsmonitor = x", "[core]\nFsMonitor=\\\nx", '[diff]\nexternal = x', '[diff "a"]\ntextconv = x', '[diff "a"]\ncommand = x', '[filter "a"]\nclean = x', '[filter "a"]\nprocess = x', "[gpg]\nprogram = x", "[include]\npath = x", '[includeIf "gitdir:/"]\npath = x', "[core]\nhooksPath = tools", "[core]\nhooksPath = tools # ours", '[diff "a]b"]\ntextconv = x', '[user] name = a\n[diff "x"] textconv = y', "[man]\nviewer = x", '[man "x"]\ncmd = y', '[browser "x"]\npath = y', '[merge "x"]\ndriver = y', "[extensions]\npartialClone = origin", '[remote "x"]\npromisor = true', "[core]\nworktree = ../other", "[other]\nname = x", "[core"]) {
+		for (const text of ["[core]\n\tfsmonitor = ./watch.sh", "[core] fsmonitor = x", "[core]\nFsMonitor=\\\nx", '[diff]\nexternal = x', '[diff "a"]\ntextconv = x', '[diff "a"]\ncommand = x', '[filter "a"]\nclean = x', '[filter "a"]\nprocess = x', "[gpg]\nprogram = x", "[include]\npath = x", '[includeIf "gitdir:/"]\npath = x', "[core]\nhooksPath = tools", "[core]\nhooksPath = tools # ours", '[diff "a]b"]\ntextconv = x', '[user] name = a\n[diff "x"] textconv = y', "[man]\nviewer = x", '[man "x"]\ncmd = y', '[browser "x"]\npath = y', '[merge "x"]\ndriver = y', "[extensions]\npartialClone = origin", '[remote "x"]\npromisor = true', "[core]\nworktree = ../other", "[other]\nname = x", "[core", '[lfs "extension.a"]\nclean = x', '[lfs "customtransfer.a"]\npath = x', "[lfs]\nstandalonetransferagent = a", '[lfs "https://example.com/"]\nstandalonetransferagent = a', '[filter "lfs"]\nsmudge = git-lfs smudge --skip -- %f && x']) {
 			if (text.includes("hooksPath")) writeFileSync(join(directory, "tools/post-index-change"), "")
 			expect([text, ...with_(text)]).toEqual([text, false, false])
 		}
-		for (const text of ["[core]\n\tfsmonitor = true", "[core]\nhooksPath = .husky/_", "[user]\nname = a", '[filter "lfs"]\nclean = git-lfs clean -- %f\nsmudge = git-lfs smudge -- %f\nprocess = git-lfs filter-process', "[core]\nsshCommand = ssh -i x", '[remote "origin"]\nurl = git@example.com:a/b.git\nfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "main"]\nremote = origin\nmerge = refs/heads/main', '[url "https://example.com/"]\ninsteadOf = x:']) expect([text, ...with_(text)]).toEqual([text, true, true])
+		for (const text of ["[core]\n\tfsmonitor = true", "[core]\nhooksPath = .husky/_", "[user]\nname = a", '[filter "lfs"]\nclean = git-lfs clean -- %f\nsmudge = git-lfs smudge -- %f\nprocess = git-lfs filter-process', "[core]\nsshCommand = ssh -i x", "[core]\nsharedRepository = group\ncommitGraph = true\nnotesRef = refs/notes/a", "[gitflow \"branch\"]\nmaster = main", "[lfs]\nrepositoryformatversion = 0", '[lfs "https://example.com/"]\naccess = basic', '[filter "lfs"]\nclean = git-lfs clean -- %f\nsmudge = git-lfs smudge --skip -- %f\nprocess = git-lfs filter-process --skip\nrequired = true', "[log]\nexcludeDecoration = refs/x", "[checkout]\ndefaultRemote = origin", '[mergetool "a"]\ncmd = x', '[gpg "ssh"]\nallowedSignersFile = x', '[remote "origin"]\nurl = git@example.com:a/b.git\nfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "main"]\nremote = origin\nmerge = refs/heads/main', '[url "https://example.com/"]\ninsteadOf = x:']) expect([text, ...with_(text)]).toEqual([text, true, true])
 		writeFileSync(file, before)
 		writeFileSync(join(directory, ".git/hooks/post-index-change"), "")
 		expect(free("git status")).toEqual([false, false])
@@ -245,6 +249,42 @@ test("the settings of a repository name no program that looking would start", ()
 		writeFileSync(file, before)
 		rmSync(join(directory, ".git/hooks/post-index-change"), { force: true })
 	}
+})
+
+test("settings for tools that only other commands use start nothing while somebody looks", () => {
+	const place = mkdtempSync(join(tmpdir(), "projectile-committing-settings-"))
+	const mark = join(place, "mark")
+	const run = (...words: string[]) => Bun.spawnSync(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", ...words], { cwd: place })
+	try {
+		run("init", "-q")
+		writeFileSync(join(place, "a"), "one\n")
+		run("add", "a")
+		run("commit", "-qm", "one")
+		writeFileSync(join(place, "a"), "two\n")
+		const cmd = `touch ${mark}`
+		appendFileSync(join(place, ".git/config"), `[diff]\n\ttool = x\n\tguitool = x\n[merge]\n\ttool = x\n[difftool]\n\tprompt = false\n[difftool "x"]\n\tcmd = ${cmd}\n\tpath = ${cmd}\n[mergetool "x"]\n\tcmd = ${cmd}\n\tpath = ${cmd}\n[gui]\n\teditor = ${cmd}\n\tcredentialhelper = ${cmd}\n`)
+		for (const command of ["status", "diff", "diff --stat HEAD", "log -p", "show HEAD", "blame a", "grep one", "stash list", "ls-files -m", "describe --always --dirty"]) {
+			expect([command, onlyReads(`git ${command}`, { directory: place })]).toEqual([command, true])
+			run(...command.split(" "))
+			expect([command, existsSync(mark)]).toEqual([command, false])
+		}
+		// They are right: this is what they are for.
+		run("difftool")
+		expect(existsSync(mark)).toBe(true)
+	} finally {
+		rmSync(place, { recursive: true, force: true })
+	}
+})
+
+test("what Git can't say in time isn't looking", () => {
+	const usual = patience.git_ms
+	try {
+		patience.git_ms = 0
+		expect([free("git status"), free("gh pr view 7")]).toEqual([[false, false], [true, true]])
+	} finally {
+		patience.git_ms = usual
+	}
+	expect(free("git status")).toEqual([true, true])
 })
 
 test("a tool that hands over to a copy in the project looks where there is none", () => {

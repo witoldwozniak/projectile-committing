@@ -127,6 +127,13 @@ bun dev/whole.ts /tmp/programs /tmp/pictures   # a picture after each step, and 
 STAY=600 bun dev/whole.ts /tmp/programs /tmp/pictures   # when a step fails, everything stays open for ten minutes
 ```
 
+When a click leads nowhere, two logs say what happened, with the same clock, in milliseconds since 1970. The script
+writes `click <time> <what> at <where>` for each click. The window, started with `PROJECTILE_COMMITTING_TRACE` in its
+environment, writes `trace <time> <what it did>` into its log, which is in `windows.log`: where it went, and when a list on Home
+opened or closed.
+GitHub shows those logs to everybody, so the window's lines name only the kind of a place and the list, never a project,
+a conversation or anything that somebody wrote (`crates/host/src/trace.rs`).
+
 It needs `bun install` in `team/`, and `xvfb`, `xdotool`, `imagemagick`, `libxkbcommon-x11-0` and `mesa-vulkan-drivers`.
 
 ## On a computer without a screen

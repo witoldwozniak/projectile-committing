@@ -5784,6 +5784,29 @@ fn whoever_goes_to_home_sees_what_needs_them() {
     assert!(!shelf::is_open(&stage), "they were on Home itself");
 }
 
+/// Whoever looks for why a click led nowhere reads in the trace whether a list opened and what closed it.
+#[test]
+fn the_trace_says_when_a_list_opens_and_what_closes_it() {
+    let mut stage = start(Look::dark());
+    let mut tx = Tx::default();
+    host::trace::heard();
+    shelf::open(&mut stage, List::Tasks, &mut tx);
+    shelf::close(&mut stage, &mut tx);
+    shelf::close(&mut stage, &mut tx);
+    shelf::open(&mut stage, List::Reports, &mut tx);
+    turn_to(&mut stage, Place::Home);
+    stage.place = Place::Home;
+    came_back(&mut stage);
+    let said = [
+        "list tasks opens",
+        "list tasks closes",
+        "list reports opens",
+        "list closes, for the front of home",
+        "list reports is open again",
+    ];
+    assert_eq!(host::trace::heard(), said);
+}
+
 /// The pages for usage and the settings are between Home and the way back there, and a conversation opens no list.
 #[test]
 fn the_way_back_to_a_list_goes_over_other_pages() {
