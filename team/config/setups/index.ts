@@ -18,7 +18,7 @@ import { judge, reaches } from "./judge.ts"
 import { kept as setupThatCounts } from "./kept.ts"
 import { tryKey } from "./keys.ts"
 import { loses } from "./made.ts"
-import { close, forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
+import { close, forCommands, gitHub, hold, inPlace, serverOnly, takeGitHub, values } from "./ours.ts"
 import { Pauses } from "./pauses.ts"
 import { explain } from "./refusal.ts"
 import { type Env, hidden, hiddenIn, run } from "./run.ts"
@@ -31,6 +31,7 @@ import { look, type Tool } from "./tools.ts"
 import { repository } from "./repository.ts"
 import { NotWithin, within } from "./within.ts"
 import { refused, type Thread } from "./threads.ts"
+import { gitHubIn, notYet, type Stands, tokens, type Which } from "./tokens.ts"
 import { Tracker } from "./tracker.ts"
 import { worktrees } from "./worktree.ts"
 
@@ -75,6 +76,8 @@ const RPC = {
 		delete_automation: { input: { type: "object", properties: { id: text }, required: ["id"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		take_sign_in: { input: { type: "object", properties: { token: text, agents: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		take_github_token: { input: { type: "object", properties: { token: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		/** Where a token is that the team looks for (tokens.ts). None is in it, and the answer says nothing. */
+		expect_token: { input: { type: "object", properties: { which: { enum: ["github", "pass"] }, stands: { enum: ["comes", "silent", "none"] } }, required: ["which", "stands"], additionalProperties: false }, output: answer },
 		try_key: { input: { type: "object", properties: { service: text, key: text }, required: ["service", "key"], additionalProperties: false }, output: answer },
 		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		repository: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object", properties: { state: text, says: maybe }, required: ["state", "says"], additionalProperties: false } },
@@ -146,6 +149,7 @@ const plugin: Plugin.Plugin = {
 				const { token, agents } = input as unknown as { token: string; agents?: string }
 				try {
 					secrets.take(token, agents)
+					tokens().set("pass", "there")
 				} catch (problem) {
 					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
 				}
@@ -154,6 +158,7 @@ const plugin: Plugin.Plugin = {
 			take_github_token: async (input, { error }) => {
 				try {
 					takeGitHub((input as unknown as { token: string }).token)
+					tokens().set("github", "there")
 				} catch (problem) {
 					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
 				}
@@ -182,13 +187,20 @@ const plugin: Plugin.Plugin = {
 				}
 				return {}
 			},
+			expect_token: async (input) => {
+				const { which, stands } = input as unknown as { which: Which; stands: Stands }
+				tokens().set(which, stands)
+				return {}
+			},
 			try_key: async (input) => {
 				const { service, key } = input as unknown as { service: string; key: string }
 				return (await tryKey(service, key)) as any
 			},
 			check_sign_in: async (_, { error }) => {
 				try {
-					return (await secrets.check()) as any
+					const found = await secrets.check()
+					tokens().set("pass", "there")
+					return found as any
 				} catch (problem) {
 					throw problem instanceof Problem ? error("refused", hidden(problem.message, hiding()), {}) : problem
 				}
@@ -261,6 +273,27 @@ const plugin: Plugin.Plugin = {
 				return run(["bash", "-c", command, "bash", ...words], { cwd, env, signal, hide: hiding() })
 			}
 
+			/** Waits for a token that is on its way when a command needs it, and refuses the command when it still isn't there then. The
+			 * agent goes on with something else, and hears when it comes. */
+			const waitForTokens = async (sessionID: string, command: string) => {
+				const sendAway = async (which: Which) => {
+					await tokens().sentAway(sessionID, which).catch((problem) => console.error("setups: an agent won't hear by itself that a token came:", problem instanceof Error ? problem.message : problem))
+					throw new Problem(notYet(which))
+				}
+				const { secrets: needed } = file.of(home).all
+				// Agents may still be signed in at Proton Pass from an earlier start.
+				const reads = () => secrets.read(needed).then(() => true, () => false)
+				if (Object.keys(needed).length > 0 && tokens().expected("pass") && !(await reads())) {
+					const stands = await tokens().settled("pass")
+					if (stands !== "there" && stands !== "none") await sendAway("pass")
+				}
+				if (!tokens().expected("github")) return
+				const asks = gitHubIn(command)
+				if (!asks) return
+				const stands = await tokens().settled("github")
+				if (asks === "needs" && stands !== "there" && stands !== "none") await sendAway("github")
+			}
+
 			// How far agents may go
 
 			/** The commands of agents as they were written, by their thread and call: a permission is asked for in parts. Some
@@ -294,6 +327,7 @@ const plugin: Plugin.Plugin = {
 				}
 				// Said here, because the call can only be refused here. A command never runs without what it should have.
 				try {
+					await waitForTokens(event.sessionID, typeof command === "string" ? command : "")
 					await environment(directory, process.env)
 				} catch (problem) {
 					written.delete(callOf(event))
@@ -512,6 +546,8 @@ const plugin: Plugin.Plugin = {
 				servers.clear()
 				for (const [name, { disabled }] of editor.list()) servers.set(name, !disabled)
 				for (const [name, on] of Object.entries(switches("servers"))) editor.update(name, (server) => void (server.disabled = !on))
+				// One whose settings name the token for GitHub gets it here when it came after the start.
+				for (const [name] of editor.list()) editor.update(name, (server) => void Object.assign(server, inPlace({ ...server })))
 			}
 			const switchSkills: Parameters<typeof ctx.skill.transform>[0] = (editor) => {
 				for (const [id, on] of Object.entries(switches("skills"))) if (!on) editor.remove(id)
@@ -520,8 +556,8 @@ const plugin: Plugin.Plugin = {
 			// What agents are told
 
 			let looked: { at: number; tools: Promise<Tool[]> } | undefined
-			const lookAtTools = async (): Promise<Tool[]> => {
-				const { env } = await environment(directory, process.env)
+			const lookAtTools = async (withhold = false): Promise<Tool[]> => {
+				const { env } = await environment(directory, process.env, withhold)
 				// Without the programs that say no in place of a tool: they aren't the tool.
 				const path = (env.PATH ?? "").split(":").filter((folder) => !folder.includes("/never-")).join(":")
 				return Promise.all([...reaches(file.of(home).all.tools).keys()].map((name) => look(name, directory, { ...env, PATH: path }, hiding())))
@@ -533,11 +569,15 @@ const plugin: Plugin.Plugin = {
 				}
 				return looked.tools
 			}
+			/** `withhold`: without the secrets, whose sign-in is still on its way. */
+			const describe = async (withhold: boolean) => {
+				const { all } = file.of(home)
+				const [tools, { envrc }] = await Promise.all([withhold ? lookAtTools(true) : toolsForAgents(), environment(directory, process.env, withhold)])
+				return brief({ setup: all, reaches: reaches(all.tools), tools, envrc, commands, github: gitHub() ? "there" : tokens().stands("github"), secretsCome: withhold })
+			}
 			const setupText = async () => {
 				try {
-					const { all } = file.of(home)
-					const [tools, { envrc }] = await Promise.all([toolsForAgents(), environment(directory, process.env)])
-					return brief({ setup: all, reaches: reaches(all.tools), tools, envrc, commands, github: gitHub() !== undefined })
+					return await describe(false).catch((problem) => (problem instanceof Problem && tokens().expected("pass") ? describe(true) : Promise.reject(problem)))
 				} catch (problem) {
 					if (!(problem instanceof Problem)) throw problem
 					return `Your commands don't run now. ${problem.message} Tell the user.`
@@ -581,6 +621,15 @@ const plugin: Plugin.Plugin = {
 				}
 				toldOf = ends
 			}
+			/** A token came: what was found out without it doesn't hold any more, and an MCP server that wants it starts with it. */
+			const came = tokens().onChange((which) => {
+				looked = undefined
+				if (which === "github" && gitHub())
+					void switching()
+						.then(() => ctx.mcp.reload())
+						.catch((problem) => console.error("setups: the MCP servers don't have the token for GitHub yet:", problem instanceof Error ? problem.message : problem))
+			})
+			keep({ dispose: async () => came() })
 			keep(await ctx.session.hook("prompt", async ({ sessionID }) => {
 				// A thread begins, or goes on after the server was started again: its secrets are read now.
 				if (!told.has(sessionID)) secrets.forget()

@@ -17,6 +17,12 @@ const PASSWORDS = ["OPENCODE_SERVER_PASSWORD", "OPENCODE_PASSWORD"]
 /** Holds the token that `pass-cli agent create` prints, in the surroundings of the server. No command of an agent gets it. */
 export const TOKEN = `${PREFIX}PASS_TOKEN`
 
+/** Names the tokens that the team still looks for when it starts the server, in the surroundings of that (tokens.ts). */
+export const COMES = `${PREFIX}TOKENS_COME`
+/** Stands in `GH_TOKEN` when the server starts before there is one. It opens nothing. OpenCode puts it into the settings of an MCP server
+ * that say `{env:GH_TOKEN}`, and `inPlace` finds it there again. */
+export const LATER = "no_token_for_github_yet"
+
 /** Where temporary files are for all other programs: `TMPDIR` as the user has it, or empty. */
 const TEMPORARY = `${PREFIX}TMPDIR`
 
@@ -91,7 +97,16 @@ export function hold() {
 }
 
 /** The team's sign-in at GitHub, when there is one. */
-export const gitHub = () => process.env[GITHUB] || undefined
+export const gitHub = () => (process.env[GITHUB] === LATER ? undefined : process.env[GITHUB] || undefined)
+
+/** `value` with the token that there is now wherever the one from the start was missing. OpenCode read the settings then, and doesn't
+ * read them again for this. */
+export function inPlace<T>(value: T): T {
+	if (typeof value === "string") return value.replaceAll(LATER, gitHub() ?? "") as T
+	if (Array.isArray(value)) return value.map(inPlace) as T
+	if (typeof value !== "object" || value === null) return value
+	return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, inPlace(one)])) as T
+}
 
 /** What agents and the window are told while there is none. */
 export const WITHOUT_GITHUB = "There is no token for GitHub yet, so nobody can push, open, review or merge a pull request."
@@ -105,22 +120,23 @@ export function shared<T>(name: string, make: () => T): T {
 /** Those that counted before. A program that still runs can print one. */
 const former = shared("former", () => new Set<string>())
 
-/** Takes one that the user saved after the start. It is held back like the one from the start. */
+/** Takes the one that Proton Pass gave after the start, or that the user saved since. It is held back like one from the start. */
 export function takeGitHub(token: string) {
 	if (!/^(github_pat|ghp|ghs)_\w+$/.test(token)) throw new Problem("That isn't a token of GitHub: one begins with github_pat_ or ghp_.")
 	const { env } = process
-	if (env[GITHUB]) former.add(env[GITHUB])
+	const before = gitHub()
+	if (before) former.add(before)
 	Object.setPrototypeOf(env, Object.create(Object.getPrototypeOf(env), { [GITHUB]: { value: token, writable: true } }))
 }
 
 /** What the commands of agents, those of the project and our own Git get back: the team's sign-in at GitHub. */
-export const forCommands = (): Env => (process.env[GITHUB] === undefined ? {} : { [GITHUB]: process.env[GITHUB] })
+export const forCommands = (): Env => (gitHub() === undefined ? {} : { [GITHUB]: gitHub() })
 
 /** Those that no command of an agent gets. */
 export const serverOnly = () => opening().filter((name) => name !== GITHUB)
 
 /** The values, to hide them. */
-export const values = () => [...former, ...opening().map((name) => process.env[name])].filter((value) => value !== undefined)
+export const values = () => [...former, ...opening().map((name) => process.env[name])].filter((value): value is string => value !== undefined && value !== LATER)
 
 /** For each start of Bun by the app, so that it takes no settings from anywhere. It also has to start outside of a project. */
 export const PLAIN = ["--config=/dev/null", "--env-file=/dev/null"]

@@ -12,6 +12,8 @@ export type Request =
 	| { kind: "stop"; asks?: boolean; token?: string }
 	/** The team has given up on OpenCode's server: try again, or show `why`. The program that delivers asks it for the user. */
 	| { kind: "again" | "why" }
+	/** Proton Pass is asked again for what the agents sign in with (`tokens.ts`). Nothing else can be said with it, and nothing comes back. */
+	| { kind: "tokens" }
 	/** The team stops and asked its windows to close, and the user keeps the one with this process open (`crates/app/src/team.rs`). */
 	| { kind: "stays"; window: number }
 	/** The app starts anew once all its windows have closed. The one with this process asked the user already about what runs. When
@@ -204,12 +206,12 @@ function read(text: string): Request | Question {
 	const { kind, fresh, token, window, asks } = given ?? {}
 	const isToken = token === undefined || typeof token === "string"
 	if (kind === "stop" && isToken && (asks === undefined || typeof asks === "boolean")) return { kind, asks, token }
-	if (kind === "again" || kind === "why") return { kind }
+	if (kind === "again" || kind === "why" || kind === "tokens") return { kind }
 	if (kind === "stops") return STOPS
 	if ((kind === "stays" || kind === "restart") && typeof window === "number") return { kind, window }
 	if (kind === "ends" && typeof window === "number") return { kind, window }
 	if (kind === "open" && typeof fresh === "boolean" && isToken) return { kind, fresh, token }
-	throw new Error("it asks neither for a window, nor for a stop, nor for whether there is work, nor for whether it ends, nor for the server")
+	throw new Error("it asks neither for a window, nor for a stop, nor for whether there is work, nor for whether it ends, nor for the server, nor for the tokens")
 }
 
 function answer(socket: Socket, take: (request: Request) => void, works: () => Promise<Work>, ends: (window: number) => boolean, stops: () => boolean) {

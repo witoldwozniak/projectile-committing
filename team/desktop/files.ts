@@ -18,6 +18,7 @@ export const START = [
 	"problem.ts",
 	"room.ts",
 	"starting.ts",
+	"tokens.ts",
 	"repository.ts",
 	"rules.ts",
 	"needs.ts",

@@ -141,6 +141,18 @@ fn token(look: Look) -> Window {
     s
 }
 
+/// The line on top of every page, in each way that it comes. In the app there is one at a time.
+fn tokens(s: &Window, cx: &mut Cx<Window>) -> El {
+    look::rings(&s.look, cx);
+    let all: Value = serde_json::from_str(include_str!("../../../format/tokens.json")).expect("the example is JSON");
+    let lines = ["locked", "trying", "not_installed"].map(|name| {
+        let missing = serde_json::from_value(all[name].clone()).expect("the example is in the format");
+        let line = crate::missing(&s.look, &missing, |_: &mut Window, _| {}, |_, _| {}, |_, _| {});
+        rune::col().key(name).w_full().child(line)
+    });
+    rune::col().w_full().h_full().gap(look::space::L).py(look::space::L).fill(s.look.chat).children(lines)
+}
+
 pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
     s.pages.room(cx.window_size().0);
     view(s)
@@ -154,6 +166,13 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("setup/failed", "The password wasn't given, and a name was left out", (720.0, 900.0), failed, draw),
         Scene::new("setup/ready", "Everything is there, and the team can start", (720.0, 560.0), ready, draw),
         Scene::new("setup/token", "The token for GitHub is typed, once the team runs", (720.0, 1060.0), token, draw),
+        Scene::new(
+            "setup/tokens",
+            "Proton Pass is locked, is asked again, and isn't installed",
+            (1100.0, 190.0),
+            empty,
+            tokens,
+        ),
         Scene::new("setup/broken", "The window was started without the app", (720.0, 260.0), broken, draw),
     ]
 }

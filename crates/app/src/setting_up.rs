@@ -38,10 +38,6 @@ pub struct Part {
 }
 
 impl Part {
-    pub fn is_there(&self, row: &str) -> bool {
-        self.state.is_there(row)
-    }
-
     fn command(&self) -> Result<String, String> {
         #[cfg(test)]
         if let Some(instead) = &self.instead {
@@ -138,7 +134,7 @@ impl SetupHost for App {
 pub fn poll(s: &mut App) -> bool {
     // Nobody sees any more that a secret stands there, or where the keyboard was.
     let forgot = s.page != Page::SetUp && s.setting_up.state.leave();
-    let changed = hear(s, |s| &mut s.setting_up) | crate::no_github::poll(s) | forgot;
+    let changed = hear(s, |s| &mut s.setting_up) | forgot;
     // Nobody needs it once the page is closed.
     if s.page != Page::SetUp && !s.setting_up.state.is_busy() {
         s.setting_up.program = None;

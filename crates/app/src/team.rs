@@ -7,12 +7,13 @@ use std::fs::File;
 use std::io::{BufRead as _, BufReader, Read, Write};
 use std::os::fd::{FromRawFd as _, RawFd};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use rune::Waker;
+use setup::Missing;
 
 /// How many seconds pass between two looks at whether there is another team.
 pub const LOOK: f64 = 2.0;
@@ -41,6 +42,8 @@ enum State {
 const ASKS: &str = "PROJECTILE_COMMITTING_ASKS";
 /// The team stops, and asks the window to close as if the person had closed it. That way it can ask them something first.
 const CLOSE: &str = "close";
+/// Begins the line that says what is missing of what agents sign in with, as JSON, or `null`.
+const TOKENS: &str = "tokens ";
 
 /// Takes the file in which the team asks this window to close, so that no program that is started from here gets it.
 ///
@@ -67,6 +70,8 @@ pub struct Team {
     line: Option<File>,
     /// It asked the window to close, and nobody has seen that yet.
     asks: Arc<AtomicBool>,
+    /// The newest word about the tokens that nobody has seen yet.
+    tokens: Arc<Mutex<Option<Option<Missing>>>>,
     /// It waits for this window.
     waits: bool,
 }
@@ -83,6 +88,7 @@ impl Team {
             parent: std::os::unix::process::parent_id,
             line,
             asks: Arc::default(),
+            tokens: Arc::default(),
             waits: false,
         };
         // Something in between, such as a script, would look like a team that has ended.
@@ -101,15 +107,19 @@ impl Team {
         std::mem::replace(&mut self.state, state) != state
     }
 
-    /// Hears from now on when the team asks the window to close.
+    /// Hears from now on when the team asks the window to close, and what it says of the tokens.
     pub fn listen(&mut self, waker: Waker) {
         let Some(line) = self.line.take() else { return };
-        let asks = self.asks.clone();
+        let (asks, tokens) = (self.asks.clone(), self.tokens.clone());
         // It ends with the team, which closes its end.
         thread::spawn(move || {
             for said in BufReader::new(line).lines().map_while(Result::ok) {
                 if said == CLOSE {
                     asks.store(true, Ordering::Relaxed);
+                    waker();
+                } else if let Some(said) = said.strip_prefix(TOKENS) {
+                    let said = serde_json::from_str(said).expect("the team writes lines that this window knows");
+                    *tokens.lock().unwrap_or_else(PoisonError::into_inner) = Some(said);
                     waker();
                 }
             }
@@ -121,6 +131,21 @@ impl Team {
         let asks = self.asks.swap(false, Ordering::Relaxed);
         self.waits |= asks;
         asks
+    }
+
+    /// What the team said of the tokens since this was asked last. `Some(None)`: none is missing.
+    pub fn missing(&mut self) -> Option<Option<Missing>> {
+        self.tokens.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    /// Has the team ask Proton Pass again.
+    pub fn try_again(&self) -> Result<(), String> {
+        let problem = "The app can't be asked to try again. Close it and open it again";
+        match tell(&self.control, "tokens") {
+            Ok(said) if said == "ok\n" => Ok(()),
+            Ok(_) => Err(format!("{problem}.")),
+            Err(why) => Err(format!("{problem}: {why}")),
+        }
     }
 
     /// The person keeps the window open. The team doesn't stop then, if it waits for that.
@@ -150,7 +175,16 @@ impl Team {
 
     #[cfg(test)]
     pub fn gone(control: PathBuf) -> Team {
-        Team { process: 7, control, state: State::Runs, parent: || 1, line: None, asks: Arc::default(), waits: false }
+        Team {
+            process: 7,
+            control,
+            state: State::Runs,
+            parent: || 1,
+            line: None,
+            asks: Arc::default(),
+            tokens: Arc::default(),
+            waits: false,
+        }
     }
 
     /// One that asks by `line`.

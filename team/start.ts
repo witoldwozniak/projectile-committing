@@ -5,8 +5,7 @@ import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readd
 import { connect as reach, createServer } from "node:net"
 import { join } from "node:path"
 import { given as forTests, setApart } from "./apart.ts"
-import { marked, PLAIN, temporary } from "./config/setups/ours.ts"
-import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
+import { COMES, LATER, marked, PLAIN, temporary } from "./config/setups/ours.ts"
 import { asksFor, busy, claim, ended, place, send, works, type Request, type Work } from "./control.ts"
 import { inFront, started } from "./front/front.ts"
 import { HOME as home, moveOldHome, narrow, OLD_HOME, ownTemporary } from "./home.ts"
@@ -21,11 +20,9 @@ import { lacks } from "./setup/rows.ts"
 import { here } from "./setup/run.ts"
 import { Starting } from "./starting.ts"
 import { endsTerminals, inTerminals } from "./terminals.ts"
+import { Tokens, type Which } from "./tokens.ts"
 import { endFirstStart, finishChange, intoMenu, isInstalled, lives, places, putInPlace, readNote, startsAnew, WATCHED, writeNote, type Returned } from "./versions.ts"
 
-/** Where Proton Pass keeps the GitHub token of the team. The item has the program's old name, because whoever set the
- * team up made it. */
-const TOKEN = "pass://Agents/command-center-github/token"
 /** OpenCode's own service uses 4096. The tests set another port, because the team may be the one that runs them. */
 const PORT = Number(process.env.PROJECTILE_COMMITTING_PORT ?? 4097)
 /** They hold `review_pull` and `merge_pull`, the canvas, the projects' setups, tasks, and what agents do with messages and the tracker.
@@ -76,15 +73,10 @@ const STAYS_MS = 3000
 const SURE_MS = 60_000
 /** How long the server may take to say what is at work, before the question comes without that. */
 const TELLS_MS = 3000
-/** How long Proton Pass may take from the app menu, for both of what is asked there. It may ask to unlock the wallet. The tests
- * don't wait as long. */
-const PASS_MS = Number(process.env.PROJECTILE_COMMITTING_PASS_MS ?? 120_000)
 /** How long it takes at most to find out whether GitHub can be reached. */
 const REACH_MS = 10_000
 /** A connection that brings nothing for so many seconds is given up. */
 const STALLS_S = 30
-/** How long the start waits for the day on which the agents' token ends. Only the page needs it. */
-const DAY_MS = 5000
 /** How long the server may take for an answer while it starts. */
 const ANSWER_MS = 10_000
 /** How long a program may take to end when it is asked to. The program that delivers gives the tracker five seconds. */
@@ -155,8 +147,8 @@ async function connect() {
 	}
 	try {
 		writable()
-		const { launch, env, password } = await start()
-			const server = launch()
+		const { launch, env, password } = await start([])
+		const server = launch()
 		try {
 			await ready(server, password)
 			await run([opencode, "auth", "login", "--server", url], { cwd: project, env: { ...env, OPENCODE_PASSWORD: password } })
@@ -178,21 +170,17 @@ const setup = JSON.stringify([process.execPath, ...PLAIN, join(import.meta.dir, 
 /** The same for updates of the app (`update/run.ts`). */
 const update = JSON.stringify([process.execPath, ...PLAIN, join(import.meta.dir, "update/run.ts")])
 
-/** Starts the server for the team, or for connecting a provider. `signal` ends what the start is doing, and `before` is done
- * right before the server can start. `launch` starts one, also in the place of one that ended. */
-async function start(signal?: AbortSignal, before?: (password: string) => Promise<void>, starting?: Starting) {
+/** Starts the server for the team, or for connecting a provider. `comes` are the tokens that it gets later. `signal` ends what the
+ * start is doing, and `before` is done right before the server can start. `launch` starts one, also in the place of one that ended. */
+async function start(comes: Which[], signal?: AbortSignal, before?: (password: string) => Promise<void>, starting?: Starting) {
 	needOpenCode()
 	need("git", "Install it with `sudo dnf install git`.")
 	need("gh", "Install it with `sudo dnf install gh`.")
 	const author = await gitAuthor()
 	const password = crypto.randomUUID()
-	const patience = new Patience(signal, starting?.step("Proton Pass is asked for what the agents sign in with. It may be waiting for you to unlock it.", true, "Go on without it"))
-	const { found: gitHubToken, says: noGitHub } = await token(patience)
-	const env = await environment(gitHubToken, password, author)
-	const narrowed = narrow()
-	if (narrowed) console.error(narrowed)
-	const { found: agentsPass, agents, says: missing } = await passToken(patience)
-	const says = [narrowed, missing].filter(Boolean).join(" ") || undefined
+	const env = await environment(comes, password, author)
+	const says = narrow()
+	if (says) console.error(says)
 	leads(project)
 	if (!existsSync(project)) {
 		console.log(`Getting a working copy of ${REPOSITORY} for the team`)
@@ -206,29 +194,8 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	starting?.step("The agents get ready.", false)
 	await free(signal)
 	await before?.(password)
-	const pass = agentsPass === undefined ? undefined : { token: agentsPass, ...(agents !== undefined && { agents }) }
 	const launch = (again = false) => serve({ ...env, ...temporary(ownTemporary()) }, again)
-	return { launch, env, password, says, noGitHub, pass }
-}
-
-/** How long Proton Pass is waited for. `signal`: the start is over. `without`: the user goes on without it. */
-class Patience {
-	readonly signal: AbortSignal
-	constructor(
-		readonly over?: AbortSignal,
-		readonly without?: AbortSignal,
-	) {
-		this.signal = AbortSignal.any([over, without, desktop ? AbortSignal.timeout(PASS_MS) : undefined].filter((one) => one !== undefined))
-	}
-
-	/** Why nothing came. A `problem` that has nothing to do with it goes on. */
-	why(problem: unknown) {
-		if (this.over?.aborted) throw problem
-		if (this.without?.aborted) return "you went on without Proton Pass."
-		if (this.signal.aborted) return "Proton Pass didn't answer in time. It may be locked."
-		if (problem instanceof Problem || problem instanceof SetupProblem) return problem.message
-		throw problem
-	}
+	return { launch, env, password, says }
 }
 
 /** Gets the first project. Git itself says nothing for minutes when there is no connection. */
@@ -243,7 +210,8 @@ async function clone(into: string, env: Env, signal?: AbortSignal) {
 	})
 	try {
 		await run(["git", "clone", "--quiet", address, into], {
-			env: { ...env, OPENCODE_SERVER_PASSWORD: undefined, GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: String(STALLS_S) },
+			// Nobody signs in for it: everybody may read the project.
+			env: { ...env, GH_TOKEN: undefined, OPENCODE_SERVER_PASSWORD: undefined, GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: String(STALLS_S) },
 			signal: AbortSignal.any([away.signal, ...(signal ? [signal] : [])]),
 			group: true,
 		})
@@ -352,10 +320,12 @@ class Team {
 	readonly #beside = new Map<string, Bun.Subprocess>()
 	/** Set when the server is ready. */
 	#password: string | undefined
+	/** The same, from before its start on. */
+	#secret: string | undefined
 	/** What the next window has to say. */
 	#says: string | undefined
-	/** Why agents can't push or merge, as long as they can't. Each window says it. */
-	#noGitHub: string | undefined
+	/** What agents sign in with. Each window says what is missing. */
+	#tokens: Tokens | undefined
 	/** That there is no place for the windows' logs was said. */
 	#logless = false
 	#ending = false
@@ -396,7 +366,7 @@ class Team {
 		says.unref()
 	}
 
-	#tells(window: Bun.Subprocess, what: "close" | "goes on") {
+	#tells(window: Bun.Subprocess, what: "close" | "goes on" | `tokens ${string}`) {
 		// Bun closes its end by itself, some time after the window has ended, and the number can mean another file then.
 		if (window.exitCode !== null || window.signalCode !== null) return
 		try {
@@ -405,6 +375,12 @@ class Team {
 			// It is just ending.
 			if ((problem as NodeJS.ErrnoException).code !== "EPIPE") throw problem
 		}
+	}
+
+	/** Has a window show what is missing of what agents sign in with, or that nothing is. */
+	#tellsTokens(window: Bun.Subprocess) {
+		const line = this.#tokens?.line
+		if (line !== undefined) this.#tells(window, `tokens ${JSON.stringify(line)}`)
 	}
 
 	/** Whether the team is stopping, and perhaps waits for its windows. */
@@ -439,6 +415,7 @@ class Team {
 				this.leave(true)
 			}
 		}
+		else if (request.kind === "tokens") this.#tokens?.again()
 		// Nobody needs an answer once the server is there.
 		else if (request.kind !== "open") request.kind === "again" ? this.#gaveUp?.again() : this.#gaveUp?.show()
 		else if (this.#setup) front(this.#setup)
@@ -517,20 +494,27 @@ class Team {
 		needOpenCode()
 		// One for as long as the team runs, from before its first server reads them.
 		this.#rules = watchRules(RULES, [opencode], (path) => this.#withoutRules(path))
-		const { launch, password, says, noGitHub, pass } = await start(signal, async (password) => {
+		const tokens = (this.#tokens = new Tokens({
+			call: (method, input) => callSetups(method, input, this.#secret!, signal),
+			run: (command, options) => run(command, { ...options, capture: true, silent: true }),
+			changed: () => this.#windows.forEach((window) => this.#tellsTokens(window)),
+			signal,
+		}))
+		const { launch, password, says } = await start(tokens.comes, signal, async (password) => {
+			this.#secret = password
 			void this.#keep(["projectile-committing-delivery"], deliveryLog, password, true).catch(this.#end.reject)
 			if (!(await tracked(signal))) console.error(NO_TRACKER)
 		}, this.#starting)
-		const get = async (server: Bun.Subprocess) => {
+		const get = async (server: Bun.Subprocess, again = false) => {
 			this.#server = server
-			const works = ready(server, password, signal).then(() => pass && handOver(pass, password, signal))
+			void server.exited.then(() => this.#server === server && tokens.gone())
+			const works = ready(server, password, signal).then(() => tokens.serves(again))
 			// Whatever else goes wrong when it ends comes from that.
 			await Promise.race([works.catch((problem) => soon(server.exited).then(() => Promise.reject(problem))), server.exited.then(() => Promise.reject(stopped()))])
 			return server
 		}
 		const server = await get(launch())
 		if (says) this.say(says)
-		this.#noGitHub = noGitHub
 		// After the server, because it looks for that at once. The system ends it when this process is killed.
 		if (existsSync(PHONE)) {
 			if (Bun.which("projectile-committing-phone")) void this.#keep(["setpriv", "--pdeathsig", "TERM", "projectile-committing-phone", "serve"], join(home, "phone.log"), password, false).catch(this.#end.reject)
@@ -545,8 +529,7 @@ class Team {
 			// Whoever changed something may have ended the server right after it, to get one without the rules.
 			const changed = this.#rules?.changed()
 			if (changed !== undefined) throw this.#withoutRules(changed)
-			await get(launch(true))
-			void renew(password, signal)
+			await get(launch(true), true)
 		}
 		void this.#guard(server, again, signal).catch(this.#end.reject)
 	}
@@ -714,7 +697,7 @@ class Team {
 	/** Shows a window until it's closed, and says it when it crashed. False when it was closed because the team ends. */
 	async #show(request: Request & { kind: "open" }, password: string) {
 		// The user may have given the team a token since (`setup/accounts.ts`).
-		if (this.#noGitHub && (await hasGitHub(password))) this.#noGitHub = undefined
+		await this.#tokens?.look()
 		const written = this.#log()
 		const says = this.#says
 		const output = written ?? "ignore"
@@ -734,7 +717,6 @@ class Team {
 					PROJECTILE_COMMITTING_TEAM: String(process.pid),
 					PROJECTILE_COMMITTING_CONTROL: control,
 					PROJECTILE_COMMITTING_SAYS: says,
-					PROJECTILE_COMMITTING_NO_GITHUB: this.#noGitHub,
 					PROJECTILE_COMMITTING_SETUP: setup,
 					PROJECTILE_COMMITTING_ASKS: String(ASKS),
 					PROJECTILE_COMMITTING_UPDATE: update,
@@ -747,6 +729,7 @@ class Team {
 			tellPassword(child, password)
 			this.#says = undefined
 			this.#windows.add(child)
+			this.#tellsTokens(child)
 			this.#starting?.end()
 			const stays = setTimeout(hasStarted, STAYS_MS)
 			code = await child.exited
@@ -974,58 +957,6 @@ function need(program: string, advice: string) {
 	if (!Bun.which(program)) throw new Problem(`\`${program}\` isn't installed. ${advice}`)
 }
 
-/** The team's own GitHub token, never the one that `gh` is signed in with. Without one the team works, and nobody can push or merge. */
-async function token(patience: Patience): Promise<{ found?: string; says?: string }> {
-	const given = process.env.PROJECTILE_COMMITTING_GITHUB_TOKEN
-	if (given) return { found: given }
-	const without = (why: string) => {
-		const says = `Agents can't push or merge yet: ${why} Everything else works. The page "Set up" of the app gets one.`
-		console.error(says)
-		return { says }
-	}
-	if (!Bun.which("pass-cli")) return without("the token for GitHub is read from Proton Pass with `pass-cli`, and that isn't installed.")
-	try {
-		const found = (await run(["pass-cli", "item", "view", TOKEN], { capture: true, signal: patience.signal })).trim()
-		return /^(github_pat|ghp|ghs)_\w+$/.test(found) ? { found } : without(`${TOKEN} doesn't hold a GitHub token.`)
-	} catch (problem) {
-		return without(`the token for GitHub can't be read. ${patience.why(problem)}`)
-	}
-}
-
-/** The agents' own token for Proton Pass, with which they read the secrets of projects and only those. It is for the plugin in config/setups, which keeps it from every command. Without one
- * the team works, and a project with secrets says what is missing (config/setups/secrets.ts). `agents` is what Proton Pass lists of
- * all agents, with the days on which their tokens end: only the user's own sign-in can ask for that, and it is used for nothing
- * else than what stands here and in `Secrets.check`. */
-async function passToken(patience: Patience): Promise<{ found?: string; agents?: string; says?: string }> {
-	const given = process.env.PROJECTILE_COMMITTING_PASS_TOKEN
-	if (given) return { found: given }
-	if (!Bun.which("pass-cli")) return {}
-	let needed = true
-	/** Says it in the window too, but only when a project has secrets: without any, nothing is missing. */
-	const without = (why: string) => {
-		const says = `Projects can't use secrets: ${why} The page "Environment" says under "Secrets" what to do.`
-		console.error(says)
-		return needed ? { says } : {}
-	}
-	try {
-		const { agents_token: place, general, projects } = new SetupFile().setups()
-		needed = [general, ...Object.values(projects)].some(({ secrets }) => Object.keys(secrets).length > 0)
-		// The page for all projects says where it is.
-		const found = (await run(["pass-cli", "item", "view", place], { capture: true, signal: patience.signal })).trim()
-		if (/^(PROTON_PASS_PERSONAL_ACCESS_TOKEN=)?pst_\S+$/.test(found)) {
-			const agents = await run(["pass-cli", "agent", "list", "--output", "human"], { capture: true, limit: DAY_MS, signal: patience.signal }).catch((problem) => {
-				if (patience.over?.aborted) throw problem
-				// Only the page needs it, and says when the day isn't known.
-				return undefined
-			})
-			return { found, agents }
-		}
-		return without(`${place} doesn't hold a token of \`pass-cli agent create\`.`)
-	} catch (problem) {
-		return without(`their token for Proton Pass can't be read. ${patience.why(problem)}`)
-	}
-}
-
 /** The user's name and email address, which the team's commits carry. */
 async function gitAuthor() {
 	const author = await readAuthor(here)
@@ -1040,8 +971,8 @@ async function gitAuthor() {
 	return author
 }
 
-/** What the server and the commands of its agents get. */
-async function environment(token: string | undefined, password: string, author: { name: string; email: string }): Promise<Env> {
+/** What the server and the commands of its agents get. No token is in it: those come later (`tokens.ts`). */
+async function environment(comes: Which[], password: string, author: { name: string; email: string }): Promise<Env> {
 	// The team's git signs in with the token only, so it can't use the SSH keys and saved sign-ins of this computer.
 	const gitconfig = join(home, "gitconfig")
 	writeFileSync(
@@ -1060,7 +991,8 @@ async function environment(token: string | undefined, password: string, author: 
 		OPENCODE_SERVER_PASSWORD: password,
 		// Work goes only to the providers that were connected on purpose.
 		OPENCODE_DISABLE_FREE_MODELS: "1",
-		GH_TOKEN: token,
+		GH_TOKEN: LATER,
+		[COMES]: comes.join(" "),
 		GH_CONFIG_DIR: join(home, "gh"),
 		GH_PROMPT_DISABLED: "1",
 		GIT_CONFIG_GLOBAL: gitconfig,
@@ -1103,19 +1035,6 @@ async function sayServer(server: "ended" | "back" | "given_up" | "fails") {
 	} finally {
 		socket.destroy()
 		close()
-	}
-}
-
-/** Gives a server that was started again the tokens that the user saved since the start. */
-async function renew(password: string, signal: AbortSignal) {
-	try {
-		const patience = new Patience(signal)
-		const { found: github } = await token(patience)
-		if (github) await giveToken("take_github_token", { token: github }, password, signal)
-		const { found, agents } = await passToken(patience)
-		if (found) await handOver({ token: found, ...(agents !== undefined && { agents }) }, password, signal)
-	} catch (problem) {
-		if (!signal.aborted) console.error(`Tokens that were saved since the start may be missing: ${(problem as Error).message}`)
 	}
 }
 
@@ -1218,14 +1137,8 @@ async function ask<T>(path: string, password: string, signal?: AbortSignal): Pro
 	return ((await response.json()) as { data: T }).data
 }
 
-/** Gives the plugin for setups the agents' token for Proton Pass. Not in the server's surroundings, which every MCP server gets
- * too, and in no file. The plugin keeps it in memory. */
-function handOver(input: { token: string; agents?: string }, password: string, signal: AbortSignal) {
-	return giveToken("take_sign_in", input, password, signal)
-}
-
-/** Gives the plugin for setups a token by one of its methods. */
-async function giveToken(method: "take_sign_in" | "take_github_token", input: object, password: string, signal: AbortSignal) {
+/** Calls the plugin for setups. Only whoever has the server's password can. */
+async function callSetups(method: string, input: object, password: string, signal: AbortSignal): Promise<unknown> {
 	const query = new URLSearchParams({ "location[directory]": project })
 	const end = Date.now() + ANSWER_MS
 	let response: Response
@@ -1236,29 +1149,13 @@ async function giveToken(method: "take_sign_in" | "take_github_token", input: ob
 			headers: { authorization: `Basic ${btoa(`opencode:${password}`)}`, "content-type": "application/json" },
 			body: JSON.stringify({ input }),
 		})
-		if (response.ok) return
+		if (response.ok) return response.json()
 		// The plugin still starts in this folder.
 		if (((await response.json().catch(() => ({}))) as { type?: string }).type !== "rpc.unavailable") break
 		await Bun.sleep(100)
 	} while (Date.now() < end)
-	const what = method === "take_sign_in" ? "agents' token for Proton Pass" : "token for GitHub"
-	throw new Problem(`The server didn't take the ${what}. It answered ${response.status}. Its log is in ${log}`)
-}
-
-/** Whether the server has a token for GitHub now. When it doesn't say so, it is taken for not. */
-async function hasGitHub(password: string) {
-	const query = new URLSearchParams({ "location[directory]": project })
-	try {
-		const response = await fetch(`${url}/api/rpc/projectile-committing.setups/version?${query}`, {
-			method: "POST",
-			signal: AbortSignal.timeout(ANSWER_MS),
-			headers: { authorization: `Basic ${btoa(`opencode:${password}`)}`, "content-type": "application/json" },
-			body: JSON.stringify({ input: {} }),
-		})
-		return ((await response.json()) as { output?: { github?: boolean } }).output?.github === true
-	} catch {
-		return false
-	}
+	const what = { take_sign_in: "the agents' token for Proton Pass", take_github_token: "the token for GitHub" }[method] ?? `"${method}"`
+	throw new Problem(`The server didn't take ${what}. It answered ${response.status}. Its log is in ${log}`)
 }
 
 /** Waits for the server, and makes sure that it has the roles and their tools. OpenCode itself starts without them. */
@@ -1308,18 +1205,22 @@ interface RunOptions {
 	signal?: AbortSignal
 	/** The program starts others, and `signal` ends them too. It can't ask anything in the terminal then. */
 	group?: boolean
+	/** It can't read what is typed in the terminal, because something else does. */
+	silent?: boolean
+	/** Where the program is, when it isn't to be looked for by its name. */
+	program?: string
 }
 
 async function run(command: string[], options: RunOptions) {
 	options.signal?.throwIfAborted()
 	// Without a signal, Ctrl+C in the terminal has to reach the program.
 	const group = options.group === true && options.signal !== undefined
-	const child = Bun.spawn(command, {
+	const child = Bun.spawn([options.program ?? command[0]!, ...command.slice(1)], {
 		cwd: options.cwd,
 		signal: group ? undefined : options.signal,
 		detached: group,
 		env: options.env ?? process.env,
-		stdin: "inherit",
+		stdin: options.silent ? "ignore" : "inherit",
 		stdout: options.capture ? "pipe" : "inherit",
 		stderr: desktop ? "pipe" : "inherit",
 		timeout: options.limit,
