@@ -26,7 +26,7 @@ use crate::phones::{self, Access, Pairing, Phones, Stage};
 use crate::policy;
 use crate::sounds::{self, Speaker};
 use crate::tracker::{self, Tracker};
-use crate::windows::{self, About, Problem, Said, Server, Told, Who, Windows};
+use crate::windows::{self, About, Looked, Problem, Said, Server, Told, Who, Windows};
 
 /// What this program acts on.
 pub struct Outside {
@@ -151,6 +151,25 @@ struct Rule {
     text: String,
 }
 
+/// What was heard of the limits. The plans themselves are in the store. All times are by the steady clock.
+#[derive(Default)]
+struct Limits {
+    /// When the harness was asked last, and with what.
+    asked: Option<(Ticket, Time)>,
+    /// Something came for that. A refusal after it is about the rest.
+    answered: bool,
+    /// Until when its answer may not be whole. `None`: nothing came yet.
+    whole: Option<Time>,
+    /// When they were read last.
+    read: Option<Time>,
+    /// Why some of them couldn't be read then.
+    missing: Option<String>,
+    /// Why none could be read since.
+    refused: Option<String>,
+    /// Who waits for the answer.
+    wanted: HashSet<Who>,
+}
+
 /// A reminder that the desktop was asked to show.
 struct Reminding {
     /// When it was due.
@@ -230,7 +249,7 @@ pub struct Service {
     awake: bool,
     /// When an agent worked the last time.
     worked: Option<Time>,
-    looked_for_limits: Option<Time>,
+    limits: Limits,
     looked_for_versions: Option<Time>,
     /// What the harness was asked for beside letters, to say what it refused.
     asked: HashMap<Ticket, &'static str>,
@@ -293,7 +312,7 @@ impl Service {
             rests: false,
             awake: false,
             worked: None,
-            looked_for_limits: None,
+            limits: Limits::default(),
             looked_for_versions: None,
             asked: HashMap::new(),
             reminding: HashMap::new(),
@@ -375,6 +394,7 @@ impl Service {
         }
         self.rest();
         self.look_for_news(now);
+        self.say_limits(now);
         self.play(now);
         self.forget_old(now);
         self.keep();
@@ -395,11 +415,12 @@ impl Service {
                 Letter::Waits { until } => Some(*until),
             }));
             if !self.rests {
-                due.extend(self.looked_for_limits.map(|at| at + policy::LIMITS_EVERY));
+                due.extend(self.limits.asked.map(|(_, at)| at + policy::LIMITS_EVERY));
                 let versions = self.looked_for_versions.filter(|_| self.settings.look_for_updates);
                 due.extend(versions.map(|at| at + policy::VERSIONS_EVERY));
             }
         }
+        due.extend(self.limits.whole.filter(|_| !self.limits.wanted.is_empty()));
         due.extend(self.saving.values().flatten().filter(|at| **at > now));
         due.extend(self.rules_again);
         due.extend(self.server_said);
@@ -1493,6 +1514,12 @@ impl Service {
         match &update {
             Update::Refused { ticket, why } => {
                 let looks = self.looks.iter().find(|(_, look)| look.older == Some(*ticket));
+                if self.limits.asked.is_some_and(|(asked, _)| asked == *ticket) {
+                    let why_not =
+                        if self.limits.answered { &mut self.limits.missing } else { &mut self.limits.refused };
+                    *why_not = Some(why.words().to_owned());
+                    self.limits.whole = Some(now);
+                }
                 if let Some(letter) = self.letter(*ticket) {
                     self.refused(letter, why, now);
                 } else if let Some(session) = looks.map(|(session, _)| session.clone()) {
@@ -1569,7 +1596,12 @@ impl Service {
             }
             Update::Older { session, .. } => self.found(&session, false, now),
             Update::MessagesFailed { session, .. } => self.found(&session, true, now),
-            Update::Limits(plans) => self.tell_windows(&Told::Limits(plans)),
+            Update::Limits(plans) => {
+                let limits = &mut self.limits;
+                (limits.answered, limits.whole, limits.read) = (true, Some(now + policy::LIMITS_WHY), Some(now));
+                (limits.missing, limits.refused) = (None, None);
+                self.tell_windows(&Told::Limits(plans));
+            }
             Update::Versions(versions) => {
                 self.versions = Some(versions.clone());
                 self.tell_windows(&Told::Versions(versions));
@@ -2207,15 +2239,44 @@ impl Service {
             return;
         }
         let due = |looked: Option<Time>, every: Time| looked.is_none_or(|at| now - at >= every);
-        if due(self.looked_for_limits, policy::LIMITS_EVERY) {
-            self.looked_for_limits = Some(now);
-            let ticket = self.outside.agents.send(Command::Limits);
-            self.asked.insert(ticket, "The limits couldn't be read");
+        if due(self.limits.asked.map(|(_, at)| at), policy::LIMITS_EVERY) {
+            self.look_for_limits(now);
         }
         if self.settings.look_for_updates && due(self.looked_for_versions, policy::VERSIONS_EVERY) {
             self.looked_for_versions = Some(now);
             let ticket = self.outside.agents.send(Command::Versions);
             self.asked.insert(ticket, "New versions couldn't be looked for");
+        }
+    }
+
+    fn look_for_limits(&mut self, now: Time) {
+        let ticket = self.outside.agents.send(Command::Limits);
+        self.asked.insert(ticket, "The limits couldn't be read");
+        // What was refused before stays true until an answer comes.
+        (self.limits.asked, self.limits.answered, self.limits.whole) = (Some((ticket, now)), false, None);
+    }
+
+    /// Somebody wants to know them now. They are read again only when the last time was a while ago, also when that failed,
+    /// and all who ask meanwhile wait for the same answer.
+    fn want_limits(&mut self, who: Who, now: Time) {
+        self.limits.wanted.insert(who);
+        let keeps = if self.limits.whole.is_some() { policy::LIMITS_KEPT } else { policy::LIMITS_TAKE };
+        if self.limits.asked.is_none_or(|(_, at)| now - at >= keeps) {
+            self.look_for_limits(now);
+        }
+    }
+
+    /// Tells those who want to know, once the answer is whole.
+    fn say_limits(&mut self, now: Time) {
+        if self.limits.whole.is_none_or(|at| at > now) || self.limits.wanted.is_empty() {
+            return;
+        }
+        let Limits { read, missing, refused, .. } = &self.limits;
+        let plans = self.store.plans.clone().filter(|_| read.is_some());
+        let age = read.map(|at| now - at);
+        let looked = Told::Looked(Looked { plans, age, missing: missing.clone(), refused: refused.clone() });
+        for who in std::mem::take(&mut self.limits.wanted) {
+            self.outside.windows.tell(who, &looked);
         }
     }
 
@@ -2319,12 +2380,14 @@ impl Service {
                 }
             }
             windows::News::Said(who, Said::Talks(talks)) => self.windows.entry(who).or_default().talks = talks,
+            windows::News::Said(who, Said::Limits) => self.want_limits(who, now),
             windows::News::Said(_, Said::Chose { key, choice }) => self.chosen(&key, &choice),
             windows::News::Said(_, Said::Server(server)) => self.hear_server(server, now),
             windows::News::Said(who, Said::Paired { id, name, at }) => {
                 self.paired(who, &id, Pairing::new(&name, at, self.wall), now);
             }
             windows::News::Left(who) => {
+                self.limits.wanted.remove(&who);
                 let left = self.windows.remove(&who);
                 // What still waits there was seen, but now nothing shows it any more.
                 if left.is_some_and(|window| !window.shows.is_empty() || window.focused) {

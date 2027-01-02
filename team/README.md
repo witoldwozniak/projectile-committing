@@ -236,6 +236,7 @@ change the tests' workflow file.
 | `config/pull-requests/` | `review_pull` and `merge_pull`. `rules.ts` decides, `github.ts` talks to GitHub, and `config/tasks/manager.ts` tries a merge again that waits for its tests |
 | `config/links/` | A link inside a project counts as what it leads to, and a search gives out nothing that reading asks about, in every conversation ([its README](config/links/README.md)) |
 | `config/claude-names/` | The models of a Claude subscription have their version in their names |
+| `config/usage/` | `usage_look`, with which the coordinator, and no other role, sees what is used of each limit. It gets what the program that delivers to agents has read for the app (`ask.ts`), and passes on no program's own words, which may name an account (`words.ts`) |
 | `config/canvas/` | `canvas_show`, `canvas_close`, `canvas_look` and `canvas_read`, and what the window asks. The calls are in [format/](../format/README.md). `layout.ts` splits the canvas, `files.ts` says which files may be shown, `shares.ts` knows which terminals the user shares with the agent, `store.ts` keeps each canvas in OpenCode's plugin storage |
 | `front/` | Git for the server, which starts no program that only a repository names ([its README](front/README.md)) |
 | `config/test-server.ts` | A real OpenCode server for the tests |
