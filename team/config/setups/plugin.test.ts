@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Direnv } from "./direnv.ts"
 import * as judging from "./judge.ts"
+import { withFloor } from "./floor.ts"
 import { dataFolder } from "./setup.ts"
 import { Settings } from "./settings.ts"
 
@@ -29,7 +30,8 @@ async function started(broken?: string) {
 	const hooks = new Map<string, (event: any) => unknown>()
 	const methods: Record<string, (input: unknown, context: unknown) => Promise<unknown>> = {}
 	const order: string[] = []
-	const breaks = { part: broken }
+	const breaks: { part?: string; waits?: Promise<void> } = { part: broken }
+	const agents = [{ id: "build", permissions: [{ action: "*", resource: "*", effect: "allow" }] }]
 	/** What is registered now. */
 	const there: string[] = []
 	const registered = (name: string) => {
@@ -48,14 +50,21 @@ async function started(broken?: string) {
 	}
 	const domain = (name: string) => ({
 		hook: async (event: string, run: (event: any) => unknown) => (fails(`${name}.${event}`), add(`${name}.${event}`, run), registered(`${name}.${event}`)),
-		transform: async () => (fails(`${name}.transform`), registered(`${name}.transform`)),
+		transform: async () => (fails(`${name}.transform`), await breaks.waits, registered(`${name}.transform`)),
 		reload: async () => {},
-		list: async () => ({ data: [{ id: "build", permissions: [{ action: "*", resource: "*", effect: "allow" }] }] }),
+		list: async () => ({ data: agents }),
 	})
 	const context = {
 		location: { directory: home, project: { id: "one", canonical: home } },
 		storage: { scan: async () => ({ entries: [] }), get: async (key: string) => (fails("storage"), kept.get(key)), set: async (key: string, value: unknown) => (fails("storage"), void kept.set(key, value)), remove: async () => {} },
-		...Object.fromEntries(["tool", "permission", "shell", "command", "worktree", "mcp", "skill", "agent"].map((name) => [name, domain(name)])),
+		...Object.fromEntries(["tool", "permission", "shell", "command", "worktree", "mcp", "skill"].map((name) => [name, domain(name)])),
+		agent: {
+			list: async () => (fails("agent.list"), { data: agents }),
+			transform: async (change: (editor: object) => void) => {
+				fails("agent.transform")
+				change({ list: () => agents, update: (id: string, by: (agent: object) => void) => by(agents.find((one) => one.id === id)!) })
+			},
+		},
 		session: { ...domain("session"), get: async () => ({ agent: "build" }) },
 		experimental: { automation: { list: async () => (fails("automation.list"), []) } },
 		event: { subscribe: async function* () {} },
@@ -74,7 +83,7 @@ async function started(broken?: string) {
 		return event
 	}
 	const look = () => methods.look!({}, { error: (_: string, message: string) => new Error(message) })
-	return { stop, begin, decide, look, order, breaks, there, hooks }
+	return { agents, stop, begin, decide, look, order, breaks, there, hooks }
 }
 
 test("what decides is there before all else", async () => {
@@ -117,6 +126,46 @@ test("a call that waited for the start meets what the start brought", async () =
 	const why = await Promise.resolve(begin("opencode_session_prompt", { sessionID: "ses_other", prompt: "x" })).then(() => "it ran", (problem: Error) => problem.message)
 	expect(why).toContain("What that thread may do can't be told")
 	stop()
+}, 15_000)
+
+test("what keeps the rule from outside in place is said, and the next call takes it away", async () => {
+	const before = process.env.OPENCODE_CONFIG_CONTENT
+	process.env.OPENCODE_CONFIG_CONTENT = withFloor()
+	try {
+		for (const broken of ["agent.list", "agent.transform"]) {
+			const { stop, agents, begin, look, breaks } = await started(broken)
+			// It comes late, when nobody waits for it any more.
+			agents[0]!.permissions.push(JSON.parse(withFloor()).permissions[0])
+			await Bun.sleep(20)
+			const call = () => Promise.resolve(begin("canvas_show", { file: "a.md" })).then(() => "it ran", (problem: Error) => problem.message)
+			expect([broken, await call()]).toEqual([broken, expect.stringMatching(new RegExp(`nothing is allowed: .*${broken} is broken.*Tell the user`))])
+			expect([broken, ((await look()) as { problems: string[] }).problems[0]]).toEqual([broken, expect.stringContaining(`${broken} is broken`)])
+			breaks.part = undefined
+			expect([broken, await call(), agents[0]!.permissions.length]).toEqual([broken, "it ran", 1])
+			stop()
+		}
+	} finally {
+		if (before === undefined) delete process.env.OPENCODE_CONFIG_CONTENT
+		else process.env.OPENCODE_CONFIG_CONTENT = before
+	}
+}, 15_000)
+
+test("while a start is tried again, no other one begins", async () => {
+	const { order: usual, stop: end } = await started()
+	const { stop, begin, breaks, order } = await started("command.transform")
+	const go = Promise.withResolvers<void>()
+	Object.assign(breaks, { part: undefined, waits: go.promise })
+	await Bun.sleep(3100)
+	const first = begin("canvas_show", { file: "a.md" })
+	await Bun.sleep(3100)
+	const second = begin("canvas_show", { file: "a.md" })
+	await Bun.sleep(20)
+	go.resolve()
+	await Promise.all([first, second])
+	const starts = (parts: string[]) => parts.filter((part) => part === "command.transform").length
+	expect([starts(order), starts(usual)]).toEqual([2, 1])
+	stop()
+	end()
 }, 15_000)
 
 test("a start that failed is tried again once its cause is gone, and leaves nothing twice", async () => {

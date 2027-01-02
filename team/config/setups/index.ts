@@ -11,7 +11,7 @@ import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
 import { denied, deniedInside, type Rule } from "./denied.ts"
 import { Direnv, type Envrc, shown } from "./direnv.ts"
-import { lift } from "./floor.ts"
+import { Floor } from "./floor.ts"
 import { Forms } from "./forms.ts"
 import { changes, isKept, names, PERHAPS, WHY, writesGuarded } from "./guard.ts"
 import { holding } from "./holding.ts"
@@ -112,8 +112,10 @@ const plugin: Plugin.Plugin = {
 		let failed: string | undefined
 		let starting: Promise<void> | undefined
 		let tried = 0
+		/** Two starts at once would register everything twice. */
+		let trying = false
 		const started = async () => {
-			if (failed && Date.now() - tried >= AGAIN_MS) void attempt()
+			if (failed && !trying && Date.now() - tried >= AGAIN_MS) void attempt()
 			await Promise.race([starting, Bun.sleep(START_MS)])
 			return failed ?? "it hasn't started yet. Try again"
 		}
@@ -127,16 +129,19 @@ const plugin: Plugin.Plugin = {
 		/** Some tools ask for no permission, so each one is stopped here too. OpenCode asks only the hooks that were there when the call
 		 * began, so this one stays, and the start says what it does. */
 		let gated = false
+		const floor = new Floor(ctx)
 		const gate = async () => {
 			if (gated) return
 			await ctx.tool.hook("execute.before", async (event) => {
 				const why = before ? undefined : await started()
 				if (!before) throw new Error(nothing(why))
+				const held = await floor.holds()
+				if (held) throw new Error(nothing(held))
 				return before(event)
 			})
 			gated = true
-			// From here on these two decide, and the rule that denies everything can go. Until it has, that one holds.
-			void lift(ctx).catch((problem) => console.error("setups: agents may do nothing in this folder:", problem))
+			// From here on these two decide, and the rule from outside can go. When that fails, the next call tries it again and says why.
+			void floor.lift().catch((problem) => console.error("setups: the rule from outside still holds in this folder:", problem))
 		}
 		// When this fails, the start below tries it again, and says why.
 		await gate().catch(() => {})
@@ -610,7 +615,8 @@ const plugin: Plugin.Plugin = {
 				// A thread begins, or goes on after the server was started again: its secrets are read now.
 				if (!told.has(sessionID)) secrets.forget()
 				void endsSoon(sessionID).catch((problem) => console.error("setups: the user isn't told that the agents' token ends:", problem instanceof Error ? problem.message : problem))
-				await Promise.all([switching(), tell(sessionID)]).catch((problem) => console.error("setups: a thread wasn't told of its setup:", problem))
+				// While the rule from outside holds, OpenCode leaves out tools that the agent has.
+				await Promise.all([floor.holds(), switching(), tell(sessionID)]).catch((problem) => console.error("setups: a thread wasn't told of its setup:", problem))
 			}))
 
 			keep(await ctx.tool.transform((tools) => {
@@ -647,7 +653,8 @@ const plugin: Plugin.Plugin = {
 
 			const lookAround = async () => {
 				await switching()
-				const problems = [...(await settings.problems()), ...(commandProblem ? [commandProblem] : [])]
+				const held = await floor.holds()
+				const problems = [...(held ? [`Agents may do nothing in this folder but what their own rules allow: ${hidden(held, hiding())}. This tries again by itself.`] : []), ...(await settings.problems()), ...(commandProblem ? [commandProblem] : [])]
 				let envrc: Envrc | undefined
 				try {
 					envrc = (await environment(directory, process.env)).envrc
@@ -713,6 +720,7 @@ const plugin: Plugin.Plugin = {
 		let stop: (() => void) | undefined
 		const attempt = () => {
 			tried = Date.now()
+			trying = true
 			starting = (async () => {
 				const registrations: Registration[] = []
 				try {
@@ -724,6 +732,8 @@ const plugin: Plugin.Plugin = {
 					prepare = undefined
 					// What this start did would be there twice after the next one.
 					for (const registration of registrations) await registration.dispose()
+				} finally {
+					trying = false
 				}
 			})()
 			return starting
