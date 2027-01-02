@@ -8,19 +8,12 @@ import { until, World } from "./stand-ins.ts"
 
 const LIMIT = 60_000
 let world: World
-let window: ReturnType<typeof setInterval>
 beforeAll(async () => {
 	world = await World.start({ request_minutes: 0.05, check_every_seconds: 1, nudges: 1 })
 	world.quiet()
-	window = setInterval(() => void (open && rpc("requests", {}).catch(() => {})), 500)
 }, 90_000)
-afterAll(async () => {
-	clearInterval(window)
-	await world?.stop()
-})
+afterAll(() => world?.stop())
 
-/** Whether a window is there, which says so all the time. */
-let open = true
 const rpc = (method: string, input: object) => world.call("POST", `rpc/projectile-committing.tasks/${method}?location%5Bdirectory%5D=${encodeURIComponent(world.home)}`, { input })
 const told = async () => (await rpc("requests", {})).output as { waits: { id: string; until: number }[]; denied: any[] }
 const deniedIn = async (root: string) => (await told()).denied.filter((one) => one.root === root)
@@ -154,21 +147,25 @@ test("what is forbidden stays forbidden after a yes", async () => {
 	expect(existsSync(join(folder, "gone"))).toBe(false)
 }, LIMIT)
 
-test("the time begins anew after a restart, doesn't count without a window, and the line stays", async () => {
+test("a request is denied while no window asks for anything", async () => {
+	const { folder } = await world.project("closed")
+	const session = await world.session(folder, "builder", asking)
+	await world.say(session, shell("touch unseen"), { text: "I go on with the rest." })
+	await world.idle(session)
+	expect((await world.steps(session)).at(-1).state.error.message).toContain(AWAY)
+	expect(await deniedIn(session)).toMatchObject([{ about: "touch unseen", same: true }])
+}, LIMIT)
+
+test("after a restart the line stays, and a yes has the agent ask once more", async () => {
 	const { folder } = await world.project("restart")
 	const session = await world.session(folder, "builder", asking)
 	await world.say(session, shell("touch before"))
 	await until("it to be denied", async () => (await deniedIn(session)).length === 1)
-	open = false
-	try {
-		await world.kill()
-		await world.serve()
-		// The plugin starts when somebody asks.
-		await until("the line", async () => (await rpc("requests", {})).output !== undefined)
-		expect(await deniedIn(session)).toMatchObject([{ about: "touch before", same: false }])
-	} finally {
-		open = true
-	}
+	await world.kill()
+	await world.serve()
+	// The plugin starts when somebody asks.
+	await until("the line", async () => (await rpc("requests", {})).output !== undefined)
+	expect(await deniedIn(session)).toMatchObject([{ about: "touch before", same: false }])
 	world.answer("The user is asked once more", shell("touch before"))
 	await rpc("answer", { id: (await deniedIn(session))[0].id, allow: true })
 	await until("the request", async () => (await told()).waits.length === 1)

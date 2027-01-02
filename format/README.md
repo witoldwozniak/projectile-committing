@@ -417,7 +417,7 @@ answered with `rpc.unavailable` while the plugin starts there.
 
 The plugin for tasks (`team/config/tasks/lapses.ts`) denies a request for permission that nobody answers. A window calls
 `POST /api/rpc/projectile-committing.tasks/requests` with an empty `input` about every ten seconds while it is open. The time of a
-request counts only then, and stops when no call came for thirty seconds. The answer is `told` in `tasks/requests.json`: `waits` has
+request counts without that too. The answer is `told` in `tasks/requests.json`: `waits` has
 each request with the time at which it is denied, in milliseconds since 1970, and `denied` those that were, until the user
 answers. `root` is the conversation that goes on, and `session` the one that asked, which can be a subagent of it. `about` is all that
 the step does. Without `same`, a yes has the agent ask once more. The event `rpc.projectile-committing.tasks.requests` brings the

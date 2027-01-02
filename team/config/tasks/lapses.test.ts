@@ -4,7 +4,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { type Asked, type Lapsed, Lapses, Refusal, SEEN_MS, TICK_MS } from "./lapses.ts"
+import { type Asked, type Lapsed, Lapses, Refusal, TICK_MS } from "./lapses.ts"
 
 const LIMIT = 60_000
 const folder = mkdtempSync(join(tmpdir(), "projectile-committing-lapses-"))
@@ -54,12 +54,11 @@ beforeEach(async () => {
 	await lapses.tick()
 })
 
-/** Time passes while a window is open, unless it says otherwise. */
-async function pass(ms: number, { open = true } = {}) {
+/** Time passes. No window asks for anything meanwhile. */
+async function pass(ms: number) {
 	for (let left = ms; left > 0; left -= TICK_MS) {
 		clock.running += TICK_MS
 		clock.day += TICK_MS
-		if (open) await lapses.seen()
 		await lapses.tick()
 	}
 }
@@ -105,15 +104,17 @@ test("the window is told what the example says", async () => {
 	expect({ waits: is.waits.map((one) => ({ ...one, until })), denied: is.denied.map((one) => ({ ...one, at })) }).toEqual(told)
 })
 
-test("the time doesn't count while no window is open", async () => {
-	await asks("git push")
-	await pass(LIMIT / 4)
-	await pass(LIMIT * 10, { open: false })
+test("the time counts the same whether or not a window is open", async () => {
+	const { id } = await asks("git push")
+	await pass(LIMIT / 2)
+	// One opens, and closes again.
+	expect((await lapses.all()).waits).toEqual([{ id, until: clock.day + LIMIT / 2 }])
+	await pass(LIMIT / 2 - TICK_MS)
 	expect(denied).toEqual([])
-	const { until } = lapses.told().waits[0]!
-	expect(until - clock.day).toBeGreaterThanOrEqual((LIMIT * 3) / 4 - SEEN_MS - TICK_MS)
-	await pass((LIMIT * 3) / 4)
+	await pass(TICK_MS)
 	expect(denied).toHaveLength(1)
+	// The next one that opens shows it.
+	expect((await lapses.all()).denied.map((one) => one.id)).toEqual([id])
 })
 
 test("a clock that jumps and a computer that slept deny nothing early", async () => {
@@ -122,7 +123,6 @@ test("a clock that jumps and a computer that slept deny nothing early", async ()
 	await pass(TICK_MS)
 	expect(denied).toEqual([])
 	clock.running += 24 * 3_600_000
-	await lapses.seen()
 	await lapses.tick()
 	expect(denied).toEqual([])
 	clock.day -= 48 * 3_600_000
@@ -288,7 +288,7 @@ test("after a restart the line is there, and a yes has the agent ask once more",
 	const { id } = await asks("git push")
 	await pass(LIMIT)
 	lapses = make()
-	expect((await lapses.seen()).denied).toMatchObject([{ id, about: "git push", same: false }])
+	expect((await lapses.all()).denied).toMatchObject([{ id, about: "git push", same: false }])
 	await lapses.answer(id, true)
 	expect(heard).toMatchObject([{ allowed: true, same: false }])
 	expect(await lapses.judge(step("git push"))).toBeUndefined()

@@ -212,8 +212,8 @@ pub enum Command {
         request: String,
         answer: Answer,
     },
-    /// A window is open from now on, where the user sees what waits. Only then does the time count after which a request is
-    /// denied that nobody answers. [`Update::Overdue`] says when that is.
+    /// A window is open from now on, where the user sees what waits. [`Update::Overdue`] says when a request is denied that
+    /// nobody answers. That time counts without a window too.
     Attend,
     /// Answers a request that was denied because nobody answered it in time ([`crate::Denied`]). With `allow` the agent may do
     /// exactly that once, and goes on.

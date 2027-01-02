@@ -26,6 +26,7 @@
 				"nudges": 2,
 				"answer_minutes": 30,
 				"request_minutes": 30,
+				"command_minutes": 60,
 				"restarts_a_day": 10,
 				"last_words_seconds": 60,
 				"knock_after_seconds": [30, 30, 30, 60, 120, 180],

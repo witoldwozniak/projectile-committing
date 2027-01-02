@@ -65,7 +65,7 @@ const plugin: Plugin.Plugin = {
 		const home = ctx.location.project.canonical === "/" ? ctx.location.directory : ctx.location.project.canonical
 
 		const rpc = await ctx.rpc.register(RPC, {
-			requests: async () => (await manager.lapses.seen()) as any,
+			requests: async () => (await manager.lapses.all()) as any,
 			answer: async (input, { error }) => {
 				const { id, allow } = input as unknown as { id: string; allow: boolean }
 				try {
@@ -352,6 +352,7 @@ const plugin: Plugin.Plugin = {
 
 		// A Worker that stops without ending its task is asked about it before it goes to sleep.
 		await ctx.session.hook("experimental.idle", async ({ sessionID, background }) => {
+			await manager.leaves(sessionID, background).catch((problem) => console.error("tasks: what a Worker has in the background isn't known:", words(problem)))
 			if (!manager.tracker.runs) return
 			await manager.settle(sessionID, background.length > 0).catch((problem) => console.error("tasks: a Worker wasn't asked how its task ended:", words(problem)))
 		})

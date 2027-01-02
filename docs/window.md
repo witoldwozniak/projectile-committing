@@ -10,7 +10,7 @@ become in the [plan](plan.md).
   isn't there, and "Nothing needs you." stands there only when nothing waits, nothing went wrong and no report asks for
   something. After an answer in a conversation, a line above its text box leads to what needs you next.
 - **Requests that you don't answer.** A request says until when it waits, such as "Denied at 14:30 if you don't answer". After 30
-  minutes with the app open, it is denied and the agent goes on with the rest. What was denied then stands under
+  minutes, also with the window closed, it is denied and the agent goes on with the rest. What was denied then stands under
   "Needs you" and above the text box of its conversation, with "Allow" and "No", those of one agent together. "Allow" has the agent do exactly
   that once. Where it says so, the agent asks once more first. A long one has "Show all" in place of "Allow" until you have opened it.
 - **The lists behind Home.** Everything else is one click away, on a line with its name: Tasks, What happened, Reports,
@@ -167,9 +167,12 @@ become in the [plan](plan.md).
   from about 1000 points and three from about 1600. A section stays whole, and you read down a column and then down the
   next one. Home with its lists and the settings always have one column.
 - **Sharing a terminal.** An agent can't read the terminals on the display until you share one with "Share with the agent" above it.
-  The agent of that conversation can then read what stands there, what you can scroll back to and what comes, also passwords and
-  keys. It can't type there. The line above the terminal says that it is shared until you press "Stop sharing", close
-  its tab or the window, or its program ends. After a restart it is private again.
+  One click is enough, and nothing asks first. The agent of that conversation can then read what the terminal shows now, all that
+  you can scroll back to, and what comes until you stop. That can include passwords and keys. What it reads goes to its AI
+  provider and stays in the conversation. It can't type there. The line above the terminal says that it is shared until you press
+  "Stop sharing" in the same place, close its tab or the window, or its program ends. A double click counts as one click, and one
+  right after the button came or moved doesn't count. When sharing or stopping fails, the app says so. After
+  a restart it is private again.
 - **Notes.** While the program that [delivers to agents](../crates/delivery/README.md) runs, small notes in the window say
   what happened elsewhere, instead of the system's notifications. One that asks something has the answers as buttons, and
   waits on Home too until it is answered. When nothing is heard of that program for ten seconds, the window says that

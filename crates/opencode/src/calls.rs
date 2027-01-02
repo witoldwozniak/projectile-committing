@@ -105,7 +105,7 @@ pub(crate) enum What {
     Details {
         session: String,
     },
-    /// Tells the plugin for tasks after `after` that a window is open, and asks what becomes of requests that nobody answers.
+    /// Asks the plugin for tasks after `after` what becomes of requests that nobody answers.
     Attend {
         after: Duration,
     },

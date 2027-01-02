@@ -50,7 +50,7 @@ interface Call {
 interface Waiting {
 	asked: Asked
 	root: string
-	/** For how long it could be seen, in milliseconds. */
+	/** For how long it waits, in milliseconds. */
 	waited: number
 }
 
@@ -88,8 +88,6 @@ interface Around {
 /** How often the time is looked at, and the most that one look adds: a computer that slept, or a clock that jumped, adds no more. */
 export const TICK_MS = 1000
 const MOST_MS = 5 * TICK_MS
-/** A window says every ten seconds that it is there. */
-export const SEEN_MS = 30_000
 /** The window is told anew when the time at which a request is denied moved by this much. */
 const MOVED_MS = 20_000
 /** The most of a request that is shown. What is longer is asked for again. */
@@ -121,7 +119,6 @@ export class Lapses {
 	#told = new Map<string, number>()
 	#loaded: Promise<void> | undefined
 	#last: number | undefined
-	#seen: number | undefined
 	/** When the user last did something, by the same clock. */
 	#back = Number.NEGATIVE_INFINITY
 
@@ -129,9 +126,8 @@ export class Lapses {
 
 	// What happens
 
-	/** A window is open, so what waits can be seen. */
-	async seen(): Promise<Told> {
-		this.#seen = this.around.running()
+	/** What a window shows, also of what was denied before a restart. */
+	async all(): Promise<Told> {
 		await this.#load()
 		return this.told()
 	}
@@ -211,12 +207,12 @@ export class Lapses {
 
 	// The time
 
-	/** Adds the time since the last look to all that wait, and denies what waited long enough. */
+	/** Adds the time since the last look to all that wait, and denies what waited long enough. Agents work without a window too, so
+	 * the time counts whether or not one is open. */
 	async tick() {
 		const now = this.around.running()
 		const passed = Math.min(Math.max(now - (this.#last ?? now), 0), MOST_MS)
 		this.#last = now
-		if (this.#seen === undefined || now - this.#seen > SEEN_MS) return
 		for (const waiting of this.#waits.values()) waiting.waited += passed
 		const limit = this.around.limit()
 		const late = [...this.#groups().values()].filter((group) => group.every(({ asked, waited }) => waited >= limit && !this.#busy.has(asked.id)))

@@ -811,7 +811,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 state.terminals.gap();
-                state.sharing.gap();
+                share::gap(s);
             }
             restore(s);
             read(s);
@@ -848,6 +848,8 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             {
                 state.web.allow(session, &side.open);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            let problem = share::answered(s, *ticket, answer.as_ref().map(|_| ())).unwrap_or(problem);
             problem.into_iter().for_each(|problem| s.say(problem));
         }
         Update::Display { ticket: None, session, answer } => {
@@ -993,7 +995,7 @@ pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     shown::note(s);
     let changed = changes::poll(s) | prepare(s, tx);
     #[cfg(not(target_arch = "wasm32"))]
-    share::poll(s, tx);
+    let changed = share::poll(s, tx) | changed;
     // After the terminals were attached to.
     opened::poll(s, tx);
     shown::keep(s);
@@ -1152,7 +1154,7 @@ pub const BESIDE: &str = "display-beside";
 /// The window closes: asks for what rests to be saved at once. Go on calling [`hear`] while [`saving`], but not for long.
 pub fn quit<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     #[cfg(not(target_arch = "wasm32"))]
-    share::quit(s);
+    share::quit(s, tx);
     s.display_mut().files.hurry();
     files::save(s, tx);
 }

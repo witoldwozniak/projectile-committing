@@ -161,7 +161,7 @@ struct Guards {
     failed: HashSet<String>,
 }
 
-/// How often the plugin for tasks hears that a window is open. It takes one for closed after thirty seconds.
+/// How often the plugin for tasks is asked what becomes of requests that nobody answers. It also says so when that changes.
 const ATTENDS: Duration = Duration::from_secs(10);
 /// The time at which a request is denied is told anew when it moved by this much, in milliseconds.
 const MOVED: Time = 20_000;
@@ -1376,7 +1376,7 @@ impl Opencode {
         }
     }
 
-    /// The plugin for tasks heard that a window is open, or didn't. It hears it again and again.
+    /// The plugin for tasks said what becomes of requests that nobody answers, or didn't. It is asked again and again.
     fn attended(&mut self, told: Result<Value, WireError>) {
         match told {
             Ok(told) => self.overdue(&told),

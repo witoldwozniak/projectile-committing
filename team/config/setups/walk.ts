@@ -10,13 +10,16 @@ import { FED, HOLE, read, type Simple, type Word } from "./read.ts"
 export type Step =
 	| {
 			kind: "command"
+			/** None, when all it does is to set variables or to write to a file. */
 			words: Word[]
 			/** Its words are only words, or options of its own: no other command stands in them. */
 			speaks: boolean
 			/** The same for this use of a program that can also start others: `git push origin fix/gh`. */
 			names: boolean
-			/** It writes to a file, or sets variables in front. */
+			/** It writes to a file, or reads one, beside what its words say. */
 			writes: boolean
+			/** The variables that are set in front. */
+			sets: { name: string; value: Word }[]
 			/** It puts more words behind the last one. */
 			more: boolean
 	  }
@@ -86,12 +89,14 @@ export function walk(source: string, reading: Reading, depth = 0): Step[] {
 /** What a word names as a program, when that is certain. */
 export const programOf = (word: Word) => (word.sure ? basename(word.text).toLowerCase() : undefined)
 
-function within({ words, input, redirects, assigns }: Simple, reading: Reading, depth: number): Step[] {
+function within({ words, input, redirects, assigns, values, names }: Simple, reading: Reading, depth: number): Step[] {
 	const [head, ...rest] = words
-	if (!head) return []
+	const sets = names.map((name, index) => ({ name, value: values[index]! }))
+	// Only variables, or a file that is emptied.
+	if (!head) return sets.length > 0 || redirects ? [{ kind: "command", words: [], speaks: true, names: false, more: false, writes: redirects, sets }] : []
 	reading.budget.spend(words.length)
 	const name = programOf(head)
-	const step = { kind: "command" as const, words, speaks: false, names: onlyNames(name, rest), more: false, writes: redirects || assigns }
+	const step = { kind: "command" as const, words, speaks: false, names: onlyNames(name, rest), more: false, writes: redirects, sets }
 	if (name === undefined || name === "") return [{ kind: "unclear" }, step]
 	const inner = (text: string) => walk(text, reading, depth + 1)
 	// Which program it starts isn't known, but it may well be one that the whole command names.
@@ -99,12 +104,12 @@ function within({ words, input, redirects, assigns }: Simple, reading: Reading, 
 	if (name === "just") {
 		const command = rest.findIndex(({ text }) => /^(-\w*c|--command)$/.test(text))
 		const file = rest.some(({ text }, index) => (/^(-\w*f|--justfile)$/.test(text) && fromInput(rest[index + 1])) || /^--justfile=(-|\/dev\/)/.test(text))
-		return [{ ...step, speaks: true }, ...(file ? unclear : []), ...(command < 0 ? [] : within({ words: rest.slice(command + 1), input, redirects, assigns, targets: [], values: [] }, reading, depth))]
+		return [{ ...step, speaks: true }, ...(file ? unclear : []), ...(command < 0 ? [] : within({ words: rest.slice(command + 1), input, redirects, assigns, targets: [], values: [], names: [] }, reading, depth))]
 	}
 	const asks = name === "command" && /^-p?[vV]/.test(rest[0]?.text ?? "")
 	// The command that is started stands behind these.
 	const behind = name === "corepack" ? 0 : name === "git" && /\bbisect run\b/.test(rest.map(({ text }) => text).join(" ")) ? rest.findIndex(({ text }, index) => text === "run" && rest[index - 1]?.text === "bisect") + 1 : undefined
-	if (behind !== undefined) return [{ ...step, speaks: true }, ...within({ words: rest.slice(behind), input, redirects, assigns, targets: [], values: [] }, reading, depth)]
+	if (behind !== undefined) return [{ ...step, speaks: true }, ...within({ words: rest.slice(behind), input, redirects, assigns, targets: [], values: [], names: [] }, reading, depth)]
 	if (reading.itself(name) || SPEAK.has(name) || asks) return [{ ...step, speaks: true }]
 	const steps: Step[] = [{ ...step, more: MORE.has(name) }]
 
