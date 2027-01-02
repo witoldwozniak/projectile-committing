@@ -63,20 +63,23 @@ async function started(broken?: string) {
 		rpc: { register: async (_: unknown, given: typeof methods) => (fails("rpc"), Object.assign(methods, given)) },
 	}
 	const stop = (await plugin.setup(context as any)) as () => void
+	/** What a tool meets before it runs, as OpenCode does it: a hook that comes only then isn't asked any more. */
+	const begin = async (tool: string, input: object, id = "call") => hooks.get("tool.execute.before")?.({ id, sessionID: "ses_one", agent: "build", tool, input })
 	const decide = async (command: string) => {
-		const call = { id: `call-${command}`, sessionID: "ses_one", tool: "shell", input: { command } }
-		await hooks.get("tool.execute.before")?.(call)
+		const call = { id: `call-${command}` }
+		// A tool that is stopped here never gets to ask.
+		await Promise.resolve(begin("shell", { command }, call.id)).catch(() => {})
 		const event = { action: "shell", resources: [command], sessionID: "ses_one", source: { id: call.id }, effect: "allow", message: "" }
 		await hooks.get("permission.evaluate")!(event)
 		return event
 	}
 	const look = () => methods.look!({}, { error: (_: string, message: string) => new Error(message) })
-	return { stop, decide, look, order, breaks, there, hooks }
+	return { stop, begin, decide, look, order, breaks, there, hooks }
 }
 
 test("what decides is there before all else", async () => {
 	const { stop, decide, order } = await started()
-	expect(order[0]).toBe("permission.evaluate")
+	expect(order.slice(0, 2)).toEqual(["permission.evaluate", "tool.execute.before"])
 	expect((await decide("ls")).effect).toBe("allow")
 	stop()
 })
@@ -90,6 +93,31 @@ test("a plugin that doesn't start allows nothing, and says why", async () => {
 		stop()
 	}
 })
+
+test("until the plugin has started, no tool runs, whether it asks for something or not", async () => {
+	for (const broken of ["storage", "tool.execute.after", "command.transform", "session.prompt", "tool.transform"]) {
+		const { stop, begin, breaks } = await started(broken)
+		for (const [tool, input] of [["opencode_session_prompt", { sessionID: "ses_other", prompt: "x" }], ["canvas_show", { file: "a.md" }], ["read", { path: "a.md" }], ["shell", { command: "ls" }]] as const) {
+			const why = await Promise.resolve(begin(tool, input)).then(() => "it ran", (problem: Error) => problem.message)
+			expect([broken, tool, why]).toEqual([broken, tool, expect.stringMatching(new RegExp(`nothing is allowed: .*${broken} is broken.*Tell the user`))])
+		}
+		breaks.part = undefined
+		stop()
+	}
+	const { stop, begin } = await started()
+	expect(await begin("canvas_show", { file: "a.md" })).toBeUndefined()
+	stop()
+})
+
+test("a call that waited for the start meets what the start brought", async () => {
+	const { stop, begin, breaks } = await started("tool.transform")
+	breaks.part = undefined
+	await Bun.sleep(3100)
+	// This one starts it again, and the stand-in knows no thread that it may reach.
+	const why = await Promise.resolve(begin("opencode_session_prompt", { sessionID: "ses_other", prompt: "x" })).then(() => "it ran", (problem: Error) => problem.message)
+	expect(why).toContain("What that thread may do can't be told")
+	stop()
+}, 15_000)
 
 test("a start that failed is tried again once its cause is gone, and leaves nothing twice", async () => {
 	const { there: usual, stop: end } = await started()

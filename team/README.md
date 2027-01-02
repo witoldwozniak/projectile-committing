@@ -173,6 +173,8 @@ Only you can get into that folder: the start closes one that others could get in
 The files with the agents' rules (`config/`, `front/`, the plugin of `crates/delivery`) and OpenCode's program mustn't change while a
 team runs: the server reads them again, and without them an agent could do everything. When one changes or goes away, the
 team is stopped at once and says so. Whoever runs this folder as it is meets that after a `git pull`.
+Until then a rule from outside the folder holds, which denies everything. The plugin for the setups takes it away as long as it runs
+([config/setups/floor.ts](config/setups/floor.ts)).
 
 The app was called Command center before, and kept everything in `~/.local/share/command-center-team`. The first start
 or installation under the new name moves that folder and leaves a link in its place, because old conversations name

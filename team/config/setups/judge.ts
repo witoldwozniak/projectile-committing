@@ -2,24 +2,17 @@
 // allowed, asked for or refused. This stops accidents and isn't a wall: a program that starts the tool by itself isn't
 // seen here. What can't be closed is written on the page (crates/tools).
 
-import { basename } from "node:path"
+import { basename, resolve } from "node:path"
 import known from "./known.json"
+import { type Allowed, allowed, around, type Around, leavesAlone, ownRepository, runsFrom, type Where } from "./looking.ts"
 import { startsItself, WHY as ITSELF } from "./itself.ts"
 import { HOLE, type Word } from "./read.ts"
 import { Budget, TooLong, walk } from "./walk.ts"
 
 export type Reach = "freely" | "look_only" | "always_ask" | "never"
 
-/** Words that begin a command which only looks. */
-export type Look =
-	| string
-	| {
-			words: string
-			/** Options with which it does more than look, or shows a secret. */
-			without?: string[]
-			/** The only options with which it looks. */
-			only?: string[]
-	  }
+/** Words that begin a command which only looks, and what may stand behind them. As plain text it is the whole command. */
+export type Look = string | ({ words: string } & Allowed)
 
 export interface Known {
 	name: string
@@ -45,16 +38,31 @@ export interface Known {
 	/** Options that stand between the words of a command and take the next word. */
 	values?: string[]
 	looks: Look[]
+	/** Groups of options, which `looks` names by `@`. */
+	options?: Record<string, string[]>
+	/** What the value of an option among `values` has to fit. */
+	fits?: Record<string, string>
+	/** A word like this leads to another address than the tool's own. */
+	elsewhere?: string
+	/** Files in the folder or above it that the tool runs. */
+	runs?: string[]
 	/** What is asked for however far agents may go: it reaches outside the project and can't be taken back, or it changes
 	 * what the tool may do. */
-	always?: (string | { words: string; /** Unless the next word fits this. */ unless: string })[]
+	always?: (string | {
+			words: string
+			/** Unless the next word fits this. */
+			unless: string
+			/** It is asked for all the same with one of these options, or where the text names such a variable. */
+			with?: string[]
+			variables?: string
+	  })[]
 	/** The same in words, for the page. */
 	always_says?: string
 	/** Why it has to be called by its name alone, in a command that leaves its surroundings as they are. Then our own program stands in
 	 * front of it (shims.ts). */
 	by_name?: string
-	/** Whether `--help` behind a command only explains it. */
-	help?: boolean
+	/** Its commands that only explain themselves with `--help` behind them. */
+	help?: string[]
 	/** Where the above comes from. */
 	sources: string[]
 }
@@ -97,11 +105,13 @@ export interface Question {
 	tools: Map<string, Reach>
 	/** Follows a link to a program, so that another name for a tool doesn't hide it. */
 	real?: (program: string) => string | undefined
+	/** Where the command runs, when that is known. */
+	where?: Where
 }
 
 export function judge(question: Question): Verdict {
 	const { tools, parts, opaque, whole } = question
-	const judges = new Judge(tools, question.real, whole ?? parts.join("\n"))
+	const judges = new Judge(tools, question.real, whole ?? parts.join("\n"), question.where)
 	try {
 		const found = parts.map((part) => judges.script(part))
 		// Once more in one piece, so that nothing gets lost in how it was taken apart.
@@ -139,6 +149,7 @@ class Judge {
 		readonly real: (program: string) => string | undefined = () => undefined,
 		/** All that the agent wrote, for what goes from one command into another. */
 		readonly whole = "",
+		readonly where?: Where,
 	) {
 		for (const [tool, reach] of tools)
 			for (const name of [tool, ...(KNOWN.find((one) => one.name === tool)?.also ?? [])]) this.#reaches.set(name.toLowerCase(), { tool, reach })
@@ -147,6 +158,9 @@ class Judge {
 	/** All words of all commands, without their quotes. */
 	#plain = ""
 
+	/** What its commands find, which is the same for each part. */
+	#around: Around | undefined
+
 	script(source: string): Found {
 		const itself = (program: string) => {
 			const found = this.#reaches.get(program)
@@ -154,15 +168,18 @@ class Judge {
 		}
 		const steps = walk(source, { itself, whole: this.whole, budget: this.#budget })
 		this.#plain = steps.map((step) => (step.kind === "command" ? step.words.map(({ text }) => text).join(" ") : step.kind === "unclear" ? "" : step.text)).join("\n")
+		// The parts that OpenCode makes of a command don't say what stood in front of them.
+		this.#around ??= around(this.whole, source === this.whole ? steps : walk(this.whole, { itself, whole: this.whole, budget: this.#budget }), this.where)
 		return worst(
 			steps.map((step) => {
 				if (startsItself(step, this.real)) return { rank: DENY, why: ITSELF }
 				if (step.kind === "unclear") return this.limited ? this.unclear() : FREE
 				if (step.kind !== "command") return this.#mention(step.text)
 				const [head, ...rest] = step.words
-				const found = head!.sure ? this.#tool(head!.text, true) : undefined
-				const own = found ? this.#reach(found, rest, head!.text, true) : FREE
-				return step.speaks || step.names ? own : worst([own, this.#within(rest, step.more)])
+				if (!head) return FREE
+				const found = head.sure ? this.#tool(head.text, true) : undefined
+				const own = found ? this.#reach(found, rest, head.text, true) : FREE
+				return step.speaks || step.names ? own : worst([own, this.#within(head, rest, step.more)])
 			}),
 		)
 	}
@@ -179,13 +196,13 @@ class Judge {
 	}
 
 	/** A tool among the words of another program, which may start it: `env gh …`, `xargs gh …`, `cp $(which gh) …`. */
-	#within(words: Word[], more: boolean): Found {
+	#within(head: Word, words: Word[], more: boolean): Found {
 		const found = words.map((word, index) => {
 			// A path can be a link to one. Following every word would take too long, and one without a path has the name of the tool.
 			const tool = word.sure ? this.#tool(word.text.replace(/(?<=.)@[^/]*$/, ""), word.text.includes("/")) : undefined
 			if (!tool) return FREE
 			this.#budget.spend(words.length)
-			return this.#reach(tool, [...words.slice(index + 1), ...(more ? [{ text: HOLE, fixed: false, sure: false }] : [])], word.text, false)
+			return this.#reach(tool, [...words.slice(index + 1), ...(more ? [{ text: HOLE, fixed: false, sure: false }] : [])], word.text, false, leavesAlone([head, ...words.slice(0, index)]))
 		})
 		return worst(found)
 	}
@@ -207,8 +224,9 @@ class Judge {
 		return real === undefined ? undefined : this.#reaches.get(basename(real).toLowerCase())
 	}
 
-	/** `program` is how it is called, and `head` that it is the command itself, and not a word of another one. */
-	#reach({ tool, reach }: { tool: string; reach: Reach }, words: Word[], program: string, head: boolean): Found {
+	/** `program` is how it is called, and `head` that it is the command itself, and not a word of another one. `alone`: that one
+	 * starts it as it is. */
+	#reach({ tool, reach }: { tool: string; reach: Reach }, words: Word[], program: string, head: boolean, alone = true): Found {
 		if (reach === "never") return { rank: DENY, why: says(tool, reach) }
 		const { by_name } = KNOWN.find((one) => one.name === tool) ?? {}
 		if (by_name) {
@@ -218,8 +236,9 @@ class Judge {
 			// Here it may, and there are good reasons for a clean shell.
 			if (SURROUNDINGS.test(text)) return { rank: ASK, why: `This also changes what surrounds \`${tool}\`, so it could run with your own sign-in and not with the agents'. ${by_name}` }
 		}
-		if (reach === "freely") return always(tool, words) ? { rank: ASK, why: `This is always asked for, however far agents may go with \`${tool}\`.` } : FREE
-		if (reach === "look_only" && looks(tool, words)) return FREE
+		const surroundings = (alone && this.#around) || { plain: false }
+		if (reach === "freely") return always(tool, words, surroundings, this.where, this.whole) ? { rank: ASK, why: `This is always asked for, however far agents may go with \`${tool}\`.` } : FREE
+		if (reach === "look_only" && looks(tool, words, surroundings, this.where)) return FREE
 		return { rank: ASK, why: says(tool, reach) }
 	}
 }
@@ -234,33 +253,49 @@ function says(tool: string, reach: Reach) {
 	return `\`${tool}\` is always asked for in this project.`
 }
 
-/** Whether a tool that is given `words` only looks. */
-export function looks(tool: string, words: Word[]): boolean {
+/** Whether a tool that is given `words` only looks, in the surroundings that its script gives it. */
+export function looks(tool: string, words: Word[], { plain, folders }: Around, where?: Where): boolean {
 	const about = KNOWN.find(({ name }) => name === tool)
-	if (!about || words.length === 0) return false
+	if (!about || !plain || words.length === 0) return false
+	if (about.runs && (!folders || folders.some((folder) => runsFrom(folder, about.runs!)))) return false
 	const last = words.at(-1)!
-	if (about.help && last.fixed && last.text === "--help" && words.slice(0, -1).every((word) => word.fixed && !word.text.startsWith("-"))) return true
-	const plain = named(about, withoutValues(words, about.values ?? []))
+	if (about.help?.includes(words[0]!.text) && last.fixed && last.text === "--help" && words.slice(0, -1).every((word) => word.fixed && !word.text.startsWith("-"))) return true
+	let rest = words
+	if (tool === "git") {
+		// Behind its command, `-C` is an option of that.
+		let places = folders
+		for (; rest[0]?.text === "-C"; rest = rest.slice(2)) {
+			if (!rest[0].fixed || !rest[1]?.fixed || rest[1].text.startsWith("~")) return false
+			places = places?.map((folder) => resolve(folder, rest[1]!.text))
+		}
+		if (/^(--version|version)$/.test(rest[0]?.text ?? "")) places = []
+		if (!where || !places?.every((folder) => ownRepository(folder, where.directory))) return false
+	} else {
+		for (const [option, fits] of Object.entries(about.fits ?? {})) if (!valuesOf(words, option).every(({ text, fixed }) => !fixed || new RegExp(fits).test(text))) return false
+		rest = withoutValues(words, about.values ?? [])
+	}
+	if (about.elsewhere && words.some(({ text }) => new RegExp(about.elsewhere!, "i").test(text.replace(/^--?[\w-]+=/, "")))) return false
+	const spoken = named(about, rest)
 	return about.looks.some((look) => {
-		const { words: start, without, only } = typeof look === "string" ? { words: look } : { without: undefined, only: undefined, ...look }
+		const { words: start, ...allows } = typeof look === "string" ? { words: look, upto: 0 } : look
 		const path = start.split(" ")
-		if (!path.every((part, index) => plain[index]?.fixed && plain[index]!.text === part)) return false
-		const rest = plain.slice(path.length)
-		if (!without && !only) return true
-		// What isn't known could be one of the options.
-		if (!rest.every((word) => word.fixed)) return false
-		return rest.every(({ text }) => !without?.some((option) => is(text, option)) && (!only || !text.startsWith("-") || only.some((option) => text === option || text.startsWith(`${option}=`))))
+		return path.every((part, index) => spoken[index]?.fixed && spoken[index]!.text === part) && allowed(spoken.slice(path.length), allows, about.options)
 	})
 }
 
+/** What stands behind an option, joined or as the next word. */
+function valuesOf(words: Word[], option: string): Word[] {
+	return words.flatMap((word, index) => (word.text === option ? (words[index + 1] ? [words[index + 1]!] : []) : word.text.startsWith(option.startsWith("--") ? `${option}=` : option) ? [{ ...word, text: word.text.slice(option.length).replace(/^=/, "") }] : []))
+}
+
 /** Whether it is one of the few things that are asked for even with a tool that is free. */
-export function always(tool: string, words: Word[]): boolean {
+export function always(tool: string, words: Word[], surroundings: Around, where?: Where, whole = ""): boolean {
 	const about = KNOWN.find(({ name }) => name === tool)
-	if (!about?.always || looks(tool, words)) return false
+	if (!about?.always || looks(tool, words, surroundings, where)) return false
 	const plain = named(about, withoutValues(words, about.values ?? []))
 	const maybe = (word: Word | undefined, part: string) => word !== undefined && (word.text === part || (!word.fixed && word.text.startsWith("\0")))
 	return about.always.some((one) => {
-		const { words: start, unless } = typeof one === "string" ? { words: one, unless: undefined } : one
+		const { words: start, unless, with: options, variables } = typeof one === "string" ? { words: one, unless: undefined, with: undefined, variables: undefined } : one
 		const [first, second] = start.split(" ")
 		const spoken = plain.filter(({ text }) => !text.startsWith("-"))
 		if (!maybe(spoken[0], first!)) return false
@@ -269,7 +304,7 @@ export function always(tool: string, words: Word[]): boolean {
 			const at = plain.findIndex((word, index) => index > 0 && word.text === second)
 			if (at < 0 || !plain.slice(0, at).some(({ text }) => text.startsWith("-"))) return false
 		}
-		if (unless === undefined) return true
+		if (unless === undefined || (variables && new RegExp(variables).test(whole)) || words.some(({ text }) => options?.some((option) => is(text, option)))) return true
 		const rest = spoken.slice(second === undefined ? 1 : 2)
 		const fits = ({ text }: Word) => new RegExp(unless).test(text) && !text.includes("..")
 		return rest.some((word) => word.text.startsWith("\0") || (ADDRESS.test(word.text) && !fits(word))) || !rest.some(fits)

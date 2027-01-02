@@ -18,7 +18,8 @@ export async function look(name: string, cwd: string, env: Env, hide: string[]):
 	if (!program) return { name, installed: null }
 	// Nothing is run of a tool that the app doesn't know: it could do anything.
 	if (!known) return { name, installed: { version: null, signed_in: null, token: false, old: false } }
-	const ask = (words: string[]) => run([program, ...words], { cwd, env, limit: LIMIT, hide })
+	// One that hands over to a copy in the project is asked outside of it.
+	const ask = (words: string[]) => run([program, ...words], { cwd: known.runs ? (env.HOME ?? cwd) : cwd, env, limit: LIMIT, hide })
 	const [version, signed_in] = await Promise.all([ask(known.version).then(versionIn), known.signed_in ? ask(known.signed_in.run).then((ran) => signedIn(known, ran)) : null])
 	return { name, installed: { version, signed_in, token: known.token?.variables.some((variable) => env[variable]) ?? false, old: old(known, version) } }
 }

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { tmpdir } from "node:os"
 import { judge, KNOWN, type Reach, reaches } from "./judge.ts"
 import { read } from "./read.ts"
 
@@ -6,7 +7,7 @@ const LEVELS: Reach[] = ["freely", "look_only", "always_ask", "never"]
 
 /** As OpenCode passes it on: here the whole command is one part, which the judge takes apart itself. */
 function effect(command: string, tools: Record<string, Reach>, opaque?: string) {
-	return judge({ parts: [command], whole: command, opaque, tools: reaches({ ...none, ...tools }) }).effect
+	return judge({ parts: [command], whole: command, opaque, tools: reaches({ ...none, ...tools }), where: { directory: tmpdir() } }).effect
 }
 /** Nothing is limited but what a test limits. Some things always ask, also then. */
 const none = Object.fromEntries(KNOWN.map(({ name }) => [name, "freely" as Reach]))
@@ -127,7 +128,7 @@ test("a link to a tool is followed", () => {
 
 test("what only looks in one way and does more in another", () => {
 	const look = (command: string) => effect(command, { gh: "look_only", chezmoi: "look_only", cf: "look_only", "pass-cli": "look_only", just: "look_only" })
-	const only = ["gh pr view 7 --json title", "gh -R a/b pr view 7", "gh pr --repo=a/b view 7", "gh pr view $N", "gh pr merge --help", "gh api repos/a/b/pulls --jq '.[].title'", "gh api --paginate repos/a/b/pulls", "cf --profile work zones list", "chezmoi diff", "gh auth status"]
+	const only = ["gh pr view 7 --json title", "gh -R a/b pr view 7", "gh pr --repo=a/b view 7", "gh pr view $N", "gh pr merge --help", "gh api repos/a/b/pulls --jq '.[].title'", "gh api --paginate repos/a/b/pulls", "cf --profile work zones list", "chezmoi source-path", "gh auth status"]
 	for (const command of only) expect([command, look(command)]).toEqual([command, undefined])
 	const more = [
 		"gh",
@@ -149,8 +150,8 @@ test("what only looks in one way and does more in another", () => {
 		"cf d1 delete get",
 		"cf zones delete list",
 		"cf zones list; cf zones delete x",
-		"chezmoi diff --config=evil.toml",
-		"chezmoi diff -o file",
+		"chezmoi source-path --config=other.toml",
+		"chezmoi diff",
 		"pass-cli item view pass://a/b/c",
 		"pass-cli run -- env --help",
 		"just",

@@ -7,7 +7,9 @@ The OpenCode plugin that carries out a project's setup. The window writes the se
 | It | How |
 |---|---|
 | Holds agents to how far they may go with a tool | `judge.ts` reads each command in OpenCode's hook `permission.evaluate`. It makes the answer stricter and never milder. A command that is too long to be read at once is asked for |
-| Is there before anything runs | The hook that decides is the first thing `index.ts` registers. Until the rest is ready, it refuses everything and says why. After a start that failed, the next call tries again, at most every three seconds |
+| Is there before anything runs | The first things that `index.ts` registers are the hook that decides about permissions and the one that every tool meets before it runs, also one that asks for nothing. Until the rest is ready, they refuse everything and say why. After a start that failed, the next call tries again, at most every three seconds |
+| Is missed when it isn't there | `floor.ts`: the start gives the server a rule that denies everything to all agents, and this plugin takes it away once both hooks are there |
+| Knows what only looks | `looking.ts`: a command looks when a list names it with each of its options. `known.json` has the tools with a limit, and `reads.json` the shell's everyday programs, for the time in which nobody knows what is denied. What isn't named is judged like any other command. Git looks in the project's own repository and its worktrees, as long as their settings name no program that it would start then. `gh` looks at GitHub only, and `cf` where the folder has no copy of it and no settings that it runs. A script that changes a tool's variables, or what its name stands for, doesn't look. More is below |
 | Keeps what is denied denied | `denied.ts` applies the rules of the agent that acts, with those of the settings, and leaves out the session's, which OpenCode would let win. It also looks at every other word of a command that a denied one could begin with, leaves out a tool's own options (`git -C . push` is `git push`), takes a call of `gh api` for the command that it replaces (`api.ts`), and asks where it can't tell what runs. `walk.ts` finds the commands inside `sh -c`, `env`, `xargs` and the like, for the judge too |
 | Remembers what is denied | `settings.ts` reads OpenCode's settings files before each action. A denial holds at once, before OpenCode has taken it in, and what a file denied stays denied while it can't be read, also over a restart. With nothing to remember, only what looks is allowed |
 | Says why a rule refused | OpenCode refuses what a role may not do before it asks a plugin, with no more than "Permission denied: shell". Its error still holds the parts of the command and the rules that it went by, and `refusal.ts` puts them into words: which parts, whether a rule forbids them or they only aren't on the role's list, and what is on it. It decides nothing. When the reason can't be told for certain, OpenCode's own words stay, and so do those with which the user declines something. The same goes for every other tool |
@@ -29,6 +31,11 @@ The OpenCode plugin that carries out a project's setup. The window writes the se
 | Will check for "Auto" | `auto/stops.md` says in plain words what a small model stops, and `auto/commands.json` lists commands with the right verdict (run, ask or stop), to measure a model with. Nothing uses them yet ([plan](../../../docs/plan.md#auto)) |
 | Tells agents what they have | `brief.ts`, as an instruction of the session. It is told again when something changed |
 | Tells agents the user's rules, and lets them suggest one | `tracker.ts` and the tool `suggest_rule`. The tracker proves itself before it gets the token (`line.ts`). A project's rule that contradicts one for all projects is an exception: its agents are told only of theirs |
+
+In the lists of what looks, `-n=` is an option with a value, `-M*` one that only takes it joined, `-#` a number, and `@log` the
+group `log` under the tool's `options`. `upto` says how many other words there may be. With `unknown`, a word may be a variable, because
+no option of that command writes, runs something or leads elsewhere. Before you add an option, read in the program's documentation that
+it does none of these. Leave it out when in doubt: then the user is asked.
 
 OpenCode's tools and the text of a command are kept from these folders:
 

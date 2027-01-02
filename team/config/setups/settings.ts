@@ -10,6 +10,9 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { type Asked, denied, type Rule } from "./denied.ts"
 import { Paths } from "./guard.ts"
 import { KNOWN, looks } from "./judge.ts"
+import { type Allowed, allowed, around, type Where } from "./looking.ts"
+import type { Word } from "./read.ts"
+import reads from "./reads.json"
 import { Budget, walk } from "./walk.ts"
 
 /** What one file says about permissions. */
@@ -31,7 +34,7 @@ const NAMES = ["opencode.json", "opencode.jsonc"]
 const FOLDERS = ["agent", "agents", "mode", "modes"]
 /** What only looks, or asks the user. The rest waits while nobody knows what is denied. */
 const HARMLESS = ["read", "glob", "grep", "list", "question", "skill", "canvas_look", "canvas_show"]
-const READS = new Set("ls ll cat head tail wc grep egrep fgrep rg pwd which whereis type echo printf stat file du df date true test [".split(" "))
+const READS = reads as Record<string, Allowed & { free?: boolean }>
 
 interface Read {
 	stamp: string
@@ -70,7 +73,7 @@ export class Settings {
 	}
 
 	/** Why the files deny it to `agent`, where OpenCode doesn't know it. `loaded` are the agent's rules as OpenCode has them. */
-	async denied(agent: string, loaded: readonly Rule[], asked: Asked, command?: string): Promise<string | undefined> {
+	async denied(agent: string, loaded: readonly Rule[], asked: Asked, command?: string, where?: Where): Promise<string | undefined> {
 		const known = new Set(loaded.map(key))
 		for (const file of this.#files()) {
 			const now = this.#look(file)
@@ -80,7 +83,7 @@ export class Settings {
 			if (!said) {
 				// A file about another agent says nothing about this one.
 				if (file.endsWith(".md") && agentOf(file, this.places().folders) !== agent) continue
-				if (HARMLESS.includes(asked.action) || (asked.action === "shell" && command !== undefined && onlyReads(command))) continue
+				if (HARMLESS.includes(asked.action) || (asked.action === "shell" && command !== undefined && onlyReads(command, where))) continue
 				return `${file} can't be read, so nobody knows what it denies. Until it can, only what looks and changes nothing is allowed. Tell the user.`
 			}
 			const rules = [...said.all, ...(said.agents[agent] ?? [])]
@@ -233,12 +236,37 @@ function rulesIn(from: Record<string, unknown>, home: string): Rule[] {
 	return rules.map(({ action, resource, effect }) => ({ action, effect, resource: ["external_directory", "read", "edit"].includes(action) ? resource.replace(/^(~|\$HOME)(?=\/|$)/, () => home) : resource }))
 }
 
-/** Whether a command only looks, for the time in which nobody knows what is denied. */
-export function onlyReads(command: string) {
-	return walk(command, { itself: () => false, whole: command, budget: new Budget() }).every((step) => {
+/** Whether a command only looks, for the time in which nobody knows what is denied. Without `where`, nothing that depends on the folder
+ * counts as looking, such as Git. */
+export function onlyReads(command: string, where?: Where) {
+	const steps = walk(command, { itself: () => false, whole: command, budget: new Budget() })
+	const surroundings = around(command, steps, where)
+	// What a variable or another command says would be worked out in some places, and that can run a command.
+	if (!surroundings.plain || WORKS_OUT.test(command)) return false
+	return steps.every((step) => {
 		if (step.kind !== "command" || step.writes) return false
 		const [head, ...rest] = step.words
-		if (READS.has(head!.text)) return true
-		return KNOWN.some(({ name }) => name === head!.text) && looks(head!.text, rest)
+		// Only a variable of the script's own.
+		if (!head) return true
+		if (!head.fixed || step.sets.length > 0) return false
+		if (Object.hasOwn(READS, head.text)) return only(head.text, rest)
+		return KNOWN.some(({ name }) => name === head.text) && looks(head.text, rest, surroundings, where)
 	})
+}
+
+/** Arithmetic with more than numbers, and what stands behind the name in `${name[…]}`, `${name:…}` or `${!name}`. */
+const WORKS_OUT = /\(\((?![\d\s+*/%<>()-]*\)\))|\$\[|\$\{([^\w}]|\w+(\[|@|=|:[^+?-]))/
+/** The shell works out some words of these by itself, and would run a command that stands in one. */
+const WORKED_OUT = /[[`]|\$\(/
+
+function only(program: string, words: Word[]) {
+	const { free, ...allows } = READS[program]!
+	if (program === "printf") {
+		const [format, ...rest] = words
+		if (!format?.fixed || format.text.startsWith("-") || [format, ...rest].some(({ text }) => WORKED_OUT.test(text))) return false
+		// The others make a number of what they are given.
+		return !/%(?![%sbq]|-?\d*(\.\d+)?[sbq])/.test(format.text.replaceAll("%%", "")) || rest.every(({ text, fixed }) => fixed && /^[\w.+-]*$/.test(text))
+	}
+	if (program === "[" || program === "test") if (words.some(({ text }) => WORKED_OUT.test(text))) return false
+	return free || allowed(words, allows)
 }
