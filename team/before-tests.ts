@@ -4,7 +4,20 @@ import { afterAll, afterEach } from "bun:test"
 import { guard } from "./sign-ins.ts"
 
 const { folder, started, remove } = guard()
+const launched = { ...process.env }
 process.env.PATH = `${folder}:${process.env.PATH}`
+
+// Without an `env`, these three use the one that Bun was launched with, and with it the PATH of whoever runs the tests. All else,
+// such as `Bun.$` and `node:child_process`, looks at `process.env`.
+const env = () => ({ ...launched, PATH: process.env.PATH })
+type Any = (...given: any[]) => any
+for (const name of ["spawn", "spawnSync"] as const) {
+	const real = Bun[name] as Any
+	const guarded: Any = (first, more) => (Array.isArray(first) ? real(first, { ...more, env: more?.env ?? env() }) : real({ ...first, env: first?.env ?? env() }))
+	Object.assign(Bun, { [name]: guarded })
+}
+const which = Bun.which
+Object.assign(Bun, { which: ((program, options) => which(program, { ...options, PATH: options?.PATH ?? process.env.PATH })) satisfies typeof Bun.which })
 
 function none() {
 	const found = started()

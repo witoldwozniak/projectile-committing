@@ -1,9 +1,10 @@
 // The agents' sign-in at Proton Pass, from the first secret to the end of its token. `pass-cli` is a stand-in.
 
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { trialFolder } from "./opens.ts"
 import { TOKEN } from "./ours.ts"
 import { type Token, Secrets } from "./secrets.ts"
 import { AGENTS_TOKEN } from "./setup.ts"
@@ -119,6 +120,27 @@ test("only the user's and the agents' own folder get a key in the kernel's keyri
 	const tried = used.filter(([, , key]) => key !== "")
 	expect(tried.map(([command, , key]) => [command, key])).toEqual([["login", "fs"], ["login", "fs"], ["login", "fs"], ["logout", "fs"]])
 	for (const [, folder] of tried) expect([folder!.startsWith(`${agents}-try-`), existsSync(folder!)]).toEqual([true, false])
+})
+
+test("what a trial left that was cut off goes at the next sign-in, and nothing else does", async () => {
+	const data = file(".local/share/projectile-committing")
+	const cutOff = trialFolder(data)
+	writeFileSync(join(cutOff, "key"), "k")
+	const goesOn = trialFolder(data)
+	const others = ["proton-pass-try-", "proton-pass-try-notes", "proton-pass-try-mine-1", "proton-pass-tryAbc123", "tracker"].map((name) => join(data, name))
+	for (const folder of others) mkdirSync(folder)
+	const elsewhere = file("elsewhere")
+	mkdirSync(elsewhere)
+	writeFileSync(join(elsewhere, "kept"), "")
+	const link = join(data, "proton-pass-try-aaaaaa")
+	symlinkSync(elsewhere, link)
+	const plain = join(data, "proton-pass-try-bbbbbb")
+	writeFileSync(plain, "")
+	const old = new Date(Date.now() - 2 * 60 * 60 * 1000)
+	for (const path of [cutOff, elsewhere, plain, ...others]) utimesSync(path, old, old)
+	expect(await secrets(PASS_TOKEN).signIn()).toMatchObject({ state: "works" })
+	expect(existsSync(cutOff)).toBe(false)
+	for (const path of [goesOn, link, plain, join(elsewhere, "kept"), ...others]) expect([path, existsSync(path)]).toEqual([path, true])
 })
 
 test("a renewed token takes the place of the one before, also while that one's sign-in still works", async () => {

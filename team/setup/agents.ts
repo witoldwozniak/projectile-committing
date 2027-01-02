@@ -4,9 +4,9 @@
 // Each click makes a new one and deletes the one before at the end. So the old one works until the new one does, and whatever no
 // project names any more is closed by that. An access can't be taken back in another way that `pass-cli` describes.
 
-import { mkdtempSync, rmSync } from "node:fs"
+import { rmSync } from "node:fs"
 import { join } from "node:path"
-import { itemOf, KEY_IN_FOLDER, markOf, type Opens, OPENS, opensIn, references } from "../config/setups/opens.ts"
+import { clearTrials, itemOf, KEY_IN_FOLDER, markOf, type Opens, OPENS, opensIn, references, trialFolder } from "../config/setups/opens.ts"
 import { Problem } from "../problem.ts"
 import { knows, names, PASS, pass, passed, reread, RPC, save, server, type Place } from "./proton.ts"
 import type { At, Row } from "./rows.ts"
@@ -146,7 +146,8 @@ async function opened(at: At, name: string, items: string[]) {
 
 /** Reads each secret with the new sign-in, in a folder of its own that is gone afterwards. The values go nowhere. */
 async function tried(at: At, token: string, wanted: string[]) {
-	const folder = mkdtempSync(join(at.home, "proton-pass-try-"))
+	clearTrials(at.home)
+	const folder = trialFolder(at.home)
 	const own = { PROTON_PASS_SESSION_DIR: folder, ...KEY_IN_FOLDER, PROTON_PASS_AGENT_REASON: "Projectile Committing tries whether agents can read it" }
 	try {
 		await passed(at, "Proton Pass doesn't take the new sign-in.", ["login"], undefined, { ...own, PROTON_PASS_PERSONAL_ACCESS_TOKEN: token })

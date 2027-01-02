@@ -2,7 +2,8 @@
 // (../../setup/agents.ts), because only the user's own sign-in could ask Proton Pass for it. It holds names and no secret.
 
 import { createHash } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { join } from "node:path"
 import type { Setups } from "./setup.ts"
 
 /** The file, beside the other data of the app. */
@@ -23,6 +24,29 @@ export interface Opens {
  * Usually it makes one in the kernel's keyring for each folder, which stays there for days when the sign-in is refused or the
  * sign-out fails (https://protonpass.github.io/pass-cli/get-started/configuration/#secure-key-storage). */
 export const KEY_IN_FOLDER = { PROTON_PASS_KEY_PROVIDER: "fs" }
+
+const TRIAL = "proton-pass-try-"
+/** No trial takes that long. */
+const OLD_MS = 60 * 60 * 1000
+
+/** A new folder in the app's data folder to try a sign-in in. Whoever makes it deletes it. */
+export const trialFolder = (data: string) => mkdtempSync(join(data, TRIAL))
+
+/** Deletes the folders of trials that were cut off, such as by a loss of power: each holds a session with its key. One that is
+ * newer may belong to a trial that goes on, and stays for the next time. */
+export function clearTrials(data: string) {
+	for (const name of readdirSync(data)) {
+		if (!name.startsWith(TRIAL) || !/^[A-Za-z0-9]{6}$/.test(name.slice(TRIAL.length))) continue
+		const folder = join(data, name)
+		try {
+			const found = lstatSync(folder)
+			if (found.isDirectory() && Date.now() - found.mtimeMs > OLD_MS) rmSync(folder, { recursive: true, force: true })
+		} catch (problem) {
+			// Another one may have deleted it just now. What can't be deleted mustn't keep anybody from signing in.
+			if ((problem as NodeJS.ErrnoException).code !== "ENOENT") console.error(`setups: ${folder}, where a sign-in for Proton Pass was tried, can't be deleted: ${(problem as Error).message}`)
+		}
+	}
+}
 
 export const markOf = (token: string) => createHash("sha256").update(token).digest("hex")
 

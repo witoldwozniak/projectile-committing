@@ -2,9 +2,13 @@
 // a home of its own, but the `PATH` of whoever runs it, and it asks each tool whether it is signed in. The real `pass-cli`
 // leaves a key in the kernel's keyring for every home that it meets (config/setups/README.md, "What `pass-cli` leaves behind").
 //
-// Bun loads this file before the tests of this folder and of ../dev (bunfig.toml). It puts programs in front of the real
-// ones that do nothing but write down that they were started, and then the test fails. What a test wants to have there comes
-// before them on its `PATH`: `standIns` makes some that only say that nobody is signed in.
+// Bun loads before-tests.ts before the tests. It puts programs in front of the real ones that do nothing but write down that
+// they were started, and then the test fails. What a test wants to have there comes before them on its `PATH`: `standIns`
+// makes some that only say that nobody is signed in.
+//
+// Not seen is what goes past that `PATH`: a program that is called by its full path (`/usr/bin/gh`), and one that is started with
+// a `PATH` that is written out (`/usr/bin:/bin`) or with an `env` that has none. Bun also reads only the bunfig.toml of the folder
+// that it is started in. This folder, the repository's root, dev/ and crates/phone/ have one, and no other folder is guarded.
 
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"

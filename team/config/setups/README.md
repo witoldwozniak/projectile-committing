@@ -171,7 +171,8 @@ the documentation of `pass-cli` says, the page says that the day isn't known.
   sign-in is made again by itself once the app has their token. For that, you have to be signed in.
 
 So the app uses two folders and no more: yours, and `proton-pass` for all agents. Where a new token is only tried, the key stays in
-the folder that is deleted afterwards (`KEY_IN_FOLDER` in `opens.ts`). And no test starts the real `pass-cli`, because each
+the folder that is deleted afterwards (`KEY_IN_FOLDER` in `opens.ts`). If the trial was cut off, such as by a loss of power, the folder
+goes at the next sign-in or trial, once it is an hour old (`clearTrials`). And no test starts the real `pass-cli`, because each
 has a new home, and with it a new folder ([sign-ins.ts](../../sign-ins.ts)).
 
 ## Try it
