@@ -746,6 +746,32 @@ mod tests {
         assert!(words.contains("Also this") && words.contains("before the agent read it"), "{words}");
     }
 
+    /// The harness can say that it is gone before it says that it took the last message. The conversation was there all the
+    /// same, so the words say where they were.
+    #[test]
+    fn words_say_where_they_were_although_the_harness_never_said_that_it_took_one() {
+        let harness = recorded();
+        let later = harness.later.clone();
+        let records = Box::new(tracker::Nowhere::default());
+        let mut app = App::new(Box::new(harness), records, Settings::default(), Box::new(Memory::default()), page("a"));
+        let mut tx = Tx::default();
+        app.poll(0.0, &mut tx);
+        let session = LIGHTHOUSE_COORDINATOR.to_owned();
+        let name = app.store().session(&session).unwrap().title.clone();
+        app.go(Place::Session(session.clone()), &mut tx);
+        app.insert(&session, host::Insert::Text("Half a thought".into()), &mut tx);
+        app.poll(0.1, &mut tx);
+        let why = types::Refusal::Failed("The conversation was deleted before the agent read it.".into());
+        let (message, text) = ("msg_unread".to_owned(), "Also this".to_owned());
+        let back = Update::NotSent { session: session.clone(), message, text, files: Vec::new(), why };
+        later.borrow_mut().extend([back, Update::Gone(session)]);
+        app.poll(0.2, &mut tx);
+        assert_ne!(app.session(), Some(LIGHTHOUSE_COORDINATOR));
+        let words = host::words(&mut drawn(app, USUAL));
+        assert!(words.contains("Also this") && words.contains("Half a thought"), "{words}");
+        assert!(words.contains(&format!("These words were in #{name}, which was deleted.")), "{words}");
+    }
+
     #[test]
     fn nothing_is_sent_for_what_is_only_remembered() {
         let store = recordings::store(&recordings::lighthouse());

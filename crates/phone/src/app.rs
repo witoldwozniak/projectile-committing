@@ -845,6 +845,13 @@ impl App {
         if self.text_box.draft(&session).is_none() {
             self.text_box.insert(Draft::new(session.clone(), directory.clone()));
         }
+        // The harness had it before the user came here. So when it goes, its words say where they were, also when that is
+        // heard before the answer to the last message: until then, nothing else says that it ever began. One whose first
+        // message was refused is only there until the harness takes it away again.
+        if self.was_there(&session) {
+            let began = |draft: &&mut Draft| !draft.never_began();
+            self.text_box.draft_mut(&session).filter(began).into_iter().for_each(Draft::begin);
+        }
         self.offer(directory);
         self.project = self.store().home(&session).map(str::to_owned).or(self.project.take());
         self.open = Some(session.clone());

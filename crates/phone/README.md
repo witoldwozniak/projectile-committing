@@ -27,7 +27,8 @@ The next page takes over what a page left behind that is gone, and never what be
 lock of the browser, which ends with it however it ends. An open page looks for the words of others every ten seconds.
 
 When a conversation was deleted, its words go on in a new one, with a line that says where they were. So does a comment on a
-file that wasn't finished.
+file that wasn't finished. The line is left out only for a conversation that never began, because its first message was
+refused. One that the computer already had when the user opened it did begin, whatever was heard of its last message.
 
 ## Known limits
 
