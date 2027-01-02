@@ -1,34 +1,59 @@
 //! The channels of the open project: the main one with its Coordinator on top and the others, the Workers' threads below, and
-//! the archive. At the bottom is the user, with the limit that is closest to running out.
+//! the archive. Threads that are done stand behind one line ([`crate::tidy`]). At the bottom is the user, with the limit that is
+//! closest to running out.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use host::Place;
 use look::{Mark, corner, motion, size, space, text};
 use rune::{El, Key, ScrollSpec, Side, Tx, col, el, row};
-use types::{COORDINATOR, Outcome, Session, State as Doing, ThreadsNote};
+use types::tracker::TaskState;
+use types::{COORDINATOR, Session, State as Doing, ThreadsNote};
 
 use crate::bits::Scrolled;
-use crate::doing::{fresh, is_away, rests, runs_tool, state, was_put_away, words, working};
+use crate::doing::{fresh, hides, is_rest, rests, runs_tool, state, was_put_away, words, working};
 use crate::kept::Settled;
 use crate::menu::{self, Of};
 use crate::notes::{self, Note, Undo};
 use crate::rename::{self, At};
+use crate::tidy::{self, Stands};
 use crate::{ProjectsHost, bits, home_open, keep, usage};
 
 const CHANNELS: &str = "channels";
 const WORKERS: &str = "workers";
 const AWAY: &str = "away";
+/// What the names of the lines for what is done begin with.
+const DONE: &str = "done-";
 
 /// The channels of a project, by their sessions.
 #[derive(Debug, Default, PartialEq)]
 pub struct Channels {
     pub main: Option<String>,
+    /// The threads of the main one that aren't done.
     pub workers: Vec<String>,
-    /// The other conversations. The threads of one follow it.
+    /// How many of these came while the pointer was on the list. They are the last ones, and stand below what is done until it
+    /// leaves, so that nothing moves under it.
+    pub late: usize,
+    /// The other conversations. The threads of one that aren't done follow it.
     pub others: Vec<String>,
+    /// The threads that are done, by their conversation.
+    pub done: BTreeMap<String, Vec<String>>,
     /// Finished ones that are out of sight.
     pub away: Vec<String>,
+}
+
+impl Channels {
+    fn done(&self, root: &str) -> &[String] {
+        self.done.get(root).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// Where each of them stands, in the order of the list.
+    pub fn standing(&self) -> Vec<(String, Stands)> {
+        let as_all = |all: &Vec<String>, stands| all.iter().map(|id| (id.clone(), stands)).collect::<Vec<_>>();
+        let listed = [&self.others, &self.workers].map(|all| as_all(all, Stands::Listed));
+        let done = self.done.values().map(|all| as_all(all, Stands::Done));
+        listed.into_iter().chain(done).chain([as_all(&self.away, Stands::Away)]).flatten().collect()
+    }
 }
 
 pub fn channels<H: ProjectsHost>(s: &H, home: &str) -> Channels {
@@ -60,49 +85,56 @@ pub fn channels<H: ProjectsHost>(s: &H, home: &str) -> Channels {
         .or_else(|| conversations.iter().find(|info| !is_archived(s, info)).map(|info| info.id.clone()))
         .or_else(|| unheard.first().cloned());
     unheard.retain(|id| main.as_ref() != Some(id));
-    let mut sort = |info: &Session, into: fn(&mut Channels) -> &mut Vec<String>| {
-        // The threads of a channel that the user archived go with it.
-        let channel = store.session(store.root(&info.id)).filter(|root| main.as_ref() != Some(&root.id));
-        let with_channel = channel.is_some_and(|root| is_archived(s, root));
-        let list =
-            if is_away(s, info) || with_channel && rests(s, &info.id) { &mut found.away } else { into(&mut found) };
-        list.push(info.id.clone());
+    let stand = |info: &Session, with_channel: bool| {
+        let now = match state(s, &info.id) {
+            state if hides(s, info, state) || with_channel && is_rest(state) => Stands::Away,
+            state if tidy::is_done(s, info, state) && !tidy::has_reply(s, info) => Stands::Done,
+            _ => Stands::Listed,
+        };
+        tidy::stands(s, home, &info.id, now)
     };
     let mut threads = threads(s);
     for info in &conversations {
+        let is_main = main.as_ref() == Some(&info.id);
+        // The threads of a channel that the user archived go with it.
+        let archived = !is_main && is_archived(s, info);
         let threads = threads.remove(info.id.as_str()).unwrap_or_default();
-        if main.as_ref() == Some(&info.id) {
-            threads.into_iter().for_each(|thread| sort(thread, |found| &mut found.workers));
-        } else {
-            sort(info, |found| &mut found.others);
-            threads.into_iter().for_each(|thread| sort(thread, |found| &mut found.others));
+        let threads: Vec<_> = threads.into_iter().map(|thread| (thread, stand(thread, archived))).collect();
+        // One that is only quiet stays as long as one of its threads does, which stands below it.
+        let leads = !archived && threads.iter().any(|(_, stands)| *stands != Stands::Away);
+        let own = (!is_main).then(|| (*info, if leads { Stands::Listed } else { stand(info, false) }));
+        for (one, stands) in own.into_iter().chain(threads) {
+            let list = match stands {
+                Stands::Away => &mut found.away,
+                Stands::Done => found.done.entry(info.id.clone()).or_default(),
+                Stands::Listed if is_main => &mut found.workers,
+                Stands::Listed => &mut found.others,
+            };
+            list.push(one.id.clone());
         }
     }
-    found.workers.sort_by_key(|id| rank(state(s, id)));
+    let order = |id: &String, stands| tidy::order(s, home, id, stands);
+    found.workers.sort_by_cached_key(|id| (order(id, Stands::Listed), rank(s, id)));
+    found.late = found.workers.iter().filter(|id| order(id, Stands::Listed) == tidy::LATE).count();
+    found.done.values_mut().for_each(|done| done.sort_by_cached_key(|id| order(id, Stands::Done)));
     found.main = main;
     found.others.splice(0..0, unheard);
     found
 }
 
-/// Where a thread stands among the others: what needs the user first, then what failed, what is working, and what is done.
-fn rank(state: Doing) -> usize {
-    match state {
+/// Where a thread stands among the others: what needs the user first, then what failed, what is working, and what stopped.
+fn rank<H: ProjectsHost>(s: &H, thread: &str) -> usize {
+    let goes_on = || s.store().session(thread).and_then(|info| tidy::goes_on(s, info));
+    match state(s, thread) {
         Doing::Waits => 0,
         Doing::Unsent => 1,
         Doing::Failed => 2,
         Doing::Works => 3,
         Doing::Later => 4,
+        Doing::Idle if goes_on() == Some(TaskState::NeedsUser) => 0,
+        Doing::Idle if goes_on() == Some(TaskState::Working) => 3,
         Doing::NewReply | Doing::Draft | Doing::Idle => 5,
     }
-}
-
-/// The threads among `threads` that are finished. One that failed or was stopped can still go on.
-fn finished<'a, H: ProjectsHost>(s: &H, threads: &'a [String]) -> Vec<&'a String> {
-    let is_done = |id: &&String| {
-        let ended = s.store().session(id).and_then(|info| s.store().outcome(info));
-        ended == Some(Outcome::Succeeded) && rests(s, id)
-    };
-    threads.iter().filter(is_done).collect()
 }
 
 /// Whether the user archived `info`, and it still rests.
@@ -130,11 +162,12 @@ pub fn archive<H: ProjectsHost>(s: &mut H, session: &str, tx: &mut Tx) {
     archive_all(s, &[session.to_owned()], title, "It comes back when something happens in it.", tx);
 }
 
-/// The same for all threads of the main channel that are finished.
-fn archive_finished<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
+/// The same for all threads of the channel `root` that are done. One that failed or was stopped can still go on.
+fn archive_finished<H: ProjectsHost>(s: &mut H, root: &str, tx: &mut Tx) {
     let Some(home) = home_open(s) else { return };
-    let threads = channels(s, &home).workers;
-    let finished: Vec<String> = finished(s, &threads).into_iter().cloned().collect();
+    // While the list is held, one that works again can stand there still.
+    let finished = channels(s, &home).done.remove(root).unwrap_or_default();
+    let finished: Vec<String> = finished.into_iter().filter(|id| rests(s, id)).collect();
     if finished.is_empty() {
         return;
     }
@@ -169,6 +202,7 @@ pub fn unarchive<H: ProjectsHost>(s: &mut H, before: &[(String, Option<Settled>)
             };
         }
     });
+    tidy::release(s);
 }
 
 /// Puts `session` out of sight, or brings it back.
@@ -186,6 +220,7 @@ fn put_all<H: ProjectsHost>(s: &mut H, sessions: &[String], away: bool, tx: &mut
             kept.read.insert(session.clone(), *at);
         }
     });
+    tidy::release(s);
     // Whoever puts away what is open wants to see something else.
     let Place::Session(open) = s.place() else { return };
     let root = s.store().root(&open).to_owned();
@@ -204,22 +239,96 @@ fn says<H: ProjectsHost>(s: &H, sessions: &[String]) -> (bool, bool) {
     (sessions.iter().any(|id| state(s, id) == Doing::Waits), sessions.iter().any(|id| fresh(s, id)))
 }
 
-/// The channels in the order they stand on screen, for the keyboard.
+/// The channels and threads that are unfolded, in the order of the list.
 pub fn in_order<H: ProjectsHost>(s: &H, home: &str) -> Vec<String> {
-    let found = channels(s, home);
-    let mut all: Vec<String> = Vec::new();
-    let channels = found.main.into_iter().chain(found.others).collect();
-    for (name, list) in [(CHANNELS, channels), (WORKERS, found.workers), (AWAY, found.away)] {
-        if is_open(s, name) {
-            all.extend(list);
-        }
-    }
-    all
+    order(s, home, false)
 }
 
-/// Whether the section is unfolded. What was put away starts folded, the others don't.
+/// Everything that has a row on screen, from top to bottom, for the keyboard: also what is only there because it is open.
+pub fn on_screen<H: ProjectsHost>(s: &H, home: &str) -> Vec<String> {
+    order(s, home, true)
+}
+
+fn order<H: ProjectsHost>(s: &H, home: &str, all: bool) -> Vec<String> {
+    let found = channels(s, home);
+    let sections = [CHANNELS, WORKERS, AWAY].map(|name| rows(s, &found, name, all));
+    let threads = sections.into_iter().flatten().filter_map(|row| match row {
+        Row::Session(id, _) => Some(id),
+        Row::Done(..) => None,
+    });
+    threads.collect()
+}
+
+/// Whether the section is unfolded. What was put away and what is done start folded, the others don't.
 fn is_open<H: ProjectsHost>(s: &H, name: &str) -> bool {
-    (name == AWAY) == s.projects().kept().turned.contains(name)
+    (name == AWAY || name.starts_with(DONE)) == s.projects().kept().turned.contains(name)
+}
+
+fn turn<H: ProjectsHost>(s: &mut H, name: &str) {
+    keep(s, |kept| {
+        if !kept.turned.remove(name) {
+            kept.turned.insert(name.to_owned());
+        }
+    });
+}
+
+/// The name of the line for what is done in the channel `root`.
+fn done_in(root: &str) -> String {
+    format!("{DONE}{root}")
+}
+
+/// Whether a thread that stands there has a row in sight.
+pub fn shows<H: ProjectsHost>(s: &H, stands: Stands, id: &str) -> bool {
+    match stands {
+        Stands::Listed => true,
+        Stands::Done => is_open(s, &done_in(s.store().root(id))),
+        Stands::Away => is_open(s, AWAY),
+    }
+}
+
+/// What stands below the heading of a section.
+enum Row {
+    /// A channel or a thread, and where it stands.
+    Session(String, Stands),
+    /// How many threads of this channel are done. A click opens them in place.
+    Done(String, usize),
+}
+
+/// The rows of the section `name`, from top to bottom. `all`: also one that is only there because it is open.
+fn rows<H: ProjectsHost>(s: &H, found: &Channels, name: &str, all: bool) -> Vec<Row> {
+    let (open, here) = (is_open(s, name), s.place());
+    // The open channel stays in sight, and the name that somebody writes doesn't go away with its row.
+    let stays = |id: &str| all && (here == Place::Session(id.to_owned()) || rename::is_at(s, id, At::Channels));
+    let listed = |id: &String| (open || stays(id)).then(|| Row::Session(id.clone(), Stands::Listed));
+    let done = |root: &str| {
+        let (threads, unfolds) = (found.done(root), open && is_open(s, &done_in(root)));
+        let line = (open && !threads.is_empty()).then(|| Row::Done(root.to_owned(), threads.len()));
+        let threads = threads.iter().filter(move |id| unfolds || stays(id));
+        line.into_iter().chain(threads.map(|id| Row::Session(id.clone(), Stands::Done))).collect::<Vec<_>>()
+    };
+    match name {
+        CHANNELS => {
+            let mut all: Vec<Row> = found.main.iter().filter_map(listed).collect();
+            for (at, id) in found.others.iter().enumerate() {
+                all.extend(listed(id));
+                // What is done in a channel stands below its other threads.
+                let root = s.store().root(id);
+                if found.others.get(at + 1).is_none_or(|next| s.store().root(next) != root) {
+                    all.extend(done(root));
+                }
+            }
+            all
+        }
+        WORKERS => {
+            let main = found.main.as_deref().map(done).unwrap_or_default();
+            let (here, late) = found.workers.split_at(found.workers.len() - found.late);
+            here.iter().filter_map(listed).chain(main).chain(late.iter().filter_map(listed)).collect()
+        }
+        _ => {
+            let away = found.away.iter().filter(|id| open || stays(id));
+            away.map(|id| Row::Session(id.clone(), Stands::Away)).collect()
+        }
+    }
 }
 
 /// A click on the channel `session` of the folded list. Until `until`, on the window's clock, a second one there renames it.
@@ -298,8 +407,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     let heading = menu::button::<H>(heading, Of::Project(home.clone()), "project-menu");
     let found = channels(s, &home);
     let main = found.main.as_deref();
-    let own: Vec<String> = main.iter().map(|id| (*id).to_owned()).chain(found.others).collect();
-    let mut lines = section(s, CHANNELS, "Channels", main, &own);
+    let mut lines = section(s, CHANNELS, "Channels", &found);
     let note = main.and_then(|root| s.store().threads_note(root)).map(|note| match note {
         ThreadsNote::Late => "The threads didn't load. Asking again.",
         ThreadsNote::Loading => "Loading the threads",
@@ -307,9 +415,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     // Such as where each one works after the server started anew.
     let loads = s.store().is_loading(&home).then_some("Loading more conversations\u{2026}");
     lines.extend(loads.map(|words| Line { el: bits::group(look, words), height: look.row, waits: None }));
-    lines.extend(section(s, WORKERS, "Threads", main, &found.workers));
+    lines.extend(section(s, WORKERS, "Threads", &found));
     lines.extend(note.map(|words| Line { el: bits::group(look, words), height: look.row, waits: None }));
-    lines.extend(section(s, AWAY, "Archive", main, &found.away));
+    lines.extend(section(s, AWAY, "Archive", &found));
     // What waits, with the middle of its row, to point to it when it is out of sight.
     let mut top = space::S;
     let mut waits: Vec<(String, f32)> = Vec::new();
@@ -329,6 +437,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         .on_scroll_offset_state(|s: &mut H, at, _| s.projects_mut().channels_at = Some(Scrolled::of(at)))
         .motion(motion::ASIDE)
         .children(rows);
+    let list = tidy::watch::<H>(list);
     let list = bits::with_edges::<H>(look, "channels", list, s.projects().channels_at, &waits);
     column.child(heading).child(look::line_across(look)).child(list).child(user(s, &home))
 }
@@ -340,27 +449,80 @@ struct Line {
     waits: Option<String>,
 }
 
-fn line<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> Line {
-    let waits = (state(s, id) == Doing::Waits).then(|| format!("channel-{id}"));
-    Line { el: channel(s, id, main, away), height: s.look().row, waits }
+fn line<H: ProjectsHost>(s: &H, row: &Row, main: Option<&str>) -> Line {
+    let (el, waits) = match row {
+        Row::Session(id, stands) => {
+            let waits = (state(s, id) == Doing::Waits).then(|| format!("channel-{id}"));
+            (channel(s, id, main, *stands), waits)
+        }
+        Row::Done(root, count) => (done(s, root, *count, main), None),
+    };
+    Line { el: motion::unfolds(el), height: s.look().row, waits }
+}
+
+/// The one quiet line for all threads of the channel `root` that are done.
+fn done<H: ProjectsHost>(s: &H, root: &str, count: usize, main: Option<&str>) -> El {
+    let (look, name) = (s.look(), done_in(root));
+    let open = is_open(s, &name);
+    let words = format!("{count} done");
+    let says = format!("{words}, {}", if count == 1 { "thread" } else { "threads" });
+    let line = bits::pressable(look, name.clone(), says)
+        .expanded(open)
+        .h(look.row)
+        .grow(1.0)
+        .min_w(0.0)
+        .pl(inset(main != Some(root)))
+        .pr(space::S)
+        .gap(space::S)
+        .child(row().w(16.0).shrink_by(0.0).justify_center().child(fold(look, open)))
+        .child(rune::text(words).font(text::SMALL).color(look.muted).truncate())
+        .on_press(move |s: &mut H, _: &mut Tx| turn(s, &name));
+    let archive = (count > 1).then(|| {
+        let root = root.to_owned();
+        let key = if main == Some(&*root) { "archive-finished".to_owned() } else { format!("archive-finished-{root}") };
+        // A finger can't hover.
+        let touch = look.row >= size::TOUCH;
+        let button = if touch { bits::small } else { bits::aside };
+        button(look, &key, "Archive all finished", &bits::ARCHIVE)
+            .on_press(move |s: &mut H, tx: &mut Tx| archive_finished(s, &root, tx))
+    });
+    row()
+        .key(format!("line-{root}"))
+        .hover_group()
+        .w_full()
+        .h(look.row)
+        .shrink_by(0.0)
+        .items_center()
+        .child(line)
+        .children(archive)
+}
+
+/// Where a row begins. What belongs to another conversation than the one on top stands below that.
+fn inset(inner: bool) -> f32 {
+    if inner { space::XL } else { space::S }
+}
+
+/// The arrow of something that folds.
+fn fold(look: &look::Look, open: bool) -> El {
+    bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, size::ARROW)
 }
 
 /// A heading that folds what is below it, and the rows. Nothing at all when there are none.
-fn section<H: ProjectsHost>(
-    s: &H,
-    name: &'static str,
-    words: &str,
-    main: Option<&str>,
-    sessions: &[String],
-) -> Vec<Line> {
-    if sessions.is_empty() {
+fn section<H: ProjectsHost>(s: &H, name: &'static str, words: &str, found: &Channels) -> Vec<Line> {
+    let main = found.main.as_deref();
+    let (sessions, done) = match name {
+        CHANNELS => (found.main.iter().chain(&found.others).cloned().collect(), &[][..]),
+        WORKERS => (found.workers.clone(), main.map(|main| found.done(main)).unwrap_or_default()),
+        _ => (found.away.clone(), &[][..]),
+    };
+    if sessions.is_empty() && done.is_empty() {
         return Vec::new();
     }
     let look = s.look();
     let open = is_open(s, name);
     let words = if name == AWAY { format!("{words} — {}", sessions.len()) } else { words.to_owned() };
     // What is folded still says that something in it is new, and the open channel stays in sight.
-    let (waits, news) = if open { (false, false) } else { says(s, sessions) };
+    let (waits, news) = if open { (false, false) } else { says(s, &sessions) };
     let key = format!("section-{name}");
     let label = if waits { format!("{words}, needs you") } else { words.clone() };
     let pressed = bits::pressable(look, key.clone(), label)
@@ -371,24 +533,11 @@ fn section<H: ProjectsHost>(
         .px(space::S)
         .gap(space::XS)
         .child(rune::text(words).font(text::SMALL).color(if news { look.text } else { look.muted }))
-        .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, size::ARROW))
+        .child(fold(look, open))
         .children(waits.then(rune::spacer))
         .children(waits.then(|| look::mark(look, Mark::Waits, "needs you")))
-        .on_press(move |s: &mut H, _: &mut Tx| {
-            keep(s, |kept| {
-                if !kept.turned.remove(name) {
-                    kept.turned.insert(name.to_owned());
-                }
-            });
-        });
-    let here = s.place();
-    // The name that somebody writes doesn't go away with its row.
-    let stays = |id: &str| here == Place::Session(id.to_owned()) || rename::is_at(s, id, At::Channels);
-    let shown = sessions.iter().filter(|id| open || stays(id));
-    let rows = shown.map(|id| {
-        let line = line(s, id, main, name == AWAY);
-        Line { el: motion::unfolds(line.el), ..line }
-    });
+        .on_press(move |s: &mut H, _: &mut Tx| turn(s, name));
+    let rows = rows(s, found, name, true).into_iter().map(|row| line(s, &row, main));
     let new = (name == CHANNELS).then(|| {
         look::icon_button(look, "new-channel", "New channel", &bits::PLUS).on_press(|s: &mut H, tx: &mut Tx| {
             if let Some(home) = home_open(s) {
@@ -398,32 +547,27 @@ fn section<H: ProjectsHost>(
         })
     });
     let heading = row().key(format!("head-{name}")).w_full().h(look.row).mt(space::S).shrink_by(0.0).items_center();
-    let tidy = (name == WORKERS && finished(s, sessions).len() > 1).then(|| {
-        look::icon_button(look, "archive-finished", "Archive all finished", &bits::ARCHIVE)
-            .on_press(|s: &mut H, tx: &mut Tx| archive_finished(s, tx))
-    });
-    let heading = heading.child(pressed).children(new).children(tidy);
+    let heading = heading.child(pressed).children(new);
     let heading = Line { el: heading, height: look.row + space::S, waits: waits.then_some(key) };
     std::iter::once(heading).chain(rows).collect()
 }
 
 /// `main` is the conversation on top.
-fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> El {
+fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, stands: Stands) -> El {
     let look = s.look();
     let (name, doing) = (rename::name(s, id), state(s, id));
     let here = s.place() == Place::Session(id.to_owned());
     // The reply is on screen already.
     let (mark, words) = if here && doing == Doing::NewReply { (Mark::Quiet, "") } else { words(s, id) };
+    let (away, info) = (stands == Stands::Away, s.store().session(id));
+    let is_done = info.is_some_and(|info| tidy::is_done(s, info, doing) && !tidy::has_reply(s, info));
     let news = !here && fresh(s, id);
     let color = if here || news { look.text } else { look.muted };
     let root = s.store().family.parent(id).is_none();
-    // A thread of another conversation than the one on top stands below that.
     let inner = !root && main != Some(s.store().root(id));
     let says = [name.as_str(), words].join(", ");
     let key = format!("channel-{id}");
-    let laid = |row: El| {
-        row.w_full().h(look.row).shrink_by(0.0).gap(space::S).pl(if inner { space::XL } else { space::S }).pr(space::S)
-    };
+    let laid = |row: El| row.w_full().h(look.row).shrink_by(0.0).gap(space::S).pl(inset(inner)).pr(space::S);
     if let Some(field) = rename::field(s, id, At::Channels) {
         let row = laid(row().key(format!("renaming-{id}")).items_center().radius(corner::ROW).fill(look.selected));
         return row.child(sign(s, id, doing, look.text)).child(field);
@@ -445,6 +589,9 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
                 .grow(1.0)
                 .min_w(0.0),
         );
+    // The line above says it already for all of them.
+    let words = if stands == Stands::Done && is_done { "" } else { words };
+    let mark = if words.is_empty() { Mark::Quiet } else { mark };
     let ends = look::mark(look, mark, words);
     let ends = match doing {
         Doing::Waits => ends.key(format!("waits-{id}")).sequence(motion::waits()),
@@ -452,7 +599,7 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
     };
     // A finished thread has a button in the word's place while the pointer is on its row. The open one has it beside the
     // word all the time, because a finger can't hover.
-    let row = if rests(s, id) && s.store().session(id).is_some() && (away || !root) {
+    let row = if rests(s, id) && info.is_some() && (away || !root) {
         let (says, glyph) = if away { ("Restore", &bits::RESTORE) } else { ("Archive", &bits::ARCHIVE) };
         let session = id.to_owned();
         let key = format!("put-{id}");

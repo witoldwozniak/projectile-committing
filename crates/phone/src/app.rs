@@ -1263,6 +1263,10 @@ impl projects::ProjectsHost for App {
     fn focused(&self) -> bool {
         self.visible
     }
+    fn open_chats(&self) -> Vec<String> {
+        // It stays behind the tab "Chat".
+        self.open.iter().cloned().collect()
+    }
     fn listed(&self) -> bool {
         self.listed
     }
