@@ -104,7 +104,7 @@ test("a new commit ends the waiting, also one that a reviewer approved", async (
 	const newer = world.git(join(world.home, "lamps.git"), "rev-parse", `change-${PULLS}`)
 	const there_ = world.github.pulls.get(pull)!
 	there_.commits.push({ sha: newer, commit: { message: world.git(join(world.home, "lamps.git"), "show", "-s", "--format=%B", newer) } })
-	there_.head = { sha: newer }
+	there_.head.sha = newer
 	expect(await there.review(pull, newer, "approved")).toContain(`Approved ${newer}`)
 	await notMerged(pull, new RegExp(`> Pull request ${pull} has a new commit, ${newer}, since its merge was asked for at ${head}\\. It needs a new review\\.`))
 }, LIMIT)
@@ -178,6 +178,7 @@ test("a pull request whose checks never begin goes to the user", async () => {
 test("in a project whose tests have other names, a waiting merge needs all that ran, and names them", async () => {
 	const running = { status: "in_progress", conclusion: null }
 	const passed = { status: "completed", conclusion: "success" }
+	const began = world.github.began
 	const begin = async () => {
 		Object.assign(world.github, { workflows: ["ci.yml", "lint.yml", "deploy.yml"], files: ["lamp.txt"], check: running, others: { "lint.yml": running } })
 		const { pull, head } = await there.next()
@@ -193,6 +194,16 @@ test("in a project whose tests have other names, a waiting merge needs all that 
 	world.github.others = { "lint.yml": passed }
 	await mergedOnce(good.pull)
 	expect((await told(world, there.coordinator, good.pull))[0]).toContain(`The reviewer approved ${good.head.slice(0, 7)}, and ci.yml and lint.yml passed on it.`)
+
+	// One that began only just now has passed, and another may still come.
+	const early = await begin()
+	passes()
+	Object.assign(world.github, { others: {}, began: Date.now() })
+	await Bun.sleep(1200)
+	expect(mergesOf(early.pull)).toEqual([])
+	world.github.others = { "lint.yml": { status: "completed", conclusion: "failure" } }
+	await notMerged(early.pull, `> lint.yml ended with "failure" on ${early.head}.`)
+	world.github.began = began
 
 	const skipped = await begin()
 	passes()

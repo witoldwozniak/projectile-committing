@@ -187,14 +187,20 @@ could give itself more rights there.
 workflow on its default branch has to run for pull requests (`on: pull_request`). Its name doesn't matter.
 
 - **Which tests count.** `check.yml` alone, if the project has it. Otherwise every workflow that ran for the pull request: each
-  has to pass, and one that failed, was cancelled, was skipped or still runs stands in the way.
-- **Who decides that.** The branch that the pull request goes into, and never the pull request. One that adds, changes, moves or
-  removes something in `.github/workflows` or `.github/actions` isn't merged here, whatever passed: you look at it and merge it on
-  GitHub.
+  has to pass, and one that failed, was cancelled, was skipped or still runs stands in the way. Another one may begin a moment
+  later, so they count two minutes after the last one began.
+- **Who decides which count.** The branch that the pull request goes into, and never the pull request. One that adds, changes, moves or
+  removes something in `.github/workflows` or `.github/actions`, or an `action.yml` in any folder, isn't merged here, whatever
+  passed: you look at it and merge it on GitHub.
+- **What they ran for.** A run counts for its own pull request and the base that it ran for. When that can't be told, the
+  tests have to run again, and the refusal says what to do.
+- **What isn't checked here.** What a workflow calls, such as scripts and `package.json`, can be changed by any pull request. The reviewer judges
+  that. And nothing tells tests from other workflows: where only a linter ran, the pull request is merged on that. So name the
+  tests of a project (below) when they skip some changes.
 - **Without any tests** nothing is merged here either. The refusal says so, and you can merge on GitHub.
 
-What is set for a project by its name, in the options of `./pull-requests` in `config/opencode.json`, counts before that. It is
-needed only for a project that wants something else, such as one workflow of several, or another branch than the default one:
+What is set for a project by its name, in the options of `./pull-requests` in `config/opencode.json`, counts before that. Use it
+where only one workflow of several holds the tests, where one is always skipped, or for another branch than the default one:
 `"repositories": { "owner/name": { "base": "trunk", "check": "test.yml" } }`. `"workflow_changes": "reviewed"` leaves a change of
 the workflows to the reviewer, as in this repository.
 

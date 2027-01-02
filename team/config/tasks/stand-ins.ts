@@ -174,6 +174,8 @@ export class GitHubStandIn {
 	files: string[] = ["lamp.txt"]
 	/** The runs of other workflows than the first, by their names. */
 	others: Record<string, { status: string; conclusion: string | null }> = {}
+	/** When the runs began. Long ago, so that no other is waited for. */
+	began = Date.now() - 3_600_000
 	/** The run of the first workflow, or nothing when none has begun. */
 	check: { status: string; conclusion: string | null } | undefined = { status: "completed", conclusion: "success" }
 	/** The checks of that run, each with its own end. */
@@ -203,10 +205,15 @@ export class GitHubStandIn {
 				this.asked++
 				if (this.down) return new Response("Bad Gateway", { status: 502 })
 				if (request.url.includes("/contents/.github/workflows?")) return Response.json(this.workflows.map((name) => ({ name, type: "file" })))
+				const { searchParams } = new URL(request.url)
+				const all = [...this.pulls.values()]
+				if (request.url.includes("/pulls?")) return Response.json(all.filter(({ head }) => `own:${head.ref}` === searchParams.get("head")).map(({ commits, ...info }) => info))
+				if (/\/issues\/\d+\/events\?/.test(request.url)) return Response.json([])
 				if (request.url.includes("/actions/runs?")) {
+					const of = { head_branch: all.find(({ head }) => head.sha === searchParams.get("head_sha"))?.head.ref, head_repository: { full_name: "own/lamps" }, created_at: new Date(this.began).toISOString() }
 					const [usual = "check.yml"] = this.workflows
 					const runs = { ...(this.check && { [usual]: this.check }), ...this.others }
-					return Response.json({ workflow_runs: Object.entries(runs).map(([name, run], at) => ({ id: at + 1, path: `.github/workflows/${name}`, ...run, html_url: `https://github.test/run${at === 0 ? "" : at + 1}` })) })
+					return Response.json({ workflow_runs: Object.entries(runs).map(([name, run], at) => ({ id: at + 1, path: `.github/workflows/${name}`, ...of, ...run, html_url: `https://github.test/run${at === 0 ? "" : at + 1}` })) })
 				}
 				if (request.url.includes("/actions/runs/1/jobs")) return Response.json({ jobs: this.jobs })
 				if (/\/actions\/runs\/\d+\/jobs/.test(request.url)) return Response.json({ jobs: [] })
@@ -238,7 +245,7 @@ export class GitHubStandIn {
 	open(number: number, title: string, commits: { sha: string; message: string }[]) {
 		this.pulls.set(number, {
 			number, title, state: "open", draft: false, mergeable: true, merged: false, merge_commit_sha: null,
-			html_url: `https://github.com/own/lamps/pull/${number}`, head: { sha: commits.at(-1)!.sha }, base: { ref: "main" },
+			html_url: `https://github.com/own/lamps/pull/${number}`, head: { sha: commits.at(-1)!.sha, ref: `change-${number}`, repo: { full_name: "own/lamps" } }, created_at: new Date(this.began).toISOString(), closed_at: null, base: { ref: "main" },
 			commits: commits.map(({ sha, message }) => ({ sha, commit: { message } })),
 		})
 	}

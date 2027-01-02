@@ -7,6 +7,10 @@ const FIRST = "a".repeat(40)
 const SECOND = "b".repeat(40)
 const policy: Policy = { base: "main", check: "check.yml", rounds: 3 }
 const quick: Waiting = { every: 1, start: 20, finish: 60, silent: 60, answer: 1000 }
+/** Long enough ago that no other run is waited for. */
+const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString()
+/** What a run says about the pull request's branch. */
+const OURS = { head_branch: "change", head_repository: { full_name: "own/repo" }, created_at: ago(3600) }
 const signed = (session: string) => `Do a thing\n\nWhy it matters.\n\nRole: builder\nSession: ${session}`
 const signal = new AbortController().signal
 const reviewer = { agent: "reviewer", session: "ses_reviewer", signal }
@@ -25,7 +29,9 @@ function fakeGitHub() {
 			changed_files: 1,
 			mergeable: true as boolean | null,
 			html_url: "https://github.test/pull/7",
-			head: { sha: FIRST },
+			head: { sha: FIRST, ref: "change", repo: { full_name: "own/repo" } },
+			created_at: ago(7200),
+			closed_at: null as string | null,
 			base: { ref: "main" } as { ref: string; repo?: { default_branch: string } },
 		},
 		commits: [{ sha: FIRST, commit: { message: signed("ses_builder") } }],
@@ -33,8 +39,12 @@ function fakeGitHub() {
 		workflows: { main: ["check.yml"] } as Record<string, string[]>,
 		/** What the pull request changes. */
 		files: [{ filename: "a.rs" }] as { filename: string; previous_filename?: string }[],
+		/** Other pull requests from the same branch. */
+		siblings: [] as { number: number; created_at: string; closed_at: string | null; head: { sha: string }; base: { ref: string } }[],
+		/** What happened to each pull request. */
+		events: {} as Record<number, { event: string; created_at: string }[]>,
 		/** Runs of other workflows than check.yml, the newest first. */
-		others: [] as { id: number; path: string; status: string; conclusion: string | null; html_url: string }[],
+		others: [] as (typeof OURS & { id: number; path: string; status: string; conclusion: string | null; html_url: string })[],
 		/** Calls that GitHub refuses, by how they begin. */
 		refuses: {} as Record<string, [status: number, message: string]>,
 		/** What each look at the check finds. The last one stays. */
@@ -60,6 +70,9 @@ function fakeGitHub() {
 			if (request.headers.get("authorization") !== "Bearer secret") return new Response("no", { status: 401 })
 			for (const [begin, [status, message]] of Object.entries(state.refuses)) if (path.startsWith(begin)) return Response.json({ message }, { status })
 			if (path === `GET pulls/${state.number}`) return Response.json(state.pull)
+			if (path === "GET pulls") return Response.json(new URLSearchParams(search).get("head") === "own:change" ? [...state.siblings, state.pull] : [])
+			const [, about] = /^GET issues\/(\d+)\/events$/.exec(path) ?? []
+			if (about) return Response.json((state.events[Number(about)] ?? []).slice((Number(new URLSearchParams(search).get("page")) - 1) * 100).slice(0, 100))
 			if (path === `GET pulls/${state.number}/commits`) return Response.json(state.commits)
 			const query = new URLSearchParams(search)
 			const page = <Row>(rows: Row[]) => rows.slice((Number(query.get("page")) - 1) * 100, Number(query.get("page")) * 100)
@@ -72,7 +85,7 @@ function fakeGitHub() {
 				state.runQueries.push(search)
 				await state.onRun?.()
 				const run = state.runs.length > 1 ? state.runs.shift() : state.runs[0]
-				return Response.json({ workflow_runs: page([...(run ? [{ path: ".github/workflows/check.yml", ...run }] : []), ...state.others]) })
+				return Response.json({ workflow_runs: page([...(run ? [{ path: ".github/workflows/check.yml", ...OURS, ...run }] : []), ...state.others]) })
 			}
 			if (path.startsWith("GET actions/runs/")) state.onJobs?.()
 			if (path.startsWith("GET actions/runs/") && state.jobs) return Response.json({ jobs: state.jobs })
@@ -176,7 +189,8 @@ describe("merge", () => {
 		expect(fake.state.merges).toEqual([])
 		await landLater(2)
 		expect(Date.now() - began).toBeLessThan(2000)
-		expect(fake.state.runQueries).toHaveLength(3)
+		// The last one is looked at once more right before the merge.
+		expect(fake.state.runQueries).toHaveLength(4)
 		expect(fake.state.merges).toHaveLength(1)
 	})
 
@@ -339,7 +353,7 @@ describe("merge", () => {
 })
 
 /** A run of a workflow, which has passed unless something else is said. */
-const ran = (name: string, conclusion: string | null = "success", id = 10) => ({ id, path: `.github/workflows/${name}`, status: conclusion ? "completed" : "in_progress", conclusion, html_url: `https://github.test/${name}` })
+const ran = (name: string, conclusion: string | null = "success", id = 10) => ({ ...OURS, id, path: `.github/workflows/${name}`, status: conclusion ? "completed" : "in_progress", conclusion, html_url: `https://github.test/${name}` })
 const ON_GITHUB = "the user can merge it on GitHub: https://github.test/pull/7"
 const refusal = (attempt: Promise<unknown>) => attempt.then(() => "merged", (problem: Error) => problem.message)
 
@@ -413,6 +427,8 @@ describe("the tests of a project", () => {
 		["renames one", [{ filename: "old/ci.yml", previous_filename: ".github/workflows/ci.yml" }], ".github/workflows/ci.yml"],
 		["adds one that always passes", [{ filename: "a.rs" }, { filename: ".github/workflows/fine.yml" }], ".github/workflows/fine.yml"],
 		["changes a step that they share", [{ filename: ".github/actions/test/action.yml" }], ".github/actions/test/action.yml"],
+		["changes one in another folder", [{ filename: "ci/test/action.yml" }], "ci/test/action.yml"],
+		["changes one at the top", [{ filename: "action.yaml" }], "action.yaml"],
 		["does it behind a hundred other files", [...Array.from({ length: 150 }, (_, at) => ({ filename: `${at}.rs` })), { filename: ".github/workflows/ci.yml" }], ".github/workflows/ci.yml"],
 	])("a pull request that %s goes to the user, whatever passes", async (_, files, named) => {
 		const says = `Pull request 7 changes the workflows that test it (${named}), so their result doesn't count for it. It isn't merged here, but ${ON_GITHUB}`
@@ -427,6 +443,123 @@ describe("the tests of a project", () => {
 		fake.state.others = [ran("check.yml")]
 		expect(await refusal(land())).toBe(says)
 		nothingMerged()
+	})
+
+	test("a file with an @ in its name isn't taken for another one", async () => {
+		fake.state.workflows.main = ["check.yml"]
+		fake.state.others = [ran("check.yml@other.yml")]
+		expect(await refusal(landLater(20))).toStartWith(`check.yml didn't run on ${FIRST}.`)
+		fake.state.others = [ran("check.yml@other.yml@main")]
+		expect(await refusal(landLater(20))).toStartWith(`check.yml didn't run on ${FIRST}.`)
+		nothingMerged()
+		// What GitHub puts behind a name is left out.
+		fake.state.others = [ran("check.yml@refs/heads/main")]
+		expect(await land()).toContain("check.yml passed on it")
+	})
+
+	test("one that is skipped says how the tests can be named", async () => {
+		fake.state.others = [ran("ci.yml"), ran("deploy.yml", "skipped")]
+		const said = await refusal(land())
+		expect(said).toContain(ON_GITHUB)
+		expect(said).toEndWith('in the option "repositories" of team/config/opencode.json: "own/repo": { "check": "ci.yml" }')
+	})
+
+	test("a workflow that begins later than another one is waited for", async () => {
+		fake.state.others = [{ ...ran("lint.yml"), created_at: new Date().toISOString() }]
+		fake.state.workflows.main!.push("lint.yml")
+		const slow = { ...quick, start: 60_000 }
+		const later = (asked?: { at: number; head: string }) => merge(fake.github, policy, ledger, { pull: 7 }, coordinator, slow, undefined, asked)
+		for (const asked of [undefined, { at: Date.now() - 1, head: FIRST }]) {
+			const waits = await later(asked).catch((problem) => problem)
+			expect(waits).toBeInstanceOf(Pending)
+			expect(waits.still).toBe("lint.yml passed on it, but other workflows may still begin")
+		}
+		fake.state.others.unshift({ ...ran("ci.yml", "failure"), created_at: new Date().toISOString() })
+		expect(await refusal(later({ at: Date.now() - 1, head: FIRST }))).toContain('ci.yml ended with "failure"')
+		nothingMerged()
+		// With a name it is known which one counts.
+		fake.state.workflows.main!.push("check.yml")
+		fake.state.others = [{ ...ran("check.yml"), created_at: new Date().toISOString() }]
+		expect(await later()).toContain("check.yml passed on it")
+	})
+
+	test("a test that is started again right before the merge holds it up", async () => {
+		for (const then of [[ran("ci.yml", null)], [ran("ci.yml", "failure")], [ran("ci.yml"), ran("lint.yml", null)], []]) {
+			fake.state.others = [ran("ci.yml")]
+			let looks = 0
+			fake.state.onRun = async () => void (++looks === 2 && (fake.state.others = then))
+			expect(await land().catch((problem) => problem)).toBeInstanceOf(Pending)
+			expect(looks).toBe(2)
+		}
+		nothingMerged()
+	})
+
+	const AGAIN = "The builder has to push a new commit, which then needs a new review."
+	const sibling = (more: object = {}) => ({ number: 5, created_at: ago(7000), closed_at: null, head: { sha: FIRST }, base: { ref: "release" }, ...more })
+	// For every project, also one whose workflow is named.
+	describe.each([["ci.yml"], ["check.yml"]])("run for one pull request and its base (%s)", (name) => {
+		beforeEach(() => void Object.assign(fake.state, { workflows: { main: [name] }, others: [ran(name)] }))
+
+		test("so one of another branch or repository isn't taken for them", async () => {
+			for (const other of [{ head_branch: "other" }, { head_repository: { full_name: "else/repo" } }, { head_repository: null }]) {
+				fake.state.others = [{ ...ran(name, "success", 20), ...other } as (typeof fake.state.others)[number]]
+				await expect(land()).rejects.toBeInstanceOf(Pending)
+				expect(await refusal(landLater(20))).toMatch(/didn't run on|ran for it on/)
+				fake.state.others.push(ran(name, "failure"))
+				expect(await refusal(land())).toContain(`${name} ended with "failure"`)
+			}
+			nothingMerged()
+		})
+
+		test("so they run again when they may have run for another one", async () => {
+			fake.state.siblings = [sibling()]
+			expect(await refusal(land())).toBe(`It can't be told whether the tests on ${FIRST} ran for pull request 7 as it is now: pull request 5 from the same branch goes into release. So they have to run again for it. Pull request 5 has to be closed first. ${AGAIN}`)
+			// Nobody waits for tests that can't count.
+			fake.state.others = [ran(name, null)]
+			expect(await refusal(land())).toContain("It can't be told")
+			fake.state.others = [ran(name)]
+			for (const one of [sibling({ closed_at: ago(3700) }), sibling({ closed_at: ago(3000), head: { sha: SECOND } }), sibling({ head: { sha: SECOND } }), sibling({ created_at: "" })]) {
+				fake.state.siblings = [one]
+				expect(await refusal(land())).toContain("goes into release")
+				expect(await refusal(landLater(1))).toEndWith(AGAIN)
+			}
+			// One with the same base now may have had another.
+			fake.state.siblings = [sibling({ base: { ref: "main" }, closed_at: ago(3000) })]
+			fake.state.events = { 5: [{ event: "base_ref_changed", created_at: ago(3100) }] }
+			expect(await refusal(land())).toContain("the base of pull request 5 was changed")
+			nothingMerged()
+		})
+
+		test.each([
+			["was closed before they began", sibling({ closed_at: ago(3700), head: { sha: SECOND } })],
+			["was opened after they began", sibling({ created_at: ago(3500) })],
+			["has had the same base all along", sibling({ base: { ref: "main" }, closed_at: ago(3000) })],
+		])("and another one that %s doesn't matter", async (_, one) => {
+			fake.state.siblings = [one]
+			expect(await land()).toContain(`${name} passed on it`)
+		})
+
+		test("so they run again after the base was changed", async () => {
+			for (const event of ["base_ref_changed", "automatic_base_change_succeeded"])
+				// The last one is right before the run began, which GitHub needs a moment for.
+				for (const at of [ago(60), OURS.created_at, new Date(Date.parse(OURS.created_at) - quick.start / 2).toISOString()]) {
+					fake.state.events = { 7: [...Array.from({ length: 120 }, () => ({ event: "labeled", created_at: ago(5000) })), { event, created_at: at }] }
+					expect(await refusal(land())).toBe(`It can't be told whether the tests on ${FIRST} ran for pull request 7 as it is now: the base of pull request 7 was changed shortly before they ran, or later. So they have to run again for it. The builder has to push a new commit a few minutes after that change or later, which then needs a new review.`)
+				}
+			fake.state.events = { 7: Array.from({ length: 3000 }, () => ({ event: "labeled", created_at: ago(5000) })) }
+			expect(await refusal(land())).toContain("too many events")
+			nothingMerged()
+			// A change from long before they began is no matter.
+			fake.state.events = { 7: [{ event: "base_ref_changed", created_at: ago(3700) }, { event: "labeled", created_at: ago(60) }] }
+			expect(await land()).toContain(`${name} passed on it`)
+		})
+
+		test("so they run again when GitHub doesn't name the pull request", async () => {
+			fake.state.pull.head.ref = "change "
+			fake.state.others = [{ ...ran(name), head_branch: "change " }]
+			expect(await refusal(land())).toContain("GitHub doesn't name it among the pull requests of its branch")
+			nothingMerged()
+		})
 	})
 
 	test("a pull request with more files than GitHub names goes to the user", async () => {
