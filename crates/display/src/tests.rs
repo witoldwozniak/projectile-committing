@@ -2,6 +2,7 @@ use super::*;
 use host::keys;
 use host::{Done, Insert, click, words};
 use rune::Runtime;
+use types::agents::DisplayRefusal;
 use types::{FileLinks, WebLinks};
 
 const LONE: (f32, f32) = (740.0, 860.0);
@@ -282,31 +283,381 @@ fn shares(stage: &Window) -> Vec<String> {
     calls.collect()
 }
 
-#[test]
-fn a_terminal_is_shared_only_after_the_user_read_what_the_agent_gets() {
-    let mut drawn = drawn(one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None }), LONE);
-    assert!(!words(&mut drawn).contains("Shared with the agent"));
-    click_later(&mut drawn, "terminal-share");
-    let says = words(&mut drawn);
-    for part in ["shows now", "scroll back to", "until you stop sharing", "passwords and keys"] {
-        assert!(says.contains(part), "{part}: {says}");
-    }
-    click_later(&mut drawn, "share-no");
-    assert!(drawn.find("terminal-share-asks").is_none());
-    assert_eq!(shares(&drawn.state), [""; 0], "nothing is shared so far");
-    click_later(&mut drawn, "terminal-share");
-    click_later(&mut drawn, "share-yes");
-    assert_eq!(shares(&drawn.state), ["start"]);
-    assert!(!words(&mut drawn).contains("Shared with the agent"), "the plugin hasn't said so");
-    drawn.update(|s, _| hears_shared(s, 2, Some(0)));
+/// The plugin answers what it was told about sharing as the `nth`: whether the terminal is shared then, or why it failed.
+fn answers_share(drawn: &mut Runtime<Window>, nth: usize, answer: Result<(u64, bool), DisplayRefusal>) {
+    let is_share = |done: &Done| matches!(done, Done::Sent(Command::Display { method, .. }) if method == "share");
+    let at = drawn.state.done.iter().enumerate().filter(|(_, done)| is_share(done)).nth(nth).expect("it was told").0;
+    let answer = answer.map(|(revision, shared)| {
+        let tab = json!({"id": "0", "item": {"kind": "terminal", "name": "Terminal 1", "id": "pty_1"}, "by": "user", "shown": 1});
+        let shared = if shared { json!([{"terminal": "pty_1", "wanted": 0}]) } else { json!([]) };
+        json!({"revision": revision, "next": 1, "front": 0, "sides": [{"open": "0", "tabs": [tab]}], "ratio": 0.5, "shared": shared})
+    });
+    drawn.update(|s, tx| {
+        hear(s, &Update::Display { ticket: Some(Ticket(at as u64 + 1)), session: ROOT.into(), answer }, tx);
+        poll(s, tx);
+    });
     drawn.frame(1.0 / 60.0);
+}
+
+/// What the window told the user.
+fn said(stage: &Window) -> Vec<String> {
+    stage.done.iter().filter_map(|done| if let Done::Said(words) = done { Some(words.clone()) } else { None }).collect()
+}
+
+/// A terminal on screen for a while with the window's own polling.
+fn watched_terminal() -> Runtime<Window> {
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
+    poll(&mut stage, &mut Tx::default());
+    let mut drawn = drawn(stage, LONE);
+    drawn.state.clock += 1.0;
+    drawn
+}
+
+/// The plugin's answer, and a frame with it.
+fn says_shared(drawn: &mut Runtime<Window>, revision: u64, wanted: Option<u64>) {
+    drawn.update(|s, tx| {
+        hears_shared(s, revision, wanted);
+        poll(s, tx);
+    });
+    drawn.frame(1.0 / 60.0);
+}
+
+#[test]
+fn one_click_shares_a_terminal_and_the_next_one_in_the_same_place_ends_it() {
+    let mut drawn = watched_terminal();
+    let says = words(&mut drawn);
+    assert!(says.contains("Share with the agent. It can read all of this terminal, also passwords"), "{says}");
+    assert!(!says.contains("Shared with the agent"));
+    let rect = |drawn: &Runtime<Window>| {
+        drawn.elements().into_iter().find(|one| one.path.ends_with("terminal-share")).expect("it is drawn").rect
+    };
+    let before = rect(&drawn);
+    click_later(&mut drawn, "terminal-share");
+    assert_eq!(shares(&drawn.state), ["start"]);
+    let says = words(&mut drawn);
+    assert!(says.contains("Sharing\u{2026}") && says.contains("Stop sharing"), "the click counted: {says}");
+    assert!(!says.contains("Shared with the agent"), "the plugin hasn't said so");
+    answers_share(&mut drawn, 0, Ok((2, true)));
     let says = words(&mut drawn);
     assert!(says.contains("Shared with the agent") && says.contains("Stop sharing"), "{says}");
+    assert_eq!(rect(&drawn), before, "wherever it was clicked, the next click ends it");
+    drawn.state.clock += 1.0;
     click_later(&mut drawn, "terminal-share");
-    assert_eq!(shares(&drawn.state).last().unwrap(), "stop");
-    drawn.update(|s, _| hears_shared(s, 3, None));
+    assert_eq!(shares(&drawn.state), ["start", "stop"]);
+    assert!(words(&mut drawn).contains("Stopping\u{2026}"), "the agent may be able to read it");
+    answers_share(&mut drawn, 1, Ok((3, false)));
+    assert!(words(&mut drawn).contains("Share with the agent."));
+}
+
+/// The plugin can come to the stop before the start, and then the start shares it after all.
+#[test]
+fn a_click_before_the_plugin_answers_takes_the_sharing_back_in_every_order() {
+    let taken_back = || {
+        let mut drawn = watched_terminal();
+        click_later(&mut drawn, "terminal-share");
+        drawn.state.clock += 1.0;
+        click_later(&mut drawn, "terminal-share");
+        assert_eq!(shares(&drawn.state), ["start", "stop"]);
+        drawn
+    };
+    let is_private = |drawn: &mut Runtime<Window>| words(drawn).contains("Share with the agent.");
+    // By the order of the answers, and whether the terminal is shared in each.
+    for answers in [[(0, true), (1, false)], [(1, false), (0, true)], [(0, true), (1, true)], [(1, false), (0, false)]]
+    {
+        let mut drawn = taken_back();
+        for (at, (nth, shared)) in answers.into_iter().enumerate() {
+            assert!(!is_private(&mut drawn), "{answers:?}: not everything is answered");
+            answers_share(&mut drawn, nth, Ok((2 + at as u64, shared)));
+        }
+        assert!(!is_private(&mut drawn), "{answers:?}: the start may have come last");
+        assert_eq!(shares(&drawn.state), ["start", "stop", "stop"], "{answers:?}");
+        answers_share(&mut drawn, 2, Ok((4, false)));
+        assert!(is_private(&mut drawn), "{answers:?}");
+        assert_eq!(shares(&drawn.state).len(), 3, "{answers:?}");
+    }
+    // An event said before the second click that it is shared. Another window may have done that.
+    let mut drawn = watched_terminal();
+    click_later(&mut drawn, "terminal-share");
+    says_shared(&mut drawn, 2, Some(0));
+    drawn.state.clock += 1.0;
+    click_later(&mut drawn, "terminal-share");
+    answers_share(&mut drawn, 1, Ok((3, false)));
+    answers_share(&mut drawn, 0, Ok((4, true)));
+    assert!(!is_private(&mut drawn));
+    answers_share(&mut drawn, 2, Ok((5, false)));
+    assert!(is_private(&mut drawn));
+    assert_eq!(shares(&drawn.state), ["start", "stop", "stop"]);
+}
+
+#[test]
+fn when_sharing_or_stopping_fails_the_user_hears_it() {
+    let is_private = |drawn: &mut Runtime<Window>| words(drawn).contains("Share with the agent.");
+    // The plugin says no.
+    for (why, says) in [
+        (DisplayRefusal::Refused("There is no such tab.".into()), "There is no such tab."),
+        (DisplayRefusal::NoPlugin, "open the app from its icon"),
+    ] {
+        let mut drawn = watched_terminal();
+        click_later(&mut drawn, "terminal-share");
+        answers_share(&mut drawn, 0, Err(why));
+        let said = said(&drawn.state);
+        assert!(said.len() == 1 && said[0].contains("couldn't be shared") && said[0].contains(says), "{said:?}");
+        // Without the plugin the whole display says so.
+        let says = words(&mut drawn);
+        assert!(!says.contains("Sharing") && !says.contains("Stop sharing"), "{says}");
+        assert_eq!(shares(&drawn.state), ["start"]);
+    }
+    // Only its answer may be lost, so the terminal may be shared.
+    let mut drawn = watched_terminal();
+    click_later(&mut drawn, "terminal-share");
+    answers_share(&mut drawn, 0, Err(DisplayRefusal::Failed("It took too long.".into())));
+    assert!(said(&drawn.state).concat().contains("couldn't be shared. It took too long."));
+    assert!(!is_private(&mut drawn));
+    assert_eq!(shares(&drawn.state), ["start", "stop"]);
+    answers_share(&mut drawn, 1, Ok((3, false)));
+    assert!(is_private(&mut drawn));
+
+    // Stopping fails. Without a word from the window it ends by itself after half a minute.
+    let mut drawn = watched_terminal();
+    click_later(&mut drawn, "terminal-share");
+    answers_share(&mut drawn, 0, Ok((2, true)));
+    drawn.state.clock += 1.0;
+    click_later(&mut drawn, "terminal-share");
+    answers_share(&mut drawn, 1, Err(DisplayRefusal::Failed("It took too long.".into())));
+    let heard = said(&drawn.state).concat();
+    assert!(heard.contains("half a minute more") && heard.contains("It took too long."), "{heard}");
+    let later = |drawn: &mut Runtime<Window>, seconds: i64| {
+        drawn.update(|s, tx| {
+            s.now += seconds * 1_000;
+            poll(s, tx);
+        });
+        drawn.frame(1.0 / 60.0);
+    };
+    later(&mut drawn, 29);
+    assert!(words(&mut drawn).contains("Stopping\u{2026}"));
+    assert_eq!(shares(&drawn.state), ["start", "stop"], "nobody keeps it shared");
+    says_shared(&mut drawn, 3, None);
+    later(&mut drawn, 2);
+    assert!(is_private(&mut drawn));
+}
+
+/// The connection breaks while the plugin hasn't answered: it may have shared the terminal.
+#[test]
+fn a_connection_that_breaks_never_leaves_a_terminal_shared_in_secret() {
+    let mut drawn = watched_terminal();
+    click_later(&mut drawn, "terminal-share");
+    drawn.update(|s, tx| {
+        crate::share::gap(s);
+        poll(s, tx);
+    });
     drawn.frame(1.0 / 60.0);
-    assert!(words(&mut drawn).contains("Share with the agent"));
+    assert!(said(&drawn.state).concat().contains("couldn't be shared. The connection broke."));
+    assert!(words(&mut drawn).contains("Stopping\u{2026}"));
+    assert_eq!(shares(&drawn.state), ["start", "stop"]);
+    answers_share(&mut drawn, 1, Ok((2, false)));
+    assert!(words(&mut drawn).contains("Share with the agent."));
+    assert_eq!(said(&drawn.state).len(), 1);
+
+    // An event said before that it is shared. Then only the answer is lost, and it stays so.
+    let mut drawn = watched_terminal();
+    click_later(&mut drawn, "terminal-share");
+    says_shared(&mut drawn, 2, Some(0));
+    drawn.update(|s, tx| {
+        crate::share::gap(s);
+        poll(s, tx);
+    });
+    drawn.frame(1.0 / 60.0);
+    assert!(words(&mut drawn).contains("Shared with the agent"));
+    assert_eq!(shares(&drawn.state), ["start", "keep"], "the plugin hears at once that it still holds");
+    assert_eq!(said(&drawn.state), [""; 0]);
+}
+
+/// The time alone ends it, and no news comes that would draw it.
+#[test]
+fn what_a_button_said_before_the_sharing_ended_never_shares() {
+    let mut drawn = watched_terminal();
+    click_later(&mut drawn, "terminal-share");
+    answers_share(&mut drawn, 0, Ok((2, true)));
+    drawn.state.clock += 1.0;
+    click_later(&mut drawn, "terminal-share");
+    answers_share(&mut drawn, 1, Err(DisplayRefusal::Failed("It took too long.".into())));
+    says_shared(&mut drawn, 3, None);
+    let s = &mut drawn.state;
+    s.now += 29_000;
+    assert!(!poll(s, &mut Tx::default()), "nothing else is drawn yet");
+    s.now += 2_000;
+    assert!(poll(s, &mut Tx::default()), "the window has to draw it");
+    assert!(!poll(s, &mut Tx::default()), "once");
+    // It isn't drawn yet, and somebody clicks on the "Stop sharing" that still stands there.
+    s.clock += 9.0;
+    click(&mut drawn, "terminal-share");
+    assert_eq!(shares(&drawn.state), ["start", "stop"]);
+}
+
+/// It asks again and again until everything is saved.
+#[test]
+fn a_window_that_closes_ends_the_sharing_once() {
+    let closes = |drawn: &mut Runtime<Window>| (0..5).for_each(|_| quit(&mut drawn.state, &mut Tx::default()));
+    for answer in [Ok((3, false)), Err(DisplayRefusal::Failed("It took too long.".into()))] {
+        let mut drawn = watched_terminal();
+        click_later(&mut drawn, "terminal-share");
+        answers_share(&mut drawn, 0, Ok((2, true)));
+        closes(&mut drawn);
+        assert_eq!(shares(&drawn.state), ["start", "stop"]);
+        let fails = usize::from(answer.is_err());
+        answers_share(&mut drawn, 1, answer);
+        closes(&mut drawn);
+        assert_eq!(shares(&drawn.state), ["start", "stop"]);
+        assert_eq!(said(&drawn.state).len(), fails);
+    }
+    // Before the start is answered, one more is needed once it is through.
+    let mut drawn = watched_terminal();
+    click_later(&mut drawn, "terminal-share");
+    closes(&mut drawn);
+    assert_eq!(shares(&drawn.state), ["start", "stop"]);
+    let answer = |drawn: &mut Runtime<Window>, nth, refused: &str| {
+        // A window that closes only hears, and doesn't poll.
+        let is_share = |done: &Done| matches!(done, Done::Sent(Command::Display { method, .. }) if method == "share");
+        let all = drawn.state.done.iter().enumerate().filter(|(_, done)| is_share(done));
+        let ticket = Some(Ticket(all.map(|(at, _)| at as u64 + 1).nth(nth).expect("it was told")));
+        let answer = Err(DisplayRefusal::Refused(refused.into()));
+        hear(&mut drawn.state, &Update::Display { ticket, session: ROOT.into(), answer }, &mut Tx::default());
+    };
+    answer(&mut drawn, 1, "no");
+    closes(&mut drawn);
+    assert_eq!(shares(&drawn.state), ["start", "stop"], "the start can still share it");
+    answer(&mut drawn, 0, "no");
+    closes(&mut drawn);
+    assert_eq!(shares(&drawn.state), ["start", "stop", "stop"]);
+}
+
+/// It was meant for what stood there before.
+#[test]
+fn a_click_right_after_a_terminal_came_under_the_pointer_shares_nothing() {
+    let counts = |drawn: &mut Runtime<Window>, how: &str| {
+        drawn.state.clock += 0.3;
+        click(drawn, "terminal-share");
+        assert_eq!(shares(&drawn.state), [""; 0], "{how}");
+        drawn.state.clock += 0.6;
+        click(drawn, "terminal-share");
+        assert_eq!(shares(&drawn.state), ["start"], "{how}: later it counts");
+    };
+    let terminal = || json!({"kind": "terminal", "name": "Terminal 1", "id": "pty_1"});
+    let hears = |drawn: &mut Runtime<Window>, revision: u64, open: &str, items: &[(&str, serde_json::Value)]| {
+        let tab = |(id, item): &(&str, serde_json::Value)| json!({"id": id, "item": item, "by": "agent", "shown": 1});
+        let tabs: Vec<_> = items.iter().map(tab).collect();
+        let sides = if tabs.is_empty() { json!([]) } else { json!([{"open": open, "tabs": tabs}]) };
+        let canvas = json!({"revision": revision, "next": 9, "front": 0, "sides": sides, "ratio": 0.5});
+        drawn.update(|s, tx| {
+            hear(s, &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) }, tx);
+            poll(s, tx);
+        });
+        drawn.frame(1.0 / 60.0);
+    };
+    let file = || json!({"kind": "file", "path": "docs/guide.md"});
+
+    // An agent shows one on an empty display.
+    let mut drawn = watched_terminal();
+    hears(&mut drawn, 2, "", &[]);
+    assert!(drawn.find("terminal-share").is_none());
+    drawn.state.clock += 9.0;
+    hears(&mut drawn, 3, "1", &[("1", terminal())]);
+    counts(&mut drawn, "on an empty display");
+
+    // It closes the file in front of one.
+    let mut drawn = watched_terminal();
+    hears(&mut drawn, 2, "1", &[("0", terminal()), ("1", file())]);
+    assert!(drawn.find("terminal-share").is_none());
+    drawn.state.clock += 9.0;
+    hears(&mut drawn, 3, "0", &[("0", terminal())]);
+    counts(&mut drawn, "behind a file");
+
+    // One terminal takes the place of another, and the button stays where it is.
+    let mut drawn = watched_terminal();
+    let other = json!({"kind": "terminal", "name": "Terminal 2", "id": "pty_2"});
+    drawn.update(|s, _| {
+        let mut terminals = s.store.talk(ROOT).expect("it has one").terminals.clone();
+        let other = Terminal { id: "pty_2".into(), name: "Terminal 2".into(), ..terminals[0].clone() };
+        terminals.push(other);
+        s.hear(Update::Terminals { session: ROOT.into(), terminals });
+    });
+    hears(&mut drawn, 2, "1", &[("0", terminal()), ("1", other)]);
+    let before = drawn.find("terminal-share").expect("the other one has it too");
+    drawn.state.clock += 9.0;
+    hears(&mut drawn, 3, "0", &[("0", terminal())]);
+    assert_eq!(drawn.find("terminal-share"), Some(before));
+    counts(&mut drawn, "in the place of another terminal");
+
+    // The sharing ends by itself while somebody goes to "Stop sharing".
+    let mut drawn = watched_terminal();
+    says_shared(&mut drawn, 2, Some(0));
+    drawn.state.clock += 9.0;
+    says_shared(&mut drawn, 3, None);
+    counts(&mut drawn, "in the place of \"Stop sharing\"");
+
+    // The button moves.
+    let mut drawn = watched_terminal();
+    drawn.state.clock += 9.0;
+    drawn.set_viewport((LONE.0 - 90.0, LONE.1), 1.0);
+    drawn.frame(1.0 / 60.0);
+    counts(&mut drawn, "in a window that got smaller");
+}
+
+/// However fast or slowly the plugin answers in between.
+#[test]
+fn a_double_click_shares_once_or_stops_once() {
+    for (wanted, did, other) in [(None, "start", Some(0)), (Some(0), "stop", None)] {
+        for answers_after in [0, 1, 3] {
+            let mut drawn = watched_terminal();
+            if wanted.is_some() {
+                says_shared(&mut drawn, 2, wanted);
+                drawn.state.clock += 1.0;
+            }
+            // Somebody goes on clicking: each click begins the time anew.
+            for clicks in 0..6 {
+                click_later(&mut drawn, "terminal-share");
+                if clicks == answers_after {
+                    answers_share(&mut drawn, 0, Ok((3, other.is_some())));
+                }
+                drawn.state.clock += 0.3;
+            }
+            assert_eq!(shares(&drawn.state), [did], "answered after click {answers_after}");
+            drawn.state.clock += 0.6;
+            click_later(&mut drawn, "terminal-share");
+            assert_eq!(shares(&drawn.state).len(), 2, "a click of its own counts");
+        }
+    }
+    // The answer changes only what stands beside the button, so a click right after it counts.
+    let mut drawn = watched_terminal();
+    click_later(&mut drawn, "terminal-share");
+    drawn.update(|s, tx| _ = poll(s, tx));
+    drawn.state.clock += 2.0;
+    says_shared(&mut drawn, 2, Some(0));
+    drawn.state.clock += 0.1;
+    click_later(&mut drawn, "terminal-share");
+    assert_eq!(shares(&drawn.state), ["start", "stop"]);
+}
+
+#[test]
+fn what_is_typed_into_a_terminal_never_shares_it_or_stops_that() {
+    let typed = |drawn: &mut Runtime<Window>| {
+        for key in [rune::Key::Text(" ".into()), rune::Key::Enter, rune::Key::Tab, rune::Key::Text(" ".into())] {
+            let event = KeyEvent { key, mods: rune::Mods::NONE };
+            drawn.key(event.clone());
+            drawn.key_up(event);
+            drawn.state.clock += 1.0;
+            drawn.frame(1.0 / 60.0);
+        }
+    };
+    let mut drawn = watched_terminal();
+    click(&mut drawn, "terminal-pty_1");
+    typed(&mut drawn);
+    assert_eq!(shares(&drawn.state), [""; 0]);
+    click_later(&mut drawn, "terminal-share");
+    says_shared(&mut drawn, 2, Some(0));
+    assert!(drawn.elements().iter().any(|one| one.focused && one.path.ends_with("terminal-pty_1")), "it stays there");
+    typed(&mut drawn);
+    assert_eq!(shares(&drawn.state), ["start"]);
 }
 
 #[test]
@@ -324,16 +675,17 @@ fn only_the_window_that_shared_a_terminal_keeps_it_shared() {
         let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
         poll(&mut stage, &mut Tx::default());
         let mut drawn = drawn(stage, LONE);
+        drawn.state.clock += 1.0;
         click_later(&mut drawn, "terminal-share");
-        click_later(&mut drawn, "share-yes");
         drawn
     };
     let mut drawn = share();
     let s = &mut drawn.state;
     look(s, 60);
     assert_eq!(shares(s), ["start"], "nobody said yet that it is shared");
-    hears_shared(s, 2, Some(0));
-    (0..20).for_each(|_| look(s, 1));
+    answers_share(&mut drawn, 0, Ok((2, true)));
+    let s = &mut drawn.state;
+    (0..19).for_each(|_| look(s, 1));
     assert_eq!(shares(s), ["start", "keep", "keep"], "not more often than it has to");
     // Another window ended it, or the server started again.
     hears_shared(s, 3, None);
@@ -344,9 +696,8 @@ fn only_the_window_that_shared_a_terminal_keeps_it_shared() {
 
     // Its program ends.
     let mut drawn = share();
+    answers_share(&mut drawn, 0, Ok((2, true)));
     let s = &mut drawn.state;
-    hears_shared(s, 2, Some(0));
-    look(s, 0);
     s.hear(Update::Terminals { session: ROOT.into(), terminals: Vec::new() });
     look(s, 1);
     assert_eq!(shares(s).last().unwrap(), "stop");
@@ -369,8 +720,9 @@ fn the_window_uses_a_shared_terminal_when_the_agent_wants_to_read_it() {
     };
     assert_eq!(uses(&mut drawn.state, 2, 1), 0, "another window shares it");
     hears_shared(&mut drawn.state, 3, None);
+    drawn.state.clock += 1.0;
     click_later(&mut drawn, "terminal-share");
-    click_later(&mut drawn, "share-yes");
+    answers_share(&mut drawn, 0, Ok((3, true)));
     let s = &mut drawn.state;
     assert_eq!([(4, 0), (5, 1), (6, 1), (7, 2)].map(|(revision, wanted)| uses(s, revision, wanted)), [0, 1, 1, 2]);
 }
@@ -461,7 +813,9 @@ fn what_can_be_opened_has_one_column_in_a_narrow_display() {
     let Item::Chat { session } = thread(&stage) else { unreachable!() };
     let thread = format!("open-chat-{session}");
     for (width, columns) in [(320.0, 1), (900.0, 2)] {
-        let mut drawn = drawn(shows(Look::dark(), &[]), (width, 1000.0));
+        let mut stage = shows(Look::dark(), &[]);
+        stage.hear(Update::Works { session: session.clone(), works: true });
+        let mut drawn = drawn(stage, (width, 1000.0));
         let elements = drawn.elements();
         let rect = |key: &str| elements.iter().find(|one| one.path.ends_with(key)).expect("it is drawn").rect;
         let tiles = look::Kind::ALL.map(|kind| rect(&format!("new-{}", kind.name())));
@@ -1556,14 +1910,13 @@ fn what_can_be_opened_scrolls_and_begins_with_what_is_not_saved() {
     let height = |page: &Runtime<Window>, key: &str| page.find(key).unwrap_or_else(|| panic!("{key} is there")).1;
     assert!((80.0..220.0).contains(&height(&page, "open-left-docs/night.md")));
     assert!(height(&page, "display-plus") < 80.0, "the tabs stay");
-    let last = "open-chat-ses_room";
-    let last = page.state.store.threads(ROOT).last().map_or(last.to_owned(), |one| format!("open-chat-{}", one.id));
-    assert!(height(&page, &last) > 220.0, "there is more than has room");
+    let last = "trash";
+    assert!(height(&page, last) > 220.0, "there is more than has room");
     for _ in 0..30 {
         page.wheel(300.0, 180.0, -120.0);
         page.frame(1.0 / 60.0);
     }
-    assert!(height(&page, &last) < 220.0, "{}", height(&page, &last));
+    assert!(height(&page, last) < 220.0, "{}", height(&page, last));
     // With room, it leaves some to what is shown.
     let page = drawn(deleted(Look::dark()), LONE);
     let sheet = page.elements().into_iter().find(|one| one.path.ends_with("display-sheet")).expect("it is open").rect;
@@ -4457,4 +4810,338 @@ fn a_comment_follows_its_line_when_large_changes_come() {
     }
     assert_eq!(page.state.part.changes.state(&id).files().len(), 2);
     assert_eq!(places(&page), there, "the other file stands before it now");
+}
+
+// What was made before
+
+/// The paths of the recent files on screen, from top to bottom.
+fn offered(drawn: &Runtime<Window>) -> Vec<String> {
+    let elements = drawn.elements();
+    let place = |path: &str| {
+        // As Rune writes a key into a path.
+        let ends = format!("recent-{}", path.replace('/', "%2F"));
+        elements.iter().find(|one| !one.exiting && one.path.ends_with(&ends)).map(|one| (one.rect[1], path.to_owned()))
+    };
+    let mut rows: Vec<(f32, String)> = FILES.iter().filter_map(|(path, ..)| place(path)).collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, path)| path).collect()
+}
+
+fn height(drawn: &Runtime<Window>, key: &str) -> f32 {
+    drawn.find(key).unwrap_or_else(|| panic!("{key} is there")).1
+}
+
+/// On the page of an empty display, and above something.
+#[test]
+fn what_was_made_last_stands_above_what_can_be_made() {
+    for scene in [recent, recent_plus] {
+        let mut drawn = drawn(scene(Look::dark()), (900.0, 1400.0));
+        let newest: Vec<&str> = FILES.iter().take(5).map(|(path, ..)| *path).collect();
+        assert_eq!(offered(&drawn), newest);
+        assert!(height(&drawn, "recent-docs/stairs.blend") < height(&drawn, "recent-all"));
+        assert!(height(&drawn, "recent-all") < height(&drawn, "new-Document"));
+        let says = words(&mut drawn);
+        for name in [
+            "Recent",
+            "Whiteboard 2, whiteboard, changed 4 min ago",
+            "lamps, sheet, changed 3 days ago",
+            "All recent files",
+        ] {
+            assert!(says.contains(name), "{name}: {says}");
+        }
+        click(&mut drawn, "recent-docs/lamps.sheet.json");
+        let (method, input) = asked(&drawn.state).pop().unwrap();
+        assert_eq!((&*method, &input["item"]["path"]), ("show", &json!("docs/lamps.sheet.json")));
+        assert_eq!(input["beside"], false);
+    }
+}
+
+#[test]
+fn nothing_was_made_so_there_is_no_group() {
+    for stage in [shows(Look::dark(), &[]), plus(Look::dark())] {
+        let mut drawn = drawn(stage, (900.0, 1100.0));
+        assert!(asked(&drawn.state).iter().any(|(method, _)| method == "recent"));
+        assert!(!words(&mut drawn).contains("Recent"));
+    }
+}
+
+/// A few need no "All".
+#[test]
+fn all_is_there_only_when_there_are_more() {
+    for (count, is_there) in [(5, false), (6, true)] {
+        let mut stage = shows(Look::dark(), &[]);
+        with_made(&mut stage, count);
+        let drawn = drawn(stage, (900.0, 1100.0));
+        assert_eq!((offered(&drawn).len(), drawn.find("recent-all").is_some()), (5, is_there));
+    }
+}
+
+#[test]
+fn one_that_is_open_comes_to_the_front() {
+    let path = "docs/harbor.excalidraw";
+    let lines = Some((3, 4));
+    let board = Item::File { path: path.into(), lines };
+    let mut stage = shows(Look::dark(), &[&[(a("docs/guide.md"), true), (board, false)]]);
+    let changed = stage.now;
+    let file = json!({"path": path, "name": "harbor", "kind": "whiteboard", "changed": changed});
+    stage.kept.insert(MADE.into(), json!([file]));
+    stage.part.recent.gap();
+    stage.part.plus.insert(ROOT.to_owned(), 0);
+    serve(&mut stage);
+    let mut drawn = drawn(stage, LONE);
+    click(&mut drawn, &format!("recent-{path}"));
+    assert_eq!(asked(&drawn.state).last().unwrap(), &("open".to_owned(), json!({"session": ROOT, "tab": "1"})));
+    let canvas = drawn.state.part.canvases.get(ROOT).unwrap();
+    assert_eq!((canvas.sides[0].open.as_str(), canvas.tabs().count()), ("1", 2), "before the server knows");
+    assert!(drawn.find("display-sheet").is_none());
+}
+
+/// It went between the answer and the click.
+#[test]
+fn one_that_is_gone_says_so_and_goes_from_the_list() {
+    let mut drawn = drawn(recent(Look::dark()), (900.0, 1100.0));
+    let path = FILES[0].0;
+    click(&mut drawn, &format!("recent-{path}"));
+    let ticket = Ticket(drawn.state.done.len() as u64);
+    drawn.update(|s, tx| {
+        let why = format!("There is no file {path}.");
+        let answer = Err(types::agents::DisplayRefusal::Refused(why));
+        s.kept.insert(MADE.into(), json!([]));
+        hear(s, &Update::Display { ticket: Some(ticket), session: ROOT.into(), answer }, tx);
+        serve(s);
+    });
+    drawn.frame(1.0 / 60.0);
+    assert!(
+        drawn.state.done.iter().any(|done| matches!(done, Done::Said(words) if words.contains("There is no file")))
+    );
+    assert_eq!(offered(&drawn).len(), 5, "nothing moves under the pointer");
+    drawn.pointer_move(450.0, 5.0);
+    (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    assert_eq!(offered(&drawn), [""; 0]);
+}
+
+#[test]
+fn all_of_them_can_be_looked_through_with_the_keyboard() {
+    let key = |drawn: &mut Runtime<Window>, key: rune::Key| {
+        let event = KeyEvent { key, mods: rune::Mods::NONE };
+        drawn.key(event.clone());
+        drawn.key_up(event);
+        drawn.frame(1.0 / 60.0);
+    };
+    let focused =
+        |drawn: &Runtime<Window>, key: &str| drawn.elements().iter().any(|one| one.focused && one.path.contains(key));
+    let space = || rune::Key::Text(" ".into());
+    for scene in [recent, recent_plus] {
+        let mut drawn = drawn(scene(Look::dark()), (900.0, 1400.0));
+        for _ in 0..40 {
+            if focused(&drawn, "recent-all") {
+                break;
+            }
+            key(&mut drawn, rune::Key::Tab);
+        }
+        key(&mut drawn, space());
+        drawn.frame(1.0 / 60.0);
+        assert!(focused(&drawn, "recent-find"), "whoever wants all looks for one");
+        assert_eq!(offered(&drawn).len(), FILES.len());
+        assert!(drawn.find("new-Document").is_none());
+        // By its name, its kind and its folder, in any order.
+        key(&mut drawn, rune::Key::Text("white docs".into()));
+        assert_eq!(offered(&drawn), ["docs/harbor.excalidraw"]);
+        // Escape leads back to where they were, and not further.
+        key(&mut drawn, rune::Key::Escape);
+        drawn.frame(1.0 / 60.0);
+        assert!(focused(&drawn, "recent-all"));
+        assert_eq!(offered(&drawn).len(), 5);
+        key(&mut drawn, space());
+        drawn.frame(1.0 / 60.0);
+        key(&mut drawn, rune::Key::Enter);
+        assert_eq!(offered(&drawn).len(), FILES.len(), "without words nobody has said which");
+        key(&mut drawn, rune::Key::Text("stairs".into()));
+        key(&mut drawn, rune::Key::Enter);
+        assert_eq!(asked(&drawn.state).last().unwrap().1["item"]["path"], "docs/stairs.blend");
+    }
+}
+
+#[test]
+fn of_very_many_some_are_drawn_and_each_is_found() {
+    let mut many = drawn(recent_all(Look::dark(), ""), (900.0, 860.0));
+    assert!(words(&mut many).contains("There are more. Type a part of the name."));
+    assert!(many.find("recent-docs/Room 300").is_none());
+    let found = drawn(recent_all(Look::dark(), "room 300"), (900.0, 860.0));
+    assert!(found.find("recent-docs/Room 300").is_some());
+    let mut none = drawn(recent_all(Look::dark(), "lighthouse"), (900.0, 860.0));
+    assert!(words(&mut none).contains("No recent file is called that."));
+}
+
+#[test]
+fn two_of_one_name_and_kind_are_told_apart_by_their_paths() {
+    let mut stage = shows(Look::dark(), &[]);
+    let file = |path: &str, name: &str, kind: &str| json!({"path": path, "name": name, "kind": kind, "changed": 0});
+    let hidden = "turned\u{202e}";
+    let files = [
+        file("docs/plan.md", "plan", "document"),
+        file("pier/plan.md", "plan", "document"),
+        file("plan.excalidraw", "plan", "whiteboard"),
+        file("turned.md", hidden, "document"),
+        file("two.md", "one\n\ttwo", "document"),
+    ];
+    stage.kept.insert(MADE.into(), json!(files));
+    stage.part.recent.gap();
+    serve(&mut stage);
+    let says = words(&mut drawn(stage, (900.0, 1100.0)));
+    for name in ["docs/plan.md, document", "pier/plan.md, document", "plan, whiteboard", "turned\u{27e8}U+202E\u{27e9}"]
+    {
+        assert!(says.contains(name), "{name}: {says}");
+    }
+    assert!(says.contains("one\u{27e8}U+000A\u{27e9}\u{27e8}U+0009\u{27e9}two, document"), "{says}");
+}
+
+#[test]
+fn a_list_that_fails_says_so_and_is_asked_for_again_with_the_page() {
+    let mut stage = shows(Look::dark(), &[]);
+    stage.kept.insert(MADE.into(), json!("There was no answer."));
+    stage.part.recent.gap();
+    serve(&mut stage);
+    let mut drawn = drawn(stage, (900.0, 1100.0));
+    assert!(words(&mut drawn).contains("They couldn't be listed. They are in Files. There was no answer."));
+    assert!(!drawn.state.done.iter().any(|done| matches!(done, Done::Said(_))), "it is said in its place");
+    drawn.update(|s, _| with_made(s, 2));
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(offered(&drawn).len(), 2);
+}
+
+/// The plugin answers at once with what it has. What was found before stays until it is through.
+#[test]
+fn while_the_plugin_still_looks_the_window_goes_on_and_asks_again() {
+    let mut stage = shows(Look::dark(), &[]);
+    with_made(&mut stage, 3);
+    let asks = |s: &Window| asked(s).iter().filter(|(method, _)| method == "recent").count();
+    stage.part.recent.gap();
+    poll(&mut stage, &mut Tx::default());
+    let before = asks(&stage);
+    let ticket = Ticket(stage.done.len() as u64);
+    for _ in 0..3 {
+        poll(&mut stage, &mut Tx::default());
+    }
+    assert_eq!(asks(&stage), before, "once while it is on its way");
+    let answer = Ok(json!({"files": [], "looking": true, "more": false}));
+    hear(&mut stage, &Update::Display { ticket: Some(ticket), session: ROOT.into(), answer }, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(asks(&stage), before, "not at once");
+    stage.clock += 1.1;
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(asks(&stage), before + 1);
+    assert_eq!(offered(&drawn(stage, (900.0, 1100.0))).len(), 3);
+}
+
+/// So the rows are there with the page, and push nothing away under the pointer.
+#[test]
+fn they_are_known_before_plus_is_pressed() {
+    let mut stage = guide(Look::dark());
+    let asks = |s: &Window| asked(s).iter().filter(|(method, _)| method == "recent").count();
+    assert_eq!(asks(&stage), 1);
+    serve(&mut stage);
+    assert_eq!(asks(&stage), 1, "nobody looks at them");
+    stage.part.plus.insert(ROOT.to_owned(), 0);
+    serve(&mut stage);
+    assert_eq!(asks(&stage), 2, "there can be new ones");
+}
+
+/// The others stand in the list of channels.
+#[test]
+fn only_threads_that_work_or_need_the_user_are_offered() {
+    let mut drawn = drawn(recent(Look::dark()), (900.0, 1400.0));
+    let Item::Chat { session: done } = thread(&guide(Look::dark())) else { unreachable!() };
+    assert!(drawn.find(&format!("open-chat-{done}")).is_none());
+    assert!(height(&drawn, "open-chat-ses_stairs") < height(&drawn, "open-chat-ses_lamp"), "who needs the user first");
+    let says = words(&mut drawn);
+    assert!(says.contains("# count-the-stairs, needs you") && says.contains("# mend-the-lamp, working"), "{says}");
+    let mut quiet = self::drawn(shows(Look::dark(), &[]), (900.0, 1100.0));
+    assert!(!words(&mut quiet).contains("Threads"));
+}
+
+/// Its server wouldn't pass the question on, and the page would say so each time.
+#[test]
+fn where_nothing_can_be_changed_nobody_asks_for_recent_files() {
+    let mut stage = guide(Look::dark());
+    stage.done.clear();
+    stage.part.recent = Default::default();
+    stage.kept.insert(READS_ONLY.into(), json!(true));
+    poll(&mut stage, &mut Tx::default());
+    assert!(!asked(&stage).iter().any(|(method, _)| method == "recent"));
+}
+
+/// The plugin answered before the page was there that it still looks. It is asked again until it is through.
+#[test]
+fn a_slow_search_that_ends_before_the_page_opens_has_its_rows_there_with_it() {
+    let mut stage = guide(Look::dark());
+    stage.part.recent = Default::default();
+    let asks = |s: &Window| asked(s).iter().filter(|(method, _)| method == "recent").count();
+    let before = asks(&stage);
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(asks(&stage), before + 1);
+    let ticket = Ticket(stage.done.len() as u64);
+    let answer = Ok(json!({"files": [], "looking": true, "more": false}));
+    hear(&mut stage, &Update::Display { ticket: Some(ticket), session: ROOT.into(), answer }, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(asks(&stage), before + 1, "not at once");
+    let now = stage.now;
+    let made = json!({"path": FILES[0].0, "name": FILES[0].1, "kind": FILES[0].2, "changed": now});
+    stage.kept.insert(MADE.into(), json!([made]));
+    stage.clock += 1.1;
+    serve(&mut stage);
+    assert_eq!(asks(&stage), before + 2);
+    serve(&mut stage);
+    assert_eq!(asks(&stage), before + 2, "it is through");
+    // Nothing answers any more.
+    stage.part.plus.insert(ROOT.to_owned(), 0);
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(offered(&drawn(stage, (900.0, 1100.0))).len(), 1);
+}
+
+#[test]
+fn what_comes_late_waits_until_the_pointer_is_gone() {
+    /// How the pointer stops counting.
+    #[derive(Debug, PartialEq)]
+    enum Ends {
+        Leaves,
+        Rests,
+    }
+    // On the page, and on the document that the page would push down.
+    for (on, is_plus) in [("new-Document", false), ("new-Document", true), ("", true)] {
+        for ends in [Ends::Leaves, Ends::Rests] {
+            let mut drawn = drawn(if is_plus { plus(Look::dark()) } else { shows(Look::dark(), &[]) }, (900.0, 1100.0));
+            drawn.poll = Some(|s, _, tx| poll(s, tx));
+            let (x, y) = if on.is_empty() { (450.0, 1000.0) } else { drawn.find(on).unwrap() };
+            drawn.pointer_move(x, y);
+            drawn.frame(1.0 / 60.0);
+            let stood = height(&drawn, "new-Document");
+            drawn.update(|s, _| {
+                with_made(s, 3);
+                at_work(s);
+            });
+            drawn.frame(1.0 / 60.0);
+            assert_eq!(offered(&drawn), [""; 0], "{on} {ends:?}");
+            assert!(drawn.find("open-chat-ses_stairs").is_none());
+            assert_eq!(height(&drawn, "new-Document"), stood);
+            if ends == Ends::Leaves {
+                drawn.pointer_move(450.0, 5.0);
+            } else {
+                drawn.state.clock += 10.1;
+                drawn.update(|s, tx| _ = poll(s, tx));
+            }
+            (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+            assert_eq!(offered(&drawn).len(), 3, "{on} {ends:?}");
+            assert!(drawn.find("open-chat-ses_stairs").is_some());
+        }
+    }
+}
+
+/// A pointer that lay there when the page came isn't about to click.
+#[test]
+fn what_comes_late_is_there_at_once_when_nobody_moves_the_pointer() {
+    let mut drawn = drawn(shows(Look::dark(), &[]), (900.0, 1100.0));
+    drawn.update(|s, _| with_made(s, 3));
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(offered(&drawn).len(), 3);
 }

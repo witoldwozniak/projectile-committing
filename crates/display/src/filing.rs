@@ -194,6 +194,7 @@ pub fn answered<H: DisplayHost>(s: &mut H, of: &Of, about: &Ask, answer: Result<
     let state = s.display_mut();
     state.filing.told = told.map(|told| (of.directory.clone(), told));
     state.folders.gap();
+    state.recent.gap();
     state.changes.stale(&of.directory);
 }
 

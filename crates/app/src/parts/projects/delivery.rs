@@ -288,8 +288,8 @@ fn hear(s: &mut App, news: News, tx: &mut Tx) {
         }
         // The window reads them itself, more often, and says from when they are.
         News::Told(Told::Limits(_)) => {}
-        // Only the program for phones is told this.
-        News::Told(Told::Paired(_)) => {}
+        // Only the program for phones is told the first, and only the plugin for the Coordinator the second.
+        News::Told(Told::Paired(_) | Told::Looked(_)) => {}
         // The same without what each is about.
         News::Told(Told::Problems(_)) => {}
         News::Told(Told::Wrong(problems)) => {

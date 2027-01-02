@@ -80,6 +80,12 @@ become in the [plan](plan.md).
   While nothing is on it, it is closed and the chat has its room. A button in the heading opens it.
   Chat and display swap places with a button or a key. The list of conversations can be
   dragged wider and narrower at its edge. In a narrow window it folds behind a button, and a narrower one shows the chat or the display, with a button to switch.
+- **Recent.** An empty display and "+" offer the files that were changed last, to open them again: documents, whiteboards, sheets,
+  presentations, designs, 3D builds and tables of data. "All" has the others, with a search by name, folder and kind. What you
+  made here and haven't kept yet is among them, what an agent showed, and what you wrote in. Of the project's other files only those
+  count that are made for the display, such as a whiteboard, and not in a folder for tests: a README or a table of the code would
+  bury the rest, and is in "Files". Below that are the threads that work or need you. What
+  changes in both lists while you move the pointer there waits until it is gone or lies still, so nothing moves under a click. The phone doesn't have this list.
 - **Comments on lines.** In a file and in the changes, a plus beside the line under the pointer begins a comment, and so do a click on
   the number of a line and a drag over several. You write it below these lines, and "Add to message" puts it into the text box. What
   you wrote stays there when you press Escape or go elsewhere, until you add it or click "Discard".
@@ -157,9 +163,12 @@ become in the [plan](plan.md).
   from about 1000 points and three from about 1600. A section stays whole, and you read down a column and then down the
   next one. Home with its lists and the settings always have one column.
 - **Sharing a terminal.** An agent can't read the terminals on the display until you share one with "Share with the agent" above it.
-  The agent of that conversation can then read what stands there, what you can scroll back to and what comes, also passwords and
-  keys. It can't type there. The line above the terminal says that it is shared until you press "Stop sharing", close
-  its tab or the window, or its program ends. After a restart it is private again.
+  One click is enough, and nothing asks first. The agent of that conversation can then read what the terminal shows now, all that
+  you can scroll back to, and what comes until you stop. That can include passwords and keys. What it reads goes to its AI
+  provider and stays in the conversation. It can't type there. The line above the terminal says that it is shared until you press
+  "Stop sharing" in the same place, close its tab or the window, or its program ends. A double click counts as one click, and one
+  right after the button came or moved doesn't count. When sharing or stopping fails, the app says so. After
+  a restart it is private again.
 - **Notes.** While the program that [delivers to agents](../crates/delivery/README.md) runs, small notes in the window say
   what happened elsewhere, instead of the system's notifications. One that asks something has the answers as buttons, and
   waits on Home too until it is answered. When nothing is heard of that program for ten seconds, the window says that
