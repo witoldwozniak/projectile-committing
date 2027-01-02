@@ -44,7 +44,7 @@ const watched = (storage) => {
 	}
 	return over(storage, { set: around("set"), remove: around("remove") })
 }
-export default { ...plugin, setup: (ctx) => plugin.setup(over(ctx, { storage: watched(ctx.storage) })) }
+export default { ...plugin, setup: (ctx) => plugin.setup(over(ctx, { storage: watched(ctx.storage), rpc: ctx.rpc })) }
 `
 /** As in crates/delivery/src/policy.rs. */
 export const TALK_BETWEEN_TWO = 20

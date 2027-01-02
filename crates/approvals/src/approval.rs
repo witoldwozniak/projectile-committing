@@ -95,6 +95,12 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     };
     card.add(card::note(look, says).color(color).shrink_by(0.0));
 
+    // Quiet, and it doesn't count down: nobody is to hurry because of it.
+    if let Some(at) = store.denied_at(id) {
+        let says = format!("Denied at {} if you don't answer", crate::time::clock(at));
+        card.add(card::note(look, says).shrink_by(0.0));
+    }
+
     let fact = |name: &str, what: El| {
         let name = rune::text(name.to_owned()).font(text::SMALL).color(look.muted).w(114.0).shrink_by(0.0);
         // Beside its name, or below it where that leaves only a word or two to a line.

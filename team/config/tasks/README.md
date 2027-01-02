@@ -22,6 +22,7 @@ task of the session that made the commits.
 | `manager.ts` | Everything that is done. One for the whole server, though the plugin runs once in each folder |
 | `modes.ts` | The permission modes, and that no task gets more than who started it |
 | `words.ts` | Everything that agents are told |
+| `lapses.ts` | [Requests that nobody answers](#requests-that-nobody-answers) |
 | `undo.ts` | Takes commits back in a worktree |
 | `duels.ts`, `names.ts` | Duels, and the names that are hidden in them |
 | `tracker.ts`, `harness.ts` | The tracker, and what is asked of OpenCode |
@@ -184,6 +185,27 @@ merge that needs no waiting.
 - When the user's window writes no such event, only the record says it. Then an agent that sets the task back to `working` within
   the two seconds before the plugin looks hides the stop. An end by an agent with the tracker's own tools holds too, and so does
   taking an open task back to "next". The timeline names who ended it only when the plugin saw the task right before that change.
+
+## Requests that nobody answers
+
+A request for permission that the user doesn't answer for 30 minutes is denied, in every permission mode and for every agent:
+Workers, their subagents, a Coordinator and any other conversation. The time is `request_minutes` in
+[../opencode.json](../opencode.json). Questions of the tool `question` and used-up limits wait as long as it takes.
+
+- **The time** counts only while a window or the phone says every ten seconds that it is there
+  (`format/README.md`, "Requests that nobody answers"). It is added up in small steps of a clock that only goes forward. So a closed app, a computer
+  that sleeps and a clock that jumps deny nothing early, and after a restart of the server the time begins anew.
+- OpenCode denies all requests of one message together, so these wait for the youngest of them.
+- **The agent** reads that the user is away and that this is no final "no". It goes on with what doesn't need the step, and the same
+  again is denied at once until the user has done something. What a Worker has nothing left for makes its task `needs_user`,
+  also when it says `failed` with `task_end`. It isn't asked whether it is done, and its Coordinator hears of it once.
+- **The user** can still say yes or no to each, in the conversation and on Home. A yes has the agent go on and do the step
+  again. It counts once, in the same conversation, for the same tool with the same input, and only for as long as a request waits.
+  It turns a question into a yes, and never a refusal: every other rule looks at the step again.
+- The user is asked once more after a yes when a file that the step names has changed since, after a restart, and for
+  what the line doesn't show whole: a change of a file, a script with tools in it, and a very long step. A file that a script uses
+  without the step naming it isn't noticed.
+- No agent can answer a request, lengthen it or bring it back: the calls for it need the server's password.
 
 ## Messages
 

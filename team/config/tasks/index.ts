@@ -10,7 +10,8 @@ import { Manager, type Started, works } from "./manager.ts"
 import { allows, MODES, type Mode } from "./modes.ts"
 import { Network } from "./network.ts"
 import { policy } from "./policy.ts"
-import { isLater, isUnreachable } from "./tracker.ts"
+import { Refusal } from "./lapses.ts"
+import { isLater, isUnreachable, Refused } from "./tracker.ts"
 import { line } from "./words.ts"
 
 const text = (description: string, more: object = {}) => ({ type: "string", minLength: 1, description, ...more }) as const
@@ -24,6 +25,17 @@ const words = (problem: unknown) => (problem instanceof Error ? problem.message 
 
 /** Marks a message that the user has to approve. */
 const ASKS = "projectile-committing-asks"
+
+/** What the window asks about requests for permission that wait or were denied: format/README.md. Only the window can call these: they
+ * need the server's password. */
+const RPC = {
+	id: "projectile-committing.tasks",
+	methods: {
+		requests: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object" } },
+		answer: { input: { type: "object", properties: { id: { type: "string", minLength: 1 }, allow: { type: "boolean" } }, required: ["id", "allow"], additionalProperties: false }, output: { type: "object" }, errors: { refused: { type: "object" } } },
+	},
+	events: { requests: { schema: { type: "object" } } },
+} as const
 
 const KINDS_OF_WORK = '"interface", "tests", "bug" or "documentation"'
 /** Holds what a tool that asks for nothing is about to do, for the user. */
@@ -51,6 +63,21 @@ const plugin: Plugin.Plugin = {
 		const manager = Manager.of()
 		/** The project's main checkout, also in a worktree. The tracker knows the project by it. */
 		const home = ctx.location.project.canonical === "/" ? ctx.location.directory : ctx.location.project.canonical
+
+		const rpc = await ctx.rpc.register(RPC, {
+			requests: async () => (await manager.lapses.seen()) as any,
+			answer: async (input, { error }) => {
+				const { id, allow } = input as unknown as { id: string; allow: boolean }
+				try {
+					return (await manager.lapses.answer(id, allow)) as any
+				} catch (problem) {
+					throw problem instanceof Refusal || problem instanceof Refused || isUnreachable(problem) ? error("refused", problem instanceof Refused ? problem.user : words(problem), {}) : problem
+				}
+			},
+		})
+		// Before anything that asks.
+		await ctx.tool.hook("execute.before", ({ tool, sessionID, messageID, id, input }) => manager.lapses.begins({ sessionID, messageID, id }, tool, input))
+		await ctx.tool.hook("execute.after", (call) => manager.lapses.ends(call))
 
 		/** Like the tools of ../pull-requests: a role that is denied one doesn't see it, and is refused when it calls it. */
 		const allowed = (action: string, resource: string, context: { sessionID: string; agent: string; messageID: string; id: string }) =>
@@ -100,6 +127,18 @@ const plugin: Plugin.Plugin = {
 			if (held.mode && event.agent && event.effect === "allow" && !event.metadata?.[STEP] && (await allowed(held.mode, event.agent).catch(() => false))) return
 			event.effect = held.effect
 			event.message = [held.why, event.metadata?.[STEP], event.message].filter(Boolean).join("\n")
+		})
+		// After all others, so that only what is left as a question is answered: by a yes that the user gave late, or by the time-out
+		// that they haven't come back from.
+		await ctx.permission.hook("evaluate", async (event) => {
+			if (event.effect !== "ask" || event.action === "question") return
+			// When it can't be told, the user is asked.
+			const judged = await manager.lapses.judge(event).catch((problem) => void console.error("tasks: a late answer isn't known:", words(problem)))
+			if (judged === "allow") event.effect = "allow"
+			else if (judged) {
+				event.effect = "deny"
+				event.message = judged.deny
+			}
 		})
 		// Many tools ask for no permission in any mode, such as those that start another thread, which would get the rights that this
 		// one began with. So whatever isn't known to ask by itself, or to be harmless, is asked about here.
@@ -372,7 +411,7 @@ const plugin: Plugin.Plugin = {
 		})
 
 		// Last, when nothing can go wrong any more: from here on it looks after the tasks.
-		return manager.join(ctx, rules, home)
+		return manager.join(ctx, rules, home, (told) => rpc.events.emit("requests", told as any))
 	},
 }
 

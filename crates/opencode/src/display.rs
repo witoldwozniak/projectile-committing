@@ -24,6 +24,9 @@ use crate::reasons::{note, of_server, plain};
 pub const RPC: &str = "command-center.canvas";
 /// The same of the plugin for tools and project setups.
 pub const SETUPS: &str = "projectile-committing.setups";
+/// The same of the plugin for tasks, which denies what nobody answers, and its event.
+pub const TASKS: &str = "projectile-committing.tasks";
+pub const OVERDUE: &str = "rpc.projectile-committing.tasks.requests";
 /// The event that brings what changed.
 pub const CHANGED: &str = "rpc.command-center.canvas.changed";
 /// How long a plugin may still come once the server has loaded the folder: it installs some only after that. And how often

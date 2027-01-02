@@ -345,6 +345,14 @@ impl Blind {
                 self.requests.retain(|(known, _)| known.id != request);
                 vec![Update::Answered(request)]
             }
+            Update::Overdue(mut overdue) => {
+                let names = self.all_names();
+                let theirs = |one: &&mut crate::Denied| self.hides(&one.session) || self.hides(&one.root);
+                for one in overdue.denied.iter_mut().filter(theirs) {
+                    (one.about, one.why) = (hide(&one.about, &names), hide(&one.why, &names));
+                }
+                vec![Update::Overdue(overdue)]
+            }
             Update::AskedChange { request, path, patch } => {
                 let known = self.requests.iter().find(|(known, _)| known.id == request).map(|(known, _)| known);
                 match known.map(|known| self.sight(known)) {

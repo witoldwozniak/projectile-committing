@@ -6,8 +6,8 @@ use crate::agents::{Background, Terminal, Unanswered, Waiting};
 use crate::session::COORDINATOR;
 use crate::tracker::{Event, Record, Task, TaskState};
 use crate::{
-    Catalog, Context, Family, Halt, Halted, Limit, Message, Model, ModelChoice, Outcome, Part, Plan, Projects, Request,
-    Session, Time, Update, UsedUp, Versions, tracker,
+    Catalog, Context, Denied, Family, Halt, Halted, Limit, Message, Model, ModelChoice, Outcome, Overdue, Part, Plan,
+    Projects, Request, Session, Time, Update, UsedUp, Versions, tracker,
 };
 
 /// Everything the harness and the tracker said, as it is now. The window draws from this and nothing else.
@@ -29,8 +29,9 @@ pub struct Store {
     /// The commands that agents left running, the oldest first.
     background: Vec<Background>,
     requests: Vec<Request>,
-    /// Requests whose answer is on its way.
+    /// Requests whose answer is on its way, also those that were denied.
     answering: HashSet<String>,
+    overdue: Overdue,
     pub waits: Waits,
     /// By folder.
     catalogs: HashMap<String, Result<Catalog, String>>,
@@ -252,6 +253,7 @@ impl Store {
                 self.answering.remove(&request);
                 self.requests.retain(|known| known.id != request);
             }
+            Update::Overdue(overdue) => self.overdue = overdue,
             Update::Waits(waits) => self.waits = waits,
             Update::Catalog { directory, catalog } => {
                 self.catalogs.insert(directory, catalog);
@@ -406,6 +408,16 @@ impl Store {
 
     pub fn answering(&self, id: &str) -> bool {
         self.answering.contains(id)
+    }
+
+    /// When the request `id` is denied if nobody answers it. `None`: it waits for as long as it takes.
+    pub fn denied_at(&self, id: &str) -> Option<Time> {
+        self.overdue.waits.iter().find(|waits| waits.id == id).map(|waits| waits.until)
+    }
+
+    /// Those that were denied for that, and that the user can still answer, the oldest first.
+    pub fn denied(&self) -> &[Denied] {
+        &self.overdue.denied
     }
 
     /// Whether `request` is to be answered in `session`, which works in `directory`: its own requests and those of what

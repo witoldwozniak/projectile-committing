@@ -99,6 +99,9 @@ const OPENCODE: &[(&str, &str, Care)] = &[
     ("POST", "/api/session/{ses}/permission/{per}/reply", Care::None),
     // "Always" allows other requests of the same folder too, so the phone looks at those first.
     ("GET", "/api/permission/request", Care::InFolder),
+    // When those are denied that nobody answers, and a late answer. The plugin hears by it that the phone shows them.
+    ("POST", "/api/rpc/projectile-committing.tasks/requests", Care::None),
+    ("POST", "/api/rpc/projectile-committing.tasks/answer", Care::None),
     // The display's plugin.
     ("POST", "/api/rpc/command-center.canvas/read", Care::None),
     ("POST", "/api/rpc/command-center.canvas/show", Care::Shows),

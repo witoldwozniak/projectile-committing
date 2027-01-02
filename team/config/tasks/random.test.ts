@@ -63,7 +63,7 @@ function pretend(name: string, slow: () => number) {
 	}
 	const sessions = new Map<string, any>([[COORDINATOR, { id: COORDINATOR, agent: "coordinator", projectID: "p", location: { directory: folder }, metadata: { [MODE]: MOST }, time: { created: Date.now(), updated: Date.now() } }]])
 	const begins = (id: string) => Object.assign(sessions.get(id), { time: { created: Date.now(), updated: Date.now(), busy: Date.now() } })
-	const options = { base: "main", duel: { most: 6, keep_days: 7, quiet_minutes: 30 }, nudges: 2, answer_minutes: 30, restarts_a_day: 10, last_words_seconds: 60, knock_after_seconds: [5], starts_an_hour: 1000, report_after_idle_minutes: 30, report_every_minutes: 45, look_every_seconds: 1_000_000, check_every_seconds: 0, ready: { builder: { where: "folder", check: "x" }, reviewer: { where: "folder", check: "x" } } }
+	const options = { base: "main", duel: { most: 6, keep_days: 7, quiet_minutes: 30 }, nudges: 2, answer_minutes: 30, request_minutes: 30, restarts_a_day: 10, last_words_seconds: 60, knock_after_seconds: [5], starts_an_hour: 1000, report_after_idle_minutes: 30, report_every_minutes: 45, look_every_seconds: 1_000_000, check_every_seconds: 0, ready: { builder: { where: "folder", check: "x" }, reviewer: { where: "folder", check: "x" } } }
 
 	let leave: () => void = () => {}
 	let server = 0
@@ -93,7 +93,7 @@ function pretend(name: string, slow: () => number) {
 		})
 		leave = fake.manager.join({ storage: storageOf(() => server === mine), location: { directory: folder, project: { id: "p", canonical: folder } }, event: { subscribe: async function* () {
 			for (let at = said.length; server === mine; await Bun.sleep(1)) while (at < said.length) yield said[at++]
-		} } } as any, policy(options), folder) as () => void
+		} } } as any, policy(options), folder, async () => {}) as () => void
 	}
 	const fake = {
 		records,
@@ -896,7 +896,7 @@ test("a click on the card counts at whatever moment it comes, and nobody asks a 
 			const holds = await fake.manager.holds(session!)
 			expect(holds?.effect).toBe("ask")
 			const again: string[] = []
-			fake.manager.harness.again = async (_, request) => void again.push(request)
+			fake.manager.harness.again = async (_, request) => again.push(request) > 0
 			// Everything that is read or written from the card on counts as a moment.
 			let moments = 0
 			let clicked = false

@@ -1,0 +1,20 @@
+{
+  "about": "Requests for permission that wait, and those that were denied because nobody answered. `requests` says that a window is open and answers with both, `answer` is the user's late answer, and the event `requests` brings the same whenever it changes.",
+  "requests": { "method": "requests", "input": {} },
+  "answer": { "method": "answer", "input": { "id": "per_push", "allow": true } },
+  "told": {
+    "waits": [{ "id": "per_publish", "until": 1798896600000 }],
+    "denied": [
+      {
+        "id": "per_push",
+        "session": "ses_helper",
+        "root": "ses_lamp",
+        "action": "shell",
+        "about": "git push",
+        "why": "",
+        "at": 1798894800000,
+        "same": true
+      }
+    ]
+  }
+}

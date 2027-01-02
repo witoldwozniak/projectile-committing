@@ -43,6 +43,7 @@ fn about<H: ProjectsHost>(s: &H, waiting: &Waiting) -> (String, Option<String>, 
             let leads = Leads::To(Place::Request(request.id.clone()));
             (request.id.clone(), request.session.clone(), request.words(), leads)
         }
+        Waiting::Denied(root, all) => (format!("denied-{root}"), own(root), all[0].words(), talk(root)),
         Waiting::UsedUp(by) => {
             let session = &by.sessions[0].id;
             (format!("limit-{session}"), own(session), "A limit is used up".into(), talk(session))

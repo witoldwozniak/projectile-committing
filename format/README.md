@@ -413,6 +413,17 @@ reason. `repository` (`setups/repository.json`) says why Git can't look at the f
 says what changed in a repository inside of it. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
 answered with `rpc.unavailable` while the plugin starts there.
 
+## Requests that nobody answers
+
+The plugin for tasks (`team/config/tasks/lapses.ts`) denies a request for permission that nobody answers. A window calls
+`POST /api/rpc/projectile-committing.tasks/requests` with an empty `input` about every ten seconds while it is open. The time of a
+request counts only then, and stops when no call came for thirty seconds. The answer is `told` in `tasks/requests.json`: `waits` has
+each request with the time at which it is denied, in milliseconds since 1970, and `denied` those that were, until the user
+answers. `root` is the conversation that goes on, and `session` the one that asked, which can be a subagent of it. `about` is all that
+the step does. Without `same`, a yes has the agent ask once more. The event `rpc.projectile-committing.tasks.requests` brings the
+same whenever it changes. The method `answer` takes the `id` of one and `allow`, answers like `requests`, and refuses with a
+reason when it was answered already or the agent can't go on. Agents have no way to these calls, which need the server's password.
+
 ## Setting up
 
 The window starts `team/setup/run.ts` beside itself while its page "Set up" is open, with the command in

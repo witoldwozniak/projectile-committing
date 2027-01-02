@@ -89,6 +89,58 @@ fn requests_of(code: &mut Opencode, session: &str, directory: &str, epoch: u64) 
     code.hear(Incoming::Pending { session, directory, epoch, permissions, forms });
 }
 
+// Requests that nobody answers
+
+#[test]
+fn what_becomes_of_requests_is_told_when_it_changes_and_asked_for_as_long_as_the_window_is_open() {
+    let (mut code, asked) = opencode();
+    let attend = |code: &mut Opencode, answer: Value| code.hear_call(Heard::Attended(Ok(answer)));
+    code.send(Command::Attend);
+    assert!(asked.has(&code, "attend after 0"));
+    let told = |until: i64| json!({"waits": [{"id": "per_1", "until": until}], "denied": []});
+    attend(&mut code, told(1_000_000));
+    assert!(asked.has(&code, "attend after 10"));
+    let mut window = Window::default();
+    assert_eq!(window.hear(&mut code).denied_at("per_1"), Some(1_000_000));
+    // It is worked out anew each time.
+    attend(&mut code, told(1_000_900));
+    assert!(!code.poll().iter().any(|update| matches!(update, Update::Overdue(_))));
+    attend(&mut code, told(1_100_000));
+    assert_eq!(window.hear(&mut code).denied_at("per_1"), Some(1_100_000));
+    let example: Value = serde_json::from_str(include_str!("../../../../format/tasks/requests.json")).unwrap();
+    code.hear_event("rpc.projectile-committing.tasks.requests", &example["told"]);
+    assert_eq!(window.hear(&mut code).denied()[0].id, "per_push");
+
+    // The server is away, and then it runs without the plugin. Neither is a new problem.
+    asked.take(&code);
+    code.hear_call(Heard::Attended(Err(refused())));
+    assert!(asked.has(&code, "attend after 10"));
+    assert_eq!(window.hear(&mut code).denied().len(), 1);
+    let mut missing = refused();
+    let message = Some("RPC is unavailable: projectile-committing.tasks".to_owned());
+    missing.kind = WireKind::Status { status: 400, message, tag: None };
+    code.hear_call(Heard::Attended(Err(missing)));
+    let news = code.poll();
+    assert_eq!(news, [Update::Overdue(types::Overdue::default())]);
+
+    // What can't be read is said, once.
+    for _ in 0..2 {
+        attend(&mut code, json!({"waits": 1}));
+    }
+    assert_eq!(code.poll().iter().filter(|update| matches!(update, Update::Problem(_))).count(), 1);
+}
+
+#[test]
+fn a_late_answer_is_on_its_way_until_the_server_took_it_or_not() {
+    let (mut code, asked) = opencode();
+    let mut window = Window::default();
+    code.send(Command::AnswerLate { request: "per_push".into(), allow: true });
+    assert!(asked.has(&code, "answer late per_push true"));
+    assert!(window.hear(&mut code).answering("per_push"));
+    code.hear_call(Heard::AnsweredLate { request: "per_push".into() });
+    assert!(!window.hear(&mut code).answering("per_push"));
+}
+
 // Runs
 
 #[test]

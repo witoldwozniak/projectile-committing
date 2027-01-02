@@ -277,6 +277,7 @@ impl App {
 
     pub fn connect(&mut self, waker: Waker) {
         self.agents.connect(waker.clone());
+        self.agents.send(Command::Attend);
         self.tracker.connect(waker.clone());
         self.projects.attach(waker.clone());
         self.waker = Some(waker);

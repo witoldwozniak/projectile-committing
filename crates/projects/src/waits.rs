@@ -8,15 +8,17 @@ use look::{size, space, text};
 use rune::{El, Side, Tx, col};
 use types::blind;
 use types::tracker::{Author, Content, Duel, Record, Task, TaskState};
-use types::{Ask, Deleted, Draft, Request, Session, State as Doing, UsedUpBy};
+use types::{Ask, Deleted, Denied, Draft, Request, Session, State as Doing, UsedUpBy};
 
 use crate::bits::count;
 use crate::whence::{self, Whence};
-use crate::{ProjectsHost, asks, bits, doing, home, icons, menu, notes};
+use crate::{ProjectsHost, asks, bits, denied, doing, home, icons, menu, notes};
 
 pub enum Waiting<'a> {
     /// An approval or a question of an agent.
     Request(&'a Request),
+    /// What the agent of this conversation wanted and didn't get, because nobody answered.
+    Denied(&'a str, Vec<&'a Denied>),
     /// A limit, with all that stands still because of it.
     UsedUp(UsedUpBy<'a>),
     /// A session that stands still after a restart.
@@ -53,6 +55,9 @@ pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     let still = store.sessions().filter(|info| s.state(&info.id) == Doing::Waits);
     let still = still.filter(|info| !asked(&info.id) && !limited.contains(&&*info.id));
     let still: Vec<Waiting> = still.map(Waiting::Restart).collect();
+    let late = denied::groups(s);
+    let denied_in: HashSet<&str> = late.iter().map(|(root, _)| *root).collect();
+    all.extend(late.into_iter().map(|(root, those)| Waiting::Denied(root, those)));
     all.extend(used_up.into_iter().map(Waiting::UsedUp));
     all.extend(still);
     all.extend(notes::asked(s).map(Waiting::Note));
@@ -61,7 +66,10 @@ pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
         Waiting::Word(record, task) => proposed_by(record, task).is_some(),
         _ => false,
     });
-    all.extend(tasks);
+    // A Worker that stays put for what was denied says nothing more than that.
+    all.extend(
+        tasks.into_iter().filter(|one| !matches!(one, Waiting::Talk(.., session) if denied_in.contains(session))),
+    );
     all.extend(duels(s));
     // What the user wrote isn't lost with a project that they took off the list.
     let homes = store.projects.order().iter().chain(s.projects().kept().removed.keys());
@@ -196,6 +204,7 @@ pub fn tasks_above<H: ProjectsHost>(s: &H) -> HashSet<&str> {
         // Duels have a section of their own, and the others are no tasks.
         Waiting::Duel(..)
         | Waiting::Request(_)
+        | Waiting::Denied(..)
         | Waiting::UsedUp(_)
         | Waiting::Restart(_)
         | Waiting::Note(_)
@@ -216,6 +225,7 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
             };
             line(s, &request.id, from, request.words(), None, Place::Request(request.id.clone()))
         }
+        Waiting::Denied(root, all) => denied::row_of(s, root, all),
         // The question itself is asked in the threads, by the part "Approvals and questions".
         Waiting::UsedUp(by) => {
             let first = &by.sessions[0].id;

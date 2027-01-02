@@ -9,6 +9,10 @@ become in the [plan](plan.md).
   come up to five tasks that ended since you left, and how much works right now, which a click names. A group that has nothing
   isn't there, and "Nothing needs you." stands there only when nothing waits, nothing went wrong and no report asks for
   something. After an answer in a conversation, a line above its text box leads to what needs you next.
+- **Requests that you don't answer.** A request says until when it waits, such as "Denied at 14:30 if you don't answer". After 30
+  minutes with the app open, it is denied and the agent goes on with the rest. What was denied then stands under
+  "Needs you" and above the text box of its conversation, with "Allow" and "No", those of one agent together. "Allow" has the agent do exactly
+  that once. Where it says so, the agent asks once more first. A long one has "Show all" in place of "Allow" until you have opened it.
 - **The lists behind Home.** Everything else is one click away, on a line with its name: Tasks, What happened, Reports,
   Overview, Duels, Reminders and Bookmarks. A line has a count only for what asks for something or goes on, such as tasks that
   aren't started, reports that need something from you and reminders that are due. A list opens in Home's place. "Home" above it or Escape leads back, and

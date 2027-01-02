@@ -12,6 +12,7 @@ use crate::sample::{self, folder};
 use crate::scenes::{Window, draw, project, start, usage};
 use crate::shelf::List;
 
+mod late;
 mod listing;
 mod tidying;
 

@@ -14,6 +14,7 @@ import type { Merge } from "../pull-requests/rules.ts"
 import { match } from "../setups/denied.ts"
 import { branchOf, brief as briefForAttempt, Duels, LIMIT, ownBranch, SESSION as DUEL } from "./duels.ts"
 import { type Choice, DEFAULT, type Failure, Harness, Pass, type Session } from "./harness.ts"
+import { Lapses, type Lapsed, TICK_MS, type Told as ToldOfLapses } from "./lapses.ts"
 import { granted, loosens, type Mode, MODE, modeOf, MODES, rules } from "./modes.ts"
 import type { Policy } from "./policy.ts"
 import { gitHub } from "../setups/ours.ts"
@@ -22,7 +23,7 @@ import { refused } from "../setups/threads.ts"
 import { agreed, type Given, given, type Raise, rank, type Rights, RIGHTS, same } from "./raised.ts"
 import { type Author, Conflict, idOf, isUser, type Kept, Later, newId, type Project, Refused, type State, type Task, Tracker, Unreachable } from "./tracker.ts"
 import { look as lookAtUndo, type Look, madeIn, undo } from "./undo.ts"
-import { abroad, added, answered, brief, changed, crossed, goesOn, happened, inShort, held, interrupted, line, mergeEnded, noticed, nudge, prepared, question, raised, removed, report, result, settled, unanswered, undoing } from "./words.ts"
+import { abroad, added, answered, answeredLate, brief, changed, crossed, goesOn, happened, inShort, held, interrupted, line, mergeEnded, noticed, nudge, prepared, question, raised, removed, report, result, settled, unanswered, undoing, unheard } from "./words.ts"
 
 const HALTED = "The task is done, and the user stopped its Worker, which was doing something more for them. Only the user can have it go on now."
 /** When a run ended, and which messages of the user its agent hadn't read by then. */
@@ -316,6 +317,25 @@ const words = (problem: unknown) => {
 export class Manager {
 	readonly harness = new Harness(() => this.#ctx(), (directory) => [...this.#contexts].find((ctx) => ctx.location.directory === directory))
 	readonly duels: Duels
+	/** The requests for permission that the user doesn't answer. */
+	readonly lapses = new Lapses({
+		limit: () => this.#policy.request_minutes * MINUTE,
+		running: () => performance.now(),
+		now: () => Date.now(),
+		root: async (session) => (await this.#above(session)).id,
+		folder: async (session) => (await this.harness.session(session))?.location.directory ?? "/",
+		deny: (session, request, text) => this.harness.again(session, request, text),
+		decided: (root, one, allowed, same) => this.#decided(root, one, allowed, same),
+		isThere: (root) => this.#canHear(root),
+		keep: async (id, one) => void (one ? await this.#storage.set(`denied:${id}`, one as any) : await this.#storage.remove(`denied:${id}`)),
+		kept: () => this.#stored<Lapsed>("denied:"),
+		changed: (told) => {
+			const [tell] = this.#windows.values()
+			void tell?.(told).catch((problem) => this.#say(problem))
+		},
+		words: () => unheard(this.#policy.request_minutes),
+		problem: (problem) => this.#say(problem),
+	})
 
 	constructor(readonly tracker = new Tracker()) {
 		this.duels = new Duels(this.#forDuels())
@@ -326,6 +346,8 @@ export class Manager {
 	}
 
 	readonly #contexts = new Set<Plugin.Context>()
+	/** How each of them tells the windows what waits and what was denied. All windows hear any of them. */
+	readonly #windows = new Map<Plugin.Context, (told: ToldOfLapses) => Promise<unknown>>()
 	readonly #locks = new Map<string, Promise<unknown>>()
 	/** What a session waits for the user with. */
 	readonly #waits = new Map<string, Map<string, string>>()
@@ -369,6 +391,7 @@ export class Manager {
 	readonly #begins = new Map<string, Beginning>()
 	#policy!: Policy
 	#timer: ReturnType<typeof setInterval> | undefined
+	#seconds: ReturnType<typeof setInterval> | undefined
 	#listening: { to: Plugin.Context; end: AbortController } | undefined
 	#looking = false
 	#checked = 0
@@ -381,21 +404,25 @@ export class Manager {
 		return (all[Symbol.for("projectile-committing.tasks")] ??= new Manager()) as Manager
 	}
 
-	join(ctx: Plugin.Context, policy: Policy, home: string) {
+	join(ctx: Plugin.Context, policy: Policy, home: string, tell: (told: ToldOfLapses) => Promise<unknown>) {
 		this.#policy = policy
 		this.#contexts.add(ctx)
+		this.#windows.set(ctx, tell)
 		this.harness.projects.set(ctx.location.directory, ctx.location.project.id)
 		this.harness.homes.set(ctx.location.directory, home)
 		if (this.#contexts.size === 1) this.#listen(ctx)
 		this.#timer ??= setInterval(() => void this.look(), policy.look_every_seconds * SECOND)
+		this.#seconds ??= setInterval(() => void this.lapses.tick(), TICK_MS)
 		return () => {
 			this.#contexts.delete(ctx)
+			this.#windows.delete(ctx)
 			if (this.#listening?.to !== ctx) return
 			if (this.#contexts.size > 0) return this.#listen(this.#ctx())
 			this.#listening.end.abort()
 			this.#listening = undefined
 			clearInterval(this.#timer)
-			this.#timer = undefined
+			clearInterval(this.#seconds)
+			this.#timer = this.#seconds = undefined
 		}
 	}
 
@@ -1051,6 +1078,7 @@ export class Manager {
 	/** Who wrote to a session last, as far as the message says. */
 	heardFrom(session: string, user: boolean, id: string) {
 		if (user) {
+			this.lapses.back()
 			this.#spoken.set(session, Date.now())
 			this.#unread.set(session, (this.#unread.get(session) ?? new Set()).add(id))
 		} else this.#spoken.delete(session)
@@ -1394,7 +1422,9 @@ export class Manager {
 	// Ending
 
 	/** A Worker says how its task ended. */
-	async end(session: string, state: "done" | "failed" | "needs_user", summary: string, check: string | undefined, pulls: string[]): Promise<string> {
+	async end(session: string, says: "done" | "failed" | "needs_user", summary: string, check: string | undefined, pulls: string[]): Promise<string> {
+		// It didn't fail at what the user can still allow.
+		const state = says === "failed" && (await this.lapses.open(session)).length > 0 ? "needs_user" : says
 		const record = await this.taskOf(session)
 		if (!record) throw new Refused("This conversation has no task, so there is none to end.")
 		if (question(summary) === "") throw new Refused(state === "needs_user" ? "The question is empty, so the user couldn't answer it. Say in `summary` what you want to know, with everything that is needed to answer it." : "Nothing was written down, because `summary` is empty. Say what came out.")
@@ -1527,12 +1557,91 @@ export class Manager {
 			for (const to of whom) await this.#storage.set(`awaits:${session}:${to}`, "")
 			return
 		}
+		const denied = await this.lapses.open(session)
+		if (denied.length > 0) return this.#staysPut(record, denied)
 		const key = `nudged:${record.id}`
 		const count = Number((await this.#storage.get(key)) ?? 0)
 		if (count < this.#policy.nudges) {
 			// With `sent`, because the user's words begin a new count without changing the task, and OpenCode takes each id only once.
 			if (await this.#wake(session, message(record.changed.at, record.id, record.revision, sent, count), nudge(record.id), "Asked how the task ended")) await this.#storage.set(key, String(count + 1))
 		} else await this.#fell(record, "failed", "ended without a result", "It stopped several times without saying whether the task is done.")
+	}
+
+	/** A Worker has nothing left to do but what the user didn't answer. It isn't asked why it stopped, and waits until they are
+	 * back. The Coordinator hears of each request once. */
+	async #staysPut(record: Kept<Task>, denied: Lapsed[]) {
+		const session = record.fields.session!
+		const parent = await this.#parentOf(record)
+		const ids = denied.map(({ id }) => id).sort().join(" ")
+		await this.#change(record.id, async (now) => {
+			if (now.fields.session !== session || now.fields.state !== "working" || (await this.#ended(now)) || (await this.#startsSoon(now))) return { steps: [], answer: undefined }
+			const heard = (await this.#storage.get(`stays:${now.id}`)) === ids
+			const what = "waits for the user, who is away"
+			const why = `Nobody answered ${denied.length === 1 ? "this request" : `these ${denied.length} requests`} for permission in time: ${line(denied.map(({ about }) => about).join("; "), 300)}. Its Worker has nothing else to do. It goes on by itself when the user answers, so don't have it go on.`
+			return {
+				steps: [
+					{ keep: { key: `question:${now.id}`, value: "open" } },
+					{ keep: { key: `stays:${now.id}`, value: ids } },
+					{ change: { as: session, task: now.id, session, set: { state: "needs_user" } } },
+					...(heard ? [] : [event(session, { project: now.fields.project, task: now.id, who: session, what: "asked", text: `${line(now.fields.goal)}: waits for you`, why: line(why, 500), leads_to: { session } }, now.id, ids, "stays")]),
+					...(parent && !heard ? [{ tell: { session: parent, id: message(Date.now(), now.id, ids, "stays"), text: happened(now, what, why), label: inShort(now, what, why), wake: true, about: session } }] : []),
+				],
+				answer: undefined,
+			}
+		})
+	}
+
+	/** The user answered a request after it was denied for lack of an answer, and the agent of `root` hears it. With a yes it goes on. */
+	async #decided(root: string, one: Lapsed, allowed: boolean, same: boolean) {
+		const text = answeredLate(one.about, allowed, same)
+		const label = `${allowed ? "You allowed" : "You said no to"}: ${line(one.about, 80)}`
+		const id = message(Date.now(), one.id, "answered late")
+		if (!(await this.#workerOf(root))) return this.harness.tell(root, id, text, label, allowed ? new Pass("a Coordinator") : undefined, allowed)
+		const record = await this.taskOf(root)
+		if (!record || (await this.#ended(record))) throw new Refused("The task of this agent was ended, so it doesn't go on.")
+		// One that waits for nothing else has to hear a no too, to end its task.
+		const wakes = allowed || (record.fields.state === "needs_user" && (await this.#storage.get(`stays:${record.id}`)) && (await this.lapses.open(root)).length === 0)
+		if (!wakes) return this.harness.tell(root, id, text, label)
+		const pass = await this.#mayRun(record, undefined, "same")
+		if (typeof pass === "string") {
+			this.#asksInstead(record, pass)
+			throw new Refused(`The agent can't go on: ${pass}`)
+		}
+		const parent = await this.#parentOf(record)
+		const heard = await this.#change(record.id, async (now) => {
+			if (await this.#ended(now)) return { steps: [], answer: false }
+			const [done, waits] = [now.fields.state === "done", now.fields.state === "needs_user"]
+			return {
+				steps: [
+					...Object.entries({ sent: String(Date.now()), nudged: "0", question: "", halted: "", stays: "", over: done ? LIFTED : "" }).map(([name, value]) => ({ keep: { key: `${name}:${now.id}`, value } })),
+					...((await this.duels.isSilent(now.id)) ? [{ keep: { key: `words:${now.id}`, value: "" } }] : []),
+					...(done || this.#waits.get(root)?.size ? [] : [{ change: { as: root, task: now.id, session: root, set: { state: "working" as State } } }]),
+					event(root, { project: now.fields.project, task: now.id, who: root, what: "answered", text: `${line(now.fields.goal)}: ${allowed ? "allowed" : "refused"} afterwards: ${line(one.about, 200)}`, leads_to: { session: root } }, one.id, "answered late"),
+					...(parent && waits ? [{ tell: { session: parent, id: message(Date.now(), one.id, "answered"), text: answered(now), label: `Answered: ${line(now.fields.goal, 80)}`, wake: false, about: root } }] : []),
+					{ tell: { session: root, id, text, label, wake: true } },
+				],
+				answer: true,
+			}
+		})
+		if (!heard) throw new Refused("The task of this agent was ended meanwhile, so it doesn't go on.")
+		this.#ending.delete(root)
+	}
+
+	/** Whether the agent of `root` can still go on with what the user answers. */
+	async #canHear(root: string): Promise<boolean> {
+		const session = await this.harness.session(root)
+		if (!session || (session.time as { archived?: number }).archived) return false
+		const worker = await this.#workerOf(root)
+		if (!worker) return true
+		const record = await this.#task(worker.task)
+		return record !== undefined && record.fields.session === root && !(await this.#ended(record))
+	}
+
+	/** The conversation that `session` works for as a subagent, or itself. */
+	async #above(session: string): Promise<{ id: string }> {
+		let found = { id: session }
+		for (let id: string | undefined = session; id !== undefined; id = (await this.harness.session(id))?.parentID) found = { id }
+		return found
 	}
 
 	/** The server ended while a Worker worked. It goes on, unless the user doesn't want that, it is long ago, or it happens again
@@ -1680,9 +1789,13 @@ export class Manager {
 	}
 
 	async #heard(type: string, session: string, data: any, end: End) {
+		if (type === "permission.asked") await this.lapses.asked(data).catch((problem) => this.#say(problem))
 		if (type === "permission.asked" || type === "form.created") return this.#asks(session, data)
+		if (type.startsWith("session.execution.")) this.lapses.ended(session)
+		if (type === "form.replied") this.lapses.back()
 		if (type === "permission.replied" || type === "form.replied" || type === "form.cancelled") {
 			const id = data.requestID ?? data.id
+			if (type === "permission.replied") await this.lapses.answered(id, data.reply !== "reject")
 			for (const steps of this.#paused.values()) steps.delete(id)
 			for (const [worker, waits] of this.#waits) if (waits.delete(id)) await this.#answered(worker)
 			return
@@ -2234,6 +2347,7 @@ export class Manager {
 			if (Date.now() - this.#checked >= this.#policy.check_every_seconds * SECOND) {
 				await this.#askWhatMerged()
 				await this.#check()
+				await this.lapses.look()
 				await this.#lookAtReports()
 				await this.duels.clear()
 				this.#checked = Date.now()

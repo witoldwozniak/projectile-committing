@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Answer, Attachment, Catalog, Change, Context, Ended, Message, ModelChoice, Part, Plan, Project, Request, Session,
-    Spent, ThreadsNote, Time, UsageOf, UserMessage, Versions, Waits,
+    Answer, Attachment, Catalog, Change, Context, Ended, Message, ModelChoice, Overdue, Part, Plan, Project, Request,
+    Session, Spent, ThreadsNote, Time, UsageOf, UserMessage, Versions, Waits,
 };
 
 /// Called from any thread when [`Agents::poll`] has something.
@@ -211,6 +211,15 @@ pub enum Command {
     Answer {
         request: String,
         answer: Answer,
+    },
+    /// A window is open from now on, where the user sees what waits. Only then does the time count after which a request is
+    /// denied that nobody answers. [`Update::Overdue`] says when that is.
+    Attend,
+    /// Answers a request that was denied because nobody answered it in time ([`crate::Denied`]). With `allow` the agent may do
+    /// exactly that once, and goes on.
+    AnswerLate {
+        request: String,
+        allow: bool,
     },
 
     /// Has a model write one text from `prompt` alone: without a session, without anything that was said before, and without
@@ -692,6 +701,8 @@ pub enum Update {
         directory: String,
         answer: Result<Value, DisplayRefusal>,
     },
+    /// What becomes of the requests that nobody answers, all of it, whenever it changes.
+    Overdue(Overdue),
     /// The plugins of the harness changed: one that was missing may be there now.
     PluginsChanged,
 }

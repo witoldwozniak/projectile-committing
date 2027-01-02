@@ -68,7 +68,7 @@ pub struct Asks {
     /// Those whose end was in sight at least once.
     ended: HashSet<String>,
     /// The tasks on whose card all is shown that an agent says about it, and the heads of threads that show all.
-    unfolded: HashSet<String>,
+    pub unfolded: HashSet<String>,
     /// The conversations that waiting tasks name and the window didn't know, which the server was asked for.
     looked_up: HashSet<String>,
     /// The conversations in which a Worker waits for the user's answer. The channels ask for each of theirs, so it is looked

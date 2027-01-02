@@ -303,6 +303,7 @@ impl App {
             return;
         }
         self.agents.connect(waker.clone());
+        self.agents.send(Command::Attend);
         self.tracker.connect(waker.clone());
         self.save_what_was_left();
         match delivery::files::data() {
