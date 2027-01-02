@@ -145,7 +145,7 @@ fn token(look: Look) -> Window {
 fn tokens(s: &Window, cx: &mut Cx<Window>) -> El {
     look::rings(&s.look, cx);
     let all: Value = serde_json::from_str(include_str!("../../../format/tokens.json")).expect("the example is JSON");
-    let lines = ["locked", "trying", "not_installed"].map(|name| {
+    let lines = ["locked", "signed_out", "trying", "not_installed"].map(|name| {
         let missing = serde_json::from_value(all[name].clone()).expect("the example is in the format");
         let line = crate::missing(&s.look, &missing, |_: &mut Window, _| {}, |_, _| {}, |_, _| {});
         rune::col().key(name).w_full().child(line)
@@ -168,8 +168,8 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("setup/token", "The token for GitHub is typed, once the team runs", (720.0, 1060.0), token, draw),
         Scene::new(
             "setup/tokens",
-            "Proton Pass is locked, is asked again, and isn't installed",
-            (1100.0, 190.0),
+            "Proton Pass is locked, signed the user out, is asked again, and isn't installed",
+            (1100.0, 250.0),
             empty,
             tokens,
         ),

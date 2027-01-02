@@ -26,6 +26,7 @@ function having(programs: string[], { release = FEDORA, files = [PKEXEC, DNF], i
 		real: here.real,
 		write: here.write,
 		setups: here.setups,
+		signedIn: async () => {},
 		fetch: () => Promise.reject(new Error("nothing is asked here")),
 		read: (path) => (path === "/etc/os-release" ? release : here.read(path)),
 		async run(command, say) {

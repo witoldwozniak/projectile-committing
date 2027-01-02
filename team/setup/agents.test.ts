@@ -100,6 +100,7 @@ function world({ secrets = [LAMP], agents = {} as Record<string, Agent>, token =
 		setups: (): Setups => ({ agents_token: AGENTS_TOKEN, general: empty, projects: { "/work/a": { ...empty, secrets: Object.fromEntries(w.secrets.map((one, at) => [`S${at}`, one])) } } }),
 		server: { url: "http://127.0.0.1:1", password: "the-password" },
 		run: async (command, _, how) => (command[0] === "pass-cli" ? pass(command.slice(1), how?.input, how?.env) : ok()),
+		signedIn: async () => {},
 		async fetch(address) {
 			const { pathname } = new URL(address)
 			if (pathname.endsWith("/check_sign_in")) {

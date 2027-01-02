@@ -774,6 +774,29 @@ test("Proton Pass has one limit for all that is asked there, and then the line s
 	expect(asked()).toHaveLength(1)
 })
 
+test("after a restart of the computer the line says to sign in, a push is refused at once, and the sign-in brings the tokens", async () => {
+	// As pass-cli does it: the first command signs out, and the later ones have nobody.
+	program("pass-cli", `echo "$*" >> "$HOME/asked"; if [ ! -e "$HOME/unlocked" ]; then
+		if [ -e "$HOME/out" ]; then echo "Error: This operation requires an authenticated client" >&2; exit 1; fi
+		: > "$HOME/out"; echo "Error: Local encryption key not found but local data exists. Forcing logout for security." >&2; exit 1
+		fi; case "$*" in *command-center-github*) echo ghp_test;; "agent list"*) exit 1;; *) echo pst_agents::KEY;; esac`)
+	start("--desktop")
+	await until("the line", () => lines().length > 0)
+	const example = JSON.parse(readFileSync(join(import.meta.dir, "../format/tokens.json"), "utf8")).signed_out
+	const lacks = (says: string) => says.replace(", and projects can't use secrets", "")
+	expect(lines().at(-1)).toEqual({ ...example, says: lacks(example.says) })
+	expect(asked()).toHaveLength(1)
+	expect(await brief("Is it there?")).toContain("the user is signed out there")
+	await Bun.sleep(1100)
+	await says({ kind: "tokens" })
+	await until("the other words", () => lines().at(-1)?.says.startsWith("You are signed out of Proton Pass. Sign in again") === true)
+	writeFileSync(join(home, "unlocked"), "")
+	await Bun.sleep(1100)
+	await says({ kind: "tokens" })
+	await until("the line to go", () => lines().at(-1) === null)
+	expect(await brief("And now?")).not.toMatch(/signed out there|no token for GitHub/)
+})
+
 test("a team that is stopped while Proton Pass is still asked ends at once, and so does what asks", async () => {
 	program("pass-cli", `echo $$ > "$HOME/asks"; exec sleep 60`)
 	const team = start("--desktop")

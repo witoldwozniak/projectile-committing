@@ -1222,7 +1222,7 @@ async function run(command: string[], options: RunOptions) {
 		env: options.env ?? process.env,
 		stdin: options.silent ? "ignore" : "inherit",
 		stdout: options.capture ? "pipe" : "inherit",
-		stderr: desktop ? "pipe" : "inherit",
+		stderr: desktop || options.silent ? "pipe" : "inherit",
 		timeout: options.limit,
 	})
 	if (group) options.signal?.addEventListener("abort", () => child.exitCode ?? child.signalCode ?? process.kill(-child.pid))

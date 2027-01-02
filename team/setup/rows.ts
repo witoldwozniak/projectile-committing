@@ -30,6 +30,8 @@ export interface At {
 	/** The team's server, once there is one. */
 	server?: Server
 	fetch(address: string, init: RequestInit): Promise<Response>
+	/** The user is signed in at Proton Pass: a team that runs asks there again for the tokens that it misses. */
+	signedIn(): Promise<void>
 }
 
 export interface Server {

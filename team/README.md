@@ -82,7 +82,10 @@ sign-in at Proton Pass are fetched beside that (`tokens.ts`). Proton Pass has tw
   then. "Try again" asks it once more. The line goes by itself when the tokens are there. Nobody has to answer it.
 - After the two minutes, what needs a token is refused and says why. A Worker that was refused isn't asked why it stopped, its task
   stays open, and it goes on by itself when the token comes.
-- When Proton Pass is signed out, isn't installed or lacks the item, the line says so at once, with the way to "Set up". Then nobody waits.
+- `pass-cli` signs you out with each restart of the computer, because it keeps the key to its sign-in in the system's memory. The line
+  says so at once, and nobody waits. What needs a token is refused as above, until you sign in on the page "Set up": the team then asks again
+  by itself. After a sign-in in a terminal, press "Try again".
+- When `pass-cli` isn't installed or the item isn't there, the line says so at once, with the way to "Set up". Then nobody waits either.
 
 `pass-cli` is used only while it is the same program as when the app was opened. After an update of it, open the app again.
 

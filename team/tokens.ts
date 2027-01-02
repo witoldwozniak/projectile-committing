@@ -40,8 +40,9 @@ export interface Line {
 	hides: boolean
 }
 
-/** `comes`: Proton Pass is asked. `silent`: it didn't answer. `none`: the user has to do more than unlock something. */
-type Missing = { stands: "comes" } | { stands: "silent" } | { stands: "none"; says?: string; again: boolean }
+/** `comes`: Proton Pass is asked. `silent`: it didn't answer, or the user has to sign in again, which `signedOut` says. `none`: the
+ * user has to do more than that. */
+type Missing = { stands: "comes" } | { stands: "silent"; signedOut?: string } | { stands: "none"; says?: string; again: boolean }
 type Read = { found: Found } | Exclude<Missing, { stands: "comes" }>
 interface Found {
 	token: string
@@ -137,16 +138,17 @@ export class Tokens {
 	get line(): Line | null | undefined {
 		const missing = [...this.#missing].filter(([which]) => which === "github" || needsSecrets())
 		const waits = missing.filter(([, { stands }]) => stands === "comes" || stands === "silent").map(([which]) => which)
+		const signedOut = missing.map(([, one]) => (one.stands === "silent" ? one.signedOut : undefined)).find(Boolean)
 		const asks = missing.some(([, { stands }]) => stands === "comes")
 		if (asks && !this.#slow) return this.#wanted ? { says: "Proton Pass is asked again.", trying: true, again: false, set_up: false, hides: false } : undefined
 		const none = missing.flatMap(([which, one]) => (one.stands === "none" && one.says ? [{ which, says: one.says, again: one.again }] : []))
 		const lacks = [waits.includes("github") && "agents can't push or merge", waits.includes("pass") && "projects can't use secrets"].filter(Boolean).join(", and ")
 		const says = [
-			...(lacks ? [`Proton Pass ${asks ? "hasn't answered yet" : "didn't answer"} and may be locked. Unlock it${asks ? "" : " and try again"}: until then, ${lacks}.`] : []),
+			...(signedOut && !asks ? [`${signedOut} Sign in again: until then, ${lacks}.`] : lacks ? [`Proton Pass ${asks ? "hasn't answered yet" : "didn't answer"} and may be locked. Unlock it${asks ? "" : " and try again"}: until then, ${lacks}.`] : []),
 			...none.map(({ says }) => says),
 		]
 		if (says.length === 0) return null
-		return { says: says.join(" "), trying: false, again: lacks !== "" || none.some(({ again }) => again), set_up: none.some(({ which }) => which === "github"), hides: lacks === "" }
+		return { says: says.join(" "), trying: false, again: lacks !== "" || none.some(({ again }) => again), set_up: signedOut !== undefined || none.some(({ which }) => which === "github"), hides: lacks === "" || (signedOut !== undefined && !asks) }
 	}
 
 	async #ask(wanted: readonly Which[]) {
@@ -171,6 +173,14 @@ export class Tokens {
 			for (const which of wanted) {
 				const read = await this.#read(which, patience)
 				if (isOver()) return
+				// The other one would only hear the same, in other words.
+				if ("signedOut" in read && read.signedOut) {
+					for (const other of wanted) if (this.#missing.has(other)) await this.#set(other, read)
+					const says = this.line?.says
+					if (says) console.error(says)
+					this.around.changed()
+					return
+				}
 				if ("found" in read) await this.#took(which, read.found)
 				// The one that counted before still does.
 				else if (this.#missing.has(which)) {
@@ -247,6 +257,8 @@ export class Tokens {
 			return await (which === "github" ? this.#gitHub(signal) : this.#pass(signal))
 		} catch (problem) {
 			if (signal.aborted) return { stands: "silent" }
+			const signedOut = problem instanceof Problem && SIGNED_OUT.find(([says]) => problem.message.includes(says))?.[1]
+			if (signedOut) return { stands: "silent", signedOut }
 			const what = which === "github" ? "the token for GitHub" : "their token for Proton Pass"
 			return { stands: "none", says: WITHOUT[which](`${what} can't be read. ${words(problem)}`), again: true }
 		}
@@ -275,6 +287,14 @@ export class Tokens {
 		return { found: { token, ...(agents !== undefined && { agents }) } }
 	}
 }
+
+/** What `pass-cli` says when nobody is signed in. It keeps the key to its sign-in in the memory of the system, which a restart of the
+ * computer clears. The first command after that says so and signs out, and each later one says the second. Asking again never
+ * helps then, only the user's sign-in. */
+const SIGNED_OUT = [
+	["Local encryption key not found", "Proton Pass signed you out, as it does after a restart of the computer."],
+	["requires an authenticated client", "You are signed out of Proton Pass."],
+] as const
 
 const WITHOUT: Record<Which, (why: string) => string> = {
 	github: (why) => `Agents can't push or merge yet: ${why} Everything else works. The page "Set up" of the app gets one.`,

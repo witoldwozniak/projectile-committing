@@ -8,8 +8,8 @@ import type { Env } from "./run.ts"
 import { Budget, programOf, type Step, walk } from "./walk.ts"
 
 export type Which = "github" | "pass"
-/** `comes`: the team asks Proton Pass for it right now. `silent`: Proton Pass didn't answer, such as one that is locked, and the
- * user can have it tried again. `none`: there is none, and the user has to do more than unlock something. */
+/** `comes`: the team asks Proton Pass for it right now. `silent`: Proton Pass didn't give it, because it is
+ * locked or the user is signed out, and the user can change that at any time. `none`: there is none, and the user has to do more. */
 export type Stands = "there" | "comes" | "silent" | "none"
 
 /** Longer than the team asks Proton Pass (`PASS_MS` in team/start.ts), in case it never says what came of that. */
@@ -72,7 +72,7 @@ export const tokens = () => shared("tokens", () => new Tokens())
 
 /** Why something is refused that needs a token which may still come. */
 export const notYet = (which: Which) =>
-	`Proton Pass hasn't given the ${NAMES[which]} yet. It may be locked, and the window of the app says so to the user. Don't try this again now, and don't look for another way. Go on with what doesn't need it, and end your turn when nothing else is left, without ending your task: you get a message as soon as it is there.`
+	`Proton Pass hasn't given the ${NAMES[which]} yet. It may be locked, or the user is signed out there, and the window of the app says so to them. Don't try this again now, and don't look for another way. Go on with what doesn't need it, and end your turn when nothing else is left, without ending your task: you get a message as soon as it is there.`
 
 /** Git's commands that may sign in at a server. Only a push always does. */
 const REACHES = new Set(["push", "fetch", "pull", "clone", "ls-remote", "submodule"])

@@ -39,13 +39,14 @@ export function brief({ setup, reaches, tools, envrc, commands, github, secretsC
 		return [`- \`${name}\`: ${HOW[reach]}${reach === "look_only" ? `: ${looksOf(name)}` : ""}.${reach === "freely" && about?.always_says ? ` ${about.always_says} still needs the user's approval.` : ""}${state.length > 0 ? ` It is ${state.join(", and ")}.` : ""}`]
 	})
 	parts.push(`Command-line tools, and how far you may go with each. A command that needs the user's approval waits for it.\n${[...lines, itself].join("\n")}`)
-	if (github === "comes" || github === "silent") parts.push("The team's token for GitHub is still on its way. `git push`, `gh`, `review_pull` and `merge_pull` wait for it by themselves, and say so when it takes too long. Work and commit as usual.")
+	if (github === "silent") parts.push("The team's token for GitHub isn't there yet, because Proton Pass is locked or the user is signed out there. The window of the app says so to them. Until then `git push`, `gh`, `review_pull` and `merge_pull` are refused, and when you were refused you get a message once it is there. Work and commit as usual.")
+	if (github === "comes") parts.push("The team's token for GitHub is still on its way. `git push`, `gh`, `review_pull` and `merge_pull` wait for it by themselves, and say so when it takes too long. Work and commit as usual.")
 	if (github === "none") parts.push(`${WITHOUT_GITHUB} Work and commit as usual. Say once what waits for it, and don't try \`git push\`, \`gh\`, \`review_pull\` or \`merge_pull\` before the user says that it is there. This text changes then.`)
 	const secrets = Object.keys(setup.secrets)
 	const variables = [...new Set([...Object.keys(setup.variables), ...(envrc.state === "loaded" ? Object.keys(envrc.variables).filter((name) => !name.startsWith("DIRENV_") && name !== "PATH") : [])])].filter((name) => !secrets.includes(name))
 	if (variables.length > 0) parts.push(`Your commands have these variables: ${variables.map((name) => `\`${name}\``).join(", ")}.`)
 	if (secrets.length > 0) parts.push(`These variables hold secrets: ${secrets.map((name) => `\`${name}\``).join(", ")}. Use them by name. Never print one, write one to a file or put one into a message. An automation gets none of them: the variables aren't set there, because its output can't be kept clean of them.`)
-	if (secretsCome) parts.push("The secrets are still on their way, because Proton Pass hasn't given the agents' sign-in yet. Each command waits for that by itself, and says so when it takes too long.")
+	if (secretsCome) parts.push("The secrets can't be read yet, because Proton Pass hasn't given the agents' sign-in. A command waits for that by itself while it may come soon, and is refused with the reason otherwise.")
 	if (envrc.state === "blocked") parts.push(`The user hasn't allowed ${envrc.file}, so its variables are missing. Only the user decides that: don't run \`direnv allow\`, tell them if you need it.`)
 	if (envrc.state === "missing") parts.push(`${envrc.file} isn't loaded, because \`direnv\` isn't installed.`)
 	if (commands.length > 0) {

@@ -127,7 +127,7 @@ commands run with it, and both only look:
 - `pass-cli agent list --output human`, which tells the day on which the token ends. The agents' sign-in can't ask for that.
 
 It is never used by a timer or for a new thread, and no secret of a project is read with it. No agent can press "Check": the
-plugin's calls need the server's password, and no tool leads to them. "Try again" in the window's line goes through the team's socket,
+plugin's calls need the server's password, and no tool leads to them. "Try again" in the window's line, and a sign-in on the page "Set up", go through the team's socket,
 which other programs of yours can reach too. All it does is ask Proton Pass once more for what is missing: nothing comes in with it, and
 the answer goes only to the server. What makes, changes or
 deletes something in Proton Pass are two buttons on the page "Set up", for this and for the team's token for GitHub
