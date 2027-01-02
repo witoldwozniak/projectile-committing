@@ -17,6 +17,7 @@
 		},
 		{ "package": "./links" },
 		{ "package": "./claude-names" },
+		{ "package": "./usage" },
 		{ "package": "./canvas", "options": { "panes": 6, "trash_days": 7 } },
 		{
 			"package": "./tasks",
@@ -48,6 +49,7 @@
 		{ "action": "task_go_on", "resource": "*", "effect": "deny" },
 		{ "action": "task_undo", "resource": "*", "effect": "deny" },
 		{ "action": "project_report", "resource": "*", "effect": "deny" },
+		{ "action": "usage_look", "resource": "*", "effect": "deny" },
 		{ "action": "shell", "resource": "gh pr merge *", "effect": "deny" },
 		{ "action": "shell", "resource": "gh pr review *", "effect": "deny" },
 		{ "action": "shell", "resource": "gh release *", "effect": "deny" },

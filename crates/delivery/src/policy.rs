@@ -29,6 +29,13 @@ pub const NEARLY: f64 = 90.0;
 /// How long before its end a banked reset is announced, the longest first, and the names under which that is kept.
 pub const BEFORE_A_RESET_ENDS: [(Time, &str); 2] = [(7 * DAY, "week"), (DAY, "day")];
 pub const LIMITS_EVERY: Time = 10 * MINUTE;
+/// For this long an agent that looks at the limits gets what was read last. The window reads them as often (`AGAIN` in
+/// `crates/projects/src/usage.rs`).
+pub const LIMITS_KEPT: Time = 5 * MINUTE;
+/// After this long without an answer, they are asked for again. Each of the programs behind it has half a minute.
+pub const LIMITS_TAKE: Time = 2 * MINUTE;
+/// Why some couldn't be read comes right after those that could, and this much later at most.
+pub const LIMITS_WHY: Time = 250;
 pub const VERSIONS_EVERY: Time = 12 * HOUR;
 
 /// How long to wait for the messages of a conversation before going on without them.

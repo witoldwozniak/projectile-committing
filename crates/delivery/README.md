@@ -175,6 +175,11 @@ sends, and `format/told.json` of each that it gets. The types are in `src/window
 - `problems` has a sentence for each thing that is wrong, and `wrong` right after it the same with what it is `about`:
   `agents`, `tracker`, `letters`, `held`, `notifications`, `sounds`, `sleep` or `other`. A window that knows `wrong` leaves out `problems`.
 - `rests` says that nothing that can wait should be looked for. `versions` and `limits` are what was found last.
+- `"limits"` asks for what is used of the limits now, and only the one that said it gets `looked`: the plans, their `age` in
+  milliseconds, why some are `missing`, and why nothing could be read since (`refused`). What was read in the last five minutes is
+  told at once, also when that failed. Otherwise the harness is asked again, also while `rests` holds, and all who ask meanwhile
+  get the same answer. The plugin in `team/config/usage` asks this for the Coordinator. The reasons can hold words of
+  Claude's or ChatGPT's program, so whoever shows them to an agent has to leave those out.
 - The program for voice says `talks` while the user or an agent talks. When its connection ends, nobody does.
 
 ## Tests
