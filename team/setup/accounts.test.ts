@@ -22,7 +22,7 @@ interface Item {
 
 /** A computer with `pass-cli`, whose vaults are `vaults`, GitHub, and a server that runs. */
 function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = true, gitHub = (_path: string): [number, string?] => [200], breaks = (_command: string): boolean => false, login = "", projects = ["/work/lighthouse"] } = {}) {
-	const w = { vaults, signedIn, ran: [] as string[][], inputs: [] as string[], asked: [] as { address: string; method: string; body?: string; authorization: string }[], taken: undefined as string | undefined, serverTakes: true, closed: true }
+	const w = { vaults, signedIn, ran: [] as string[][], inputs: [] as string[], asked: [] as { address: string; method: string; body?: string; authorization: string }[], taken: undefined as string | undefined, serverTakes: true, closed: true, told: 0 }
 	const ok = (out = "") => ({ code: 0, out, errors: "" })
 	const fails = (errors: string) => ({ code: 1, out: "", errors })
 	const pass = (args: string[], input: string | undefined, say?: (line: string) => void) => {
@@ -62,6 +62,7 @@ function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = t
 		write: () => {},
 		setups: () => new SetupFile("/nowhere/setups.json").setups(),
 		server: { url: "http://127.0.0.1:1", password: "the-password" },
+		signedIn: async () => void w.told++,
 		async run(command, say, how) {
 			w.ran.push(command)
 			if (how?.input) w.inputs.push(how.input)
@@ -188,9 +189,12 @@ test("signing in names only a page of Proton, and what pass-cli writes isn't rep
 	expect(problem).not.toContain("lamp")
 	expect(links).toEqual([{ label: "Open Proton's page", address: "https://account.proton.me/desktop/login?app=pass#code=lamp" }])
 	expect(lines).toEqual([])
+	expect(w.told).toBe(0)
 	w.signedIn = true
 	expect(await click("proton_pass")).toBeUndefined()
 	expect(await row("proton_pass")).toMatchObject({ state: "there" })
+	// The team asks for its tokens again by itself.
+	expect(w.told).toBe(1)
 	expect(passes(ran)).toEqual(["info", "login", "info", "login", "info"])
 })
 

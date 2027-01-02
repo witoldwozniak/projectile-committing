@@ -12,9 +12,11 @@ use serde::{Deserialize, Serialize};
 mod scenes;
 #[cfg(test)]
 mod tests;
+mod tokens;
 mod view;
 
 pub use scenes::scenes;
+pub use tokens::{Missing, missing};
 pub use view::view;
 
 /// How many lines of what a step writes are kept.
@@ -237,11 +239,6 @@ impl State {
 
     pub fn is_busy(&self) -> bool {
         self.does.is_some()
-    }
-
-    /// Whether the row `id` is there. Not while that isn't known.
-    pub fn is_there(&self, id: &str) -> bool {
-        self.rows.iter().flatten().any(|row| row.id == id && row.state == Is::There)
     }
 
     /// Whether everything is there that the team needs to start.

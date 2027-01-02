@@ -20,10 +20,11 @@ import type { Policy } from "./policy.ts"
 import { gitHub } from "../setups/ours.ts"
 import { configFolder } from "../setups/setup.ts"
 import { refused } from "../setups/threads.ts"
+import { NAMES, tokens, type Which, WHICH } from "../setups/tokens.ts"
 import { agreed, type Given, given, type Raise, rank, type Rights, RIGHTS, same } from "./raised.ts"
 import { type Author, Conflict, idOf, isUser, type Kept, Later, newId, type Project, Refused, type State, type Task, Tracker, Unreachable } from "./tracker.ts"
 import { look as lookAtUndo, type Look, madeIn, undo } from "./undo.ts"
-import { abroad, added, answered, brief, changed, crossed, goesOn, happened, inShort, held, interrupted, line, mergeEnded, noticed, nudge, prepared, question, raised, removed, report, result, settled, unanswered, undoing } from "./words.ts"
+import { abroad, added, answered, arrived, brief, changed, crossed, goesOn, happened, inShort, held, interrupted, line, mergeEnded, noticed, nudge, prepared, question, raised, removed, report, result, settled, unanswered, undoing } from "./words.ts"
 
 const HALTED = "The task is done, and the user stopped its Worker, which was doing something more for them. Only the user can have it go on now."
 /** When a run ended, and which messages of the user its agent hadn't read by then. */
@@ -374,6 +375,8 @@ export class Manager {
 	readonly #begins = new Map<string, Beginning>()
 	#policy!: Policy
 	#timer: ReturnType<typeof setInterval> | undefined
+	/** Ends hearing of tokens that come. */
+	#hearsTokens: (() => void) | undefined
 	#listening: { to: Plugin.Context; end: AbortController } | undefined
 	#looking = false
 	#checked = 0
@@ -392,6 +395,8 @@ export class Manager {
 		this.harness.projects.set(ctx.location.directory, ctx.location.project.id)
 		this.harness.homes.set(ctx.location.directory, home)
 		if (this.#contexts.size === 1) this.#listen(ctx)
+		tokens().sentAway = (session, which) => this.#sentAway(session, which)
+		this.#hearsTokens ??= tokens().onChange(() => void this.#tokensCame().catch((problem) => this.#say(problem)))
 		this.#timer ??= setInterval(() => void this.look(), policy.look_every_seconds * SECOND)
 		return () => {
 			this.#contexts.delete(ctx)
@@ -401,6 +406,8 @@ export class Manager {
 			this.#listening = undefined
 			clearInterval(this.#timer)
 			this.#timer = undefined
+			this.#hearsTokens?.()
+			this.#hearsTokens = undefined
 		}
 	}
 
@@ -1584,6 +1591,8 @@ export class Manager {
 			for (const to of whom) await this.#storage.set(`awaits:${session}:${to}`, "")
 			return
 		}
+		// It waits for a token, and goes on when that comes. That isn't its fault, so it isn't counted.
+		if (await this.#waitsForToken(session)) return
 		// It stopped to wait for a command, whose result wakes it.
 		const { running, ended } = this.#background.of(session)
 		const minutes = this.#policy.command_minutes
@@ -1621,6 +1630,42 @@ export class Manager {
 			event(session, { project: record.fields.project, task: record.id, who: session, what: "decided", text: `${line(record.fields.goal)}: ${what}`, why, leads_to: { session } }, ...same, "waits"),
 			...(parent ? [{ tell: { session: parent, id: message(Date.now(), ...same, "waits"), text: happened(record, what, why), label: inShort(record, what, why), wake: false, about: session } }] : []),
 		])
+	}
+
+	/** A command of `session` was refused because a token isn't there yet. A subagent isn't woken by itself, so whoever started it is. */
+	async #sentAway(session: string, which: Which) {
+		const worker = await this.#workerOf(session)
+		let top = worker?.session ?? session
+		if (!worker) for (let up = (await this.harness.session(top))?.parentID; up !== undefined; up = (await this.harness.session(up))?.parentID) top = up
+		await this.#storage.set(`token:${which}:${top}`, Date.now())
+	}
+
+	/** Whether `session` was sent away for a token that may still come by itself. */
+	async #waitsForToken(session: string): Promise<boolean> {
+		for (const which of WHICH) if (tokens().expected(which) && (await this.#storage.get(`token:${which}:${session}`))) return true
+		return false
+	}
+
+	/** Has everybody go on that was sent away for a token which is there now. */
+	async #tokensCame() {
+		for (const which of WHICH) {
+			const stands = tokens().stands(which)
+			if (stands !== "there" && stands !== "none") continue
+			for (const { key, value } of await this.#entries(`token:${which}:`)) {
+				if (!value) continue
+				await this.#one(key, async () => {
+					if (!(await this.#storage.get(key))) return
+					const session = key.slice(`token:${which}:`.length)
+					const now = await this.harness.session(session)
+					const record = now && (await this.taskOf(session))
+					// The user may have stopped it since, and then it is theirs to have it go on. Without the token there is nothing to say, and
+					// its task is looked after as always.
+					const goes = stands === "there" && now && (works(now) || now.outcome === "succeeded") && (!record || record.fields.state === "working")
+					if (goes) await this.#wake(session, message(Number(value), session, which, "token"), arrived(NAMES[which]), `The ${NAMES[which]} is there`)
+					await this.#storage.set(key, "")
+				})
+			}
+		}
 	}
 
 	/** The server ended while a Worker worked. It goes on, unless the user doesn't want that, it is long ago, or it happens again
@@ -2273,6 +2318,8 @@ export class Manager {
 			if (tried.waits && tried.waits !== wait.run) await this.#storage.set(key, { ...wait, run: tried.waits } as any)
 			return undefined
 		}
+		// Nobody was asked, because the token may still come. However long that takes, it says nothing about the merge.
+		if (!gitHub() && tokens().expected("github")) return void Object.assign(tries, { next: now + every, failed: 0, pause: every } satisfies Partial<Tries>)
 		if (tries.failed > 0) tries.silent += tries.pause
 		// As long as GitHub was asked to merge and didn't say what became of it, nobody can say "not merged": it is asked on.
 		if (tries.silent >= silent && !wait.off && !(await sent())) return { merged: false, text: `Nothing answered for ${Math.round(tries.silent / MINUTE)} minutes of trying, so it isn't known whether its checks passed. The last answer: ${tried.later}` }
@@ -2701,6 +2748,7 @@ export class Manager {
 
 	/** Compares each open task with its session, for what wasn't heard. */
 	async #check() {
+		await this.#safely("tokens", () => this.#tokensCame())
 		for (const session of [...this.#ending.keys()]) await this.#safely(session, async () => void ((await this.#endLate(session)) || this.#ending.delete(session)))
 		for (const record of await this.#tasks()) await this.#safely(record.id, () => this.#checkOne(record), record)
 	}

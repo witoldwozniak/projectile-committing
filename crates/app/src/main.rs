@@ -14,7 +14,6 @@ mod larger;
 mod launch;
 mod memory;
 mod missing;
-mod no_github;
 mod notice;
 mod parts;
 mod right_click;
@@ -22,6 +21,7 @@ mod setting_up;
 mod starting;
 mod stopping;
 mod team;
+mod tokens;
 mod unsaved;
 mod updating;
 mod view;
@@ -95,7 +95,6 @@ fn main() -> ExitCode {
     let mut app = App::new(launch);
     app.larger = larger::by_plasma();
     app.opened_by(team::Team::new(line), team::says());
-    no_github::begin(&mut app, no_github::says());
     let size = updating::begin(&mut app).unwrap_or((1400.0, 900.0));
     let spec = AppSpec {
         fonts: look::FONTS,
