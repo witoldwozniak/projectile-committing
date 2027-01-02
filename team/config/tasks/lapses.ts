@@ -50,6 +50,8 @@ interface Call {
 	input: unknown
 	/** The one whose tools it uses. The conversation may be in another one by now. */
 	folder: string
+	/** A script makes it. Then no yes counts for it. */
+	codemode: boolean
 }
 
 interface Waiting {
@@ -196,8 +198,8 @@ export class Lapses {
 	}
 
 	/** A tool is about to run in `folder`. */
-	begins({ sessionID, messageID, id }: { sessionID: string; messageID: string; id: string }, tool: string, input: unknown, folder: string) {
-		this.#calls.set(callOf(sessionID, messageID, id), { tool, input, folder })
+	begins({ sessionID, messageID, id }: { sessionID: string; messageID: string; id: string }, tool: string, input: unknown, folder: string, codemode: boolean) {
+		this.#calls.set(callOf(sessionID, messageID, id), { tool, input, folder, codemode })
 	}
 
 	/** It ran, or didn't. A yes that it used is used up. */
@@ -295,7 +297,9 @@ export class Lapses {
 		const { about, whole } = this.#about(asked)
 		const [key, files, folder] = [this.#key(asked, root), await this.#files(asked), await this.#folder(asked)]
 		if (key) this.#steps.set(asked.id, { key, files, texts: this.#texts(asked), folder: this.#callOf(asked)!.folder, at: this.around.running() })
-		const one = { id: asked.id, session: asked.sessionID, root, action: asked.action, folder, about, why: asked.message ?? "", at: this.around.now(), same: whole && key !== undefined && files.sure }
+		// The one above hears the yes, and does the step where it works itself.
+		const isThere = (await this.around.folder(root)) === (this.#callOf(asked)?.folder ?? folder)
+		const one = { id: asked.id, session: asked.sessionID, root, action: asked.action, folder, about, why: asked.message ?? "", at: this.around.now(), same: whole && key !== undefined && files.sure && isThere }
 		this.#denied.set(one.id, one)
 		await this.around.keep(one.id, one)
 		return one
@@ -419,7 +423,7 @@ export class Lapses {
 		const parts = action === "shell" && command !== undefined ? [command, more] : [named, command ?? "", more]
 		const about = [...parts.filter(Boolean).join("\n")]
 		// A change of a file isn't shown here. A script runs what it likes around the step, and something that runs by itself goes on.
-		const known = call !== undefined && input !== undefined && action !== "edit" && call.tool !== "execute" && (call.tool === action || action === "external_directory" || action === "message_send")
+		const known = call !== undefined && input !== undefined && action !== "edit" && call.tool !== "execute" && !call.codemode && (call.tool === action || action === "external_directory" || action === "message_send")
 		return { about: about.length > LONGEST ? `${about.slice(0, LONGEST).join("")}…` : about.join("") || message || action, whole: known && about.length <= LONGEST }
 	}
 
@@ -427,7 +431,7 @@ export class Lapses {
 		const call = this.#callOf(asked)
 		if (!call || !isRecord(call.input)) return undefined
 		const input = Object.entries(call.input).filter(([name, value]) => !(call.tool === "shell" && ASIDE.has(name)) && value !== undefined)
-		return hash(JSON.stringify([root, call.folder, call.tool, sorted(Object.fromEntries(input)), asked.action, asked.resources]))
+		return hash(JSON.stringify([root, call.folder, call.codemode, call.tool, sorted(Object.fromEntries(input)), asked.action, asked.resources]))
 	}
 
 	/** Whether all is still as it was when it was denied. */
@@ -497,7 +501,7 @@ function namesIn(text: string): { names: string[]; sure: boolean } {
 	// Without a folder, or with "-", it goes where nobody sees here.
 	const goes = /(?:^|[\s;&|(])(?:popd|(?:cd|pushd)\s*(?:$|[\n;&|)]|-))/.test(known)
 	const unknown = /[*?[\]\\$`]|\{[^{}]*(?:,|\.\.)[^{}]*\}|(?:^|[\s"'=:])~[^/\s]|\bHOME=/.test(known)
-	const names = [known.trim(), ...quoted.map(([, double, single]) => double ?? single ?? ""), ...known.split(/[\s"'`=;|&()<>{},:]+/)]
+	const names = [known.trim(), ...quoted.map(([, double, single]) => double ?? single ?? ""), ...known.split(/[\s"'`=;|&()<>{},:]+/), ...known.split(/[\s"'`;|&()<>]+/)]
 	return { names: names.filter((name) => name !== "" && !name.includes("\n") && !name.includes("\0")), sure: !joined && !open && !goes && !unknown }
 }
 

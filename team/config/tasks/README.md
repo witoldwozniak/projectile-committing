@@ -237,7 +237,8 @@ Workers, their subagents, a Coordinator and any other conversation. The time is 
   again. It counts once, in the same conversation, for the same tool with the same input, and only for as long as a request waits.
   It counts for exactly what the user saw. It turns a question into a yes, and never a refusal: every other rule looks at the step again.
 - The user is asked once more after a yes when a file that the step names has changed since, after a restart, and for
-  what the line doesn't show whole, or when it isn't sure: a change of a file, a script with tools in it, and a very long step. A file that a script uses
+  what the line doesn't show whole, or when it isn't sure: a change of a file, a script with tools in it, a very long step, and a step of a
+  subagent in another folder than the conversation that started it. A file that a script uses
   without the step naming it isn't noticed.
 - No agent can answer a request, lengthen it or bring it back: the calls for it need the server's password.
 

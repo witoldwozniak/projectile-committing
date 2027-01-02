@@ -73,6 +73,8 @@ test("no has the Worker end its task, and one that says it failed still waits fo
 	await rpc("answer", { id: (await deniedIn(worker))[0].id, allow: false })
 	await until("it to end after the no", async () => (await state(id)) === "done")
 
+	// Otherwise its last word takes the next answer with the same cue.
+	await world.idle(worker)
 	world.work("Scrub it", shell("touch scrubbed"))
 	world.answer("The user is back and says no", done)
 	const other = await started(coordinator, "Scrub it")
@@ -136,6 +138,25 @@ test("a subagent's request stands with the Worker that started it", async () => 
 	await rpc("answer", { id: one.id, allow: true })
 	await until("the step", () => existsSync(join(folder, "helped")))
 	await until("the task to be done", async () => (await state(id)) === "done")
+}, LIMIT)
+
+test("a late yes lets no step of a script run unasked", async () => {
+	const { folder } = await world.project("script")
+	const session = await world.session(folder, "builder", asking)
+	const both = { tools: [{ name: "execute", input: { code: `return await Promise.allSettled([1, 2].map(() => tools.shell({ command: "touch twice", description: "x" })))` } }] }
+	const waiting = async () => (await world.call("GET", `session/${session}/permission`)).data as any[]
+	await world.say(session, both)
+	await until("both requests", async () => (await waiting()).length === 2)
+	// OpenCode names both by the script.
+	expect(new Set((await waiting()).map(({ source }) => source.id)).size).toBe(1)
+	await until("both to be denied", async () => (await deniedIn(session)).length === 2)
+	const lines = await deniedIn(session)
+	expect(lines.map(({ same }) => same)).toEqual([false, false])
+	world.answer("The user is asked once more", both)
+	await rpc("answer", { id: lines[0].id, allow: true })
+	await until("both to be asked about again", async () => (await waiting()).length === 2)
+	expect(existsSync(join(folder, "twice"))).toBe(false)
+	await world.call("POST", `session/${session}/permission/${(await waiting())[0].id}/reply`, { decision: "reject" })
 }, LIMIT)
 
 test("what is forbidden stays forbidden after a yes", async () => {

@@ -69,11 +69,11 @@ async function pass(ms: number) {
 
 let calls = 0
 /** An agent wants to run a command: the call begins, and it is asked about. */
-function step(command: string, more: { session?: string; message?: string; tool?: string; input?: object; action?: string; resources?: string[] } = {}): Asked {
-	const { session = "one", message = `msg_${++calls}`, tool = "shell", input = { command }, resources = [command] } = more
+function step(command: string, more: { session?: string; message?: string; tool?: string; input?: object; action?: string; resources?: string[]; codemode?: boolean } = {}): Asked {
+	const { session = "one", message = `msg_${++calls}`, tool = "shell", input = { command }, resources = [command], codemode = false } = more
 	const action = more.action ?? tool
 	const call = { sessionID: session, messageID: message, id: `call_${++calls}` }
-	lapses.begins(call, tool, input, placeOf(session))
+	lapses.begins(call, tool, input, placeOf(session), codemode)
 	return { id: `per_${calls}`, sessionID: session, action, resources, source: { messageID: message, id: call.id } }
 }
 const asks = async (...all: Parameters<typeof step>) => {
@@ -101,7 +101,7 @@ test("the window is told what the example says", async () => {
 	const before = lapses.around
 	lapses = new Lapses({ ...before, root: async (id) => (id === session ? root : id) })
 	await lapses.tick()
-	places.set(session, told.denied[0].folder)
+	for (const id of [session, root]) places.set(id, told.denied[0].folder)
 	await lapses.asked({ ...step(about, { session }), id: told.denied[0].id })
 	await pass(LIMIT)
 	await lapses.asked({ ...step("bun publish", { session: "other" }), id: told.waits[0].id })
@@ -292,11 +292,16 @@ test("a late yes counts for exactly what the user saw", async () => {
 		// A helper in another folder than the one that started it.
 		places.set("one/helper", elsewhere)
 		id = await late("git fetch", { session: "one/helper" })
-		expect(lapses.told().denied.at(-1)).toMatchObject({ id, folder: elsewhere, root: "one" })
+		// The line says so before the yes.
+		expect(lapses.told().denied.at(-1)).toMatchObject({ id, folder: elsewhere, root: "one", same: false })
 		await lapses.answer(id, true)
-		expect(heard.at(-1)).toMatchObject({ same: true })
-		expect(await lapses.judge(step("git fetch"))).toBeUndefined()
-		expect(await lapses.judge(step("git fetch", { session: "one/helper" }))).toBe("allow")
+		expect(heard.at(-1)).toMatchObject({ same: false })
+		for (const session of ["one", "one/helper"]) expect(await lapses.judge(step("git fetch", { session }))).toBeUndefined()
+		// One in the same folder.
+		id = await late("git fetch", { session: "one/other" })
+		expect(lapses.told().denied.at(-1)).toMatchObject({ id, folder, same: true })
+		await lapses.answer(id, true)
+		expect(await lapses.judge(step("git fetch"))).toBe("allow")
 		// Each word of a tool counts, whatever its name is.
 		const report = (description: string): Parameters<typeof step> => ["", { tool: "lamp_report", resources: ["*"], input: { description } }]
 		id = await late(...report("It is out"))
@@ -327,7 +332,7 @@ test("in doubt the agent asks once more, and the line says so", async () => {
 test("a file that is named in another way is noticed too", async () => {
 	mkdirSync(join(folder, "a/b"), { recursive: true })
 	const home = relative(homedir(), folder)
-	for (const [file, command] of [["go.sh", `sh ~/${home}/go.sh`], ["go.sh", `sh $HOME/${home}/go.sh`], ["go.sh", `sh "${"$"}{HOME}/${home}/go.sh"`], ["my go.sh", 'sh "my go.sh"'], ["a/b/go.sh", "cd a && cd b && sh go.sh"]] as const) {
+	for (const [file, command] of [["go.sh", `sh ~/${home}/go.sh`], ["go.sh", `sh $HOME/${home}/go.sh`], ["go.sh", `sh "${"$"}{HOME}/${home}/go.sh"`], ["my go.sh", 'sh "my go.sh"'], ["build:all.sh", "sh build:all.sh"], ["a,b.sh", "sh a,b.sh"], ["a=b.sh", "sh ./a=b.sh"], ["{a}.sh", "sh {a}.sh;ls"], ["a/b/go.sh", "cd a && cd b && sh go.sh"]] as const) {
 		writeFileSync(join(folder, file), "echo one")
 		const { id } = await asks(command)
 		await pass(LIMIT)
@@ -350,6 +355,22 @@ test("no yes counts inside a script, where OpenCode names each step by the scrip
 	for (const id of open()) await lapses.answer(id, true)
 	expect(heard.map(({ same }) => same)).toEqual([false, false])
 	for (const one of inside()) expect(await lapses.judge(one)).toBeUndefined()
+	// Each step of a script begins with an id of its own, which a request could name.
+	const own = () => step("git push", { codemode: true })
+	const asked = [own(), own()]
+	for (const one of asked) await lapses.asked(one)
+	await pass(LIMIT)
+	expect(lapses.told().denied.map(({ same }) => same)).toEqual([false, false])
+	for (const { id } of asked) await lapses.answer(id, true)
+	expect(heard.slice(2).map(({ same }) => same)).toEqual([false, false])
+	for (const one of [own(), own()]) expect(await lapses.judge(one)).toBeUndefined()
+	// And a yes for the same step without a script counts for that one only.
+	const { id } = await asks("git push")
+	await pass(LIMIT)
+	await lapses.answer(id, true)
+	expect(heard.at(-1)).toMatchObject({ same: true })
+	expect(await lapses.judge(own())).toBeUndefined()
+	expect(await lapses.judge(step("git push"))).toBe("allow")
 })
 
 test("one that comes to a message that is just being denied waits its time, or stands there as denied too", async () => {
