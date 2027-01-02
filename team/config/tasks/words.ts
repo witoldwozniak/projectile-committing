@@ -104,9 +104,11 @@ export function result(record: Kept<Task>, state: "done" | "failed" | "needs_use
 	return [`My task ${record.id} ${how}: ${line(record.fields.goal)}`, summary.trim(), ...(check ? [`The check: ${check.trim()}`] : []), ...(pulls.length > 0 ? [`Pull requests: ${pulls.join(", ")}`] : [])].join("\n\n")
 }
 
-/** A Worker went idle and didn't say how its task ended. */
-export const nudge = (id: string) =>
-	`${FROM}\nYou stopped, and your task ${id} is still open. If it is done, or can't be done, call \`task_end\` and say so. If you wait for something that runs in the background, say what it is. Otherwise go on with it.`
+/** A Worker went idle and didn't say how its task ended. `running`: what it has in the background, after it has waited so many minutes in all. */
+export const nudge = (id: string, running: string[] = [], minutes = 0) =>
+	running.length > 0
+		? `${FROM}\nYou stopped to wait, and your task ${id} is still open. You have waited for ${minutes} minutes in all for what you have in the background, without a new commit. This runs now:\n${quoted(running.map((one) => line(one, 300)).join("\n"))}\nIf it never ends by itself, such as a development server, or hangs, stop it and go on without waiting. If you look again and again for something that doesn't come, stop that too. If it only needs more time, end your turn again, and its result wakes you. But your task fails when that goes on. In a worktree of your own, a commit of what you have has the count begin anew. If the task is done, or can't be done, call \`task_end\` and say so.`
+		: `${FROM}\nYou stopped, and your task ${id} is still open. OpenCode knows of nothing that you still have running in the background. If the task is done, or can't be done, call \`task_end\` and say so. Otherwise go on with it.`
 
 /** What the Coordinator of another project gets. */
 export const abroad = ({ id, fields }: Kept<Project>, text: string) =>
@@ -114,7 +116,7 @@ export const abroad = ({ id, fields }: Kept<Project>, text: string) =>
 
 /** OpenCode ended while the Worker worked. */
 export const interrupted = (id: string) =>
-	`${FROM}\nOpenCode was ended while you worked on your task ${id}, and it runs again now. What you were just doing may be half done, and what you asked the user then is gone. Look at how far it got, then go on. End the task with \`task_end\`, as before.`
+	`${FROM}\nOpenCode was ended while you worked on your task ${id}, and it runs again now. What you were just doing may be half done, commands in the background have ended with it, and what you asked the user then is gone. Look at how far it got, then go on. End the task with \`task_end\`, as before.`
 
 /** Nobody answered a Worker that waits. */
 export const unanswered = (id: string, to: string) =>

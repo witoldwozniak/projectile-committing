@@ -110,6 +110,8 @@ export interface Around {
 	/** Whether the user ended the task or put it back, whatever an agent wrote into it since. */
 	endedByUser(task: Kept<Task>): Promise<boolean>
 	works(session: Session): boolean
+	/** Whether something that the session started still runs in the background. */
+	runsBehind(session: string): boolean
 	message(at: number, ...words: (string | number)[]): string
 	home(project: string): Promise<string | undefined>
 }
@@ -376,6 +378,8 @@ export class Duels {
 		if (state !== "working" || !session) return void (session && this.#quiet.delete(session))
 		const worker = await harness.session(session)
 		if (!worker) return
+		// It has ended its turn and waits for the result of a command. The manager asks it when that never comes.
+		if (!this.around.works(worker) && this.around.runsBehind(session)) return void this.#quiet.delete(session)
 		const helpers = await harness.sessionsIn(worker.location.directory)
 		const last = JSON.stringify([worker, ...helpers].map(({ id, time }) => [id, time.updated, time.busy, time.idle]))
 		const now = Date.now()
@@ -508,6 +512,8 @@ export class Duels {
 					{ keep: { key: `question:${winner}`, value: "" } },
 					{ keep: { key: `over:${winner}`, value: "" } },
 					{ keep: { key: `nudged:${winner}`, value: "0" } },
+					// The message is on its way from here on (`settle`).
+					{ keep: { key: `sent:${winner}`, value: String(Date.now()) } },
 					{ change: { as, task: winner, session, set: { state: "working" } } },
 					{ tell: { session, id: this.around.message(changed.at, id, "won"), text: won(now, parent !== undefined), label: "Your attempt was chosen", wake: true } },
 					{ keep: { key: `won:${winner}`, value: "yes" } },
