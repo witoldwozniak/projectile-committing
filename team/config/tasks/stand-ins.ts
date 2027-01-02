@@ -210,10 +210,12 @@ export class GitHubStandIn {
 				if (request.url.includes("/pulls?")) return Response.json(all.filter(({ head }) => `own:${head.ref}` === searchParams.get("head")).map(({ commits, ...info }) => info))
 				if (/\/issues\/\d+\/events\?/.test(request.url)) return Response.json([])
 				if (request.url.includes("/actions/runs?")) {
-					const of = { head_branch: all.find(({ head }) => head.sha === searchParams.get("head_sha"))?.head.ref, head_repository: { full_name: "own/lamps" }, created_at: new Date(this.began).toISOString() }
 					const [usual = "check.yml"] = this.workflows
-					const runs = { ...(this.check && { [usual]: this.check }), ...this.others }
-					return Response.json({ workflow_runs: Object.entries(runs).map(([name, run], at) => ({ id: at + 1, path: `.github/workflows/${name}`, ...of, ...run, html_url: `https://github.test/run${at === 0 ? "" : at + 1}` })) })
+					const runs = Object.entries({ ...(this.check && { [usual]: this.check }), ...this.others })
+					const of = { head_repository: { full_name: "own/lamps" }, created_at: new Date(this.began).toISOString() }
+					// Each pull request has runs of its own, also when two of them have the same commit.
+					const same = all.filter(({ head }) => head.sha === searchParams.get("head_sha"))
+					return Response.json({ workflow_runs: same.flatMap(({ head }) => runs.map(([name, run], at) => ({ id: at + 1, path: `.github/workflows/${name}`, head_branch: head.ref, ...of, ...run, html_url: `https://github.test/run${at === 0 ? "" : at + 1}` }))) })
 				}
 				if (request.url.includes("/actions/runs/1/jobs")) return Response.json({ jobs: this.jobs })
 				if (/\/actions\/runs\/\d+\/jobs/.test(request.url)) return Response.json({ jobs: [] })
