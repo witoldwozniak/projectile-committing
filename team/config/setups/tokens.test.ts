@@ -88,9 +88,24 @@ test("the commands for a new worktree wait for the agents' sign-in too, and fail
 test("the server says where the agents' token is kept, as the user set it", async () => {
 	const { server } = await early()
 	try {
-		expect(await server.rpc("token_place", {})).toEqual({ place: "pass://Agents/projectile-committing-agents/token" })
-		await server.setups({ agents_token: "pass://Lamps/agents/token" })
-		expect(await server.rpc("token_place", {})).toEqual({ place: "pass://Lamps/agents/token" })
+		expect(await server.rpc("token_place", {})).toEqual({ place: "pass://Agents/projectile-committing-agents/token", secrets: [] })
+		await server.setups({ agents_token: "pass://Lamps/agents/token", general: { secrets: { HORN: "pass://work/horn/key" } }, projects: { "/work/a": { secrets: { LAMP: "pass://work/lamp/token", HORN: "pass://work/horn/key" } } } })
+		expect(await server.rpc("token_place", {})).toEqual({ place: "pass://Lamps/agents/token", secrets: ["pass://work/horn/key", "pass://work/lamp/token"] })
+	} finally {
+		await server.stop()
+	}
+}, LIMIT)
+
+test("the server says which tokens the team itself handed over, and not the user", async () => {
+	const { server } = await early()
+	try {
+		const team = async () => (await server.rpc("version", {})).team
+		expect(await team()).toEqual([])
+		await server.rpc("take_github_token", { token: TOKEN, team: true })
+		await server.rpc("take_sign_in", { token: PASS_TOKEN, team: true })
+		expect((await team()).sort()).toEqual(["github", "pass"])
+		await server.rpc("take_github_token", { token: TOKEN })
+		expect(await team()).toEqual(["pass"])
 	} finally {
 		await server.stop()
 	}

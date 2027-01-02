@@ -1337,7 +1337,7 @@ test("the agents' token is handed over again while the plugin still starts", asy
 	start("--desktop")
 	await until("the window", () => windows().length === 1)
 	await until("the token", () => written("handed") !== "")
-	expect(JSON.parse(written("handed"))).toEqual({ input: { token: "pst_agents::KEY", agents: "- lamps\n" } })
+	expect(JSON.parse(written("handed"))).toEqual({ input: { token: "pst_agents::KEY", team: true, agents: "- lamps\n" } })
 	expect(written("problems")).toBe("")
 })
 

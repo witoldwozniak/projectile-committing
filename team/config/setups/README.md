@@ -119,6 +119,9 @@ Secrets are read with a sign-in that agents have for themselves, never with your
 
 - It makes an agent at Proton Pass that opens exactly the items that your projects name, and counts for 3 months. A whole vault
   would open too much: `Agents` has the team's token for GitHub.
+- Which items those are, and where the token is saved, the page asks the server (`token_place`), and shows and uses what that keeps.
+  The click asks again: when it is another by then, the page shows the new one and nothing is made. Nor is anything made
+  while the server can't be asked, and the page says so.
 - It tries whether that one can read each secret, saves its token as `pass://Agents/projectile-committing-agents/token` or where
   the page for all projects says, and the team uses it at once.
 - Then it deletes the ones from before, whose names are `projectile-committing` or begin with that and have a date. Until then
@@ -144,7 +147,8 @@ deletes something in Proton Pass are two buttons on the page "Set up", for this 
 ([accounts.ts](../../setup/accounts.ts)). Each says before the click what it does.
 
 `team/start.ts` asks the plugin where the token is kept (`token_place`), so the place is the one in the setup that counts, and hands the
-token and that list to it. Both calls need the server's password and come once the server is ready.
+token and that list to it. It says with each token that it comes from the start (`team`), so that one which the user saved on a page since isn't
+replaced by it. Both calls need the server's password and come once the server is ready.
 The plugin keeps them in memory. They are in no file and not among the server's variables, because each MCP server gets those too.
 The plugin signs in with the token in a folder of its own (`~/.local/share/projectile-committing/proton-pass`), and every
 `pass-cli` that an agent runs uses that sign-in too. Only the day is written down, in `proton-pass-ends` beside it.

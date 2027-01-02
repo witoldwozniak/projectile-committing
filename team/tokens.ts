@@ -218,7 +218,7 @@ export class Tokens {
 
 	async #took(which: Which, found: Found) {
 		// The user may have saved a newer one on a page while this one was read.
-		const newer = this.#missing.has(which) && (await this.#has()).includes(which)
+		const newer = this.#missing.has(which) && (await this.#has(true)).includes(which)
 		this.#found[which] = found
 		// The next one gets it as soon as it is ready.
 		if (!this.#serves) return
@@ -231,7 +231,7 @@ export class Tokens {
 	}
 
 	#give(which: Which, { token, agents }: Found) {
-		return which === "github" ? this.around.call("take_github_token", { token }) : this.around.call("take_sign_in", { token, ...(agents !== undefined && { agents }) })
+		return which === "github" ? this.around.call("take_github_token", { token, team: true }) : this.around.call("take_sign_in", { token, team: true, ...(agents !== undefined && { agents }) })
 	}
 
 	async #set(which: Which, missing: Missing) {
@@ -248,11 +248,13 @@ export class Tokens {
 		})
 	}
 
-	/** Those that the server has. When it doesn't say so, it is taken for none. */
-	async #has(): Promise<Which[]> {
+	/** Those that the server has. When it doesn't say so, it is taken for none. `saved`: only what the user saved on a page. The server can
+	 * also have taken one from here, and answered too late. */
+	async #has(saved = false): Promise<Which[]> {
 		try {
-			const { output } = (await this.around.call("version", {})) as { output?: { github?: boolean; agents?: { token?: boolean } } }
-			return BOTH.filter((which) => (which === "github" ? output?.github === true : output?.agents?.token === true))
+			const { output } = (await this.around.call("version", {})) as { output?: { github?: boolean; agents?: { token?: boolean }; team?: Which[] } }
+			const there = BOTH.filter((which) => (which === "github" ? output?.github === true : output?.agents?.token === true))
+			return saved ? there.filter((which) => !output?.team?.includes(which)) : there
 		} catch {
 			return []
 		}

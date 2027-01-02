@@ -20,6 +20,8 @@ export const NAMES: Record<Which, string> = { github: "token for GitHub", pass: 
 
 export class Tokens {
 	readonly #stands = new Map<Which, Stands>()
+	/** Those that the team itself handed over last, and not the user on a page. */
+	readonly #team = new Set<Which>()
 	/** Called with each change. */
 	readonly #hear = new Set<(which: Which) => void>()
 
@@ -42,6 +44,17 @@ export class Tokens {
 		if (this.stands(which) === "there" && stands !== "there") return
 		this.#stands.set(which, stands)
 		for (const hear of [...this.#hear]) hear(which)
+	}
+
+	/** One was handed over. `team`: by the start of the app, as Proton Pass gave it then. */
+	came(which: Which, team = false) {
+		if (team) this.#team.add(which)
+		else this.#team.delete(which)
+		this.set(which, "there")
+	}
+
+	get team(): Which[] {
+		return [...this.#team]
 	}
 
 	/** Returns what ends it. */

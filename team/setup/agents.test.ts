@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { markOf, OPENS } from "../config/setups/opens.ts"
-import { AGENTS_TOKEN, type Setups } from "../config/setups/setup.ts"
+import { AGENTS_TOKEN } from "../config/setups/setup.ts"
 import { PASSWORD, Server } from "../config/setups/stand-ins.ts"
 import { computer } from "../needs.ts"
 import { carryOut, look, type At } from "./rows.ts"
@@ -29,7 +29,13 @@ afterEach(() => rmSync(home, { recursive: true, force: true }))
 
 function world({ secrets = [LAMP], agents = {} as Record<string, Agent>, token = undefined as string | undefined } = {}) {
 	const w = {
+		/** What the server keeps. */
 		secrets,
+		place: AGENTS_TOKEN,
+		/** Called each time the server is asked for that. */
+		asked: () => {},
+		/** What it answers in its place. */
+		refuses: undefined as (() => Response) | undefined,
 		agents,
 		vaults: { work: ["lamp", "horn", "private"], Agents: ["command-center-github"] } as Record<string, string[]>,
 		/** What the start would read. */
@@ -97,7 +103,6 @@ function world({ secrets = [LAMP], agents = {} as Record<string, Agent>, token =
 		read: here.read,
 		real: (path) => path,
 		write: here.write,
-		setups: (): Setups => ({ agents_token: AGENTS_TOKEN, general: empty, projects: { "/work/a": { ...empty, secrets: Object.fromEntries(w.secrets.map((one, at) => [`S${at}`, one])) } } }),
 		server: { url: "http://127.0.0.1:1", password: "the-password" },
 		run: async (command, _, how) => (command[0] === "pass-cli" ? pass(command.slice(1), how?.input, how?.env) : ok()),
 		signedIn: async () => {},
@@ -107,6 +112,10 @@ function world({ secrets = [LAMP], agents = {} as Record<string, Agent>, token =
 				if (w.breaks("check_sign_in")) return new Response("no", { status: 400 })
 				w.used = w.saved
 				return Response.json({ output: {} })
+			}
+			if (pathname.endsWith("/token_place")) {
+				w.asked()
+				return w.refuses?.() ?? Response.json({ output: { place: w.place, secrets: [...w.secrets].sort() } })
 			}
 			if (pathname === "/api/project") return Response.json([])
 			const note = existsSync(join(home, OPENS)) ? JSON.parse(readFileSync(join(home, OPENS), "utf8")) : undefined
@@ -119,7 +128,6 @@ function world({ secrets = [LAMP], agents = {} as Record<string, Agent>, token =
 	const click = async () => carryOut(at, { id: "agents_pass", given: {}, shown: (await row()).shows }, (line) => void lines.push(line))
 	return { w, at, row, click, lines }
 }
-const empty = { tools: {}, variables: {}, secrets: {}, commands: {}, servers: {}, skills: {} }
 
 test("where no project names a secret nothing is offered, and a look never asks Proton Pass", async () => {
 	const { w, row } = world({ secrets: [] })
@@ -250,9 +258,8 @@ test("an ID in the place of a name isn't taken, and a name that looks like an op
 })
 
 test("no vault is made but the usual one", async () => {
-	const { w, at, click } = world()
-	const { setups } = at
-	at.setups = () => ({ ...setups(), agents_token: "pass://mine/agents/token" })
+	const { w, click } = world()
+	w.place = "pass://mine/agents/token"
 	expect(await click()).toContain("You have no vault called mine")
 	expect([Object.keys(w.vaults), w.agents]).toEqual([["work", "Agents"], {}])
 })
@@ -272,6 +279,45 @@ test("a sign-in that ends soon is offered anew, and nothing else is done than wh
 	expect(w.ran.length).toBe(ran)
 })
 
+test("what the server keeps is given only when it is what was seen, also when it changes right after the click", async () => {
+	for (const change of [(w: any) => void (w.secrets = [LAMP, HORN]), (w: any) => void (w.secrets = []), (w: any) => void (w.place = "pass://work/horn/token")]) {
+		const { w, at, row } = world()
+		const { shows: saw } = await row()
+		// The first look of the click still finds what was seen.
+		let asked = 0
+		w.asked = () => void (++asked === 2 && change(w))
+		expect(await carryOut(at, { id: "agents_pass", given: {}, shown: saw }, () => {})).toContain("Look at it again, then click once more.")
+		expect([asked, w.ran, w.agents, existsSync(join(home, OPENS))]).toEqual([2, [], {}, false])
+		const anew = await row()
+		expect(anew.shows).not.toBe(saw)
+	}
+})
+
+test("without an answer of the server nothing is made, and the page says so", async () => {
+	const answers: [() => Response, string][] = [
+		[() => { throw new TypeError("Unable to connect.") }, "Unable to connect."],
+		[() => new Response("busy", { status: 503 }), "The team's server answered 503."],
+		[() => Response.json({ type: "refused", message: "setups.json has a mistake in it." }, { status: 400 }), "setups.json has a mistake in it."],
+	]
+	for (const [refuses, why] of answers) {
+		const { w, at, row } = world()
+		const { shows: saw } = await row()
+		const click = () => carryOut(at, { id: "agents_pass", given: {}, shown: saw }, () => {})
+		const words = `The team's server can't be asked which secrets your projects name, so a sign-in for agents can't be made now. ${why}`
+		w.refuses = refuses
+		const now = await row()
+		expect(now).toMatchObject({ state: "unknown", says: words })
+		expect(now.button).toBeUndefined()
+		expect(await click()).toBe(words)
+		// Or only after the first look.
+		let asked = 0
+		w.refuses = undefined
+		w.asked = () => void (++asked === 2 && (w.refuses = refuses))
+		expect(await click()).toBe(words)
+		expect([w.ran, w.agents]).toEqual([[], {}])
+	}
+})
+
 test("the team's own server takes the new sign-in, and says what it opens", async () => {
 	const server = await Server.start({ pass: false })
 	try {
@@ -279,7 +325,7 @@ test("the team's own server takes the new sign-in, and says what it opens", asyn
 		mkdirSync(project, { recursive: true })
 		Bun.spawnSync(["git", "init", "-q", project])
 		const [a, b] = [server.project("a"), server.project("b")]
-		server.setups({ projects: { [a]: { secrets: { LAMP_TOKEN: LAMP } }, [b]: { secrets: { LAMP_TOKEN: LAMP } } } })
+		await server.setups({ projects: { [a]: { secrets: { LAMP_TOKEN: LAMP } }, [b]: { secrets: { LAMP_TOKEN: LAMP } } } })
 		const { at, w } = world()
 		const [run, own] = [at.run, join(server.home, ".local/share/projectile-committing")]
 		at.home = own
@@ -295,7 +341,14 @@ test("the team's own server takes the new sign-in, and says what it opens", asyn
 		const row = async () => (await look(at)).find(({ id }) => id === "agents_pass")!
 		const before = await row()
 		expect(before).toMatchObject({ state: "missing", button: "Make it" })
+		// The page shows and gives what the server keeps, whatever the file says at that moment.
+		const other = JSON.stringify({ agents_token: "pass://work/horn/token", projects: { [a]: { secrets: { LAMP_TOKEN: "pass://work/private/token" } } } })
+		writeFileSync(server.setupFile, other)
+		expect((await row()).shows).toBe(before.shows)
+		writeFileSync(server.setupFile, other)
 		expect(await carryOut(at, { id: "agents_pass", given: {}, shown: before.shows }, () => {})).toBeUndefined()
+		expect(Object.values(w.agents).map(({ items }) => items)).toEqual([["work/lamp"]])
+		expect(w.vaults.Agents).toContain("projectile-committing-agents")
 		expect(await row()).toMatchObject({ state: "there", says: "Agents can open: lamp (in work)." })
 		expect((await server.look(b)).pass).toMatchObject({ state: "works", opens: ["pass://work/lamp"] })
 		expect((await server.shell(await server.session(b), 'echo "${#LAMP_TOKEN}"')).output).toContain('"22')
