@@ -25,6 +25,8 @@ pub(crate) struct Recorded {
     /// What a test has it say later.
     pub later: std::rc::Rc<std::cell::RefCell<Vec<Update>>>,
     pub asked: std::rc::Rc<std::cell::RefCell<Vec<Command>>>,
+    /// How many ids of sessions it gave out.
+    made: std::cell::Cell<u32>,
 }
 
 impl Agents for Recorded {
@@ -37,7 +39,12 @@ impl Agents for Recorded {
         self.says.drain(..).chain(self.later.borrow_mut().drain(..)).collect()
     }
     fn session_id(&self) -> String {
-        "ses_new".into()
+        // No two are the same, as with a real one.
+        self.made.set(self.made.get() + 1);
+        match self.made.get() {
+            1 => "ses_new".into(),
+            nth => format!("ses_new_{nth}"),
+        }
     }
     fn message_id(&self) -> String {
         format!("msg_{}", self.asked.borrow().len())
@@ -770,6 +777,41 @@ mod tests {
         let words = host::words(&mut drawn(app, USUAL));
         assert!(words.contains("Also this") && words.contains("Half a thought"), "{words}");
         assert!(words.contains(&format!("These words were in #{name}, which was deleted.")), "{words}");
+    }
+
+    /// A new conversation is on the server as soon as its first message is on the way. Whoever leaves it and comes back
+    /// meanwhile still never saw it begin when that message is refused, and nobody deleted it.
+    #[test]
+    fn a_new_conversation_that_the_user_came_back_to_never_began_when_its_first_message_is_refused() {
+        let harness = recorded();
+        let later = harness.later.clone();
+        let records = Box::new(tracker::Nowhere::default());
+        let mut app = App::new(Box::new(harness), records, Settings::default(), Box::new(Memory::default()), page("a"));
+        let mut tx = Tx::default();
+        app.poll(0.0, &mut tx);
+        let home = app.store().session(LIGHTHOUSE_COORDINATOR).unwrap().directory.clone();
+        app.go(Place::New(home.clone()), &mut tx);
+        let new = app.session().unwrap().to_owned();
+        assert!(app.store().session(&new).is_none());
+        app.insert(&new, host::Insert::Text("Paint the window".into()), &mut tx);
+        let message = text_box::send(&mut app, &new, Default::default(), &mut tx).expect("there is something to send");
+        app.poll(0.1, &mut tx);
+        let (id, title, directory) = (new.clone(), String::new(), home);
+        let made = types::Session { id, title, directory, created: 1, ..Default::default() };
+        later.borrow_mut().push(Update::Session(Box::new(made)));
+        app.poll(0.2, &mut tx);
+        app.go(Place::Session(LIGHTHOUSE_COORDINATOR.into()), &mut tx);
+        app.poll(0.3, &mut tx);
+        app.go(Place::Session(new.clone()), &mut tx);
+        app.poll(0.4, &mut tx);
+        let why = types::Refusal::Failed("No room for a window.".into());
+        let text = "Paint the window".to_owned();
+        let back = Update::NotSent { session: new.clone(), message, text, files: Vec::new(), why };
+        later.borrow_mut().extend([back, Update::Gone(new)]);
+        app.poll(0.5, &mut tx);
+        let words = host::words(&mut drawn(app, USUAL));
+        assert!(words.contains("Paint the window") && words.contains("No room for a window."), "{words}");
+        assert!(!words.contains("deleted"), "{words}");
     }
 
     #[test]
