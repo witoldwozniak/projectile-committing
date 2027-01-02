@@ -353,6 +353,8 @@ export class Manager {
 	readonly #spoken = new Map<string, number>()
 	/** What the user wrote to each conversation and its agent hasn't read, by the ids of the messages. */
 	readonly #unread = new Map<string, Set<string>>()
+	/** The message with which the user had the Worker of a task go on, while nothing else did since (`sent`). */
+	readonly #wentOn = new Map<string, { sent: number; message: string }>()
 	/** What went wrong the last time that a task was looked after, so that it is said once. */
 	readonly #troubles = new Map<string, string>()
 	/** What sessions left running when they ended their turn. */
@@ -1685,7 +1687,10 @@ export class Manager {
 		const record = await this.taskOf(session)
 		if (!record) return
 		// The turn before may only end now, and doesn't tell how this one goes (`settle`). What came before isn't counted any more.
-		await this.#storage.set(`sent:${record.id}`, String(Date.now()))
+		const sent = Date.now()
+		await this.#storage.set(`sent:${record.id}`, String(sent))
+		// OpenCode says when it hands this message to the Worker, so a run that breaks after that isn't one from before (`#brokeBefore`).
+		if (this.#unread.get(session)?.has(id)) this.#wentOn.set(record.id, { sent, message: id })
 		await this.#storage.set(`nudged:${record.id}`, "0")
 		await this.#storage.set(`halted:${record.id}`, "")
 		// While the task is being ended, `#wrote` sees to it.
@@ -1737,7 +1742,16 @@ export class Manager {
 	async #brokeBefore({ id }: Kept<Task>, session: string, heard: number): Promise<boolean> {
 		const busy = (await this.harness.session(session))?.time.busy ?? 0
 		if (heard > 0 && busy > heard) return true
-		return this.#isSent(id, busy)
+		if (!(await this.#isSent(id, busy))) return false
+		// The clock can't tell which run had the message: the user's own starts a run before this program hears of it. But
+		// OpenCode says when it handed that message over. Then nothing is on its way any more, and the run that had it broke.
+		const went = this.#wentOn.get(id)
+		if (went?.sent !== Number((await this.#storage.get(`sent:${id}`)) ?? 0)) return true
+		// It says so a moment later.
+		for (const end = Date.now() + HANDED_MS; this.#unread.get(session)?.has(went.message); await Bun.sleep(20)) if (Date.now() > end) return true
+		// Unless it was handed to a run that began since, which goes on.
+		const now = await this.harness.session(session)
+		return now !== undefined && (works(now) || (heard > 0 && (now.time.busy ?? 0) > heard))
 	}
 
 	// What sessions do

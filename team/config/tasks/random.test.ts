@@ -828,6 +828,46 @@ test("an old turn that ends with an error just as the task goes on doesn't fail 
 	}
 })
 
+test("a turn that breaks after the Worker was handed the user's answer fails the task at once", async () => {
+	for (const handed of [true, false]) {
+		const fake = pretend(`answer breaks ${handed}`, () => 0)
+		const { records, sessions } = fake
+		try {
+			records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+			const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+			if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+			const { task, session } = started.value
+			fake.manager.harness.tell = async () => {}
+			await fake.manager.end(session, "needs_user", "Red or blue?", undefined, [])
+			Object.assign(sessions.get(session).time, { idle: Date.now() })
+			await Bun.sleep(3)
+			// The user's answer begins a turn, and this program hears of the answer a moment after that. So by the clock alone
+			// it could be the turn from before.
+			if (handed) Object.assign(sessions.get(session).time, { busy: Date.now() })
+			await Bun.sleep(3)
+			fake.manager.heardFrom(session, true, "msg_answer")
+			await fake.manager.spoke(session, "msg_answer")
+			const state = () => records.records.get(task)!.fields.state
+			const failed = () => [...records.records.values()].filter(({ fields }: any) => fields.task === task && fields.what === "failed").length
+			expect([handed, state()]).toEqual([handed, "working"])
+			if (handed) fake.says("session.inbox.delivered", { sessionID: session, inboxID: "msg_answer" })
+			Object.assign(sessions.get(session), { outcome: "failed" })
+			Object.assign(sessions.get(session).time, { idle: Date.now() })
+			fake.says("session.execution.failed", { sessionID: session, error: { type: "unknown", message: "No such thing" } })
+			if (handed) {
+				await until("the failure", () => state() === "failed", 5000)
+				expect(failed()).toBe(1)
+			} else {
+				// The answer is still on its way, so the turn that broke is the one in which it asked.
+				await Bun.sleep(1500)
+				expect([state(), failed()]).toEqual(["working", 0])
+			}
+		} finally {
+			await fake.stop()
+		}
+	}
+})
+
 test("a Worker isn't reminded while the answer that it waits for is on its way", async () => {
 	const fake = pretend("answer on its way", () => 0)
 	const { records, sessions } = fake
