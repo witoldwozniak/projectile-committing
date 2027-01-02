@@ -137,12 +137,12 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     s.updating.maximized = tx.window_maximized();
     s.updating.talked |= s.page == Page::Talk;
     let mut changed = goes_back(s, tx);
-    // Without a team there is nobody to ask, and then nothing is said before the user looks at the page.
     // Home itself, and not the pages beside it. The focus counts too, for a window that was on Home all the time.
     let home = s.place() == Place::Home;
     let was_home = std::mem::replace(&mut s.updating.home, home);
     let was_focused = std::mem::replace(&mut s.updating.focused, s.focused);
     s.updating.came_home |= home && (!was_home || (s.focused && !was_focused));
+    // Without a team there is nobody to ask, and then nothing is said before the user looks at the page.
     if !s.updating.begun && s.waker.is_some() && s.updating.command().is_some() {
         (s.updating.begun, s.updating.came_home) = (true, false);
         updates::begin(s);
