@@ -2,7 +2,7 @@
 // and whenever the plugin looks: a Worker never does by itself what the user's last word doesn't allow, and neither does an
 // automation that it made (../setups/automations.ts).
 
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, setSystemTime, test } from "bun:test"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -507,6 +507,135 @@ test("a Worker isn't reminded while its command runs or the result is on its way
 		expect(told).toHaveLength(1)
 	} finally {
 		await fake.stop()
+	}
+})
+
+/** A Worker that has something running in the background, on a clock that only the test moves. */
+async function resting(name: string) {
+	const fake = pretend(name, () => 0)
+	fake.records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+	const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+	if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+	const { task, session } = started.value
+	const { time } = fake.sessions.get(session)
+	let clock = Date.now()
+	const pass = (ms: number) => setSystemTime((clock += ms))
+	pass(10)
+	const told: string[] = []
+	const heard: string[] = []
+	const wakes = () => unfinishedRun() || Object.assign(time, { busy: clock })
+	const unfinishedRun = () => time.busy > (time.idle ?? 0)
+	fake.manager.harness.tell = async (to, _, text) => {
+		if (to === COORDINATOR) heard.push(text)
+		if (to !== session || !text.includes("is still open")) return
+		told.push(text)
+		// As in OpenCode: a run that is about to end goes on, and otherwise another one begins, before the plugin does its next step.
+		wakes()
+		pass(5)
+	}
+	const command = { kind: "shell", sessionID: session, shellID: "sh_1", command: "sleep 9" }
+	return {
+		fake,
+		task,
+		session,
+		told,
+		heard,
+		command,
+		minutes: (count: number) => void pass(count * 60_000),
+		wakes,
+		/** The end of a turn, as the hook says it. */
+		async stops() {
+			const before = told.length
+			await fake.manager.leaves(session, [command])
+			await fake.manager.settle(session, true)
+			pass(5)
+			// Asked, it goes on in the same run.
+			if (told.length === before) Object.assign(fake.sessions.get(session), { outcome: "succeeded" }, { time: Object.assign(time, { idle: clock }) })
+			pass(5)
+		},
+		async stop() {
+			setSystemTime()
+			await fake.stop()
+		},
+	}
+}
+
+test("only the time in which a Worker rests counts as waiting, whoever wakes it", async () => {
+	const one = await resting("only rests")
+	try {
+		const { told } = one
+		await one.stops()
+		one.minutes(59)
+		await one.fake.manager.look()
+		expect(told).toHaveLength(0)
+		one.minutes(2)
+		await one.fake.manager.look()
+		expect(told).toHaveLength(1)
+		// The question had it work for long, in a run that began before the plugin wrote down that it had asked.
+		one.minutes(70)
+		await one.stops()
+		expect(told).toHaveLength(1)
+		// A result wakes it, and it works for long again.
+		one.minutes(30)
+		one.wakes()
+		one.minutes(70)
+		await one.stops()
+		await one.fake.manager.look()
+		expect(told).toHaveLength(1)
+		// The user's words begin anew, also in the middle of a run.
+		one.wakes()
+		one.minutes(70)
+		await one.fake.manager.spoke(one.session, "msg_words")
+		one.minutes(70)
+		await one.stops()
+		expect(told).toHaveLength(1)
+		one.minutes(61)
+		// The result came before the regular check, so it is asked as it stops, and works for long in the same run.
+		one.wakes()
+		one.minutes(5)
+		await one.stops()
+		expect(told).toHaveLength(2)
+		one.minutes(70)
+		await one.stops()
+		expect(told).toHaveLength(2)
+		one.minutes(59)
+		await one.fake.manager.look()
+		expect([told.length, one.fake.records.records.get(one.task)!.fields.state]).toEqual([2, "working"])
+		// What it waited before and after a turn counts together.
+		one.wakes()
+		one.minutes(70)
+		await one.stops()
+		one.minutes(2)
+		await one.fake.manager.look()
+		expect(told).toHaveLength(3)
+		await one.stops()
+		one.minutes(61)
+		await one.fake.manager.look()
+		expect([told.length, one.fake.records.records.get(one.task)!.fields.state]).toEqual([3, "failed"])
+	} finally {
+		await one.stop()
+	}
+})
+
+test("a Worker with something in the background whose message never comes is asked too, and the Coordinator hears of it", async () => {
+	const one = await resting("never comes")
+	try {
+		const { told, heard, fake } = one
+		await fake.manager.leaves(one.session, [one.command])
+		await fake.manager.end(one.session, "done", "It is there.", "I checked.", [])
+		await one.stops()
+		one.minutes(200)
+		// Nothing hands the message on here.
+		await fake.manager.goOn(folder, COORDINATOR, one.task, "Once more")
+		one.minutes(59)
+		await fake.manager.look()
+		expect([told.length, fake.records.records.get(one.task)!.fields.state]).toEqual([0, "working"])
+		one.minutes(2)
+		await fake.manager.look()
+		expect(told).toEqual([expect.stringContaining("> sleep 9")])
+		expect(heard.filter((text) => text.includes("waits for what it has in the background"))).toHaveLength(1)
+	} finally {
+		await one.stop()
 	}
 })
 

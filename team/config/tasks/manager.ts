@@ -1514,23 +1514,27 @@ export class Manager {
 		this.#background.idle(session, work)
 		const worker = (await this.#storage.get(`worker:${session}`)) as unknown as Worker | undefined
 		if (!worker) return
-		// Known after a restart too, which ends all of it.
 		const [key, waits] = [`behind:${session}`, work.length > 0]
+		// Before `behind:` changes, because it tells whether something ran while it rested.
+		await this.#one(`waited:${session}`, async () => {
+			if (waits || (await this.#storage.get(`waited:${session}`))) await this.#storage.set(`waited:${session}`, (await this.#waited(session, worker)) as any)
+		})
+		// Known after a restart too, which ends all of it.
 		if (((await this.#storage.get(key)) === true) !== waits) await this.#storage.set(key, waits)
-		if (waits || (await this.#storage.get(`waited:${session}`))) await this.#storage.set(`waited:${session}`, { ...(await this.#waited(session, worker)), since: waits ? Date.now() : 0 } as any)
 	}
 
-	/** How long a Worker has waited until now. */
+	/** How long a Worker has waited until now. OpenCode says when it last rested: from the end of its last run (`idle`) to the start
+	 * of the next one (`busy`), or until now. So no work is counted, also when a question at the end of a turn has the same run go
+	 * on, which changes neither of the two. */
 	async #waited(session: string, { task, alone, directory }: Worker): Promise<Waited> {
 		const sent = Number((await this.#storage.get(`sent:${task}`)) ?? 0)
 		const known = (await this.#storage.get(`waited:${session}`)) as unknown as Waited | undefined
-		if (known?.sent !== sent) return { sum: 0, since: 0, sent, commits: alone ? await commitsIn(directory) : 0 }
-		const now = await this.harness.session(session)
-		// Nothing ran while OpenCode was off.
-		if (known.since < BORN || !now) return known
-		// It waited until its next turn began, or still does. The clock may have been set back.
-		const { busy = 0 } = now.time
-		return { ...known, sum: known.sum + Math.abs((busy > known.since ? busy : Date.now()) - known.since) }
+		// It begins anew when the Worker is told to go on, whether or not that message ever comes.
+		const { sum, until, commits } = known?.sent === sent ? known : { sum: 0, until: sent, commits: alone ? await commitsIn(directory) : 0 }
+		const { busy = 0, idle = 0 } = (await this.harness.session(session))?.time ?? {}
+		// What ran before this server ended with the one before.
+		const rested = idle >= BORN && (await this.#storage.get(`behind:${session}`)) === true ? (busy > idle ? busy : Date.now()) - Math.max(idle, until) : 0
+		return { sum: sum + Math.max(0, rested), until: Date.now(), sent, commits }
 	}
 
 	/** Whether the message that has a Worker go on may still be on its way, so that the turn before says nothing about its task.
@@ -1584,7 +1588,7 @@ export class Manager {
 		const { running, ended } = this.#background.of(session)
 		const minutes = this.#policy.command_minutes
 		const worker = (await this.#storage.get(`worker:${session}`)) as unknown as Worker | undefined
-		const again = async (waited: Waited) => this.#storage.set(`waited:${session}`, { ...waited, sum: 0, since: Date.now() } as any)
+		const again = (waited: Waited) => this.#one(`waited:${session}`, () => this.#storage.set(`waited:${session}`, { ...waited, sum: 0, until: Date.now() } as any))
 		const waited = running.size > 0 && worker ? await this.#waited(session, worker) : undefined
 		if (waited) {
 			if (waited.sum < minutes * MINUTE) return

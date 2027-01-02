@@ -127,6 +127,30 @@ test("a Worker that starts one short command after another is asked too, unless 
 	}
 }, LIMIT)
 
+test("a Worker that works for long after a question isn't taken for one that waited", async () => {
+	// The regular check comes too seldom to ask, so it is asked at the end of a turn, and the same run goes on.
+	const other = await World.start({ check_every_seconds: 60, look_every_seconds: 0.3, command_minutes: 4 / 60 })
+	try {
+		other.quiet()
+		const { folder } = await other.project("works")
+		const coordinator = await other.session(folder)
+		const poll = [behind("sleep 1"), waits]
+		const work = { tools: [{ name: "shell", input: { command: "sleep 7" } }] }
+		other.answers.unshift({ model: "standin", said: "<background-result", turns: poll as any, again: true }, { said: "is still open", turns: [work, ...poll], again: true }, { said: "What to do:\n> Work on", turns: poll })
+		const id = /task_[0-9a-f]+/.exec(await other.use(coordinator, "task_start", { goal: "Work on", where: "folder", why: "x" }))![0]
+		const worker = (await other.task(id)).fields.session!
+		await until("the task to be given up", async () => (await other.task(id)).fields.state === "failed", 70_000)
+		const texts = (await other.messages(worker)).flatMap(({ type, text }) => (type !== "assistant" && text ? [String(text)] : []))
+		const questions = texts.flatMap((text, at) => (text.includes("is still open") ? [at] : []))
+		expect(questions).toHaveLength(2)
+		// Each wait is about a second long, so several of them lie between two questions, and after the last one.
+		const results = (start: number, end?: number) => texts.slice(start, end).filter((text) => text.startsWith("<background-result")).length
+		expect(Math.min(results(questions[0]!, questions[1]), results(questions[1]!))).toBeGreaterThan(1)
+	} finally {
+		await other.stop()
+	}
+}, LIMIT)
+
 test("an attempt in a duel that waits for its command isn't ended as quiet", async () => {
 	const other = await World.start({ check_every_seconds: 1, look_every_seconds: 0.3, duel: { most: 6, keep_days: 7, quiet_minutes: 3 / 60 } })
 	try {

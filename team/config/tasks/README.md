@@ -75,18 +75,21 @@ things are left out of that:
 - **While it waits for the answer of another agent** ("Messages").
 
 A Worker may wait `command_minutes` in all for what it has in the background. One that looks again and again with short commands
-is woken by each, so its waits are added up, without the work in between. After that it is asked whether it leads anywhere, which
-counts like any other time, and the timeline and the Coordinator say so. Then it has that long again, until the count is full.
-When OpenCode ends, so do the commands, and nothing wakes the Worker. So it is told that and goes on, like one that was cut off
-in the middle of its work.
+is woken by each, so its waits are added up. Only its rests count, from the end of a run to the start of the next one, as
+OpenCode has them in `time.idle` and `time.busy`, and never the work in between. After that it is asked whether it leads
+anywhere, which counts like any other time, and the timeline and the Coordinator say so. Then it has that long again, until the
+count is full. When OpenCode ends, so do the commands, and nothing wakes the Worker. So it is told that and goes on, like one
+that was cut off in the middle of its work.
 
-Both counts begin anew with the user's words, with `task_go_on`, and when the Worker has made a commit since: long work has
-several stops, and those that lie behind a commit say nothing about now. Steps alone don't count, because a Worker that looks at
-something and stops again each time would go on forever. In a folder where others work too, it isn't known whose a commit is, so
-there it doesn't count either.
+Both counts, of the questions and of the waits, begin anew with the user's words or start, with `task_go_on`, when it wins a
+duel, and when the Worker has made a commit since. An answer of another agent begins only the waits anew. They count from then
+on also when that message never comes, so that no task stays open for it. A commit counts because long work has several stops,
+and those that lie behind a commit say nothing about now. Steps alone don't count, because a Worker that looks at something and
+stops again each time would go on forever. In a folder where others work too, it isn't known whose a commit is, so there it
+doesn't count either.
 
-Trouble with one task, such as an error of Git, keeps nobody from looking after the others. It is tried again with each look, and
-the timeline and the Coordinator say it once.
+Trouble with one task, such as an error of Git, keeps nobody from looking after the others. It is tried again with each regular
+check (`check_every_seconds`), and the timeline and the Coordinator say it once.
 
 An outage of the network ends no run (`network.ts`). OpenCode tries again for about a minute and a half, and Claude Code's own
 program for three. After that this plugin holds the run in OpenCode's hook `retry`, looks whether anything answers at the

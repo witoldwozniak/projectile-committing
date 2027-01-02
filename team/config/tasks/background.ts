@@ -26,12 +26,12 @@ interface Behind {
 	ended: number
 }
 
-/** How long a Worker has waited in all for what it had in the background, in milliseconds, since it last got on, was asked about
- * it or was told to go on. One short command after another counts together, and the work in between doesn't. */
+/** How long a Worker has rested in all while something of it ran in the background, in milliseconds, since it last got on, was
+ * asked about it or was told to go on. One short command after another counts together, and the work in between doesn't. */
 export interface Waited {
 	sum: number
-	/** When it last stopped with something running, or 0. */
-	since: number
+	/** Up to when it is counted. Nothing from before counts once more. */
+	until: number
 	/** When it was last told to go on, and how many commits it had made when this began. */
 	sent: number
 	commits: number
