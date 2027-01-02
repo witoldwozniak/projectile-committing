@@ -266,11 +266,15 @@ async function run() {
 	coordinator(task)
 	await step("The task starts from Home", async () => {
 		await window.click({ key: "to-home" })
+		await window.click({ key: "to-tasks" })
 		await window.answer({ key: `start-${task}` })
 		await window.see({ text: "working", within: `task-${task}` })
 	})
 	await step("An approval", async () => {
-		await window.see({ text: "gh pr create" })
+		// Home itself lists what needs the user, and the tasks are a list behind it.
+		await window.click({ key: "home-back" })
+		await window.see({ text: "gh pr create", within: "waits" })
+		await window.click({ key: "to-tasks" })
 		await window.click({ key: `task-${task}` })
 		await window.see({ label: "Allow once" })
 		await window.answer({ label: "Allow once" })
@@ -315,6 +319,7 @@ async function run() {
 	})
 	await step("A report on Home", async () => {
 		await window.click({ key: "to-home" })
+		await window.click({ key: "to-reports" })
 		await window.click({ key: `update-${project}` })
 		await window.see({ text: "The lamp shines three times as bright." })
 	})
