@@ -798,6 +798,27 @@ test("after a restart of the computer the line says to sign in, a push is refuse
 	expect(await brief("And now?")).not.toMatch(/signed out there|no token for GitHub/)
 })
 
+test("a token that the user gave on a page is looked for again after the server ended, and isn't lost without a word", async () => {
+	program("pass-cli", LOCKED)
+	start("--desktop", { PROJECTILE_COMMITTING_PASS_MS: "1000" })
+	await until("the line", () => lines().at(-1)?.says.includes("may be locked") === true)
+	const query = new URLSearchParams({ "location[directory]": project() })
+	const answer = await fetch(`http://127.0.0.1:${port}/api/rpc/projectile-committing.setups/take_github_token?${query}`, {
+		method: "POST",
+		headers: { authorization: `Basic ${btoa(`opencode:${written("password").trim()}`)}`, "content-type": "application/json" },
+		body: JSON.stringify({ input: { token: "ghp_ofAPage" } }),
+	})
+	expect(answer.status).toBe(200)
+	await until("the line to go", () => lines().at(-1) === null)
+	await killServer()
+	await until("the line again", () => lines().at(-1)?.says.includes("may be locked") === true)
+	expect(await brief("Is it there?")).toContain("token for GitHub isn't there yet")
+	writeFileSync(join(home, "unlocked"), "")
+	await Bun.sleep(1100)
+	await says({ kind: "tokens" })
+	await until("the line to go again", () => lines().at(-1) === null)
+}, 60_000)
+
 test("a team that is stopped while Proton Pass is still asked ends at once, and so does what asks", async () => {
 	program("pass-cli", `echo $$ > "$HOME/asks"; exec sleep 60`)
 	const team = start("--desktop")
@@ -1285,6 +1306,7 @@ const silentServer = () =>
 			// Like the plugin while it starts in a folder.
 			if (url.includes("/take_sign_in") && calls++ < 2) return Response.json({ type: "rpc.unavailable" }, { status: 503 })
 			if (url.includes("/take_sign_in")) return require("node:fs").writeFileSync(process.env.HOME + "/handed", await request.text()), Response.json({})
+			if (url.includes("/token_place")) return Response.json({ output: { place: "pass://Agents/projectile-committing-agents/token" } })
 			if (/take_github_token|expect_token|version/.test(url)) return Response.json({})
 			const found = answer(new URL(url).pathname)
 			return found ? Response.json({ data: found }) : new Response("busy", { status: 503 })

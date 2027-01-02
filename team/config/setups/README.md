@@ -142,7 +142,8 @@ the answer goes only to the server. What makes, changes or
 deletes something in Proton Pass are two buttons on the page "Set up", for this and for the team's token for GitHub
 ([accounts.ts](../../setup/accounts.ts)). Each says before the click what it does.
 
-`team/start.ts` hands the token and that list to the plugin in a call that needs the server's password, once the server is ready.
+`team/start.ts` asks the plugin where the token is kept (`token_place`), so the place is the one in the setup that counts, and hands the
+token and that list to it. Both calls need the server's password and come once the server is ready.
 The plugin keeps them in memory. They are in no file and not among the server's variables, because each MCP server gets those too.
 The plugin signs in with the token in a folder of its own (`~/.local/share/projectile-committing/proton-pass`), and every
 `pass-cli` that an agent runs uses that sign-in too. Only the day is written down, in `proton-pass-ends` beside it.

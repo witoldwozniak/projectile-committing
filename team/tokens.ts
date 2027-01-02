@@ -7,7 +7,7 @@
 // asked again (`again`): that takes no token and gives none.
 
 import { realpathSync, statSync } from "node:fs"
-import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
+import { SetupFile } from "./config/setups/setup.ts"
 import { Problem } from "./problem.ts"
 
 /** Where Proton Pass keeps the GitHub token of the team. The item has the program's old name, because whoever set the
@@ -51,7 +51,7 @@ interface Found {
 
 interface Around {
 	/** Calls the plugin for setups, with the server's password. Throws when that doesn't take it. */
-	call(method: "take_sign_in" | "take_github_token" | "expect_token" | "version", input: object): Promise<unknown>
+	call(method: "take_sign_in" | "take_github_token" | "expect_token" | "token_place" | "version", input: object): Promise<unknown>
 	/** Runs a program without input, and returns what it says. */
 	run(command: string[], options: { program: string; limit?: number; signal: AbortSignal }): Promise<string>
 	/** What the windows show changed. */
@@ -96,21 +96,24 @@ export class Tokens {
 		this.#serves = true
 		for (const which of BOTH) {
 			const found = this.#found[which]
-			if (!found) await this.#expect(which)
+			if (!found) {
+				// The user gave the last server one on a page. Only that server had it, so it is looked for again.
+				if (!this.#missing.has(which)) this.#missing.set(which, this.#program.path ? { stands: "comes" } : this.#notInstalled(which))
+				await this.#expect(which)
+			}
 			else {
 				try {
 					await this.#give(which, found)
 					this.#missing.delete(which)
 				} catch (problem) {
 					if (this.around.signal.aborted) throw problem
-					// A wrong one, such as in the variable for it, doesn't keep the team from its start.
-					delete this.#found[which]
+					// Neither a wrong one, such as in the variable for it, nor a server that is slow keeps the team from its start.
 					await this.#set(which, { stands: "none", says: WITHOUT[which](words(problem)), again: true })
 				}
 			}
 		}
 		this.around.changed()
-		void this.#ask(BOTH.filter((which) => again || this.#missing.get(which)?.stands === "comes"))
+		this.#begin(BOTH.filter((which) => again || this.#missing.get(which)?.stands === "comes"))
 	}
 
 	/** The server ended. */
@@ -122,7 +125,12 @@ export class Tokens {
 	again() {
 		if (!this.#serves || this.#missing.size === 0 || Date.now() - this.#asked < AGAIN_MS) return
 		this.#wanted = true
-		void this.#ask([...this.#missing.keys()])
+		this.#begin([...this.#missing.keys()])
+	}
+
+	/** Nobody waits for this, so nothing that goes wrong in it may end the team. */
+	#begin(wanted: readonly Which[]) {
+		this.#ask(wanted).catch((problem) => console.error("Proton Pass can't be asked for the tokens:", problem))
 	}
 
 	/** Looks whether the server got what is missing elsewhere. */
@@ -192,8 +200,8 @@ export class Tokens {
 			}
 		} catch (problem) {
 			if (isOver()) return
-			console.error(`The tokens that Proton Pass keeps can't be asked for: ${(problem as Error).message}`)
-			for (const which of wanted) if (this.#missing.get(which)?.stands === "comes") this.#missing.set(which, { stands: "none", says: WITHOUT[which](words(problem)), again: true })
+			console.error(`The tokens that Proton Pass keeps can't be handed over: ${problem}`)
+			for (const which of wanted) if (this.#missing.get(which)?.stands === "comes") await this.#set(which, { stands: "none", says: WITHOUT[which](words(problem)), again: true })
 			this.around.changed()
 		} finally {
 			clearTimeout(slow)
@@ -279,7 +287,9 @@ export class Tokens {
 	 * (config/setups/secrets.ts). `agents` is what Proton Pass lists of all agents, with the days on which their tokens end: only the
 	 * user's own sign-in can ask for that, and it is used for nothing else than what stands here and in `Secrets.check`. */
 	async #pass(signal: AbortSignal): Promise<Read> {
-		const { agents_token: place } = new SetupFile().setups()
+		// From the server, which keeps the setup that counts.
+		const { output } = (await this.around.call("token_place", {})) as { output: { place: string } }
+		const { place } = output
 		const token = (await this.#passCli(["item", "view", place], signal)).trim()
 		if (!/^(PROTON_PASS_PERSONAL_ACCESS_TOKEN=)?pst_\S+$/.test(token)) return { stands: "none", says: WITHOUT.pass(`${place} doesn't hold a token of \`pass-cli agent create\`.`), again: true }
 		// Only the page needs it, and says when the day isn't known.
@@ -301,10 +311,8 @@ const WITHOUT: Record<Which, (why: string) => string> = {
 	pass: (why) => `Projects can't use secrets: ${why} The page "Environment" says under "Secrets" what to do.`,
 }
 
-function words(problem: unknown) {
-	if (problem instanceof Problem || problem instanceof SetupProblem) return problem.message
-	throw problem
-}
+/** For the user. Whatever it is, it ends here: the team goes on without the token. */
+const words = (problem: unknown) => (problem instanceof Error ? problem.message : String(problem))
 
 /** Without a project that has secrets, nothing is missing without the agents' token. */
 function needsSecrets() {
@@ -320,12 +328,12 @@ function needsSecrets() {
 /** `pass-cli` as it was when the app started. An agent may be able to put another program in its place later, and that one could give
  * the team a token of its own. */
 class Program {
-	readonly path = Bun.which("pass-cli") ?? undefined
+	readonly path = Bun.which("pass-cli", { PATH: process.env.PATH ?? "" }) ?? undefined
 	readonly #mark = this.path && markOf(this.path)
 
 	/** Where it is, when it is still the same. */
 	same(): string {
-		const now = Bun.which("pass-cli")
+		const now = Bun.which("pass-cli", { PATH: process.env.PATH ?? "" })
 		if (!this.path || now !== this.path || markOf(now) !== this.#mark) throw new Problem("`pass-cli` isn't the same program any more as when the app started, so it isn't used. If you updated it, close the app and open it again.")
 		return this.path
 	}

@@ -70,6 +70,8 @@ const RESTARTS = 12
 const TRIES = 13
 /** A window that is open for so long has started. */
 const STAYS_MS = 3000
+/** How long a window waits for whether the server got a token meanwhile. */
+const LOOKS_MS = 300
 /** How long the user has to stop the team without a question, when that can't be asked. */
 const SURE_MS = 60_000
 /** How long the server may take to say what is at work, before the question comes without that. */
@@ -697,8 +699,9 @@ class Team {
 
 	/** Shows a window until it's closed, and says it when it crashed. False when it was closed because the team ends. */
 	async #show(request: Request & { kind: "open" }, password: string) {
-		// The user may have given the team a token since (`setup/accounts.ts`).
-		await this.#tokens?.look()
+		// The user may have given the team a token since (`setup/accounts.ts`). A server that is slow to say so doesn't hold the window
+		// back: the line changes when it does.
+		await Promise.race([this.#tokens?.look(), Bun.sleep(LOOKS_MS)])
 		const written = this.#log()
 		const says = this.#says
 		const output = written ?? "ignore"
@@ -1157,7 +1160,7 @@ async function callSetups(method: string, input: object, password: string, signa
 		if (((await response.json().catch(() => ({}))) as { type?: string }).type !== "rpc.unavailable") break
 		await Bun.sleep(100)
 	} while (Date.now() < end)
-	const what = { take_sign_in: "the agents' token for Proton Pass", take_github_token: "the token for GitHub" }[method] ?? `"${method}"`
+	const what = { take_sign_in: "the agents' token for Proton Pass", take_github_token: "the token for GitHub", token_place: "the question where the agents' token is kept" }[method] ?? `"${method}"`
 	throw new Problem(`The server didn't take ${what}. It answered ${response.status}. Its log is in ${log}`)
 }
 

@@ -65,6 +65,37 @@ test("a command with secrets waits for the agents' sign-in", async () => {
 	}
 }, LIMIT)
 
+test("the commands for a new worktree wait for the agents' sign-in too, and fail with the reason without it", async () => {
+	const { server, project } = await early()
+	try {
+		await server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" }, worktree_made: ['echo "${#LAMP_TOKEN}" > made'] } } })
+		const { projectID } = (await server.call("GET", `session/${await server.session(project)}`)).data
+		const make = (name: string) => server.call("POST", "worktree", { projectID, name, directory: server.home })
+		await server.rpc("expect_token", { which: "pass", stands: "silent" })
+		const refused = await make("dark")
+		expect([refused.status >= 400, JSON.stringify(refused)]).toEqual([true, expect.stringContaining("hasn't given the agents' sign-in yet")])
+		await server.rpc("expect_token", { which: "pass", stands: "comes" })
+		const made = make("lit")
+		await Bun.sleep(1500)
+		await server.rpc("take_sign_in", { token: PASS_TOKEN })
+		const { directory } = await made
+		expect(readFileSync(join(directory, "made"), "utf8")).toBe(`${SECRET.length}\n`)
+	} finally {
+		await server.stop()
+	}
+}, LIMIT)
+
+test("the server says where the agents' token is kept, as the user set it", async () => {
+	const { server } = await early()
+	try {
+		expect(await server.rpc("token_place", {})).toEqual({ place: "pass://Agents/projectile-committing-agents/token" })
+		await server.setups({ agents_token: "pass://Lamps/agents/token" })
+		expect(await server.rpc("token_place", {})).toEqual({ place: "pass://Lamps/agents/token" })
+	} finally {
+		await server.stop()
+	}
+}, LIMIT)
+
 test("when Proton Pass doesn't answer, only what needs a token is refused, and says why", async () => {
 	const { server, session } = await early()
 	try {

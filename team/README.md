@@ -77,7 +77,7 @@ in its window. A team that hangs is said after five seconds.
 **No start waits for Proton Pass.** The window opens as soon as OpenCode's server runs, and the team's token for GitHub and the agents'
 sign-in at Proton Pass are fetched beside that (`tokens.ts`). Proton Pass has two minutes for both, which is time to unlock it. Until then:
 
-- A `git push`, a `gh` command, a review, a merge, and any command in a project with secrets wait for their token. All else runs.
+- A `git push`, a `gh` command, a review, a merge, and any command in a project with secrets wait for their token, also those of the project itself and for new worktrees. All else runs.
 - After four seconds without an answer a line at the top of the window says that Proton Pass may be locked and what can't be done until
   then. "Try again" asks it once more. The line goes by itself when the tokens are there. Nobody has to answer it.
 - After the two minutes, what needs a token is refused and says why. A Worker that was refused isn't asked why it stopped, its task

@@ -2318,6 +2318,8 @@ export class Manager {
 			if (tried.waits && tried.waits !== wait.run) await this.#storage.set(key, { ...wait, run: tried.waits } as any)
 			return undefined
 		}
+		// Nobody was asked, because the token may still come. However long that takes, it says nothing about the merge.
+		if (!gitHub() && tokens().expected("github")) return void Object.assign(tries, { next: now + every, failed: 0, pause: every } satisfies Partial<Tries>)
 		if (tries.failed > 0) tries.silent += tries.pause
 		// As long as GitHub was asked to merge and didn't say what became of it, nobody can say "not merged": it is asked on.
 		if (tries.silent >= silent && !wait.off && !(await sent())) return { merged: false, text: `Nothing answered for ${Math.round(tries.silent / MINUTE)} minutes of trying, so it isn't known whether its checks passed. The last answer: ${tried.later}` }

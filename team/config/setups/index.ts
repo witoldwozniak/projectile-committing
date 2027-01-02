@@ -80,6 +80,8 @@ const RPC = {
 		take_github_token: { input: { type: "object", properties: { token: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		/** Where a token is that the team looks for (tokens.ts). None is in it, and the answer says nothing. */
 		expect_token: { input: { type: "object", properties: { which: { enum: ["github", "pass"] }, stands: { enum: ["comes", "silent", "none"] } }, required: ["which", "stands"], additionalProperties: false }, output: answer },
+		/** Where Proton Pass keeps the agents' token, as the setup that counts has it. */
+		token_place: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object", properties: { place: text }, required: ["place"], additionalProperties: false }, errors: { refused: answer } },
 		try_key: { input: { type: "object", properties: { service: text, key: text }, required: ["service", "key"], additionalProperties: false }, output: answer },
 		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		repository: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object", properties: { state: text, says: maybe }, required: ["state", "says"], additionalProperties: false } },
@@ -218,6 +220,15 @@ const plugin: Plugin.Plugin = {
 				tokens().set(which, stands)
 				return {}
 			},
+			token_place: async (_, { error }) => {
+				try {
+					// It may be asked for before this folder has started.
+					await file.begin(ctx.storage)
+					return { place: file.setups().agents_token }
+				} catch (problem) {
+					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
+				}
+			},
 			try_key: async (input) => {
 				const { service, key } = input as unknown as { service: string; key: string }
 				return (await tryKey(service, key)) as any
@@ -295,7 +306,19 @@ const plugin: Plugin.Plugin = {
 				return { env, secret, envrc }
 			}
 
+			/** Waits for the agents' sign-in when the project has secrets that can't be read without it, and says where it is then. */
+			const signInFor = async (signal?: AbortSignal): Promise<Stands> => {
+				const { secrets: needed } = file.of(home).all
+				if (Object.keys(needed).length === 0 || !tokens().expected("pass")) return "there"
+				// Agents may still be signed in at Proton Pass from an earlier start.
+				if (await secrets.read(needed).then(() => true, () => false)) return "there"
+				return tokens().settled("pass", signal)
+			}
+
 			const inShell = async (command: string, cwd: string, words: string[] = [], signal?: AbortSignal) => {
+				await signInFor(signal)
+				signal?.throwIfAborted()
+				// When it still isn't there, this says so.
 				const { env } = await environment(cwd, process.env)
 				return run(["bash", "-c", command, "bash", ...words], { cwd, env, signal, hide: hiding() })
 			}
@@ -307,13 +330,7 @@ const plugin: Plugin.Plugin = {
 					await tokens().sentAway(sessionID, which).catch((problem) => console.error("setups: an agent won't hear by itself that a token came:", problem instanceof Error ? problem.message : problem))
 					throw new Problem(notYet(which))
 				}
-				const { secrets: needed } = file.of(home).all
-				// Agents may still be signed in at Proton Pass from an earlier start.
-				const reads = () => secrets.read(needed).then(() => true, () => false)
-				if (Object.keys(needed).length > 0 && tokens().expected("pass") && !(await reads())) {
-					const stands = await tokens().settled("pass")
-					if (stands !== "there" && stands !== "none") await sendAway("pass")
-				}
+				if (["comes", "silent"].includes(await signInFor())) await sendAway("pass")
 				if (!tokens().expected("github")) return
 				const asks = gitHubIn(command)
 				if (!asks) return
