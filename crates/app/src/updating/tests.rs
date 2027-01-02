@@ -184,3 +184,142 @@ fn the_program_is_asked_once_a_day_and_let_go_after_its_answer() {
     assert_eq!(lines(), "{\"ask\":\"stands\"}\n{\"ask\":\"look\"}\n", "and not again at once");
     assert!(app.updating.program.is_none());
 }
+
+#[test]
+fn a_version_that_became_ready_elsewhere_shows_when_the_user_comes_home() {
+    let mut app = app();
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let (asked, ready) = (folder.join("asked"), folder.join("ready"));
+    // The program says what stands at the moment when it is asked, as `team/update/run.ts` does.
+    let (newer, waits) = (example("newer"), example("waits"));
+    let does = format!(
+        "while read -r line; do echo \"$line\" >> {}; if [ -e {} ]; then echo '{waits}'; else echo '{newer}'; fi; done",
+        asked.display(),
+        ready.display()
+    );
+    app.updating.instead = Some(json!(["sh", "-c", does]).to_string());
+    // It looked a moment ago, so it asks nobody outside by itself.
+    app.focused = false;
+    app.page = Page::Start;
+    let lines = || std::fs::read_to_string(&asked).unwrap_or_default();
+    let polls = |app: &mut App, wanted: usize| {
+        let since = Instant::now();
+        while lines().lines().count() < wanted || app.updating.program.is_some() {
+            assert!(since.elapsed() < Duration::from_secs(20), "{}", lines());
+            poll(app, &mut Tx::default());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    polls(&mut app, 1);
+    assert!(app.updating.state.waits().is_none());
+    // Another window of the team builds it, while the user is in a conversation here and then in the settings.
+    app.page = Page::Talk;
+    poll(&mut app, &mut Tx::default());
+    std::fs::write(&ready, "").unwrap();
+    for place in [None, Some(Place::Settings), Some(Place::Usage)] {
+        if let Some(place) = place {
+            app.go(place, &mut Tx::default());
+        }
+        // Long enough for a program that was asked to write it down.
+        for _ in 0..20 {
+            poll(&mut app, &mut Tx::default());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(lines(), "{\"ask\":\"stands\"}\n", "nothing is asked while the user is elsewhere");
+    }
+    app.go(Place::Home, &mut Tx::default());
+    polls(&mut app, 2);
+    assert_eq!(lines(), "{\"ask\":\"stands\"}\n{\"ask\":\"stands\"}\n");
+    assert!(app.updating.state.waits().is_some(), "the version that waits is known");
+    // Staying there asks nothing more.
+    for _ in 0..20 {
+        poll(&mut app, &mut Tx::default());
+    }
+    assert_eq!(lines().lines().count(), 2);
+    assert!(words(&mut draw(app)).contains("The new version is ready"));
+}
+
+#[test]
+fn a_window_that_stayed_on_home_reads_what_stands_when_it_gets_the_focus() {
+    let mut app = app();
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let (asked, ready) = (folder.join("asked"), folder.join("ready"));
+    // It looked a moment ago, so a look by itself isn't due.
+    let (mut newer, mut waits) = (example("newer"), example("waits"));
+    (newer["looked"], waits["looked"]) = (json!(now_ms()), json!(now_ms()));
+    let does = format!(
+        "while read -r line; do echo \"$line\" >> {}; if [ -e {} ]; then echo '{waits}'; else echo '{newer}'; fi; done",
+        asked.display(),
+        ready.display()
+    );
+    app.updating.instead = Some(json!(["sh", "-c", does]).to_string());
+    app.page = Page::Start;
+    app.focused = true;
+    let lines = || std::fs::read_to_string(&asked).unwrap_or_default().lines().count();
+    let polls = |app: &mut App, wanted: usize| {
+        let since = Instant::now();
+        while lines() < wanted || app.updating.program.is_some() {
+            assert!(since.elapsed() < Duration::from_secs(20), "{}", lines());
+            poll(app, &mut Tx::default());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    polls(&mut app, 1);
+    // The user goes to another window of the team, which builds the version, and comes back. Home was open here all the time.
+    app.focused = false;
+    std::fs::write(&ready, "").unwrap();
+    for _ in 0..20 {
+        poll(&mut app, &mut Tx::default());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!((lines(), app.updating.state.waits()), (1, None), "nothing is asked while the user is away");
+    app.focused = true;
+    polls(&mut app, 2);
+    assert!(app.updating.state.waits().is_some());
+    for _ in 0..20 {
+        poll(&mut app, &mut Tx::default());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(lines(), 2, "and not again while it stays there");
+    // In a conversation the focus asks nothing: the card isn't there.
+    app.page = Page::Talk;
+    for focused in [false, true] {
+        app.focused = focused;
+        poll(&mut app, &mut Tx::default());
+    }
+    assert_eq!(lines(), 2);
+}
+
+#[test]
+fn a_look_that_is_due_with_the_question_what_stands_keeps_its_answer() {
+    let mut app = app();
+    // Known from before, and the last look is long ago: a look is due at once.
+    let mut newer = example("newer");
+    newer["looked"] = json!(now_ms() - 2 * updates::EVERY);
+    updates::hear(&mut app, serde_json::from_value(newer.clone()).unwrap());
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let asked = folder.join("asked");
+    // What stands is said at once, and GitHub takes a moment. Only the look finds the version that waits.
+    let mut waits = example("waits");
+    waits["looked"] = json!(now_ms());
+    let does = format!(
+        "while read -r line; do echo \"$line\" >> {}; case \"$line\" in *look*) sleep 0.2; echo '{waits}';; *) echo '{newer}';; esac; done",
+        asked.display()
+    );
+    app.updating.instead = Some(json!(["sh", "-c", does]).to_string());
+    app.page = Page::Start;
+    app.focused = true;
+    let lines = || std::fs::read_to_string(&asked).unwrap_or_default();
+    let since = Instant::now();
+    while lines().lines().count() < 2 || app.updating.program.is_some() {
+        assert!(since.elapsed() < Duration::from_secs(20), "{}", lines());
+        poll(&mut app, &mut Tx::default());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(lines(), "{\"ask\":\"stands\"}\n{\"ask\":\"look\"}\n");
+    assert!(app.updating.state.waits().is_some(), "the answer to the look was heard");
+    assert!(!app.updating.state.is_busy());
+}
