@@ -8,6 +8,8 @@ export interface Word {
 	fixed: boolean
 	/** The same for what stands behind the last `/`, so that `$HOME/bin/gh` names a program. */
 	sure: boolean
+	/** The variable behind each `\0`, where it is one and nothing else. */
+	holes?: (string | undefined)[]
 }
 
 /** Stands in a text for what only running it would tell. */
@@ -62,8 +64,9 @@ export function read(source: string, depth = 0): Script {
 	let quoted = false
 	let at = 0
 
-	const add = (text: string, fixed = true) => {
+	const add = (text: string, fixed = true, name?: string) => {
 		word ??= { text: "", fixed: true, sure: true }
+		if (text === HOLE) word.holes = [...(word.holes ?? []), name]
 		word.text += text
 		word.fixed &&= fixed
 		word.sure = text.includes("/") ? fixed : word.sure && fixed
@@ -143,11 +146,11 @@ export function read(source: string, depth = 0): Script {
 			at += 2
 			const inside = upTo("{", "}")
 			for (const nested of inside.matchAll(/\$\((.*)\)|`([^`]*)`/gs)) inner(nested[1] ?? nested[2] ?? "")
-			return add(HOLE, false)
+			return add(HOLE, false, /^[A-Za-z_]\w*$/.test(inside) ? inside : undefined)
 		}
 		const name = /^\$([A-Za-z_]\w*|[0-9@*#?$!-])/.exec(source.slice(at, at + 200))
 		at += name ? name[0].length : 1
-		return name ? add(HOLE, false) : add("$")
+		return name ? add(HOLE, false, name[1]) : add("$")
 	}
 	const heredocs = () => {
 		for (const { delimiter, plain, of } of waiting.splice(0)) {

@@ -2,7 +2,7 @@
 // any other command.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { judge, KNOWN, type Reach, reaches } from "./judge.ts"
@@ -65,6 +65,8 @@ test("everyday looking needs no question", () => {
 			"git stash list",
 			"git worktree list --porcelain",
 			"git remote -v",
+			"git --no-pager log -3",
+			"git --no-pager -C src diff",
 			"git -C src log -3",
 			"git -C beside status",
 			"git status && git diff --stat",
@@ -85,6 +87,7 @@ test("everyday looking needs no question", () => {
 			"gh repo view a/b --json url",
 			"gh search prs --repo a/b 'two words' --limit 5",
 			"gh api repos/a/b/pulls/7/comments --paginate --jq '.[].body'",
+			"gh api https://api.github.com/repos/a/b/pulls",
 			"gh auth status",
 			"just --list",
 			"cf zones list --per-page 50",
@@ -94,7 +97,7 @@ test("everyday looking needs no question", () => {
 		],
 		[true, true],
 	)
-	for (const command of ["cd src && git status", "cd beside; git log -3", `cd ${directory} && git diff`, "timeout 20 git status", "GIT_PAGER=cat git log -3", "LC_ALL=C git status | head -5", "N=7; gh pr view $N --json title", "for n in 1 2; do gh pr view $n; done", "bash -c 'git status'", "git log | tee log.txt"]) expect([command, free(command)[0]]).toEqual([command, true])
+	for (const command of ["cd src && git status", "cd beside; git log -3", `cd ${directory} && git diff`, "timeout 20 git status", "GIT_PAGER=cat git log -3", "LC_ALL=C git status | head -5", "N=7; gh pr view $N --json title", "for n in 1 2; do gh pr view $n; done", "gh pr list -R a/b", "R=a/b; gh pr list -R $R", "for n in 1 2 3\ndo gh pr view ${n} --json title; done", "bash -c 'git status'", "git log | tee log.txt"]) expect([command, free(command)[0]]).toEqual([command, true])
 	for (const command of ["ls -la src", "cat README.md | head -n 20", "tail -n +5 a.txt", "head -20 a.txt", "wc -l a.txt", "grep -rn --include='*.ts' word src", "rg -n -g '*.ts' 'two words' src", "rg --files src", "echo '--- done ---' $X", "printf '%s\\n' a b", "printf '%5.1s %d\\n' $X 1".replace("$X", "a").replace("%d", "%s"), "[ -e a.txt ] && cat a.txt", "test 3 -gt 2", "stat -c %s a.txt", "du -sh .", "df -h", "date +%F", "date -u -d yesterday +%s", "file -b a.txt", "which git", "pwd", "X=1; echo $X ${X} ${X:-none}"]) expect([command, onlyReads(command, { directory })]).toEqual([command, true])
 })
 
@@ -122,6 +125,11 @@ test("a tool may only have the options that the list names", () => {
 			"git remote -v update",
 			"git worktree list add x",
 			"git help -w log",
+			"git help log",
+			"git log --submodule=diff",
+			"git log --diff-merges=remerge",
+			"git grep --recurse-submodules x",
+			"git ls-files --recurse-submodules",
 			"just --list --dotenv-command x",
 			"just --list -f other.just",
 			"just --summary --shell x",
@@ -169,9 +177,51 @@ test("Git looks in the project's own repository", () => {
 	for (const workdir of ["store", "other", join(directory, "store/refs"), "/", "missing"]) all(["git status", "git log -3", `git -C . diff`], [false, false], workdir)
 	for (const workdir of ["src", "beside", join(directory, "src")]) all(["git status", "git log -3"], [true, true], workdir)
 	all([`git -C ${directory} status`], [true, true], "src")
-	for (const command of ["cd store && git status", "cd other; git log", "cd $X && git status", "cd; git status", "pushd store; git status", "for x in a b; do git status; cd src; done", "sh -c 'cd store && git status'", "env -C store git status", "env GIT_DIR=store git status", "export GIT_DIR=store; git status", "export $X; git status", "declare -x GIT_DIR=store; git status", "set -k; git status", "source x.sh; git status", "git() { ls; }; git status", "find . -execdir git status ';'"]) expect([command, free(command)[0]]).toEqual([command, false])
+	for (const command of ["cd store && git status", "cd other; git log", "cd $X && git status", "cd; git status", "pushd store; git status", "for x in a b; do git status; cd src; done", "sh -c 'cd store && git status'", "env -C store git status", "env GIT_DIR=store git status", "export GIT_DIR=store; git status", "export GCONV_PATH=x; git status", "PS4=x; set -x; git status", "HOME=x; git status", "export $X; git status", "declare -x GIT_DIR=store; git status", "set -k; git status", "source x.sh; git status", "git() { ls; }; git status", "find . -execdir git status ';'"]) expect([command, free(command)[0]]).toEqual([command, false])
 	// Without a folder, nobody knows which repository it is.
 	expect([onlyReads("git status"), onlyReads("gh pr view 7"), onlyReads("ls")]).toEqual([false, true, true])
+})
+
+test("a folder counts only when it is certain", () => {
+	mkdirSync(join(directory, "store/deep/er"), { recursive: true })
+	symlinkSync(join(directory, "store/deep"), join(directory, "link"))
+	mkdirSync(join(directory, "~"))
+	for (const command of ["git -C link/.. status", "git -C link -C .. status", "git -C src/../link/.. status"]) expect([command, ...free(command)]).toEqual([command, false, false])
+	for (const command of ["cd -P link/.. && git status", "cd link/.. && git status", "cd link && git -C .. status", "cd '~/x' && git status", "cd ~+/.. && git status", "cd ~ && git status", "cd src store && git status"]) expect([command, free(command)[0]]).toEqual([command, false])
+	for (const workdir of ["link/..", "~", "~/x"]) all(["git status"], [false, false], workdir)
+	// Where both ways lead to the same place, it is.
+	all(["git -C src/.. status"], [true, true])
+	all(["git -C .. status"], [true, true], "src")
+})
+
+test("a variable stands only for the plain words that the script gives it", () => {
+	for (const command of ["N='7 --web'; gh pr view $N", "N='-R example.com/a/b'; gh pr view $N", "N=--web; gh pr view $N", "N=7; read N; gh pr view $N", "N=7; printf -vN x; gh pr view $N", "N=7; N=$(cat a.txt); gh pr view $N", "N=7; N+=x; gh pr view $N", "for n in 1 --web; do gh pr view $n; done", "for n in 1 *; do gh pr view $n; done", "gh pr view $N", 'gh pr view "$N"', "gh pr view 7 -R $X", 'gh pr view 7 -R "$X"', "X=example.com/a/b; gh pr view 7 -R $X", "X=example.com; gh pr view https://$X/a/b/pull/1", "echo 7 | xargs gh pr view", "X=x; git log --output=$X", "X=HEAD; git show $X", "N=7; gh pr view ${N/7/8}", "HOME=7; gh pr view $HOME"]) expect([command, free(command)[0]]).toEqual([command, false])
+	for (const command of ["N=7; gh pr view $N", "N=7 M=8; gh pr view $N; gh pr diff ${M} --name-only", "for n in 7 8; do gh run view $n --log-failed; done", 'for b in one two; do gh pr list --head "fix/$b"; done']) expect([command, free(command)[0]]).toEqual([command, true])
+})
+
+test("a repository inside the project is looked at too", () => {
+	const at = (...words: string[]) => git("-c", "protocol.file.allow=always", ...words)
+	at("-C", "other", "commit", "-q", "--allow-empty", "-m", "one")
+	at("submodule", "add", "-q", join(directory, "other"), "part")
+	const config = join(directory, ".git/modules/part/config")
+	const before = readFileSync(config, "utf8")
+	try {
+		all(["git status", "git diff"], [true, true])
+		appendFileSync(config, "\n[core]\n\tfsmonitor = ./watch.sh\n")
+		all(["git status", "git diff", "git log"], [false, false])
+	} finally {
+		writeFileSync(config, before)
+		at("rm", "-qf", "--cached", "part")
+		rmSync(join(directory, "part"), { recursive: true })
+	}
+	all(["git status"], [true, true])
+	// One that was put in as it is.
+	git("init", "-q", "nested")
+	git("-C", "nested", "commit", "-q", "--allow-empty", "-m", "one")
+	git("add", "nested")
+	appendFileSync(join(directory, "nested/.git/config"), "\n[diff]\n\texternal = x\n")
+	all(["git status", "git diff"], [false, false])
+	git("rm", "-qf", "--cached", "nested")
 })
 
 test("the settings of a repository name no program that looking would start", () => {
@@ -183,13 +233,17 @@ test("the settings of a repository name no program that looking would start", ()
 		return free("git status")
 	}
 	try {
-		for (const text of ["[core]\n\tfsmonitor = ./watch.sh", "[core] fsmonitor = x", "[core]\nFsMonitor=\\\nx", '[diff]\nexternal = x', '[diff "a"]\ntextconv = x', '[diff "a"]\ncommand = x', '[filter "a"]\nclean = x', '[filter "a"]\nprocess = x', "[gpg]\nprogram = x", "[include]\npath = x", '[includeIf "gitdir:/"]\npath = x', "[core]\nhooksPath = tools"]) {
+		for (const text of ["[core]\n\tfsmonitor = ./watch.sh", "[core] fsmonitor = x", "[core]\nFsMonitor=\\\nx", '[diff]\nexternal = x', '[diff "a"]\ntextconv = x', '[diff "a"]\ncommand = x', '[filter "a"]\nclean = x', '[filter "a"]\nprocess = x', "[gpg]\nprogram = x", "[include]\npath = x", '[includeIf "gitdir:/"]\npath = x', "[core]\nhooksPath = tools", "[core]\nhooksPath = tools # ours", '[diff "a]b"]\ntextconv = x', '[user] name = a\n[diff "x"] textconv = y', "[man]\nviewer = x", '[man "x"]\ncmd = y', '[browser "x"]\npath = y', '[merge "x"]\ndriver = y', "[extensions]\npartialClone = origin", '[remote "x"]\npromisor = true', "[core]\nworktree = ../other", "[other]\nname = x", "[core"]) {
 			if (text.includes("hooksPath")) writeFileSync(join(directory, "tools/post-index-change"), "")
 			expect([text, ...with_(text)]).toEqual([text, false, false])
 		}
-		for (const text of ["[core]\n\tfsmonitor = true", "[core]\nhooksPath = .husky/_", "[user]\nname = a", '[filter "lfs"]\nclean = git-lfs clean -- %f\nsmudge = git-lfs smudge -- %f\nprocess = git-lfs filter-process', "[core]\nsshCommand = ssh -i x"]) expect([text, ...with_(text)]).toEqual([text, true, true])
+		for (const text of ["[core]\n\tfsmonitor = true", "[core]\nhooksPath = .husky/_", "[user]\nname = a", '[filter "lfs"]\nclean = git-lfs clean -- %f\nsmudge = git-lfs smudge -- %f\nprocess = git-lfs filter-process', "[core]\nsshCommand = ssh -i x", '[remote "origin"]\nurl = git@example.com:a/b.git\nfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "main"]\nremote = origin\nmerge = refs/heads/main', '[url "https://example.com/"]\ninsteadOf = x:']) expect([text, ...with_(text)]).toEqual([text, true, true])
+		writeFileSync(file, before)
+		writeFileSync(join(directory, ".git/hooks/post-index-change"), "")
+		expect(free("git status")).toEqual([false, false])
 	} finally {
 		writeFileSync(file, before)
+		rmSync(join(directory, ".git/hooks/post-index-change"), { force: true })
 	}
 })
 
@@ -263,6 +317,6 @@ test("each list can be read: no option stands there twice, and every group is th
 	const groups = KNOWN.flatMap((tool) => tool.looks.map((look) => ({ name: tool.name, groups: tool.options ?? {}, options: typeof look === "string" ? [] : (look.options ?? []) })))
 	for (const { name, groups: known, options } of [...groups, ...Object.entries(reads as Record<string, { options?: string[] }>).map(([name, { options = [] }]) => ({ name, groups: {} as Record<string, string[]>, options }))]) {
 		const all = options.flatMap((option) => (option.startsWith("@") ? known[option.slice(1)]! : [option]))
-		expect([name, all.filter((option) => !/^-(#|[^-=*]\*?=?|-?[A-Za-z0-9][\w-]*=?)$/.test(option))]).toEqual([name, []])
+		expect([name, all.filter((option) => !/^-(#|[^-=*]\*?=?|-?[A-Za-z0-9][\w-]*(=\w[\w-]*|=)?)$/.test(option))]).toEqual([name, []])
 	}
 })

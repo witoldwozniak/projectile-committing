@@ -128,7 +128,7 @@ test("a link to a tool is followed", () => {
 
 test("what only looks in one way and does more in another", () => {
 	const look = (command: string) => effect(command, { gh: "look_only", chezmoi: "look_only", cf: "look_only", "pass-cli": "look_only", just: "look_only" })
-	const only = ["gh pr view 7 --json title", "gh -R a/b pr view 7", "gh pr --repo=a/b view 7", "gh pr view $N", "gh pr merge --help", "gh api repos/a/b/pulls --jq '.[].title'", "gh api --paginate repos/a/b/pulls", "cf --profile work zones list", "chezmoi source-path", "gh auth status"]
+	const only = ["gh pr view 7 --json title", "gh -R a/b pr view 7", "gh pr --repo=a/b view 7", "N=7; gh pr view $N", "gh pr merge --help", "gh api repos/a/b/pulls --jq '.[].title'", "gh api --paginate repos/a/b/pulls", "cf --profile work zones list", "chezmoi source-path", "gh auth status"]
 	for (const command of only) expect([command, look(command)]).toEqual([command, undefined])
 	const more = [
 		"gh",
@@ -136,6 +136,7 @@ test("what only looks in one way and does more in another", () => {
 		"gh auth status -t",
 		"gh auth status -at",
 		"gh auth status $X",
+		"gh pr view $N",
 		"gh auth token",
 		"gh api -X DELETE repos/a/b",
 		"gh api -iXDELETE repos/a/b",

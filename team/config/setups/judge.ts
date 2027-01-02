@@ -2,9 +2,9 @@
 // allowed, asked for or refused. This stops accidents and isn't a wall: a program that starts the tool by itself isn't
 // seen here. What can't be closed is written on the page (crates/tools).
 
-import { basename, resolve } from "node:path"
+import { basename } from "node:path"
 import known from "./known.json"
-import { type Allowed, allowed, around, type Around, leavesAlone, ownRepository, runsFrom, type Where } from "./looking.ts"
+import { type Allowed, allowed, around, type Around, filled, into, leavesAlone, ownRepository, runsFrom, type Where } from "./looking.ts"
 import { startsItself, WHY as ITSELF } from "./itself.ts"
 import { HOLE, type Word } from "./read.ts"
 import { Budget, TooLong, walk } from "./walk.ts"
@@ -254,7 +254,14 @@ function says(tool: string, reach: Reach) {
 }
 
 /** Whether a tool that is given `words` only looks, in the surroundings that its script gives it. */
-export function looks(tool: string, words: Word[], { plain, folders }: Around, where?: Where): boolean {
+export function looks(tool: string, words: Word[], surroundings: Around, where?: Where): boolean {
+	if (words.every(({ fixed }) => fixed)) return only(tool, words, surroundings, where, false)
+	const ways = filled(words, surroundings.source ?? "")
+	return ways.length > 0 && ways.every((way) => only(tool, way, surroundings, where, true))
+}
+
+/** The same for words that are certain. `sets`: some of them come from variables. */
+function only(tool: string, words: Word[], { plain, folders }: Around, where: Where | undefined, sets: boolean): boolean {
 	const about = KNOWN.find(({ name }) => name === tool)
 	if (!about || !plain || words.length === 0) return false
 	if (about.runs && (!folders || folders.some((folder) => runsFrom(folder, about.runs!)))) return false
@@ -264,14 +271,19 @@ export function looks(tool: string, words: Word[], { plain, folders }: Around, w
 	if (tool === "git") {
 		// Behind its command, `-C` is an option of that.
 		let places = folders
-		for (; rest[0]?.text === "-C"; rest = rest.slice(2)) {
-			if (!rest[0].fixed || !rest[1]?.fixed || rest[1].text.startsWith("~")) return false
-			places = places?.map((folder) => resolve(folder, rest[1]!.text))
+		while (rest[0]?.text === "-C" || rest[0]?.text === "--no-pager") {
+			if (rest[0].text === "-C") {
+				const to = rest[1]?.text
+				const next = to === undefined ? undefined : places?.map((folder) => into(folder, to))
+				if (!next?.every((folder) => folder !== undefined)) return false
+				places = next
+			}
+			rest = rest.slice(rest[0].text === "-C" ? 2 : 1)
 		}
 		if (/^(--version|version)$/.test(rest[0]?.text ?? "")) places = []
 		if (!where || !places?.every((folder) => ownRepository(folder, where.directory))) return false
 	} else {
-		for (const [option, fits] of Object.entries(about.fits ?? {})) if (!valuesOf(words, option).every(({ text, fixed }) => !fixed || new RegExp(fits).test(text))) return false
+		for (const [option, fits] of Object.entries(about.fits ?? {})) if (!valuesOf(words, option).every(({ text }) => new RegExp(fits).test(text))) return false
 		rest = withoutValues(words, about.values ?? [])
 	}
 	if (about.elsewhere && words.some(({ text }) => new RegExp(about.elsewhere!, "i").test(text.replace(/^--?[\w-]+=/, "")))) return false
@@ -279,7 +291,8 @@ export function looks(tool: string, words: Word[], { plain, folders }: Around, w
 	return about.looks.some((look) => {
 		const { words: start, ...allows } = typeof look === "string" ? { words: look, upto: 0 } : look
 		const path = start.split(" ")
-		return path.every((part, index) => spoken[index]?.fixed && spoken[index]!.text === part) && allowed(spoken.slice(path.length), allows, about.options)
+		if (sets && !("sets" in allows && allows.sets)) return false
+		return path.every((part, index) => spoken[index]?.text === part) && allowed(spoken.slice(path.length), allows, about.options)
 	})
 }
 
