@@ -52,7 +52,7 @@ test("only the coordinator starts tasks, and only for the two roles that are rea
 	const allowed = (action: string, resource: string) => [...roles.keys()].filter((role) => may(role, action, resource))
 	for (const role of ["builder", "reviewer"]) expect(allowed("task_start", role)).toEqual(["coordinator"])
 	for (const role of ["coordinator", "general", "build"]) expect(allowed("task_start", role)).toEqual([])
-	for (const tool of ["task_go_on", "task_undo", "project_report"]) expect(allowed(tool, "*")).toEqual(["coordinator"])
+	for (const tool of ["task_go_on", "task_undo", "project_report", "usage_look"]) expect(allowed(tool, "*")).toEqual(["coordinator"])
 	for (const role of ["coordinator", "builder", "reviewer"]) for (const tool of ["task_list", "message_send"]) expect([role, tool, may(role, tool, "*")]).toEqual([role, tool, true])
 	for (const role of ["builder", "reviewer"]) expect([role, may(role, "task_end", "*")]).toEqual([role, true])
 })

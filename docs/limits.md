@@ -38,6 +38,9 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 - An agent that takes a task up itself right after your start can choose or replace its role, model and place without a
   warning, such as the project's own folder in place of a worktree. The same goes for a task that was taken up while no
   window was open. Its rights, its goal and its check are always said beside the buttons to start and to stop it.
+- What the Coordinator reads of your limits can be up to five minutes old, and it says how old it is. When a limit can't be read, it gets
+  the reason only in the app's own words, because those of Claude's or ChatGPT's program may name your account. The page Usage has
+  the others.
 - Where an agent runs commands without a question, an attempt in a duel can also write into the worktrees of the others. The
   comparison shows that as the work of the one whose worktree it is, and nothing says so.
 
@@ -45,7 +48,7 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 
 - An agent that reads a terminal you share gets at most its newest 1000 lines or 40 kB at once. When you type in another terminal
   of the same conversation at that moment, it may have to try again. What it has read stays in the conversation after you stop
-  sharing. Should the window crash, the terminal is private again after half a minute at most.
+  sharing, also when you shared it by mistake and took that back with the next click. Should the window crash, the terminal is private again after half a minute at most.
 - Sharing decides what the agent's tool for terminals gives it. The commands that an agent runs are programs of yours, and what those
   could do is in ["Before you trust it"](../README.md#before-you-trust-it).
 - A PDF that needs a password isn't opened, and the text of a scan isn't recognized.

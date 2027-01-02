@@ -1,0 +1,33 @@
+{
+  "about": "What was made in this folder and can be opened again, the one that was changed last first. `looking`: the search goes on, and the window asks again in a moment. `more`: not all of them are here.",
+  "request": {
+    "method": "POST",
+    "path": "/api/rpc/command-center.canvas/recent?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
+    "body": {
+      "input": {}
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "output": {
+        "files": [
+          {
+            "path": ".projectile/new/Harbor.excalidraw",
+            "name": "Harbor",
+            "kind": "whiteboard",
+            "changed": 1800000120000
+          },
+          {
+            "path": "docs/costs.sheet.json",
+            "name": "costs",
+            "kind": "sheet",
+            "changed": 1800000060000
+          }
+        ],
+        "looking": false,
+        "more": false
+      }
+    }
+  }
+}

@@ -39,6 +39,8 @@ pub enum Said {
     Talks(bool),
     /// The user chose one of a note's `choices`.
     Chose { key: String, choice: String },
+    /// Wants to know what is used of the limits, and gets [`Told::Looked`]. The plugin in `team/config/usage` says it.
+    Limits,
     /// A phone was paired. The program for phones says it, again and again until it reads [`Told::Paired`]. `id` names the
     /// pairing and is never used again.
     Paired { id: String, name: String, at: Time },
@@ -79,12 +81,32 @@ pub enum Told {
     /// What was found the last time it was looked for.
     Versions(Versions),
     Limits(Vec<Plan>),
+    /// The answer to [`Said::Limits`]. Only the one that said it is told.
+    Looked(Looked),
     /// The pairing with this id is kept, and the user will be asked. Only the one that said it is told.
     Paired(String),
     /// What is wrong with this program now, in words for the user. Empty when all is well.
     Problems(Vec<String>),
     /// The same, with what each is about. It comes right after them: a window from before it knows only the words.
     Wrong(Vec<Problem>),
+}
+
+/// What is known of the limits, how old that is, and what couldn't be read.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Looked {
+    /// `None`: they were never read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plans: Option<Vec<Plan>>,
+    /// How long ago `plans` were read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub age: Option<Time>,
+    /// Why some plans aren't among them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<String>,
+    /// Why nothing could be read since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -443,8 +465,8 @@ mod tests {
             }
             lines.len()
         }
-        assert_eq!(same::<Said>(include_str!("../format/said.json")), 5);
-        assert_eq!(same::<Told>(include_str!("../format/told.json")), 10);
+        assert_eq!(same::<Said>(include_str!("../format/said.json")), 6);
+        assert_eq!(same::<Told>(include_str!("../format/told.json")), 11);
         let newer: Problem = serde_json::from_str(r#"{"about": "weather", "words": "Rain"}"#).unwrap();
         assert_eq!(newer.about, About::Other);
     }

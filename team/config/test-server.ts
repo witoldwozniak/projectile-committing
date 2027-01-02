@@ -5,14 +5,15 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { mustRun, onFreePort } from "../test-port.ts"
 
-const PLUGINS = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.links", "projectile-committing.claude-names", "projectile-committing.setups", "projectile-committing.tasks"]
+const PLUGINS = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.links", "projectile-committing.claude-names", "projectile-committing.usage", "projectile-committing.setups", "projectile-committing.tasks"]
 const headers = { authorization: `Basic ${btoa("opencode:test")}`, "content-type": "application/json" }
 
 export class TestServer {
 	private constructor(
 		readonly home: string,
-		readonly url: string,
-		private readonly process: Bun.Subprocess,
+		readonly port: number,
+		private process: Bun.Subprocess,
+		private readonly settings?: object,
 	) {}
 
 	/** `settings` come on top of those in this folder, such as a stand-in for a model. */
@@ -22,8 +23,25 @@ export class TestServer {
 
 	static async #startOn(port: number, settings?: object): Promise<TestServer> {
 		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-test-")))
-		const log = join(home, "server.log")
-		const child = Bun.spawn([join(import.meta.dir, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--port", String(port)], {
+		const server = new TestServer(home, port, TestServer.#spawn(home, port, settings), settings)
+		await server.#isThere()
+		return server
+	}
+
+	get url() {
+		return `http://127.0.0.1:${this.port}`
+	}
+
+	/** As after a crash: nothing has time to end well. It has the same home again, and the same port. */
+	async killAndStart() {
+		this.process.kill("SIGKILL")
+		await this.process.exited
+		this.process = TestServer.#spawn(this.home, this.port, this.settings)
+		await this.#isThere()
+	}
+
+	static #spawn(home: string, port: number, settings?: object): Bun.Subprocess {
+		return Bun.spawn([join(import.meta.dir, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--port", String(port)], {
 			cwd: home,
 			env: {
 				PATH: process.env.PATH,
@@ -37,28 +55,31 @@ export class TestServer {
 				...(settings && { OPENCODE_CONFIG_CONTENT: JSON.stringify(settings) }),
 			},
 			stdout: "ignore",
-			stderr: Bun.file(log),
+			stderr: Bun.file(join(home, "server.log")),
 		})
-		const server = new TestServer(home, `http://127.0.0.1:${port}`, child)
+	}
+
+	/** Waits until it has loaded the roles and the plugins. */
+	async #isThere() {
 		let last: unknown
 		for (let tries = 0; tries < 100; tries++) {
 			try {
-				mustRun(child, port, () => readFileSync(log, "utf8"))
+				mustRun(this.process, this.port, () => readFileSync(join(this.home, "server.log"), "utf8"))
 			} catch (problem) {
-				await server.stop()
+				await this.stop()
 				throw problem
 			}
 			try {
-				const plugins = await server.list("plugin")
+				const plugins = await this.list("plugin")
 				const active = PLUGINS.filter((id) => plugins.some((plugin) => plugin.id === id && plugin.state.status === "active"))
-				if (active.length === PLUGINS.length && (await server.list("agent")).some((agent) => agent.id === "coordinator")) return server
+				if (active.length === PLUGINS.length && (await this.list("agent")).some((agent) => agent.id === "coordinator")) return
 				last = `Only these plugins are active: ${active.join(", ")}`
 			} catch (problem) {
 				last = problem
 			}
 			await Bun.sleep(200)
 		}
-		await server.stop()
+		await this.stop()
 		throw new Error(`OpenCode doesn't load the roles and the plugins. ${last}`)
 	}
 

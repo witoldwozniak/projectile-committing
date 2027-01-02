@@ -2,7 +2,7 @@
 // agent changes that of its own conversation or thread with the tools below. The window reads it, and changes it for the
 // user, over the RPC. How it is laid out is in layout.ts, which files it shows in files.ts, and which ones the user types in
 // in typing.ts. New files, which go to a trash after their conversation, are in trash.ts. Which terminals the user shares with
-// the agent is in shares.ts.
+// the agent is in shares.ts, and which files it offers to open again in recent.ts.
 
 import type { Plugin } from "@opencode/plugin"
 import type { Rule } from "../setups/denied.ts"
@@ -13,6 +13,7 @@ import { inside } from "./files.ts"
 import kinds from "./kinds.json"
 import { type Canvas, close, describe, found, type Item, move, open, Refusal, resize, show, type Tab, tabOf, tabs } from "./layout.ts"
 import { hasTab, HIGHEST, LINES, MOST_LINES, newest, Shares, told as toldOf } from "./shares.ts"
+import { Recent } from "./recent.ts"
 import { Store } from "./store.ts"
 import { Trash } from "./trash.ts"
 import { Typing } from "./typing.ts"
@@ -44,6 +45,7 @@ const RPC = {
 		typing: { input: { ...object({ session: text, until: { type: "integer" } }), properties: { session: text, until: { type: "integer" }, path: text, tab: text } }, output: layout, errors: refused },
 		keep: { input: object({ session: text, path: text }), output: object({ path: text }), errors: refused },
 		trash: { input: object({}), output: object({ folder: text, days: { type: "number" }, files: { type: "array" }, new: { type: "array" } }) },
+		recent: { input: object({}), output: object({ files: { type: "array" }, looking: { type: "boolean" }, more: { type: "boolean" } }) },
 		told: { input: object({ ids: { type: "array", items: text } }), output: object({ folder: text, days: { type: "number" }, files: { type: "array" }, new: { type: "array" } }) },
 		delete: { input: object({ path: text }), output: object({ id: text }), errors: refused },
 		rename: { input: object({ session: text, path: text, name: text }), output: object({ path: text }), errors: refused },
@@ -117,6 +119,7 @@ const plugin: Plugin.Plugin = {
 		if (typeof days !== "number" || !(days > 0)) throw new Error('canvas: the option "trash_days" is a number above 0, how many days a file stays in the trash')
 		const { directory, project } = ctx.location
 		const typing = new Typing()
+		const recent = new Recent(directory, ctx.storage)
 
 		// A caller hears why it was refused. Anything else is a defect here, and OpenCode logs it.
 		type Failures = { error: (type: "refused", message: string, data: object) => unknown }
@@ -184,7 +187,10 @@ const plugin: Plugin.Plugin = {
 				const { session, path, tab, until } = input as { session: string; path?: string; tab?: string; until: number }
 				const hold = async () => {
 					if ((path === undefined) === (tab === undefined)) throw new Refusal("What the user types in is either a file or a tab.")
-					if (path !== undefined) await typing.set(directory, path, until)
+					if (path !== undefined) {
+						await typing.set(directory, path, until)
+						if (until > Date.now()) await recent.shown(path)
+					}
 					else typing.setTab(session, tab!, until)
 					return store.read(session)
 				}
@@ -199,6 +205,7 @@ const plugin: Plugin.Plugin = {
 				return told(keep(session, path).then((path) => ({ path })), failures)
 			},
 			trash: () => trash.list(),
+			recent: () => recent.list(),
 			told: async (input) => {
 				await trash.told((input as { ids: string[] }).ids)
 				return trash.list()
@@ -308,11 +315,13 @@ const plugin: Plugin.Plugin = {
 		const keep = async (by: string, path: string, as?: string) => {
 			const from = await inside(directory, path)
 			const to = await trash.keep(from, as)
+			await recent.shown(to)
 			await follow(by, from, to)
 			return to
 		}
 		/** `from` is `to` now, on every display that has it or something in it. */
 		const follow = async (by: string, from: string, to: string) => {
+			await recent.renamed(from, to)
 			for (const id of await store.showingIn(from)) if (id === by || (await session(id))?.location.directory === directory) await store.rename(id, from, to)
 		}
 
@@ -384,6 +393,7 @@ const plugin: Plugin.Plugin = {
 				if (typing.hasTab(session, id) || (item.kind === "file" && (await typing.has(directory, item.path)))) typed.add(id)
 			const changed = (canvas: Canvas) => how(canvas, { by: "agent", typed, limit })
 			const canvas = await (item ? shown(session, item, changed) : store.change(session, changed))
+			if (item?.kind === "file") await recent.shown(item.path)
 			const waits = typed.size > 0 ? ` The user is in tab ${[...typed].join(" and ")}, which stays in front until they leave it.` : ""
 			return describe(canvas, shares.of(session)) + waits
 		}
@@ -555,6 +565,9 @@ const plugin: Plugin.Plugin = {
 			.catch((problem) => {
 				if (!closing.signal.aborted) console.error("canvas: canvases of conversations deleted earlier may stay:", problem)
 			})
+		recent.forgetGone().catch((problem) => {
+			if (!closing.signal.aborted) console.error("canvas: what was shown in folders that are gone may stay:", problem)
+		})
 		void sweep()
 		return () => {
 			closing.abort()

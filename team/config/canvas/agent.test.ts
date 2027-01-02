@@ -112,6 +112,15 @@ test("an agent asks for one thing that is there", async () => {
 	await expect(show({ thread: "ses_gone" })).rejects.toThrow("There is no session")
 })
 
+test("a document that an agent showed is offered again, and one that the user only looked at isn't", async () => {
+	await show({ file: "docs/guide.md" })
+	await show({ file: "map.svg" })
+	await window("show", { item: { kind: "file", path: "docs/rooms.md" }, beside: false })
+	await tools.get("canvas_close")!({})
+	const { files } = (await window("recent", {})) as unknown as { files: { path: string }[] }
+	expect(files.map(({ path }) => path)).toEqual(["docs/guide.md"])
+})
+
 test("a tab keeps its terminal, whatever another one calls itself", async () => {
 	await window("show", { item: { kind: "terminal", name: "Bank" }, beside: false })
 	await window("terminal", { tab: "1", id: "pty_1" })

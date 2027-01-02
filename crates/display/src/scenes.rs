@@ -27,6 +27,9 @@ impl DisplayHost for Window {
     fn waker(&self) -> Waker {
         std::sync::Arc::new(|| {})
     }
+    fn writes(&self) -> bool {
+        !self.kept.contains_key(READS_ONLY)
+    }
     fn open_outside(&mut self, address: &str, _: &mut Tx) {
         self.done.push(host::Done::Followed(address.to_owned(), true));
     }
@@ -209,6 +212,15 @@ fn serve(s: &mut Window) {
                     ];
                     Update::Changes { ticket, changes }
                 }
+                // Without the scenes of "Recent", nothing was made.
+                Command::Display { session, method, .. } if method == "recent" => {
+                    let made = s.kept.get(MADE).cloned().unwrap_or_else(|| json!([]));
+                    let answer = match made {
+                        serde_json::Value::String(why) => Err(types::agents::DisplayRefusal::Failed(why)),
+                        files => Ok(json!({"files": files, "looking": false, "more": false})),
+                    };
+                    Update::Display { ticket: Some(ticket), session, answer }
+                }
                 Command::Terminals { session } => {
                     let terminals = vec![Terminal {
                         id: "pty_1".into(),
@@ -224,6 +236,90 @@ fn serve(s: &mut Window) {
             hear(s, &update, &mut Tx::default());
         }
     }
+}
+
+/// Under which name a window says that nothing can be changed in it, as on the phone.
+const READS_ONLY: &str = "reads only";
+
+/// Under which name a scene keeps what was made in its project, as the plugin lists it, or why that isn't known.
+const MADE: &str = "made";
+
+/// What was made, each with how many minutes ago it was changed.
+const FILES: [(&str, &str, &str, i64); 8] = [
+    (".projectile/new/Whiteboard 2.excalidraw", "Whiteboard 2", "whiteboard", 4),
+    ("docs/The first room.slides.html", "The first room", "presentation", 130),
+    (
+        ".projectile/new/What the keeper wrote down in the long winter.md",
+        "What the keeper wrote down in the long winter",
+        "document",
+        1_500,
+    ),
+    ("docs/lamps.sheet.json", "lamps", "sheet", 4_500),
+    ("docs/stairs.blend", "stairs", "3D build", 13_000),
+    ("docs/door.design.html", "door", "design", 29_000),
+    ("docs/rooms.csv", "rooms", "table of data", 43_000),
+    ("docs/harbor.excalidraw", "harbor", "whiteboard", 200_000),
+];
+
+/// The window `s` in a project where the first `count` of them were made.
+fn with_made(s: &mut Window, count: usize) {
+    let file = |(path, name, kind, past): &(&str, &str, &str, i64)| json!({"path": path, "name": name, "kind": kind, "changed": s.now - past * 60_000});
+    let files: Vec<_> = FILES.iter().take(count).map(file).collect();
+    s.kept.insert(MADE.into(), json!(files));
+    s.part.recent.gap();
+    serve(s);
+}
+
+/// Something was made, a thread works and another one needs the user.
+fn recent(look: Look) -> Window {
+    let mut stage = shows(look, &[]);
+    with_made(&mut stage, FILES.len());
+    at_work(&mut stage);
+    stage
+}
+
+fn at_work(stage: &mut Window) {
+    let thread = |id: &str, title: &str| {
+        let (id, title, parent) = (id.into(), title.into(), Some(ROOT.to_owned()));
+        Update::Session(Box::new(types::Session {
+            id,
+            title,
+            parent,
+            directory: "/work/lighthouse".into(),
+            ..Default::default()
+        }))
+    };
+    let ask = types::Ask::Approval(types::Approval::default());
+    let asked = types::Request { id: "per_stairs".into(), session: Some("ses_stairs".into()), directory: None, ask };
+    let works = Update::Works { session: "ses_lamp".into(), works: true };
+    for update in
+        [thread("ses_stairs", "count-the-stairs"), thread("ses_lamp", "mend-the-lamp"), works, Update::Asked(asked)]
+    {
+        stage.hear(update);
+    }
+}
+
+/// The same above a document.
+fn recent_plus(look: Look) -> Window {
+    let mut stage = plus(look);
+    with_made(&mut stage, FILES.len());
+    at_work(&mut stage);
+    stage
+}
+
+/// All of many, and somebody looks for one.
+fn recent_all(look: Look, words: &str) -> Window {
+    let mut stage = shows(look, &[]);
+    let file = |at: i64| {
+        let (_, _, kind, _) = FILES[at as usize % FILES.len()];
+        json!({"path": format!("docs/Room {at}"), "name": format!("Room {at}"), "kind": kind, "changed": stage.now - at * 5_000_000})
+    };
+    let files: Vec<_> = (1..=300).map(file).collect();
+    stage.kept.insert(MADE.into(), json!(files));
+    stage.part.recent.gap();
+    serve(&mut stage);
+    stage.part.recent.shows_all(ROOT, words);
+    stage
 }
 
 /// A window whose display has these items, on one side or on two. A `true` is in front.
@@ -259,6 +355,15 @@ fn hears_shared(s: &mut Window, revision: u64, wanted: Option<u64>) {
     hear(s, &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) }, &mut Tx::default());
 }
 
+/// The user shared the terminal, and the plugin hasn't answered yet.
+fn sharing_terminal(look: Look) -> Window {
+    let mut stage = one(look, Item::Terminal { name: "Terminal 1".into(), id: Some("pty_1".into()) });
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::share::start(&mut stage, &(ROOT.into(), "pty_1".into()));
+    serve(&mut stage);
+    stage
+}
+
 /// The agent of the conversation can read the terminal.
 fn shared_terminal(look: Look) -> Window {
     let mut stage = one(look, Item::Terminal { name: "Terminal 1".into(), id: Some("pty_1".into()) });
@@ -266,16 +371,6 @@ fn shared_terminal(look: Look) -> Window {
     serve(&mut stage);
     stage
 }
-
-/// The user reads what sharing means.
-#[cfg(not(target_arch = "wasm32"))]
-fn asks_to_share(look: Look) -> Window {
-    let mut stage = one(look, Item::Terminal { name: "Terminal 1".into(), id: Some("pty_1".into()) });
-    share::ask_first(&mut stage, "pty_1");
-    stage
-}
-#[cfg(target_arch = "wasm32")]
-use shared_terminal as asks_to_share;
 
 fn no_plugin(look: Look) -> Window {
     let mut stage = shows(look, &[]);
@@ -749,13 +844,19 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new(
-            "display/terminal-share",
-            "What the agent gets, before a terminal is shared",
-            ONE,
-            asks_to_share,
+            "display/terminal-narrow",
+            "The same with little room",
+            NARROW,
+            |look| one(look, Item::Terminal { name: "Terminal 1".into(), id: None }),
             draw,
         ),
-        Scene::new("display/terminal-share-narrow", "The same with little room", NARROW, asks_to_share, draw),
+        Scene::new(
+            "display/terminal-sharing",
+            "A terminal right after the click that shares it",
+            ONE,
+            sharing_terminal,
+            draw,
+        ),
         Scene::new("display/terminal-shared", "A terminal that the agent can read", ONE, shared_terminal, draw),
         Scene::new("display/terminal-shared-narrow", "The same with little room", NARROW, shared_terminal, draw),
         Scene::new("display/web", "A web page, with a picture in place of the browser", ONE, page, draw),
@@ -778,6 +879,18 @@ pub fn scenes() -> Vec<Scene> {
         ),
         Scene::new("display/empty", "Nothing yet, and what can be opened", WIDE, |look| shows(look, &[]), draw),
         Scene::new("display/empty-narrow", "The same in a narrow window", NARROW, |look| shows(look, &[]), draw),
+        Scene::new("display/recent", "What was made before, to open it again", (900.0, 1100.0), recent, draw),
+        Scene::new("display/recent-narrow", "The same in a narrow window", (320.0, 1100.0), recent, draw),
+        Scene::new("display/recent-plus", "The same above a document", WIDE, recent_plus, draw),
+        Scene::new("display/recent-plus-narrow", "The same in a narrow window", NARROW, recent_plus, draw),
+        Scene::new("display/recent-all", "All of many", WIDE, |look| recent_all(look, ""), draw),
+        Scene::new(
+            "display/recent-found",
+            "One of many is looked for",
+            WIDE,
+            |look| recent_all(look, "room 16 white"),
+            draw,
+        ),
         Scene::new("display/plus", "What can be opened, above a document", WIDE, plus, draw),
         Scene::new("display/plus-narrow", "The same in a narrow window", NARROW, plus, draw),
         Scene::new("display/busy", "Terminals run, and something isn't saved", WIDE, busy, draw),

@@ -181,8 +181,6 @@ pub struct Look {
     /// The line where new messages begin.
     pub news: Color,
     pub tints: [Tint; 8],
-    /// The color of each [`Kind`] of file, in their order.
-    pub kinds: [Color; Kind::ALL.len()],
     /// How tall a row in a list and a button are: [`size::ROW`], or [`size::TOUCH`] on the phone.
     pub row: f32,
     /// The same for a button with only a picture on it.
@@ -227,7 +225,6 @@ impl Look {
             ]
             .map(|(fill, name)| Tint { fill: Color::srgb(fill), name: Color::srgb(name) }),
             // Document, slides, design, sheet, data, whiteboard, 3D build.
-            kinds: [0x6aa9f4, 0xf0974a, 0xb095f5, 0x62c486, 0xf07f83, 0xe884b5, 0xcfa070].map(Color::srgb),
             row: size::ROW,
             icon: size::BUTTON,
         }
@@ -248,7 +245,6 @@ impl Look {
             link: Color::srgb(0x70b6f6),
             done: Color::srgb(0x5fc487),
             tints: dark.tints.map(|tint| Tint { name: tint.name.mix(Color::WHITE, 0.15), ..tint }),
-            kinds: dark.kinds.map(|color| color.mix(Color::WHITE, 0.15)),
             ..dark
         }
     }
@@ -264,10 +260,6 @@ impl Look {
             .bytes()
             .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
         self.tints[(sum >> 32) as usize % self.tints.len()]
-    }
-
-    pub fn kind(&self, kind: Kind) -> Color {
-        self.kinds[kind as usize]
     }
 
     /// Rune's own parts (text areas, menus, Markdown, diffs) in these colors and corners.
