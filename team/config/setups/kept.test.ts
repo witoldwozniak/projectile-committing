@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Reach, reaches } from "./judge.ts"
 import { Kept, markOf, stricter } from "./kept.ts"
-import { holds, type Setups, understood } from "./setup.ts"
+import { AGENTS_TOKEN, holds, type Setups, understood } from "./setup.ts"
 
 let folder: string
 beforeEach(() => void (folder = mkdtempSync(join(tmpdir(), "projectile-committing-kept-"))))
@@ -64,6 +64,8 @@ test("a program that writes the file and the storage while the server runs chang
 	await kept.look(keeps)
 	const next = await server(keeps)
 	expect([next.far(), next.kept.allows("/a/.envrc", Buffer.from("x")), there().general.tools.gh]).toEqual(["never", false, "never"])
+	put({ ...gh("never"), agents_token: "pass://Other/agents/token" })
+	expect([next.kept.setups().agents_token, (await server(keeps)).kept.setups().agents_token]).toEqual([AGENTS_TOKEN, AGENTS_TOKEN])
 })
 
 test("while the server runs, only the window changes what counts", async () => {

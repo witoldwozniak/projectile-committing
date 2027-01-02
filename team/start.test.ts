@@ -1307,6 +1307,7 @@ const silentServer = () =>
 			if (url.includes("/take_sign_in") && calls++ < 2) return Response.json({ type: "rpc.unavailable" }, { status: 503 })
 			if (url.includes("/take_sign_in")) return require("node:fs").writeFileSync(process.env.HOME + "/handed", await request.text()), Response.json({})
 			if (url.includes("/token_place")) return Response.json({ output: { place: "pass://Agents/projectile-committing-agents/token" } })
+			if (url.includes("/version") && require("node:fs").existsSync(process.env.HOME + "/slow")) await Bun.sleep(3000)
 			if (/take_github_token|expect_token|version/.test(url)) return Response.json({})
 			const found = answer(new URL(url).pathname)
 			return found ? Response.json({ data: found }) : new Response("busy", { status: 503 })
@@ -1337,6 +1338,20 @@ test("the agents' token is handed over again while the plugin still starts", asy
 	await until("the window", () => windows().length === 1)
 	await until("the token", () => written("handed") !== "")
 	expect(JSON.parse(written("handed"))).toEqual({ input: { token: "pst_agents::KEY", agents: "- lamps\n" } })
+	expect(written("problems")).toBe("")
+})
+
+test("a team whose input has ended opens its window and runs until that closes, also when the server is slow to say which tokens it has", async () => {
+	silentServer()
+	writeFileSync(join(home, "slow"), "")
+	const team = start()
+	;(team.stdin as Bun.FileSink).end()
+	await until("the window", () => windows().length === 1)
+	await Bun.sleep(1500)
+	expect(team.exitCode).toBeNull()
+	expect(commandOf(String(pids()[0]))).not.toBe("")
+	writeFileSync(join(home, "close"), "")
+	expect(await team.exited).toBe(0)
 	expect(written("problems")).toBe("")
 })
 

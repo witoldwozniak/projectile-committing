@@ -189,7 +189,16 @@ export class Tokens {
 					this.around.changed()
 					return
 				}
-				if ("found" in read) await this.#took(which, read.found)
+				if ("found" in read) {
+					try {
+						await this.#took(which, read.found)
+					} catch (problem) {
+						if (isOver()) return
+						console.error(`What Proton Pass keeps can't be handed over: ${problem}`)
+						// The next one is still asked for.
+						if (this.#missing.has(which)) await this.#set(which, { stands: "none", says: WITHOUT[which](words(problem)), again: true })
+					}
+				}
 				// The one that counted before still does.
 				else if (this.#missing.has(which)) {
 					await this.#set(which, read)
@@ -198,11 +207,6 @@ export class Tokens {
 				}
 				this.around.changed()
 			}
-		} catch (problem) {
-			if (isOver()) return
-			console.error(`The tokens that Proton Pass keeps can't be handed over: ${problem}`)
-			for (const which of wanted) if (this.#missing.get(which)?.stands === "comes") await this.#set(which, { stands: "none", says: WITHOUT[which](words(problem)), again: true })
-			this.around.changed()
 		} finally {
 			clearTimeout(slow)
 			if (this.#asking === asking) {
@@ -214,7 +218,7 @@ export class Tokens {
 
 	async #took(which: Which, found: Found) {
 		// The user may have saved a newer one on a page while this one was read.
-		const newer = !this.#found[which] && (await this.#has()).includes(which)
+		const newer = this.#missing.has(which) && (await this.#has()).includes(which)
 		this.#found[which] = found
 		// The next one gets it as soon as it is ready.
 		if (!this.#serves) return

@@ -66,6 +66,9 @@ test("whatever goes wrong while a token is handed over ends in words, the server
 		await tokens.serves(false)
 		await until(() => line()?.says.includes(problem.message) === true)
 		expect(line()).toMatchObject({ again: true, trying: false })
+		// The other one is asked for all the same, and nothing wrong is said of it.
+		await until(() => calls.some(({ method }) => method === "take_sign_in"))
+		expect(line()?.says).not.toContain("Projects can't use secrets")
 		expect(calls.filter(({ method, input }) => method === "expect_token" && input.which === "github").at(-1)?.input.stands).toBe("none")
 		works = true
 		await Bun.sleep(1100)
@@ -76,6 +79,25 @@ test("whatever goes wrong while a token is handed over ends in words, the server
 		await tokens.serves(true)
 		expect(calls.slice(0, 2).map(({ method }) => method)).toEqual(["take_github_token", "take_sign_in"])
 	}
+})
+
+test("a token that the user saved after one couldn't be handed over isn't replaced by an older one", async () => {
+	let [works, saved] = [true, false]
+	const { tokens, calls, until, line } = team((method) => {
+		if (method === "take_github_token" && !works) throw new TypeError("Unable to connect.")
+		if (method === "version") return { output: { github: saved } }
+	})
+	await tokens.serves(false)
+	await until(() => line() === null)
+	works = false
+	await tokens.serves(true)
+	await until(() => line()?.says.includes("Unable to connect.") === true)
+	;[works, saved] = [true, true]
+	calls.length = 0
+	await Bun.sleep(1100)
+	tokens.again()
+	await until(() => line() === null)
+	expect(calls.filter(({ method }) => method === "take_github_token")).toEqual([])
 })
 
 test("a server that ends while it is given a token again doesn't end the team", async () => {
