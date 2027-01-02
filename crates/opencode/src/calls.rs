@@ -346,6 +346,9 @@ pub(crate) enum Why {
     Restart(Box<Note>),
 }
 
+/// What the person reads who answers a request that is gone.
+const GONE: &str = "This doesn't wait any more: it was answered elsewhere, or denied because nobody answered in time.";
+
 /// What came back.
 pub(crate) enum Heard {
     Update(Update),
@@ -794,7 +797,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             let told = Heard::Answered { request, taken };
             let answered = match &sent {
                 Err(error) if error.status() == Some(404) && !error.is_session_not_found() => {
-                    vec![refused(ticket, Refusal::Failed("This was answered elsewhere.".into()))]
+                    vec![refused(ticket, Refusal::Failed(GONE.into()))]
                 }
                 _ => done(ticket, sent),
             };
@@ -2091,9 +2094,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_request_that_is_gone_was_answered_elsewhere() {
+    fn a_request_that_is_gone_says_why_that_can_be() {
         let gone = json!({"_tag": "PermissionNotFoundError", "message": "Permission request not found"});
-        for (status, why, known) in [(404, Some("This was answered elsewhere."), Some(false)), (500, None, None)] {
+        for (status, why, known) in [(404, Some(GONE), Some(false)), (500, None, None)] {
             let gone = gone.clone();
             let (server, asked) = played(move |_, _| Some((status, gone.clone())));
             let (mut calls, heard) = connect(server, None, Arc::new(|| {}));

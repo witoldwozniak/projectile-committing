@@ -420,7 +420,7 @@ The plugin for tasks (`team/config/tasks/lapses.ts`) denies a request for permis
 request counts without that too. The answer is `told` in `tasks/requests.json`: `waits` has
 each request with the time at which it is denied, in milliseconds since 1970, and `denied` those that were, until the user
 answers. `root` is the conversation that goes on, and `session` the one that asked, which can be a subagent of it. `about` is all that
-the step does. Without `same`, a yes has the agent ask once more. The event `rpc.projectile-committing.tasks.requests` brings the
+the step does, and `folder` where it would have run. Without `same`, a yes has the agent ask once more. The event `rpc.projectile-committing.tasks.requests` brings the
 same whenever it changes. The method `answer` takes the `id` of one and `allow`, answers like `requests`, and refuses with a
 reason when it was answered already or the agent can't go on. Agents have no way to these calls, which need the server's password.
 

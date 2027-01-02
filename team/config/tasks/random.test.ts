@@ -623,7 +623,7 @@ test("a Worker whose request nobody answered waits for its command first, and th
 		try {
 			const { fake, told, heard, session } = one
 			const state = () => fake.records.records.get(one.task)!.fields.state
-			const denied = { id: "per_1", session, root: session, action: "shell", about: "git push", why: "", at: 1, same: true }
+			const denied = { id: "per_1", session, root: session, action: "shell", folder, about: "git push", why: "", at: 1, same: true }
 			fake.manager.lapses.open = async (root) => (root === session ? [denied] : [])
 			await one.stops()
 			one.minutes(59)
@@ -646,6 +646,29 @@ test("a Worker whose request nobody answered waits for its command first, and th
 			expect([told.length, state()]).toEqual([0, "needs_user"])
 			// The Coordinator hears of it once.
 			expect(heard.filter((text) => text.includes("waits for the user, who is away"))).toHaveLength(1)
+		} finally {
+			await one.stop()
+		}
+	}
+})
+
+test("a Worker that said it failed hears a late no too, and goes on to end its task", async () => {
+	for (const says of ["failed", "needs_user"] as const) {
+		const one = await resting(`no after ${says}`)
+		try {
+			const { fake, session } = one
+			const state = () => fake.records.records.get(one.task)!.fields.state
+			const denied = { id: "per_1", session, root: session, action: "shell", folder, about: "git push", why: "", at: 1, same: true }
+			let open = [denied]
+			fake.manager.lapses.open = async () => open
+			await fake.manager.end(session, says, "Nobody let me push. What now?", undefined, [])
+			expect(state()).toBe("needs_user")
+			const wakes: boolean[] = []
+			fake.manager.harness.tell = async (to, _id, text, _label, pass) => void (to === session && text.includes("says no to") && wakes.push(pass !== undefined))
+			open = []
+			await fake.manager.lapses.around.decided(session, denied, false, false)
+			// A question of its own still waits for an answer.
+			expect([wakes, state()]).toEqual(says === "failed" ? [[true], "working"] : [[false], "needs_user"])
 		} finally {
 			await one.stop()
 		}

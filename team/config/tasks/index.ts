@@ -76,7 +76,7 @@ const plugin: Plugin.Plugin = {
 			},
 		})
 		// Before anything that asks.
-		await ctx.tool.hook("execute.before", ({ tool, sessionID, messageID, id, input }) => manager.lapses.begins({ sessionID, messageID, id }, tool, input))
+		await ctx.tool.hook("execute.before", ({ tool, sessionID, messageID, id, input }) => manager.lapses.begins({ sessionID, messageID, id }, tool, input, ctx.location.directory))
 		await ctx.tool.hook("execute.after", (call) => manager.lapses.ends(call))
 
 		/** Like the tools of ../pull-requests: a role that is denied one doesn't see it, and is refused when it calls it. */

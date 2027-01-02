@@ -2,8 +2,8 @@
 
 import { afterAll, beforeEach, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { homedir, tmpdir } from "node:os"
+import { join, relative } from "node:path"
 import { type Asked, type Lapsed, Lapses, Refusal, TICK_MS } from "./lapses.ts"
 
 const LIMIT = 60_000
@@ -20,6 +20,9 @@ let alone: Set<string>
 let trouble: unknown[]
 let meanwhile: (() => Promise<void>) | undefined
 let refuses: string | undefined
+/** Where conversations work that aren't in `folder`. */
+let places: Map<string, string>
+const placeOf = (session: string) => places.get(session) ?? folder
 
 const make = () =>
 	new Lapses({
@@ -27,7 +30,7 @@ const make = () =>
 		running: () => clock.running,
 		now: () => clock.day,
 		root: async (session) => session.split("/")[0]!,
-		folder: async () => folder,
+		folder: async (session) => placeOf(session),
 		deny: async (session, request, words) => {
 			await meanwhile?.()
 			if (faster.has(request)) return false
@@ -50,6 +53,7 @@ let lapses: Lapses
 beforeEach(async () => {
 	clock = { running: 0, day: 1_800_000_000_000 }
 	;[stored, denied, heard, faster, alone, trouble, meanwhile, refuses] = [new Map(), [], [], new Set(), new Set(), [], undefined, undefined]
+	places = new Map()
 	lapses = make()
 	await lapses.tick()
 })
@@ -69,7 +73,7 @@ function step(command: string, more: { session?: string; message?: string; tool?
 	const { session = "one", message = `msg_${++calls}`, tool = "shell", input = { command }, resources = [command] } = more
 	const action = more.action ?? tool
 	const call = { sessionID: session, messageID: message, id: `call_${++calls}` }
-	lapses.begins(call, tool, input)
+	lapses.begins(call, tool, input, placeOf(session))
 	return { id: `per_${calls}`, sessionID: session, action, resources, source: { messageID: message, id: call.id } }
 }
 const asks = async (...all: Parameters<typeof step>) => {
@@ -87,7 +91,7 @@ test("a request that nobody answers is denied after the time, and stands there",
 	expect(denied).toEqual([])
 	await pass(TICK_MS)
 	expect(denied).toEqual([{ session: "one/helper", request: id, words: "nobody answered 1" }])
-	expect(lapses.told()).toEqual({ waits: [], denied: [{ id, session: "one/helper", root: "one", action: "shell", about: "git push", why: "", at: clock.day, same: true }] })
+	expect(lapses.told()).toEqual({ waits: [], denied: [{ id, session: "one/helper", root: "one", action: "shell", folder, about: "git push", why: "", at: clock.day, same: true }] })
 	expect(trouble).toEqual([])
 })
 
@@ -97,6 +101,7 @@ test("the window is told what the example says", async () => {
 	const before = lapses.around
 	lapses = new Lapses({ ...before, root: async (id) => (id === session ? root : id) })
 	await lapses.tick()
+	places.set(session, told.denied[0].folder)
 	await lapses.asked({ ...step(about, { session }), id: told.denied[0].id })
 	await pass(LIMIT)
 	await lapses.asked({ ...step("bun publish", { session: "other" }), id: told.waits[0].id })
@@ -248,7 +253,150 @@ test("what isn't shown as a whole is asked about once more", async () => {
 test("everything about a step is shown, also what stands beside the command", async () => {
 	await asks("npm publish", { input: { command: "npm publish", workdir: "/elsewhere", background: true, timeout: 5 } })
 	await pass(LIMIT)
-	expect(lapses.told().denied[0]!.about).toBe('npm publish\n{"workdir":"/elsewhere","background":true}')
+	expect(lapses.told().denied[0]!).toMatchObject({ about: 'npm publish\n{"workdir":"/elsewhere","background":true}', folder: "/elsewhere" })
+	// For another tool than the shell the same names can be what it is about.
+	for (const [input, resources] of [[{ title: "Lamp", description: "It is out", timeout: 5 }, ["*"]], [{ from: "a", to: "b" }, ["a", "b"]], [{ what: "*" }, ["*"]]] as const) {
+		const { id } = await asks("", { tool: "lamp_report", input, resources: [...resources] })
+		await pass(LIMIT)
+		const { about } = lapses.told().denied.find((one) => one.id === id)!
+		expect(about).toContain(JSON.stringify(input))
+	}
+})
+
+test("a late yes counts for exactly what the user saw", async () => {
+	const elsewhere = mkdtempSync(join(tmpdir(), "projectile-committing-lapses-"))
+	try {
+		const late = async (...all: Parameters<typeof step>) => {
+			const { id } = await asks(...all)
+			await pass(LIMIT)
+			return id
+		}
+		// The agent is somewhere else before the yes, and after it.
+		let id = await late("git push")
+		places.set("one", elsewhere)
+		await lapses.answer(id, true)
+		expect(heard.at(-1)).toMatchObject({ allowed: true, same: false })
+		expect(await lapses.judge(step("git push"))).toBeUndefined()
+		places.delete("one")
+		id = await late("git push")
+		await lapses.answer(id, true)
+		expect(heard.at(-1)).toMatchObject({ allowed: true, same: true })
+		places.set("one", elsewhere)
+		expect(await lapses.judge(step("git push"))).toBeUndefined()
+		places.delete("one")
+		// It began here, and the conversation moved before it was asked about.
+		const began = step("git push")
+		places.set("one", elsewhere)
+		expect(await lapses.judge(began)).toBe("allow")
+		places.delete("one")
+		// A helper in another folder than the one that started it.
+		places.set("one/helper", elsewhere)
+		id = await late("git fetch", { session: "one/helper" })
+		expect(lapses.told().denied.at(-1)).toMatchObject({ id, folder: elsewhere, root: "one" })
+		await lapses.answer(id, true)
+		expect(heard.at(-1)).toMatchObject({ same: true })
+		expect(await lapses.judge(step("git fetch"))).toBeUndefined()
+		expect(await lapses.judge(step("git fetch", { session: "one/helper" }))).toBe("allow")
+		// Each word of a tool counts, whatever its name is.
+		const report = (description: string): Parameters<typeof step> => ["", { tool: "lamp_report", resources: ["*"], input: { description } }]
+		id = await late(...report("It is out"))
+		await lapses.answer(id, true)
+		expect(heard.at(-1)).toMatchObject({ same: true })
+		expect(await lapses.judge(step(...report("It is on")))).toBeUndefined()
+		expect(await lapses.judge(step(...report("It is out")))).toBe("allow")
+	} finally {
+		rmSync(elsewhere, { recursive: true, force: true })
+	}
+})
+
+test("in doubt the agent asks once more, and the line says so", async () => {
+	const many = Array.from({ length: 401 }, (_, at) => `w${at}`).join(" ")
+	for (let at = 0; at < 6; at++) mkdirSync(join(folder, `f${at}`), { recursive: true })
+	writeFileSync(join(folder, "large"), Buffer.alloc(4 * 1024 * 1024 + 1))
+	const unsure = ["sh *.sh", "sh go.s?", "sh $SCRIPT", "sh $(cat which)", "sh `cat which`", "sh go{1,2}.sh", "sh ~other/go.sh", "sh my\\ go.sh", 'sh g"o.sh"', "sh 'go.sh", "cd && sh go.sh", "cd - && sh go.sh", "HOME=/x sh ~/go.sh", `sh go.sh ${many}`, "ls f0 f1 f2 f3 f4 f5 && sh go.sh", "sh large"]
+	const sure = ["git push origin HEAD~1", "git commit -m 'It is done'", "cd f0 && sh go.sh", "VAR=1 sh --file=go.sh"]
+	for (const command of [...unsure, ...sure]) {
+		const { id } = await asks(command)
+		await pass(LIMIT)
+		expect([command, lapses.told().denied.find((one) => one.id === id)?.same]).toEqual([command, sure.includes(command)])
+		await lapses.answer(id, true)
+		expect([command, await lapses.judge(step(command))]).toEqual([command, sure.includes(command) ? "allow" : undefined])
+	}
+})
+
+test("a file that is named in another way is noticed too", async () => {
+	mkdirSync(join(folder, "a/b"), { recursive: true })
+	const home = relative(homedir(), folder)
+	for (const [file, command] of [["go.sh", `sh ~/${home}/go.sh`], ["go.sh", `sh $HOME/${home}/go.sh`], ["go.sh", `sh "${"$"}{HOME}/${home}/go.sh"`], ["my go.sh", 'sh "my go.sh"'], ["a/b/go.sh", "cd a && cd b && sh go.sh"]] as const) {
+		writeFileSync(join(folder, file), "echo one")
+		const { id } = await asks(command)
+		await pass(LIMIT)
+		await lapses.answer(id, true)
+		expect([command, heard.at(-1)?.same]).toEqual([command, true])
+		writeFileSync(join(folder, file), "echo two")
+		expect([command, await lapses.judge(step(command))]).toEqual([command, undefined])
+	}
+})
+
+test("no yes counts inside a script, where OpenCode names each step by the script", async () => {
+	const inside = () => {
+		const outer = step("", { tool: "execute", action: "shell", resources: ["git push"], input: { code: "both()" } })
+		return [outer, { ...outer, id: `${outer.id}_second` }] as const
+	}
+	const [first, second] = inside()
+	await lapses.asked(first)
+	await lapses.asked(second)
+	await pass(LIMIT)
+	for (const id of open()) await lapses.answer(id, true)
+	expect(heard.map(({ same }) => same)).toEqual([false, false])
+	for (const one of inside()) expect(await lapses.judge(one)).toBeUndefined()
+})
+
+test("one that comes to a message that is just being denied waits its time, or stands there as denied too", async () => {
+	const first = await asks("git push", { message: "msg_same" })
+	// While the lines are written down.
+	const { around } = lapses
+	const keep = around.keep
+	let second: Asked | undefined
+	around.keep = async (...all) => {
+		await keep(...all)
+		second ??= await asks("git fetch", { message: "msg_same" })
+	}
+	await pass(LIMIT)
+	expect([denied, open(), stored.size]).toEqual([[], [], 0])
+	await pass(LIMIT)
+	expect(open().sort()).toEqual([first.id, second!.id].sort())
+	// While OpenCode denies the others. It says of each that it was denied.
+	for (const isLate of [false, true]) {
+		const session = `other ${isLate}`
+		const other = await asks("git push", { session, message: "msg_other" })
+		let along: Asked | undefined
+		const says = async () => {
+			for (const { id } of [other, along!]) await lapses.answered(id, false)
+		}
+		meanwhile = async () => {
+			along = await asks("git fetch", { session, message: "msg_other" })
+			if (!isLate) await says()
+		}
+		await pass(LIMIT)
+		meanwhile = undefined
+		if (isLate) await says()
+		expect((await lapses.open(session)).map(({ id }) => id).sort()).toEqual([other.id, along!.id].sort())
+		expect(lapses.told().waits).toEqual([])
+		// Nobody was there, so the same again is still denied at once.
+		expect(await lapses.judge(step("git fetch", { session }))).toEqual({ deny: "nobody answered 1" })
+	}
+})
+
+test("a long request that only begins like another leaves that one's line", async () => {
+	const long = (end: string) => `echo ${"x".repeat(5000)}${end}`
+	const { id } = await asks(long("a"))
+	await pass(LIMIT)
+	await asks(long("b"))
+	expect(open()).toEqual([id])
+	lapses.back()
+	await asks(long("a"))
+	expect(open()).toEqual([])
 })
 
 test("the same again is refused at once while the user is away, and asked about when they are back", async () => {

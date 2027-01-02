@@ -106,6 +106,13 @@ fn line<H: ProjectsHost>(s: &H, one: &Denied) -> El {
         None => format!("Denied at {when}, because you didn't answer. If you allow it, the agent asks once more"),
     };
     let says = bits::note(look, says).wrap_anywhere();
+    let folder = types::unseen::name(&one.folder);
+    let place = match s.store().session(&one.root) {
+        Some(root) if *root.directory != *one.folder => {
+            bits::note(look, format!("In another folder: {folder}")).color(look.waits)
+        }
+        _ => bits::note(look, format!("In {folder}")),
+    };
     let says = if missed.is_some() { says.color(look.waits) } else { says };
     let shown = rune::text(words.clone()).font(text::BODY).color(look.text).wrap_anywhere();
     let shown = if open { shown.selectable(true) } else { shown.max_lines(LINES) };
@@ -128,7 +135,7 @@ fn line<H: ProjectsHost>(s: &H, one: &Denied) -> El {
         .flex_wrap()
         .items_center()
         .gap(space::S)
-        .child(col().grow(1.0).flex_basis(ROOM).min_w(0.0).child(shown).child(says))
+        .child(col().grow(1.0).flex_basis(ROOM).min_w(0.0).child(shown).child(place.wrap_anywhere()).child(says))
         .child(buttons)
 }
 

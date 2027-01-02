@@ -12,7 +12,8 @@ become in the [plan](plan.md).
 - **Requests that you don't answer.** A request says until when it waits, such as "Denied at 14:30 if you don't answer". After 30
   minutes, also with the window closed, it is denied and the agent goes on with the rest. What was denied then stands under
   "Needs you" and above the text box of its conversation, with "Allow" and "No", those of one agent together. "Allow" has the agent do exactly
-  that once. Where it says so, the agent asks once more first. A long one has "Show all" in place of "Allow" until you have opened it.
+  that once. Where it says so, the agent asks once more first. Questions of an agent and
+  used-up limits wait for you without a limit. A long one has "Show all" in place of "Allow" until you have opened it.
 - **The lists behind Home.** Everything else is one click away, on a line with its name: Tasks, What happened, Reports,
   Overview, Duels, Reminders and Bookmarks. A line has a count only for what asks for something or goes on, such as tasks that
   aren't started, reports that need something from you and reminders that are due. A list opens in Home's place. "Home" above it or Escape leads back, and

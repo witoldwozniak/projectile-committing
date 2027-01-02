@@ -601,8 +601,8 @@ pub(crate) fn one_night(look: Look) -> Window {
 /// What the Worker in `session` wanted, as it stands after nobody answered.
 pub(crate) fn one_denied(id: &str, session: &str, about: &str, at: types::Time) -> types::Denied {
     let (session, root) = (session.to_owned(), session.to_owned());
-    let (action, about) = ("shell".into(), about.to_owned());
-    types::Denied { id: id.into(), session, root, action, about, why: String::new(), at, same: true }
+    let (action, folder, about) = ("shell".into(), "/work/lighthouse".into(), about.to_owned());
+    types::Denied { id: id.into(), session, root, action, folder, about, why: String::new(), at, same: true }
 }
 
 /// Two agents wanted something in the night. One of them waits for three answers.

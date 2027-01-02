@@ -310,6 +310,8 @@ const message = (at: number, ...words: (string | number)[]) =>
 	// Like the ids that OpenCode makes at that time, so that it sorts with them.
 	`msg_${((BigInt(at) * 4096n) & 0xffff_ffff_ffffn).toString(16).padStart(12, "0")}${idOf("x", ...words).slice(2, 16)}`
 
+const idsOf = (denied: Lapsed[]) => denied.map(({ id }) => id).sort().join(" ")
+
 const words = (problem: unknown) => {
 	const found = problem as { message?: string; data?: { message?: string } }
 	return found?.data?.message || found?.message || String(problem)
@@ -1430,7 +1432,8 @@ export class Manager {
 	/** A Worker says how its task ended. */
 	async end(session: string, says: "done" | "failed" | "needs_user", summary: string, check: string | undefined, pulls: string[]): Promise<string> {
 		// It didn't fail at what the user can still allow.
-		const state = says === "failed" && (await this.lapses.open(session)).length > 0 ? "needs_user" : says
+		const denied = says === "failed" ? await this.lapses.open(session) : []
+		const state = denied.length > 0 ? "needs_user" : says
 		const record = await this.taskOf(session)
 		if (!record) throw new Refused("This conversation has no task, so there is none to end.")
 		if (question(summary) === "") throw new Refused(state === "needs_user" ? "The question is empty, so the user couldn't answer it. Say in `summary` what you want to know, with everything that is needed to answer it." : "Nothing was written down, because `summary` is empty. Say what came out.")
@@ -1457,6 +1460,8 @@ export class Manager {
 					...((await this.duels.isSilent(now.id)) ? [{ keep: { key: `words:${now.id}`, value: { summary: summary.trim(), ...(check && { check: check.trim() }), at: Date.now() } } }] : []),
 					{ change: { as: session, task: now.id, session, set } },
 					{ keep: { key: `question:${now.id}`, value: state === "needs_user" ? "open" : "" } },
+					// Then a "No" has it go on too, to end its task. A question of its own waits for more than that.
+					{ keep: { key: `stays:${now.id}`, value: idsOf(denied) } },
 					...closes,
 					event(session, { project: now.fields.project, task: now.id, who: session, what, text: `${goal}: ${state === "needs_user" ? question(summary) : line(summary, 300)}`, why: state === "needs_user" ? undefined : check && line(check, 500), ...(state === "needs_user" && { asks: "answer" as const }), leads_to: pulls[0] ? { pull_request: pulls[0] } : { session } }, id),
 					...(parent ? [{ save: { as: session, id, fields: { to: { session: parent }, text: result({ ...now, fields: { ...now.fields, ...set } }, state, summary, check) } } }] : []),
@@ -1661,7 +1666,7 @@ export class Manager {
 	async #staysPut(record: Kept<Task>, denied: Lapsed[]) {
 		const session = record.fields.session!
 		const parent = await this.#parentOf(record)
-		const ids = denied.map(({ id }) => id).sort().join(" ")
+		const ids = idsOf(denied)
 		await this.#change(record.id, async (now) => {
 			if (now.fields.session !== session || now.fields.state !== "working" || (await this.#ended(now)) || (await this.#startsSoon(now))) return { steps: [], answer: undefined }
 			const heard = (await this.#storage.get(`stays:${now.id}`)) === ids

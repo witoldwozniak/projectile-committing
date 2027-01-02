@@ -236,7 +236,7 @@ pub struct Overdue {
     pub denied: Vec<Denied>,
 }
 
-/// When the request `id` is denied if nobody answers it. That moves on while no window is open.
+/// When the request `id` is denied if nobody answers it. That counts with and without a window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Deadline {
     pub id: String,
@@ -251,6 +251,8 @@ pub struct Denied {
     pub session: String,
     pub root: String,
     pub action: String,
+    /// Where it would have run.
+    pub folder: String,
     /// All of what it is about.
     pub about: String,
     /// The harness's own words for it, if it has any.
@@ -354,6 +356,7 @@ mod tests {
         let overdue: Overdue = serde_json::from_value(example["told"].clone()).unwrap();
         assert_eq!(overdue.waits, [Deadline { id: "per_publish".into(), until: 1_798_896_600_000 }]);
         assert_eq!(overdue.denied[0].words(), "Wants to run: git push");
+        assert_eq!(overdue.denied[0].folder, "/work/lighthouse");
         let odd = Denied {
             action: "lamp".into(),
             about: "a\u{202e}b".into(),

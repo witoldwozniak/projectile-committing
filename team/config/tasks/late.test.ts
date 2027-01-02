@@ -69,6 +69,9 @@ test("no has the Worker end its task, and one that says it failed still waits fo
 	await until("it to be denied", async () => (await deniedIn(worker)).length === 1)
 	await world.idle(worker)
 	expect(await state(id)).toBe("needs_user")
+	world.answer("The user is back and says no", done)
+	await rpc("answer", { id: (await deniedIn(worker))[0].id, allow: false })
+	await until("it to end after the no", async () => (await state(id)) === "done")
 
 	world.work("Scrub it", shell("touch scrubbed"))
 	world.answer("The user is back and says no", done)
