@@ -19,6 +19,9 @@ export interface Policy {
 	nudges: number
 	/** How long a Worker may wait for the answer of another agent before it is told that none came. */
 	answer_minutes: number
+	/** How long a Worker may wait for what it has running in the background before it is asked whether that ever ends. The longest
+	 * tests of a project have to fit in. */
+	command_minutes: number
 	/** How often within a day a Worker goes on by itself after OpenCode ended in the middle of its work. */
 	restarts_a_day: number
 	/** How long the run of a Worker may go on after it has ended its task. */
@@ -45,7 +48,7 @@ export interface Policy {
 export function policy(options: { readonly [name: string]: unknown }): Policy {
 	const wrong = (what: string) => new Error(`tasks: ${what} (team/config/opencode.json)`)
 	const { ready, base, duel, ...rest } = options
-	for (const name of ["nudges", "answer_minutes", "restarts_a_day", "last_words_seconds", "starts_an_hour", "report_after_idle_minutes", "report_every_minutes", "look_every_seconds", "check_every_seconds"])
+	for (const name of ["nudges", "answer_minutes", "command_minutes", "restarts_a_day", "last_words_seconds", "starts_an_hour", "report_after_idle_minutes", "report_every_minutes", "look_every_seconds", "check_every_seconds"])
 		if (typeof rest[name] !== "number" || !(rest[name] >= 0)) throw wrong(`the option "${name}" has to be a number`)
 	if (!Array.isArray(rest.knock_after_seconds) || rest.knock_after_seconds.length === 0 || !rest.knock_after_seconds.every((pause) => typeof pause === "number" && pause > 0)) throw wrong('the option "knock_after_seconds" has to be a list of numbers')
 	if (typeof base !== "string") throw wrong('the option "base" has to be the name of a branch')

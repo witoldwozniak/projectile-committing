@@ -8,7 +8,7 @@ import { Refused } from "./tracker.ts"
 
 const LIMIT = 120_000
 
-async function git(cwd: string, ...words: string[]) {
+export async function git(cwd: string, ...words: string[]) {
 	const options = { cwd, env: { ...process.env, ...forCommands(), GIT_TERMINAL_PROMPT: "0" }, limit: LIMIT, most: PLENTY }
 	const ran = await (words[0] === "switch" ? alone(words, options) : patient(["git", ...words], options))
 	// A list without its beginning would give the wrong order.

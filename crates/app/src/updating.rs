@@ -55,6 +55,13 @@ pub struct Part {
     talked: bool,
     /// What the last window left, until it is done.
     back: Option<Back>,
+    /// Home was shown at the last frame, and the window had the focus.
+    home: bool,
+    focused: bool,
+    /// The user came to Home since the program was asked what stands.
+    came_home: bool,
+    /// How many answers to "what stands" are still to come. They come before the answer to a look that was asked after them.
+    asked: u32,
     since: Option<Instant>,
     maximized: bool,
     /// The command of another program than the one that the team names.
@@ -101,9 +108,12 @@ impl UpdatesHost for App {
             }
         }
         let program = part.program.as_mut().expect("it was just started");
-        if let Err(why) = program.ask(&ask) {
-            part.program = None;
-            updates::breaks(self, why);
+        match program.ask(&ask) {
+            Ok(()) => part.asked += u32::from(ask == Ask::Stands),
+            Err(why) => {
+                (part.program, part.asked) = (None, 0);
+                updates::breaks(self, why);
+            }
         }
     }
     fn keep_later(&mut self, until: Time) {
@@ -127,22 +137,38 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     s.updating.maximized = tx.window_maximized();
     s.updating.talked |= s.page == Page::Talk;
     let mut changed = goes_back(s, tx);
+    // Home itself, and not the pages beside it. The focus counts too, for a window that was on Home all the time.
+    let home = s.place() == Place::Home;
+    let was_home = std::mem::replace(&mut s.updating.home, home);
+    let was_focused = std::mem::replace(&mut s.updating.focused, s.focused);
+    s.updating.came_home |= home && (!was_home || (s.focused && !was_focused));
     // Without a team there is nobody to ask, and then nothing is said before the user looks at the page.
     if !s.updating.begun && s.waker.is_some() && s.updating.command().is_some() {
-        s.updating.begun = true;
+        (s.updating.begun, s.updating.came_home) = (true, false);
+        updates::begin(s);
+    } else if s.updating.came_home && s.updating.begun && s.updating.program.is_none() {
+        // A version can be ready that this window didn't build: another window of the team did, or it was ready a moment after
+        // this one asked. The card is on Home, so what stands is read again when the user comes there, after an answer that
+        // is still to come. That asks nobody outside of this computer.
+        s.updating.came_home = false;
         updates::begin(s);
     }
     while let Some(tell) = s.updating.program.as_ref().and_then(Program::heard) {
         changed = true;
         match tell {
+            // A look that was asked after it is still to be answered.
+            Ok(Tell::Stands(stands)) if s.updating.asked > 0 => {
+                s.updating.asked -= 1;
+                updates::stands(s, *stands);
+            }
             Ok(tell) => updates::hear(s, tell),
             Err(why) => {
-                s.updating.program = None;
+                (s.updating.program, s.updating.asked) = (None, 0);
                 updates::breaks(s, why);
             }
         }
         // It takes memory, and nobody needs it until the next question.
-        if !s.updating.state.is_busy() {
+        if !s.updating.state.is_busy() && s.updating.asked == 0 {
             s.updating.program = None;
         }
     }

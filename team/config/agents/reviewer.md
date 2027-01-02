@@ -42,6 +42,9 @@ right. You didn't write it, and you change nothing yourself.
 4. Call `task_end` with your verdict in one or two sentences, and with what `review_pull` said about the rounds. It is `done`
    when your review is on the pull request, also when you asked for changes.
 
+When a command of yours runs in the background, you may end your turn, and its result wakes you. Don't wait for GitHub's checks:
+the merge does.
+
 On later rounds, read the new commits and the builder's answers. Take back a point when the builder is right. Don't bring
 up new small things that were already there in the first round.
 

@@ -168,6 +168,18 @@ impl State {
     pub fn put_away(&mut self, until: Time) {
         self.later = until;
     }
+
+    /// What the program says stands now. Only the answer to a look says why it failed, so that reason stays until somebody
+    /// has looked again, here or in another window.
+    fn take(&mut self, mut stands: Stands) {
+        if stands.problem.is_none()
+            && let Some(before) = &self.stands
+            && before.looked == stands.looked
+        {
+            stands.problem.clone_from(&before.problem);
+        }
+        self.stands = Some(stands);
+    }
 }
 
 /// The window, as this part sees it.
@@ -244,7 +256,7 @@ pub fn hear<H: UpdatesHost>(s: &mut H, tell: Tell) {
         Tell::Stands(stands) => {
             // During a build it is the answer to an earlier question.
             state.looks = false;
-            state.stands = Some(*stands);
+            state.take(*stands);
         }
         Tell::Step(step) => {
             if let Some(building) = &mut state.building {
@@ -256,6 +268,11 @@ pub fn hear<H: UpdatesHost>(s: &mut H, tell: Tell) {
             (state.building, state.problem, state.later) = (None, problem, 0);
         }
     }
+}
+
+/// The answer to [`begin`]. It is no answer to a look, which may still go on.
+pub fn stands<H: UpdatesHost>(s: &mut H, stands: Stands) {
+    s.updates_mut().take(stands);
 }
 
 /// The program can't be asked, or has ended.

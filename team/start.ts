@@ -5,6 +5,7 @@ import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readd
 import { connect as reach, createServer } from "node:net"
 import { join } from "node:path"
 import { given as forTests, setApart } from "./apart.ts"
+import { withFloor } from "./config/setups/floor.ts"
 import { marked, PLAIN, temporary } from "./config/setups/ours.ts"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { asksFor, busy, claim, ended, place, send, works, type Request, type Work } from "./control.ts"
@@ -1052,6 +1053,8 @@ async function environment(token: string | undefined, password: string, author: 
 	)
 	const given = marked({
 		OPENCODE_CONFIG_DIR: join(import.meta.dir, "config"),
+		// Not in a file, because it is for when that folder is gone.
+		OPENCODE_CONFIG_CONTENT: withFloor(forTests().OPENCODE_CONFIG_CONTENT),
 		// The working copy holds what a builder wrote. A config file in it could hand a role the tools of another one.
 		OPENCODE_CONFIG_PROJECT_DISABLE: "1",
 		// Apart from the OpenCode that is used for other things here: its own conversations, sign-ins and settings.
