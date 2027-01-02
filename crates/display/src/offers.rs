@@ -1,14 +1,14 @@
 //! What can be opened and made. It fills an empty display, and "+" shows it above what is there.
 
 use host::keys::{self, Shortcut};
-use look::{Kind, Look, Ringed, space, text};
+use look::{Kind, Look, Mark, Ringed, space, text};
 use rune::{El, Icon, Tx, col, icon, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
-use types::Item;
 use types::agents::Since;
+use types::{Item, Session, State as Doing};
 
-use crate::{DisplayHost, changes, shortcuts, terminals, web};
+use crate::{DisplayHost, changes, recent, shortcuts, terminals, web};
 
 /// The key of the field for the address of a web page.
 pub const ADDRESS: &str = "display-address";
@@ -144,20 +144,26 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, is_empty: bool) -> El {
     let ends = col().key("ends").w_full().children(more.ends);
     let list = |key: &str| col().key(key.to_owned()).w_full().max_w(LIST).gap(space::L);
     let first = list("first").children(unsaved(s, session, is_empty)).child(open);
-    let second = list("second").children(make).children(part("threads", "Threads", threads(s, session))).child(ends);
+    let second = list("second").children(recent::group(s, session)).children(make);
+    let second = second.children(part("threads", "Threads", threads(s, session))).child(ends);
     // Beside each other above something, where there is room, and below each other on a page of their own.
     let lists = row().key("lists").w_full().flex_wrap().gap(space::L);
     let lists = lists.max_w(if is_empty { LIST } else { 2.0 * LIST + space::L }).child(first).child(second);
-    let words = "Open something to see it here. The agent can too.";
-    let words = is_empty.then(|| {
-        let words = rune::text(words).font(text::SMALL).color(look.muted).wrap();
-        col().w_full().max_w(LIST).px(space::S).pt(space::XL).child(words)
-    });
+    let all = recent::all(s, session);
+    let is_all = all.is_some();
     // The same elements in both places: whoever types an address goes on when an agent shows something.
-    let within = col().key("within").w_full().shrink_by(0.0).items_center().px(space::M).child(lists).children(words);
+    let within = col().key("within").w_full().shrink_by(0.0).items_center().px(space::M);
+    let within = match all {
+        Some(all) => within.child(col().key("lists").w_full().max_w(LIST).child(all)),
+        None => within.child(lists),
+    };
     let sheet = col().key("display-sheet").w_full().min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false });
+    let sheet = recent::watch::<H>(sheet, session, recent::At::Page);
     if is_empty {
-        sheet.h(0.0).grow(1.0).fill(look.chat).child(within.min_h_frac(1.0).center().py(space::XL))
+        let within = within.min_h_frac(1.0).py(space::XL);
+        // The search stays at the top, however few rows are left below it.
+        let within = if is_all { within } else { within.center() };
+        sheet.h(0.0).grow(1.0).fill(look.chat).child(within)
     } else {
         let sheet = sheet.shrink_by(1.0).max_h(ABOVE).fill(look.side);
         sheet.child(within.py(space::M)).transition(look::motion::arrive())
@@ -265,12 +271,42 @@ fn shells<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Vec<El> {
     std::iter::once(new).chain(running).collect()
 }
 
+/// The threads that work or need the user, those that need them first. The others stand in the list of channels. While somebody
+/// is at the page with the pointer, those that stood there stay in their places, and no other one comes.
+pub fn at_work<'a, H: DisplayHost>(s: &'a H, session: &str) -> Vec<(&'a Session, Doing)> {
+    let store = s.store();
+    let threads = store.threads(session);
+    // Nothing is asked about a conversation without threads.
+    let asks = if threads.is_empty() { Vec::new() } else { store.questions() };
+    let doing = |thread: &Session| {
+        let is_asked = asks.iter().any(|(.., of)| *of == Some(&*thread.id));
+        if is_asked { Doing::Waits } else { store.state(&thread.id, None) }
+    };
+    let mut threads: Vec<(&Session, Doing)> = threads.into_iter().map(|thread| (thread, doing(thread))).collect();
+    if let Some(held) = s.display().recent.held_threads() {
+        let place = |thread: &Session| held.iter().position(|id| *id == thread.id);
+        threads.retain(|(thread, _)| place(thread).is_some());
+        threads.sort_by_key(|(thread, _)| place(thread));
+    } else {
+        threads.retain(|(_, doing)| matches!(doing, Doing::Waits | Doing::Works));
+        threads.sort_by_key(|(_, doing)| *doing);
+    }
+    threads
+}
+
 fn threads<H: DisplayHost>(s: &H, session: &str) -> Vec<El> {
-    let threads = s.store().threads(session);
-    let threads = threads.iter().map(|thread| {
+    let look = s.look();
+    let threads = at_work(s, session).into_iter().map(|(thread, doing)| {
+        let doing = match doing {
+            Doing::Waits => Some((Mark::Waits, "needs you")),
+            Doing::Works => Some((Mark::Works, "working")),
+            _ => None,
+        };
         // The title is the agent's or the user's words, so letters that nobody sees are spelled out.
         let name = format!("# {}", look::unseen::spelled(&s.name(&thread.id)));
-        let entry = look::quiet_entry(s.look(), &format!("open-chat-{}", thread.id), &name, &name).pl(space::S);
+        let says = doing.map_or_else(|| name.clone(), |(_, state)| format!("{name}, {state}"));
+        let entry = look::quiet_entry(look, &format!("open-chat-{}", thread.id), &says, &name).pl(space::S);
+        let entry = entry.children(doing.map(|(mark, state)| look::mark(look, mark, state).shrink_by(0.0)));
         opens::<H>(entry, session, Item::Chat { session: thread.id.clone() })
     });
     threads.collect()

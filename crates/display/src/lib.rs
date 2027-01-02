@@ -33,6 +33,7 @@ mod links;
 mod merge;
 mod offers;
 mod opened;
+mod recent;
 mod scenes;
 #[cfg(not(target_arch = "wasm32"))]
 mod share;
@@ -93,6 +94,7 @@ pub struct State {
     discards: discard::Discards,
     browse: browse::Browse,
     filing: filing::Filing,
+    recent: recent::Recent,
     attached: attached::Attached,
     looks: terminals::Looks,
     /// Which terminal each name on a tab means.
@@ -173,6 +175,8 @@ enum Asked {
     Filing(filing::Of, filing::Ask),
     /// What the user does with a file of the changes, by its path.
     Discard(changes::Id, String, discard::Ask),
+    /// What was made in this folder.
+    Recent(String),
     /// Git was started in this folder.
     StartGit(String),
     /// What runs in the terminals of this session.
@@ -799,6 +803,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             state.files.gap();
             state.folders.gap();
             state.browse.gap();
+            state.recent.gap();
             state.changes.gap();
             state.web.gap();
             state.looks.gap();
@@ -820,11 +825,18 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                 return;
             }
             let asked = state.asked.remove(ticket);
+            if let Some(Asked::Recent(directory)) = asked {
+                return recent::answered(s, directory, answer);
+            }
             if let Some(Asked::Discard(id, path, about)) = &asked {
                 return discard::answered(s, id, path, about, answer.as_ref().map_err(discard::why));
             }
             if let Some(Asked::Filing(of, about)) = &asked {
                 return filing::answered(s, of, about, answer.as_ref().map_err(discard::why), tx);
+            }
+            if answer.is_err() {
+                // Such as for a file that is gone.
+                state.recent.gap();
             }
             let mine = asked == Some(Asked::Mine(session.clone()));
             let problem = state.canvases.answered(*ticket, answer);
@@ -902,6 +914,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             state.changes.gap();
             state.folders.gap();
             state.browse.gap();
+            state.recent.gap();
         }
         // It doesn't name its ticket.
         Update::Terminals { session, .. } => {
@@ -967,7 +980,7 @@ fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal, tx: &mut Tx
             discard::answered(s, &id, &path, &about, Err(why.words().to_owned()));
         }
         Some(Asked::StartGit(directory)) => state.changes.started(&directory, Some(why)),
-        Some(Asked::Mine(_) | Asked::Terminals(_)) | None => {}
+        Some(Asked::Mine(_) | Asked::Terminals(_) | Asked::Recent(_)) | None => {}
     }
 }
 
@@ -999,10 +1012,11 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     }
     keep_reading(s, tx);
     offers::need(s, tx);
+    let released = recent::need(s, tx);
     terminals::look(s, tx);
     let seen = seen(s);
     terminals::keep(s, &seen);
-    let mut unmarked = false;
+    let mut unmarked = released;
     for seen in &seen {
         if seen.tab.is_some() && matches!(seen.item, Item::File { .. }) {
             browse::need(s, &seen.session, &seen.directory, &seen.item);

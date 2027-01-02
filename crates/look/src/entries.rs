@@ -1,6 +1,6 @@
-//! What can be opened or made, as rows with a line icon and as tiles in the color of a kind of file.
+//! What can be opened or made, each with a line icon.
 
-use rune::{Color, El, Icon, el, icon, row};
+use rune::{Color, El, Icon, icon, row};
 use rune_theme_opencode::icons;
 
 use crate::{Look, Ringed, corner, space, text};
@@ -9,10 +9,6 @@ use crate::{Look, Ringed, corner, space, text};
 const ROOMY: f32 = 48.0;
 /// And above something else.
 const COMPACT: f32 = 36.0;
-/// The square with the icon of a kind, on a page of its own and above something else.
-const TILES: [f32; 2] = [34.0, 28.0];
-/// How much of its color a tile has.
-const SHADE: f32 = 0.16;
 
 /// The kinds of files that can be made, in the order in which they are offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -144,41 +140,19 @@ pub fn entries_heading(look: &Look, words: &str) -> El {
         .child(rune::text(words.to_owned()).role("heading").font(text::SMALL).color(look.muted))
 }
 
-/// Something that can be made: a square in the color of its kind, and its name. Add `on_press`.
+/// Something that can be made: the sign of its kind and its name. Add `on_press`.
 pub fn tile(look: &Look, key: &str, says: &str, kind: Kind, roomy: bool) -> El {
-    let color = look.kind(kind);
-    let (side, glyph) = if roomy { (TILES[0], 18.0) } else { (TILES[1], 16.0) };
-    let square = el().size(side, side).shrink_by(0.0).center().radius(corner::ROW).fill(color.alpha(SHADE));
-    pressed(look, key, says)
-        .h(entry_height(look, roomy))
-        .child(square.child(icon(kind.glyph(), glyph).color(color)))
-        .child(rune::text(kind.name()).font(text::BODY).color(look.text).truncate().min_w(0.0))
+    entry(look, key, says, kind.glyph(), kind.name(), roomy)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// 3 to 1 is what WCAG wants for a picture. The name beside it is plain text.
     #[test]
-    fn the_icon_of_each_kind_can_be_seen_on_its_tile() {
-        for look in [Look::dark(), Look::lighter()] {
-            for kind in Kind::ALL {
-                let color = look.kind(kind);
-                for ground in [look.chat, look.side] {
-                    let seen = crate::tests::contrast(color, ground.mix(color, SHADE));
-                    assert!(seen >= 3.0, "{kind:?}: {seen:.1}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn each_kind_has_a_color_and_an_icon_of_its_own() {
-        let look = Look::dark();
+    fn each_kind_has_an_icon_of_its_own() {
         for (at, kind) in Kind::ALL.into_iter().enumerate() {
             for other in &Kind::ALL[at + 1..] {
-                assert_ne!(look.kind(kind), look.kind(*other));
                 assert_ne!(kind.glyph().body, other.glyph().body);
             }
         }

@@ -12,7 +12,8 @@ use types::tracker::{Content, Record};
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
 use crate::{
-    DisplayHost, State, attached, browse, changes, files, filing, folder, offers, shown, tabs, term, terminals, web,
+    DisplayHost, State, attached, browse, changes, files, filing, folder, offers, recent, shown, tabs, term, terminals,
+    web,
 };
 
 /// The least width in which two things stand beside each other.
@@ -248,7 +249,8 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
     });
     let content = front.map(|tab| {
         let content = browse::with_tree(s, session, at, tab, || content(s, session, Some(&tab.id), &tab.item));
-        col().w_full().h(0.0).grow(1.0).min_h(0.0).child(content)
+        let content = col().w_full().h(0.0).grow(1.0).min_h(0.0).child(content);
+        if is_offering { recent::watch::<H>(content, session, recent::At::Below) } else { content }
     });
     col()
         .w_full()

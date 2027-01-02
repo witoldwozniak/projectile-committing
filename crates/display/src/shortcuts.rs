@@ -74,7 +74,7 @@ pub fn press<H: DisplayHost>(s: &mut H, key: Shortcut, path: Option<&str>, tx: &
 }
 
 /// Shows `item`. What has a tab comes to the front before the server knows.
-fn bring<H: DisplayHost>(s: &mut H, session: &str, item: Item, tx: &mut Tx) {
+pub fn bring<H: DisplayHost>(s: &mut H, session: &str, item: Item, tx: &mut Tx) {
     let canvas = s.display().canvases.get(session);
     let tab = canvas.and_then(|canvas| canvas.tabs().find(|tab| terminals::is_same(&tab.item, &item)));
     let Some(tab) = tab.map(|tab| tab.id.clone()) else {

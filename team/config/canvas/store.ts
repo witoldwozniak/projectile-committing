@@ -1,6 +1,7 @@
 // Keeps the display of each conversation and thread, and changes one at a time.
 
 import { type Canvas, current, EMPTY, isAt, renamed, tabs } from "./layout.ts"
+import { SHOWN } from "./recent.ts"
 import { MADE } from "./trash.ts"
 
 /** The storage of a plugin, as far as it's needed here. */
@@ -89,7 +90,7 @@ export class Store {
 		let after: string | undefined
 		do {
 			const { entries, next } = await this.#storage.scan({ prefix: "", ...(after !== undefined && { after }) })
-			all.push(...entries.map(({ key }) => key).filter((key) => !key.startsWith(MADE) && !key.startsWith(MISSING)))
+			all.push(...entries.map(({ key }) => key).filter((key) => ![MADE, MISSING, SHOWN].some((other) => key.startsWith(other))))
 			after = next
 		} while (after !== undefined)
 		return all

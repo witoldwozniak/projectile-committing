@@ -461,7 +461,9 @@ fn what_can_be_opened_has_one_column_in_a_narrow_display() {
     let Item::Chat { session } = thread(&stage) else { unreachable!() };
     let thread = format!("open-chat-{session}");
     for (width, columns) in [(320.0, 1), (900.0, 2)] {
-        let mut drawn = drawn(shows(Look::dark(), &[]), (width, 1000.0));
+        let mut stage = shows(Look::dark(), &[]);
+        stage.hear(Update::Works { session: session.clone(), works: true });
+        let mut drawn = drawn(stage, (width, 1000.0));
         let elements = drawn.elements();
         let rect = |key: &str| elements.iter().find(|one| one.path.ends_with(key)).expect("it is drawn").rect;
         let tiles = look::Kind::ALL.map(|kind| rect(&format!("new-{}", kind.name())));
@@ -1556,14 +1558,13 @@ fn what_can_be_opened_scrolls_and_begins_with_what_is_not_saved() {
     let height = |page: &Runtime<Window>, key: &str| page.find(key).unwrap_or_else(|| panic!("{key} is there")).1;
     assert!((80.0..220.0).contains(&height(&page, "open-left-docs/night.md")));
     assert!(height(&page, "display-plus") < 80.0, "the tabs stay");
-    let last = "open-chat-ses_room";
-    let last = page.state.store.threads(ROOT).last().map_or(last.to_owned(), |one| format!("open-chat-{}", one.id));
-    assert!(height(&page, &last) > 220.0, "there is more than has room");
+    let last = "trash";
+    assert!(height(&page, last) > 220.0, "there is more than has room");
     for _ in 0..30 {
         page.wheel(300.0, 180.0, -120.0);
         page.frame(1.0 / 60.0);
     }
-    assert!(height(&page, &last) < 220.0, "{}", height(&page, &last));
+    assert!(height(&page, last) < 220.0, "{}", height(&page, last));
     // With room, it leaves some to what is shown.
     let page = drawn(deleted(Look::dark()), LONE);
     let sheet = page.elements().into_iter().find(|one| one.path.ends_with("display-sheet")).expect("it is open").rect;
@@ -4457,4 +4458,338 @@ fn a_comment_follows_its_line_when_large_changes_come() {
     }
     assert_eq!(page.state.part.changes.state(&id).files().len(), 2);
     assert_eq!(places(&page), there, "the other file stands before it now");
+}
+
+// What was made before
+
+/// The paths of the recent files on screen, from top to bottom.
+fn offered(drawn: &Runtime<Window>) -> Vec<String> {
+    let elements = drawn.elements();
+    let place = |path: &str| {
+        // As Rune writes a key into a path.
+        let ends = format!("recent-{}", path.replace('/', "%2F"));
+        elements.iter().find(|one| !one.exiting && one.path.ends_with(&ends)).map(|one| (one.rect[1], path.to_owned()))
+    };
+    let mut rows: Vec<(f32, String)> = FILES.iter().filter_map(|(path, ..)| place(path)).collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, path)| path).collect()
+}
+
+fn height(drawn: &Runtime<Window>, key: &str) -> f32 {
+    drawn.find(key).unwrap_or_else(|| panic!("{key} is there")).1
+}
+
+/// On the page of an empty display, and above something.
+#[test]
+fn what_was_made_last_stands_above_what_can_be_made() {
+    for scene in [recent, recent_plus] {
+        let mut drawn = drawn(scene(Look::dark()), (900.0, 1400.0));
+        let newest: Vec<&str> = FILES.iter().take(5).map(|(path, ..)| *path).collect();
+        assert_eq!(offered(&drawn), newest);
+        assert!(height(&drawn, "recent-docs/stairs.blend") < height(&drawn, "recent-all"));
+        assert!(height(&drawn, "recent-all") < height(&drawn, "new-Document"));
+        let says = words(&mut drawn);
+        for name in [
+            "Recent",
+            "Whiteboard 2, whiteboard, changed 4 min ago",
+            "lamps, sheet, changed 3 days ago",
+            "All recent files",
+        ] {
+            assert!(says.contains(name), "{name}: {says}");
+        }
+        click(&mut drawn, "recent-docs/lamps.sheet.json");
+        let (method, input) = asked(&drawn.state).pop().unwrap();
+        assert_eq!((&*method, &input["item"]["path"]), ("show", &json!("docs/lamps.sheet.json")));
+        assert_eq!(input["beside"], false);
+    }
+}
+
+#[test]
+fn nothing_was_made_so_there_is_no_group() {
+    for stage in [shows(Look::dark(), &[]), plus(Look::dark())] {
+        let mut drawn = drawn(stage, (900.0, 1100.0));
+        assert!(asked(&drawn.state).iter().any(|(method, _)| method == "recent"));
+        assert!(!words(&mut drawn).contains("Recent"));
+    }
+}
+
+/// A few need no "All".
+#[test]
+fn all_is_there_only_when_there_are_more() {
+    for (count, is_there) in [(5, false), (6, true)] {
+        let mut stage = shows(Look::dark(), &[]);
+        with_made(&mut stage, count);
+        let drawn = drawn(stage, (900.0, 1100.0));
+        assert_eq!((offered(&drawn).len(), drawn.find("recent-all").is_some()), (5, is_there));
+    }
+}
+
+#[test]
+fn one_that_is_open_comes_to_the_front() {
+    let path = "docs/harbor.excalidraw";
+    let lines = Some((3, 4));
+    let board = Item::File { path: path.into(), lines };
+    let mut stage = shows(Look::dark(), &[&[(a("docs/guide.md"), true), (board, false)]]);
+    let changed = stage.now;
+    let file = json!({"path": path, "name": "harbor", "kind": "whiteboard", "changed": changed});
+    stage.kept.insert(MADE.into(), json!([file]));
+    stage.part.recent.gap();
+    stage.part.plus.insert(ROOT.to_owned(), 0);
+    serve(&mut stage);
+    let mut drawn = drawn(stage, LONE);
+    click(&mut drawn, &format!("recent-{path}"));
+    assert_eq!(asked(&drawn.state).last().unwrap(), &("open".to_owned(), json!({"session": ROOT, "tab": "1"})));
+    let canvas = drawn.state.part.canvases.get(ROOT).unwrap();
+    assert_eq!((canvas.sides[0].open.as_str(), canvas.tabs().count()), ("1", 2), "before the server knows");
+    assert!(drawn.find("display-sheet").is_none());
+}
+
+/// It went between the answer and the click.
+#[test]
+fn one_that_is_gone_says_so_and_goes_from_the_list() {
+    let mut drawn = drawn(recent(Look::dark()), (900.0, 1100.0));
+    let path = FILES[0].0;
+    click(&mut drawn, &format!("recent-{path}"));
+    let ticket = Ticket(drawn.state.done.len() as u64);
+    drawn.update(|s, tx| {
+        let why = format!("There is no file {path}.");
+        let answer = Err(types::agents::DisplayRefusal::Refused(why));
+        s.kept.insert(MADE.into(), json!([]));
+        hear(s, &Update::Display { ticket: Some(ticket), session: ROOT.into(), answer }, tx);
+        serve(s);
+    });
+    drawn.frame(1.0 / 60.0);
+    assert!(
+        drawn.state.done.iter().any(|done| matches!(done, Done::Said(words) if words.contains("There is no file")))
+    );
+    assert_eq!(offered(&drawn).len(), 5, "nothing moves under the pointer");
+    drawn.pointer_move(450.0, 5.0);
+    (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    assert_eq!(offered(&drawn), [""; 0]);
+}
+
+#[test]
+fn all_of_them_can_be_looked_through_with_the_keyboard() {
+    let key = |drawn: &mut Runtime<Window>, key: rune::Key| {
+        let event = KeyEvent { key, mods: rune::Mods::NONE };
+        drawn.key(event.clone());
+        drawn.key_up(event);
+        drawn.frame(1.0 / 60.0);
+    };
+    let focused =
+        |drawn: &Runtime<Window>, key: &str| drawn.elements().iter().any(|one| one.focused && one.path.contains(key));
+    let space = || rune::Key::Text(" ".into());
+    for scene in [recent, recent_plus] {
+        let mut drawn = drawn(scene(Look::dark()), (900.0, 1400.0));
+        for _ in 0..40 {
+            if focused(&drawn, "recent-all") {
+                break;
+            }
+            key(&mut drawn, rune::Key::Tab);
+        }
+        key(&mut drawn, space());
+        drawn.frame(1.0 / 60.0);
+        assert!(focused(&drawn, "recent-find"), "whoever wants all looks for one");
+        assert_eq!(offered(&drawn).len(), FILES.len());
+        assert!(drawn.find("new-Document").is_none());
+        // By its name, its kind and its folder, in any order.
+        key(&mut drawn, rune::Key::Text("white docs".into()));
+        assert_eq!(offered(&drawn), ["docs/harbor.excalidraw"]);
+        // Escape leads back to where they were, and not further.
+        key(&mut drawn, rune::Key::Escape);
+        drawn.frame(1.0 / 60.0);
+        assert!(focused(&drawn, "recent-all"));
+        assert_eq!(offered(&drawn).len(), 5);
+        key(&mut drawn, space());
+        drawn.frame(1.0 / 60.0);
+        key(&mut drawn, rune::Key::Enter);
+        assert_eq!(offered(&drawn).len(), FILES.len(), "without words nobody has said which");
+        key(&mut drawn, rune::Key::Text("stairs".into()));
+        key(&mut drawn, rune::Key::Enter);
+        assert_eq!(asked(&drawn.state).last().unwrap().1["item"]["path"], "docs/stairs.blend");
+    }
+}
+
+#[test]
+fn of_very_many_some_are_drawn_and_each_is_found() {
+    let mut many = drawn(recent_all(Look::dark(), ""), (900.0, 860.0));
+    assert!(words(&mut many).contains("There are more. Type a part of the name."));
+    assert!(many.find("recent-docs/Room 300").is_none());
+    let found = drawn(recent_all(Look::dark(), "room 300"), (900.0, 860.0));
+    assert!(found.find("recent-docs/Room 300").is_some());
+    let mut none = drawn(recent_all(Look::dark(), "lighthouse"), (900.0, 860.0));
+    assert!(words(&mut none).contains("No recent file is called that."));
+}
+
+#[test]
+fn two_of_one_name_and_kind_are_told_apart_by_their_paths() {
+    let mut stage = shows(Look::dark(), &[]);
+    let file = |path: &str, name: &str, kind: &str| json!({"path": path, "name": name, "kind": kind, "changed": 0});
+    let hidden = "turned\u{202e}";
+    let files = [
+        file("docs/plan.md", "plan", "document"),
+        file("pier/plan.md", "plan", "document"),
+        file("plan.excalidraw", "plan", "whiteboard"),
+        file("turned.md", hidden, "document"),
+        file("two.md", "one\n\ttwo", "document"),
+    ];
+    stage.kept.insert(MADE.into(), json!(files));
+    stage.part.recent.gap();
+    serve(&mut stage);
+    let says = words(&mut drawn(stage, (900.0, 1100.0)));
+    for name in ["docs/plan.md, document", "pier/plan.md, document", "plan, whiteboard", "turned\u{27e8}U+202E\u{27e9}"]
+    {
+        assert!(says.contains(name), "{name}: {says}");
+    }
+    assert!(says.contains("one\u{27e8}U+000A\u{27e9}\u{27e8}U+0009\u{27e9}two, document"), "{says}");
+}
+
+#[test]
+fn a_list_that_fails_says_so_and_is_asked_for_again_with_the_page() {
+    let mut stage = shows(Look::dark(), &[]);
+    stage.kept.insert(MADE.into(), json!("There was no answer."));
+    stage.part.recent.gap();
+    serve(&mut stage);
+    let mut drawn = drawn(stage, (900.0, 1100.0));
+    assert!(words(&mut drawn).contains("They couldn't be listed. They are in Files. There was no answer."));
+    assert!(!drawn.state.done.iter().any(|done| matches!(done, Done::Said(_))), "it is said in its place");
+    drawn.update(|s, _| with_made(s, 2));
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(offered(&drawn).len(), 2);
+}
+
+/// The plugin answers at once with what it has. What was found before stays until it is through.
+#[test]
+fn while_the_plugin_still_looks_the_window_goes_on_and_asks_again() {
+    let mut stage = shows(Look::dark(), &[]);
+    with_made(&mut stage, 3);
+    let asks = |s: &Window| asked(s).iter().filter(|(method, _)| method == "recent").count();
+    stage.part.recent.gap();
+    poll(&mut stage, &mut Tx::default());
+    let before = asks(&stage);
+    let ticket = Ticket(stage.done.len() as u64);
+    for _ in 0..3 {
+        poll(&mut stage, &mut Tx::default());
+    }
+    assert_eq!(asks(&stage), before, "once while it is on its way");
+    let answer = Ok(json!({"files": [], "looking": true, "more": false}));
+    hear(&mut stage, &Update::Display { ticket: Some(ticket), session: ROOT.into(), answer }, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(asks(&stage), before, "not at once");
+    stage.clock += 1.1;
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(asks(&stage), before + 1);
+    assert_eq!(offered(&drawn(stage, (900.0, 1100.0))).len(), 3);
+}
+
+/// So the rows are there with the page, and push nothing away under the pointer.
+#[test]
+fn they_are_known_before_plus_is_pressed() {
+    let mut stage = guide(Look::dark());
+    let asks = |s: &Window| asked(s).iter().filter(|(method, _)| method == "recent").count();
+    assert_eq!(asks(&stage), 1);
+    serve(&mut stage);
+    assert_eq!(asks(&stage), 1, "nobody looks at them");
+    stage.part.plus.insert(ROOT.to_owned(), 0);
+    serve(&mut stage);
+    assert_eq!(asks(&stage), 2, "there can be new ones");
+}
+
+/// The others stand in the list of channels.
+#[test]
+fn only_threads_that_work_or_need_the_user_are_offered() {
+    let mut drawn = drawn(recent(Look::dark()), (900.0, 1400.0));
+    let Item::Chat { session: done } = thread(&guide(Look::dark())) else { unreachable!() };
+    assert!(drawn.find(&format!("open-chat-{done}")).is_none());
+    assert!(height(&drawn, "open-chat-ses_stairs") < height(&drawn, "open-chat-ses_lamp"), "who needs the user first");
+    let says = words(&mut drawn);
+    assert!(says.contains("# count-the-stairs, needs you") && says.contains("# mend-the-lamp, working"), "{says}");
+    let mut quiet = self::drawn(shows(Look::dark(), &[]), (900.0, 1100.0));
+    assert!(!words(&mut quiet).contains("Threads"));
+}
+
+/// Its server wouldn't pass the question on, and the page would say so each time.
+#[test]
+fn where_nothing_can_be_changed_nobody_asks_for_recent_files() {
+    let mut stage = guide(Look::dark());
+    stage.done.clear();
+    stage.part.recent = Default::default();
+    stage.kept.insert(READS_ONLY.into(), json!(true));
+    poll(&mut stage, &mut Tx::default());
+    assert!(!asked(&stage).iter().any(|(method, _)| method == "recent"));
+}
+
+/// The plugin answered before the page was there that it still looks. It is asked again until it is through.
+#[test]
+fn a_slow_search_that_ends_before_the_page_opens_has_its_rows_there_with_it() {
+    let mut stage = guide(Look::dark());
+    stage.part.recent = Default::default();
+    let asks = |s: &Window| asked(s).iter().filter(|(method, _)| method == "recent").count();
+    let before = asks(&stage);
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(asks(&stage), before + 1);
+    let ticket = Ticket(stage.done.len() as u64);
+    let answer = Ok(json!({"files": [], "looking": true, "more": false}));
+    hear(&mut stage, &Update::Display { ticket: Some(ticket), session: ROOT.into(), answer }, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(asks(&stage), before + 1, "not at once");
+    let now = stage.now;
+    let made = json!({"path": FILES[0].0, "name": FILES[0].1, "kind": FILES[0].2, "changed": now});
+    stage.kept.insert(MADE.into(), json!([made]));
+    stage.clock += 1.1;
+    serve(&mut stage);
+    assert_eq!(asks(&stage), before + 2);
+    serve(&mut stage);
+    assert_eq!(asks(&stage), before + 2, "it is through");
+    // Nothing answers any more.
+    stage.part.plus.insert(ROOT.to_owned(), 0);
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(offered(&drawn(stage, (900.0, 1100.0))).len(), 1);
+}
+
+#[test]
+fn what_comes_late_waits_until_the_pointer_is_gone() {
+    /// How the pointer stops counting.
+    #[derive(Debug, PartialEq)]
+    enum Ends {
+        Leaves,
+        Rests,
+    }
+    // On the page, and on the document that the page would push down.
+    for (on, is_plus) in [("new-Document", false), ("new-Document", true), ("", true)] {
+        for ends in [Ends::Leaves, Ends::Rests] {
+            let mut drawn = drawn(if is_plus { plus(Look::dark()) } else { shows(Look::dark(), &[]) }, (900.0, 1100.0));
+            drawn.poll = Some(|s, _, tx| poll(s, tx));
+            let (x, y) = if on.is_empty() { (450.0, 1000.0) } else { drawn.find(on).unwrap() };
+            drawn.pointer_move(x, y);
+            drawn.frame(1.0 / 60.0);
+            let stood = height(&drawn, "new-Document");
+            drawn.update(|s, _| {
+                with_made(s, 3);
+                at_work(s);
+            });
+            drawn.frame(1.0 / 60.0);
+            assert_eq!(offered(&drawn), [""; 0], "{on} {ends:?}");
+            assert!(drawn.find("open-chat-ses_stairs").is_none());
+            assert_eq!(height(&drawn, "new-Document"), stood);
+            if ends == Ends::Leaves {
+                drawn.pointer_move(450.0, 5.0);
+            } else {
+                drawn.state.clock += 10.1;
+                drawn.update(|s, tx| _ = poll(s, tx));
+            }
+            (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+            assert_eq!(offered(&drawn).len(), 3, "{on} {ends:?}");
+            assert!(drawn.find("open-chat-ses_stairs").is_some());
+        }
+    }
+}
+
+/// A pointer that lay there when the page came isn't about to click.
+#[test]
+fn what_comes_late_is_there_at_once_when_nobody_moves_the_pointer() {
+    let mut drawn = drawn(shows(Look::dark(), &[]), (900.0, 1100.0));
+    drawn.update(|s, _| with_made(s, 3));
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(offered(&drawn).len(), 3);
 }
