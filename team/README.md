@@ -185,9 +185,26 @@ The team follows the `AGENTS.md` and `CLAUDE.md` of the project it works on, fro
 `~/.config/opencode/AGENTS.md`. An `opencode.json` or `.opencode` folder in the project doesn't count for it, because a builder
 could give itself more rights there.
 
-**Another project** needs two things to have its pull requests merged: the GitHub token has to include its repository, and
-`config/opencode.json` has to know its branch and its tests when they aren't `main` and `check.yml`:
-`"repositories": { "owner/name": { "base": "trunk", "check": "test.yml" } }` in the options of `./pull-requests`.
+**Another project** needs two things to have its pull requests merged: the GitHub token has to include its repository, and a
+workflow on its default branch has to run for pull requests (`on: pull_request`). Its name doesn't matter.
+
+- **Which tests count.** `check.yml` alone, if the project has it. Otherwise every workflow that ran for the pull request: each
+  has to pass, and one that failed, was cancelled, was skipped or still runs stands in the way. Another one may begin a moment
+  later, so they count two minutes after the last one began.
+- **Who decides which count.** The branch that the pull request goes into, and never the pull request. One that adds, changes, moves or
+  removes something in `.github/workflows` or `.github/actions`, or an `action.yml` in any folder, isn't merged here, whatever
+  passed: you look at it and merge it on GitHub.
+- **What they ran for.** A run counts for its own pull request and the base that it ran for. When that can't be told, the
+  tests have to run again, and the refusal says what to do.
+- **What isn't checked here.** What a workflow calls, such as scripts and `package.json`, can be changed by any pull request. The reviewer judges
+  that. And nothing tells tests from other workflows: where only a linter ran, the pull request is merged on that. So name the
+  tests of a project (below) when they skip some changes.
+- **Without any tests** nothing is merged here either. The refusal says so, and you can merge on GitHub.
+
+What is set for a project by its name, in the options of `./pull-requests` in `config/opencode.json`, counts before that. Use it
+where only one workflow of several holds the tests, where one is always skipped, or for another branch than the default one:
+`"repositories": { "owner/name": { "base": "trunk", "check": "test.yml" } }`. `"workflow_changes": "reviewed"` leaves a change of
+the workflows to the reviewer, as in this repository.
 
 ## What stops a bad merge
 
@@ -196,7 +213,12 @@ tool. They refuse unless all of this is true:
 
 - The reviewer approved exactly the newest commit, and that session made none of the commits.
 - Every commit names the role and session that made it.
-- `check.yml` passed on that commit. It skips pull requests that change only Markdown, so those come to you.
+- The project's tests passed on that commit: in this repository `check.yml`, and elsewhere as said above. The answer and the
+  timeline name the workflows that counted. `check.yml` skips pull requests that change only Markdown, so those come to you.
+
+When GitHub refuses something, the tools say what is missing and who can add it. A permission that the token lacks is told
+apart from a file that isn't there. For a pull request or a repository that it doesn't show, GitHub gives the same answer to both, and the
+message says that.
 
 `merge_pull` never waits. When the tests still run, it says so and the coordinator ends its turn, so it can answer you
 meanwhile. The program then looks every 30 seconds, merges by itself once the tests have passed, and wakes the coordinator
@@ -233,7 +255,7 @@ change the tests' workflow file.
 | File | What it holds |
 |---|---|
 | `config/agents/` | What each role is told and may use. `config/roles.test.ts` tests the rights in OpenCode itself |
-| `config/opencode.json` | The branch, the workflow and the number of rounds, the ready-made tasks and their limits, and what no role may do |
+| `config/opencode.json` | The usual workflow, what is set for single projects and the number of rounds, the ready-made tasks and their limits, and what no role may do |
 | `config/tasks/` | Tasks, messages between agents, decisions and reports ([its README](config/tasks/README.md)) |
 | `config/pull-requests/` | `review_pull` and `merge_pull`. `rules.ts` decides, `github.ts` talks to GitHub, and `config/tasks/manager.ts` tries a merge again that waits for its tests |
 | `config/links/` | A link inside a project counts as what it leads to, and a search gives out nothing that reading asks about, in every conversation ([its README](config/links/README.md)) |
