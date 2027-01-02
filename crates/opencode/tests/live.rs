@@ -3407,7 +3407,15 @@ fn what_a_project_has_to_work_with_is_told() {
     let (about, answer) = told(&live, ticket).unwrap();
     let answer = answer.expect("the plugin is there");
     assert_eq!((about.as_str(), answer["home"].as_str()), (&*directory, Some(&*directory)));
-    assert!(answer["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "git"), "{answer}");
+    let tools = answer["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|tool| tool["name"] == "git"), "{answer}");
+    // No test may ask the real ones, which hold the user's sign-ins.
+    let sign_ins = opencode::testing::live::with_sign_ins();
+    assert!(sign_ins.iter().any(|name| name == "pass-cli"), "{sign_ins:?}");
+    for name in sign_ins {
+        let tool = tools.iter().find(|tool| tool["name"] == *name).unwrap_or_else(|| panic!("no {name} in {answer}"));
+        assert_eq!(tool["installed"]["version"], opencode::testing::live::STAND_IN_VERSION, "{name} is a real one");
+    }
     let ticket = live.send(look(&directory, "nothing"));
     live.until("a refusal", |live| told(live, ticket).is_some());
     assert!(told(&live, ticket).unwrap().1.is_err());

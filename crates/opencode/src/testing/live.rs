@@ -153,6 +153,7 @@ impl Live {
         let service = json!({"password": PASSWORD});
         std::fs::write(settings.join("service.json"), service.to_string()).expect("the settings of the service");
 
+        stand_ins(&home.join(PROGRAMS));
         let port = free_port();
         let server = serve(&home, &project, port, false);
         let opencode = Opencode::new(address(port)).on_computer(Arc::new(Recorded::default()));
@@ -339,7 +340,34 @@ impl Drop for Live {
     }
 }
 
+/// The folder in the home with what stands in for programs.
+const PROGRAMS: &str = "stand-ins";
+/// The version that each of them says.
+pub const STAND_IN_VERSION: &str = "9.9.9";
+
+/// Every tool of which the app knows a sign-in.
+pub fn with_sign_ins() -> Vec<String> {
+    let known = std::fs::read(repository().join("team/config/setups/known.json")).expect("the known tools");
+    let known: Vec<Value> = serde_json::from_slice(&known).expect("a list");
+    let with = known.iter().filter(|tool| tool.get("sign_in").is_some());
+    with.map(|tool| tool["name"].as_str().expect("a name").to_owned()).collect()
+}
+
+/// The plugin for setups asks each tool whether it is signed in. The real ones hold the user's sign-ins, and `pass-cli` leaves
+/// a key in the kernel's keyring for each new home (`team/sign-ins.ts`).
+fn stand_ins(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir(folder).expect("a folder for stand-ins");
+    for name in with_sign_ins() {
+        let program = folder.join(&name);
+        let does = format!("case \"$*\" in --version|version) echo '{name} {STAND_IN_VERSION}';; *) exit 1;; esac");
+        std::fs::write(&program, format!("#!/bin/sh\n{does}\n")).expect("a stand-in");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).expect("one that can be started");
+    }
+}
+
 fn serve(home: &Path, project: &Path, port: u16, service: bool) -> Running {
+    let path = std::env::var("PATH").expect("a PATH");
     let program = repository().join("team/node_modules/@opencode/cli-linux-x64/bin/opencode");
     assert!(program.exists(), "run `bun install` in team/ first: there is no {}", program.display());
     let log = std::fs::File::create(home.join("server.log")).expect("a log file");
@@ -348,7 +376,7 @@ fn serve(home: &Path, project: &Path, port: u16, service: bool) -> Running {
         .args(service.then_some("--service"))
         .current_dir(project)
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").expect("a PATH"))
+        .env("PATH", format!("{}:{path}", home.join(PROGRAMS).display()))
         .env("HOME", home)
         .env("OPENCODE_SERVER_PASSWORD", PASSWORD)
         .env("OPENCODE_DISABLE_MODELS_FETCH", "1")
