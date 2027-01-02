@@ -86,6 +86,9 @@ impl Shelf {
     /// `leaves`: Home was open until now. On the way from one other page to the next, what was open there stays known.
     pub fn turns_to_front(&mut self, leaves: bool) {
         let open = self.open.take();
+        if open.is_some() {
+            host::trace::did("list closes, for the front of home");
+        }
         if leaves {
             self.was = open;
         }
@@ -93,6 +96,9 @@ impl Shelf {
 
     pub fn comes_back(&mut self) {
         self.open = self.open.or(self.was.take());
+        if let Some(list) = self.open {
+            host::trace::did(&format!("list {} is open again", list.key()));
+        }
     }
 }
 
@@ -103,6 +109,7 @@ pub fn is_open<H: ProjectsHost>(s: &H) -> bool {
 }
 
 pub fn open<H: ProjectsHost>(s: &mut H, list: List, tx: &mut Tx) {
+    host::trace::did(&format!("list {} opens", list.key()));
     let state = s.projects_mut();
     state.shelf.open = Some(list);
     // Nobody was at the rows of the page that comes.
@@ -115,6 +122,7 @@ pub fn close<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
     let state = s.projects_mut();
     state.steady = Steady::default();
     if let Some(list) = state.shelf.open.take() {
+        host::trace::did(&format!("list {} closes", list.key()));
         tx.focus_when_shown(list.line(), false);
     }
 }

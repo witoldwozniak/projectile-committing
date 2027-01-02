@@ -9,6 +9,7 @@ import { standIns } from "../../sign-ins.ts"
 import { Direnv } from "./direnv.ts"
 import * as judging from "./judge.ts"
 import { withFloor } from "./floor.ts"
+import { patience } from "./patience.ts"
 import { dataFolder } from "./setup.ts"
 import { Settings } from "./settings.ts"
 
@@ -36,11 +37,11 @@ afterAll(() => {
 })
 
 /** Starts the plugin, with `broken` as a part of OpenCode that fails. */
-async function started(broken?: string) {
+async function started(broken?: string, waits?: Promise<void>) {
 	const hooks = new Map<string, (event: any) => unknown>()
 	const methods: Record<string, (input: unknown, context: unknown) => Promise<unknown>> = {}
 	const order: string[] = []
-	const breaks: { part?: string; waits?: Promise<void> } = { part: broken }
+	const breaks: { part?: string; waits?: Promise<void> } = { part: broken, waits }
 	const agents = [{ id: "build", permissions: [{ action: "*", resource: "*", effect: "allow" }] }]
 	/** What is registered now. */
 	const there: string[] = []
@@ -83,7 +84,7 @@ async function started(broken?: string) {
 	}
 	const stop = (await plugin.setup(context as any)) as () => void
 	/** What a tool meets before it runs, as OpenCode does it: a hook that comes only then isn't asked any more. */
-	const begin = async (tool: string, input: object, id = "call") => hooks.get("tool.execute.before")?.({ id, sessionID: "ses_one", agent: "build", tool, input })
+	const begin = async (tool: string, input: object, id = "call"): Promise<unknown> => hooks.get("tool.execute.before")?.({ id, sessionID: "ses_one", agent: "build", tool, input })
 	const decide = async (command: string) => {
 		const call = { id: `call-${command}` }
 		// A tool that is stopped here never gets to ask.
@@ -176,6 +177,28 @@ test("while a start is tried again, no other one begins", async () => {
 	expect([starts(order), starts(usual)]).toEqual([2, 1])
 	stop()
 	end()
+}, 15_000)
+
+test("a start that never ends counts as failed, and the next one leaves nothing of it", async () => {
+	const { there: usual, stop: end } = await started()
+	const before = patience.start_ms
+	patience.start_ms = 50
+	const hangs = Promise.withResolvers<void>()
+	try {
+		const { stop, begin, breaks, there } = await started(undefined, hangs.promise)
+		expect(await begin("canvas_show", { file: "a.md" })!.then(() => "it ran", (problem: Error) => problem.message)).toContain("it took longer than 0.05 seconds")
+		breaks.waits = undefined
+		patience.start_ms = before
+		await Bun.sleep(3100)
+		expect(await begin("canvas_show", { file: "a.md" })).toBeUndefined()
+		hangs.resolve()
+		await Bun.sleep(20)
+		expect(there.toSorted()).toEqual(usual.toSorted())
+		stop()
+	} finally {
+		patience.start_ms = before
+		end()
+	}
 }, 15_000)
 
 test("a start that failed is tried again once its cause is gone, and leaves nothing twice", async () => {

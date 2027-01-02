@@ -109,7 +109,7 @@ export class Window {
 	/** Puts the pointer on something that stands still, and presses the button. */
 	async click(query: Query, limit?: number): Promise<Found> {
 		const found = await this.point(query, limit)
-		await this.#desk("click", "1")
+		await this.#presses(query, found)
 		return found
 	}
 
@@ -119,8 +119,15 @@ export class Window {
 		await Bun.sleep(READS_MS)
 		// It may have moved meanwhile.
 		const found = await this.point(query, limit)
-		await this.#desk("click", "1")
+		await this.#presses(query, found)
 		return found
+	}
+
+	/** Presses the button, and says when and where. The window says with the same clock what it did then, when it is
+	 * started with `PROJECTILE_COMMITTING_TRACE`, so a click that led nowhere can be followed. */
+	async #presses(query: Query, found: Found) {
+		console.log(clicked(Date.now(), query, found.rect))
+		await this.#desk("click", "1")
 	}
 
 	async point(query: Query, limit?: number): Promise<Found> {
@@ -157,6 +164,11 @@ export class Window {
 	#desk(...words: string[]) {
 		return run(["xdotool", ...words], this.display)
 	}
+}
+
+/** The line for a click at `at`, in milliseconds since 1970, like the lines of the window's trace. */
+export function clicked(at: number, query: Query, rect: number[]): string {
+	return `click ${at} ${JSON.stringify(query)} at ${JSON.stringify(rect)}`
 }
 
 async function run(command: string[], display: string) {

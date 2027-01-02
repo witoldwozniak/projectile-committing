@@ -121,7 +121,9 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
 `merge_pull` doesn't wait for checks that still run. It writes down that the merge waits (`Wait`), with the commit and the
 Coordinator that asked, and returns. Each look then tries the merge again through [../pull-requests](../pull-requests), at
 the pace of `patience` in its `rules.ts`: all rules from the beginning, in the name of that Coordinator, so they hold at
-the moment of the merge. A try is at most five calls to GitHub. While GitHub doesn't answer, or says that it was asked too
+the moment of the merge. That goes for the tests too: which workflows count, and whether the pull request changes them, is
+found out anew each time. A try is mostly six calls to GitHub, one of them for each workflow that hasn't passed, and
+the first and the last one are about ten. While GitHub doesn't answer, or says that it was asked too
 often, the pauses double, up to five minutes. What became of it is written down before the Coordinator is woken, with a
 message whose id is known beforehand, and the note goes away after that. So after a kill at any moment the next look goes
 on: a merge that GitHub did without an answer is found out as above, and one that was told isn't told again. One call and

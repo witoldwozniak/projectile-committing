@@ -7,18 +7,9 @@ import { gitHub, serverOnly, WITHOUT_GITHUB } from "../setups/ours.ts"
 import { GitHub, repositoryOf, Unanswered } from "./github.ts"
 import { Manager, type Tried } from "../tasks/manager.ts"
 import { isUnreachable } from "../tasks/tracker.ts"
-import { type Asked, type Book, merge, type MergeInput, patience, Pending, type Policy, review, signedBy, type Standing, type Ledger, type ReviewInput, type Waiting } from "./rules.ts"
+import { type Asked, type Book, merge, type MergeInput, patience, Pending, policyFor, review, signedBy, type Standing, type Ledger, type ReviewInput, type Waiting } from "./rules.ts"
 
 const pull = { type: "integer", minimum: 1, description: "Number of the pull request" } as const
-
-/** What holds for a repository: the options, and those that it has under its own name in `repositories`. */
-function policy(options: { readonly [name: string]: unknown }, repository = ""): Policy {
-	const { repositories = {}, ...general } = options
-	const { base, check, rounds } = { ...general, ...(repositories as Record<string, object>)[repository] } as Record<string, unknown>
-	if (typeof base !== "string" || typeof check !== "string" || typeof rounds !== "number")
-		throw new Error('pull-requests: the options "base", "check" and "rounds" are required')
-	return { base, check, rounds }
-}
 
 /** How long a merge waits for its checks: `patience_seconds` in the options, for a test that can't take minutes, or what rules.ts says. */
 function patienceOf({ patience_seconds: given }: { readonly [name: string]: unknown }): Waiting {
@@ -36,9 +27,10 @@ const plugin: Plugin.Plugin = {
 	// OpenCode keeps the reviews that were counted under it, so it has the program's old name.
 	id: "command-center.pull-requests",
 	async setup(ctx) {
-		policy(ctx.options)
+		// What is set wrongly is said now, and not at the first merge.
+		for (const name of ["", ...Object.keys(ctx.options.repositories ?? {})]) policyFor(ctx.options, name)
 		const waiting = patienceOf(ctx.options)
-		const rules = ({ repository }: GitHub) => policy(ctx.options, repository)
+		const rules = ({ repository }: GitHub) => policyFor(ctx.options, repository)
 
 		const github = async () => {
 			// Asked for each time: it can come while the team runs.
@@ -180,11 +172,11 @@ const plugin: Plugin.Plugin = {
 									throw new Error(`GitHub was asked to merge pull request ${asked.pull} and didn't say what became of it, so it may be merged or not. Look with \`gh pr view ${asked.pull} --json state,mergeCommit\` before you call this again. ${words(problem)}`)
 								throw problem
 							}
-							const { pull, run } = problem
+							const { pull, run, still } = problem
 							// A call that was stopped leaves nothing behind that happens later.
 							context.signal.throwIfAborted()
 							await manager.wait({ repository: at.repository, pull: pull.number, url: pull.html_url, title: pull.title, head: pull.head.sha, home, coordinator: caller.session, agent: caller.agent, ...(asked.why && { why: asked.why }), at: since, ...(run && { run }) })
-							return `Not merged yet: the reviewer approved ${pull.head.sha.slice(0, 7)}, and ${rules(at).check} ${run ? `still runs on it (${run})` : "hasn't begun on it yet"}. It is merged by itself once that has passed, if everything else still holds then. A new commit, a review that asks for changes, or a stop by the user ends the waiting.\nEnd your turn: a message says when it is merged, or what stands in the way. To take it back, call this with \`call_off\`.`
+							return `Not merged yet: the reviewer approved ${pull.head.sha.slice(0, 7)}, and ${still}. It is merged by itself once the tests have passed, if everything else still holds then. A new commit, a review that asks for changes, or a stop by the user ends the waiting.\nEnd your turn: a message says when it is merged, or what stands in the way. To take it back, call this with \`call_off\`.`
 						}
 					})
 					return { content }
