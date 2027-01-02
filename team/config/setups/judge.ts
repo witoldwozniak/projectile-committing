@@ -261,16 +261,16 @@ export function looks(tool: string, words: Word[], surroundings: Around, where?:
 }
 
 /** The same for words that are certain. `sets`: some of them come from variables. */
-function only(tool: string, words: Word[], { plain, folders }: Around, where: Where | undefined, sets: boolean): boolean {
+function only(tool: string, words: Word[], { plain, folders, repositories }: Around, where: Where | undefined, sets: boolean): boolean {
 	const about = KNOWN.find(({ name }) => name === tool)
 	if (!about || !plain || words.length === 0) return false
 	if (about.runs && (!folders || folders.some((folder) => runsFrom(folder, about.runs!)))) return false
 	const last = words.at(-1)!
 	if (about.help?.includes(words[0]!.text) && last.fixed && last.text === "--help" && words.slice(0, -1).every((word) => word.fixed && !word.text.startsWith("-"))) return true
 	let rest = words
+	let places = folders
 	if (tool === "git") {
 		// Behind its command, `-C` is an option of that.
-		let places = folders
 		while (rest[0]?.text === "-C" || rest[0]?.text === "--no-pager") {
 			if (rest[0].text === "-C") {
 				const to = rest[1]?.text
@@ -281,19 +281,20 @@ function only(tool: string, words: Word[], { plain, folders }: Around, where: Wh
 			rest = rest.slice(rest[0].text === "-C" ? 2 : 1)
 		}
 		if (/^(--version|version)$/.test(rest[0]?.text ?? "")) places = []
-		if (!where || !places?.every((folder) => ownRepository(folder, where.directory))) return false
 	} else {
 		for (const [option, fits] of Object.entries(about.fits ?? {})) if (!valuesOf(words, option).every(({ text }) => new RegExp(fits).test(text))) return false
 		rest = withoutValues(words, about.values ?? [])
 	}
 	if (about.elsewhere && words.some(({ text }) => new RegExp(about.elsewhere!, "i").test(text.replace(/^--?[\w-]+=/, "")))) return false
 	const spoken = named(about, rest)
-	return about.looks.some((look) => {
+	const listed = about.looks.some((look) => {
 		const { words: start, ...allows } = typeof look === "string" ? { words: look, upto: 0 } : look
 		const path = start.split(" ")
 		if (sets && !("sets" in allows && allows.sets)) return false
 		return path.every((part, index) => spoken[index]?.text === part) && allowed(spoken.slice(path.length), allows, about.options)
 	})
+	// Last, because Git itself is asked about its repository.
+	return listed && (tool !== "git" || (where !== undefined && places !== undefined && places.every((folder) => ownRepository(folder, where.directory, repositories))))
 }
 
 /** What stands behind an option, joined or as the next word. */
