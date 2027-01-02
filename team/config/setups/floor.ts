@@ -14,6 +14,8 @@ const PAUSE_MS = 5
 /** After that, only the next call of an agent looks again. */
 const LATE_MS = 60_000
 
+const STAYS = "the rule that holds until the agents' own are loaded didn't go"
+
 export const isFloor = ({ action, resource, effect }: Rule) => action === FLOOR.action && resource === FLOOR.resource && effect === FLOOR.effect
 
 /** The settings that OpenCode gets by its variable OPENCODE_CONFIG_CONTENT, with the rule behind all others. */
@@ -43,7 +45,12 @@ export class Floor {
 	async lift() {
 		const began = Date.now()
 		while (!this.#lifted) {
-			if (await this.#there()) return void (await this.#take())
+			if (await this.#there()) {
+				await this.#take()
+				if (await this.#there()) throw new Error(STAYS)
+				this.#lifted = true
+				return
+			}
 			if (Date.now() - began > this.late) throw new Error("the rule that holds until the agents' own are loaded didn't come yet")
 			await (Date.now() - began < SOON_MS ? new Promise((done) => setImmediate(done)) : Bun.sleep(PAUSE_MS))
 		}
@@ -57,7 +64,7 @@ export class Floor {
 				if (!(await this.#there())) return undefined
 				await this.#take()
 				this.#lifted = !(await this.#there())
-				return this.#lifted ? undefined : "the rule that holds until the agents' own are loaded didn't go"
+				return this.#lifted ? undefined : STAYS
 			} catch (problem) {
 				return `the rule that holds until the agents' own are loaded can't be taken away (${problem instanceof Error ? problem.message : problem})`
 			} finally {
@@ -79,6 +86,5 @@ export class Floor {
 				})
 			}
 		})
-		this.#lifted = true
 	}
 }

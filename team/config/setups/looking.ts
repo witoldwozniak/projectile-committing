@@ -6,6 +6,7 @@ import { existsSync, lstatSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { real } from "./guard.ts"
+import { patience } from "./patience.ts"
 import type { Word } from "./read.ts"
 import type { Step } from "./walk.ts"
 
@@ -50,6 +51,7 @@ export function allowed(words: Word[], { options = [], upto = Number.POSITIVE_IN
 			ended = true
 			continue
 		}
+		if (flags.has(text)) continue
 		if (text.startsWith("--")) {
 			const at = text.indexOf("=")
 			const name = at < 0 ? text : text.slice(0, at)
@@ -57,7 +59,7 @@ export function allowed(words: Word[], { options = [], upto = Number.POSITIVE_IN
 			takes = at < 0 && valued.has(name)
 			continue
 		}
-		if (flags.has(text) || (flags.has("-#") && /^-\d+$/.test(text))) continue
+		if (flags.has("-#") && /^-\d+$/.test(text)) continue
 		// Several in one: `-sb`.
 		for (let at = 1; at < text.length; at++) {
 			const name = `-${text[at]}`
@@ -90,6 +92,8 @@ export interface Around {
 	folders?: string[]
 	/** All of its text. */
 	source?: string
+	/** What was found out about a folder's repository, for as long as this command is judged. */
+	repositories?: Map<string, boolean>
 }
 
 /** Where `to` leads from `folder`, or `undefined` when that isn't certain: the shell and a program go different ways behind a link,
@@ -106,6 +110,8 @@ export function into(folder: string, to: string): string | undefined {
 const PLAIN = "[A-Za-z0-9_./:@#%,+][A-Za-z0-9_./:@#%,+-]*"
 /** As many ways to fill in the variables are looked at. */
 const WAYS = 50
+/** Variables that the shell fills by itself, whatever the script says. */
+const SHELLS_OWN = /^(_|REPLY|RANDOM|SRANDOM|SECONDS|LINENO|PPID|UID|EUID|BASHPID|SHLVL|SHELLOPTS|OPTARG|OPTIND|OPTERR|MAPFILE|COPROC|PIPESTATUS|FUNCNAME|DIRSTACK|GROUPS|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE|HISTCMD|COLUMNS|LINES|(BASH|COMP|EPOCH|READLINE)\w*|argv|status|pipestatus|reply|match|mbegin|mend|MATCH|MBEGIN|MEND|USERNAME|GID|EGID|CPUTYPE|TTY|TTYIDLE|VENDOR|ZSH_\w*|path|cdpath|fpath|manpath)$/
 
 /** What `words` can be once the variables in them are filled in, or nothing when that isn't known. A variable is known when the script
  * names it only to read it and to set it to plain words. */
@@ -113,7 +119,7 @@ export function filled(words: Word[], source: string): Word[][] {
 	const names = [...new Set(words.flatMap(({ holes }) => holes ?? []))]
 	const known = new Map<string, string[]>()
 	for (const name of names) {
-		if (name === undefined || name in process.env || !/^[A-Za-z_]/.test(name)) return []
+		if (name === undefined || name in process.env || !/^[A-Za-z_]/.test(name) || SHELLS_OWN.test(name)) return []
 		const values: string[] = []
 		const take = (_: string, text: string) => (values.push(...text.trim().split(/\s+/)), " ")
 		const left = source
@@ -190,7 +196,7 @@ export function around(source: string, steps: Step[], where?: Where): Around {
 			if (folders && folders.length > MOST) folders = undefined
 		}
 	}
-	return { plain, folders, source }
+	return { plain, folders, source, repositories: new Map() }
 }
 
 /** Programs that start the one behind their own words as it is, where they are. */
@@ -223,14 +229,22 @@ function textOf(file: string) {
 
 /** Whether Git in `folder` has the project's own repository, and nothing in its settings starts a program when somebody looks.
  * Where there is no repository at all, Git only says so. */
-export function ownRepository(folder: string, directory: string): boolean {
+export function ownRepository(folder: string, directory: string, seen = new Map<string, boolean>()): boolean {
+	const before = seen.get(folder)
+	if (before !== undefined) return before
+	const own = isOwn(folder, directory)
+	seen.set(folder, own)
+	return own
+}
+
+function isOwn(folder: string, directory: string): boolean {
 	if (!isFolder(folder)) return false
 	try {
 		const [asked, own] = [repositoryOf(folder), repositoryOf(directory)]
 		if (asked === undefined) return own === undefined
-		return asked !== "another" && own !== undefined && own !== "another" && asked.common === own.common && vouchedFor(asked)
+		return asked !== "another" && own !== undefined && own !== "another" && asked.common === own.common && vouchedFor(asked, Date.now() + patience.git_ms)
 	} catch {
-		// What can't be read can't be vouched for.
+		// What can't be read, or not in time, can't be vouched for.
 		return false
 	}
 }
@@ -267,48 +281,52 @@ function repositoryOf(folder: string): Repository | "another" | undefined {
  * objects, which one with `extensions.partialclone` or a `promisor` doesn't. So both are missing here, like all that isn't known. */
 const FINE = new RegExp(
 	`^(${[
-		"core\\.(repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase|precomposeunicode|autocrlf|eol|safecrlf|quotepath|abbrev|compression|untrackedcache|splitindex|preloadindex|commentchar|whitespace|sparsecheckout|sparsecheckoutcone|checkstat|trustctime|bigfilethreshold|longpaths|excludesfile|editor|sshcommand)",
+		"core\\.(repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase|precomposeunicode|autocrlf|eol|safecrlf|protectntfs|protecthfs|hidedotfiles|fscache|sharedrepository|commitgraph|multipackindex|commentstring|notesref|quotepath|abbrev|compression|untrackedcache|splitindex|preloadindex|commentchar|whitespace|sparsecheckout|sparsecheckoutcone|checkstat|trustctime|bigfilethreshold|longpaths|excludesfile|editor|sshcommand)",
 		"extensions\\.(objectformat|refstorage|worktreeconfig|relativeworktrees)",
 		"remote\\..+\\.(url|pushurl|fetch|push|tagopt|prune|prunetags|mirror|gh-resolved|followremotehead)",
 		"remote\\.pushdefault",
-		"(branch|url|http|credential|alias|advice|color|column|pull|push|fetch|rebase|commit|tag|init|gc|maintenance|pack|index|feature|rerere|status|lfs|user|receive)\\..+",
+		"(branch|url|http|credential|alias|advice|color|column|pull|push|fetch|rebase|commit|tag|init|gc|maintenance|pack|index|feature|rerere|status|user|receive|gui|gitflow|checkout|stash|worktree|versionsort|am|mergetool|difftool)\\..+",
+		"lfs\\.(?!extension\\.|customtransfer\\.|(.+\\.)?standalonetransferagent$).+",
 		"submodule\\..+\\.(url|active|branch|ignore)",
 		"submodule\\.(active|recurse|fetchjobs)",
 		"merge\\.(ff|conflictstyle|renames|renamelimit|stat|log|autostash|tool|verifysignatures)",
 		"diff\\.(algorithm|renames|renamelimit|colormoved|colormovedws|mnemonicprefix|noprefix|context|interhunkcontext|indentheuristic|relative|wserrorhighlight|statgraphwidth|ignoresubmodules|tool|guitool)",
-		"log\\.(date|decorate|abbrevcommit|follow|graphcolors|mailmap|showroot)",
+		"log\\.(date|decorate|abbrevcommit|follow|graphcolors|mailmap|showroot|excludedecoration)",
 		"blame\\.(ignorerevsfile|date|coloring|showemail|showroot|blankboundary)",
-		"gpg\\.format",
+		"gpg\\.(format|ssh\\.allowedsignersfile)",
 	].join("|")})$`,
 )
-const LFS: Record<string, string> = { clean: "git-lfs clean -- %f", smudge: "git-lfs smudge -- %f", process: "git-lfs filter-process", required: "true" }
+const LFS: Record<string, string[]> = { clean: ["git-lfs clean -- %f"], smudge: ["git-lfs smudge -- %f", "git-lfs smudge --skip -- %f"], process: ["git-lfs filter-process", "git-lfs filter-process --skip"], required: ["true"] }
 
-/** What Git itself says, where it starts nothing: outside of the repository, or with settings that were looked at. */
-function ask(cwd: string, ...words: string[]): string[] {
+/** What Git itself says until `until`, where it starts nothing: outside of the repository, or with settings that were looked at. */
+function ask(until: number, cwd: string, ...words: string[]): string[] {
+	const left = until - Date.now()
+	// The server does nothing else meanwhile.
+	if (left <= 0) throw new Error("it takes too long")
 	const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")))
-	const ran = Bun.spawnSync(["git", ...words], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "ignore" })
+	const ran = Bun.spawnSync(["git", ...words], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: Math.ceil(left), killSignal: "SIGKILL" })
 	if (ran.exitCode !== 0) throw new Error(`git ${words[0]} failed`)
 	return ran.stdout.toString().split("\0").filter(Boolean)
 }
 
 /** Whether looking at a repository starts no program of its own, also in the ones inside it that it knows of: Git looks into those
  * with their own settings. */
-function vouchedFor(repository: Repository, depth = 0): boolean {
-	if (depth > 5 || starts(repository)) return false
+function vouchedFor(repository: Repository, until: number, depth = 0): boolean {
+	if (depth > 5 || starts(repository, until)) return false
 	const { top } = repository
-	const inside = ask(top, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "ls-files", "-s", "-z").filter((line) => line.startsWith("160000 ")).map((line) => join(top, line.slice(line.indexOf("\t") + 1)))
+	const inside = ask(until, top, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "ls-files", "-s", "-z").filter((line) => line.startsWith("160000 ")).map((line) => join(top, line.slice(line.indexOf("\t") + 1)))
 	return inside.every((folder) => {
 		if (!there(join(folder, ".git"))) return !there(join(folder, "HEAD"))
 		const found = repositoryOf(folder)
-		return found !== undefined && found !== "another" && found.top === real(folder) && vouchedFor(found, depth + 1)
+		return found !== undefined && found !== "another" && found.top === real(folder) && vouchedFor(found, until, depth + 1)
 	})
 }
 
 /** Whether a repository's own settings could start a program when Git shows something. */
-function starts({ top, git, common }: Repository): boolean {
+function starts({ top, git, common }: Repository, until: number): boolean {
 	const files = [...new Set([join(common, "config"), join(git, "config.worktree")])].filter(existsSync)
 	let hooks = join(common, "hooks")
-	for (const setting of files.flatMap((file) => ask("/", "config", "--file", file, "--no-includes", "--null", "--list"))) {
+	for (const setting of files.flatMap((file) => ask(until, "/", "config", "--file", file, "--no-includes", "--null", "--list"))) {
 		const at = setting.indexOf("\n")
 		const [name, value] = at < 0 ? [setting, "true"] : [setting.slice(0, at), setting.slice(at + 1)]
 		if (name === "core.hookspath") {
@@ -320,7 +338,7 @@ function starts({ top, git, common }: Repository): boolean {
 		} else if (name === "core.fsmonitor") {
 			if (!/^(true|false|)$/.test(value)) return true
 		} else if (name.startsWith("filter.lfs.")) {
-			if (LFS[name.slice("filter.lfs.".length)] !== value) return true
+			if (!LFS[name.slice("filter.lfs.".length)]?.includes(value)) return true
 		} else if (!FINE.test(name)) return true
 	}
 	// Git runs this one when it writes down what it saw of the files.
