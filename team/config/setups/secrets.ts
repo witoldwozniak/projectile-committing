@@ -7,10 +7,10 @@
 // the agents' token at the place where the user saved it, and the days on which the tokens of agents end.
 
 import { createHash } from "node:crypto"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-import { OPENS, readOpens } from "./opens.ts"
+import { clearTrials, KEY_IN_FOLDER, OPENS, readOpens, trialFolder } from "./opens.ts"
 import { shared, TOKEN } from "./ours.ts"
 import { type Env, hidden, run } from "./run.ts"
 import { AGENTS_TOKEN, dataFolder, Problem } from "./setup.ts"
@@ -136,10 +136,10 @@ export class Secrets {
 
 	/** Why Proton Pass doesn't take a token. It is tried in a folder of its own, which is gone afterwards. */
 	async #tried(token: string): Promise<string | undefined> {
-		const folder = mkdtempSync(`${this.folder}-try-`)
+		const folder = trialFolder(dirname(this.folder))
 		try {
-			const refused = await this.#login(token, folder)
-			if (refused === undefined) await this.#pass(["logout"], {}, folder)
+			const refused = await this.#login(token, folder, KEY_IN_FOLDER)
+			if (refused === undefined) await this.#pass(["logout"], KEY_IN_FOLDER, folder)
 			return refused
 		} finally {
 			rmSync(folder, { recursive: true, force: true })
@@ -219,6 +219,7 @@ export class Secrets {
 	#program() {
 		if (!Bun.which("pass-cli", { PATH: this.env().PATH ?? "" })) throw new NoSignIn("no_program", "Secrets are read with `pass-cli`, and that isn't installed.")
 		mkdirSync(this.folder, { recursive: true, mode: 0o700 })
+		clearTrials(dirname(this.folder))
 	}
 
 	#current() {
@@ -242,9 +243,9 @@ export class Secrets {
 	}
 
 	/** Why it isn't taken. */
-	async #login(token: string, folder = this.folder): Promise<string | undefined> {
+	async #login(token: string, folder = this.folder, more: Env = {}): Promise<string | undefined> {
 		this.token.all.add(token)
-		const login = await this.#pass(["login"], { PROTON_PASS_PERSONAL_ACCESS_TOKEN: token }, folder)
+		const login = await this.#pass(["login"], { ...more, PROTON_PASS_PERSONAL_ACCESS_TOKEN: token }, folder)
 		return login.exit === 0 ? undefined : this.#said(login)
 	}
 

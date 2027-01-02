@@ -7,6 +7,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSyn
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { GitHubStandIn } from "../team/config/tasks/stand-ins.ts"
+import { standIns } from "../team/sign-ins.ts"
 import { layOut } from "../team/stand-in-app.ts"
 import { testPort } from "../team/test-port.ts"
 import { built, places } from "../team/versions.ts"
@@ -83,6 +84,8 @@ function prepare() {
 	program("git", `case " $* " in *" fetch "*|*" push "*) exec ${real} -c "url.${home}/.insteadOf=https://github.com/own/" "$@";; esac; exec ${real} "$@"`)
 	program("gh", `case "$*" in "pr create"*|"pr view"*) exec curl -s ${pulls.url};; esac`)
 	program("pass-cli", "echo ghp_test")
+	// The server asks the other tools too whether they are signed in, and may not find the real ones.
+	standIns(join(home, "bin"))
 	for (const name of ["notify-send", "pw-play"]) program(name, "exit 0")
 	// The program that delivers asks it for the limits of a subscription, and nobody has one here.
 	program("claude", "exit 1")

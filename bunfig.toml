@@ -1,0 +1,3 @@
+[test]
+# No test may start a real program that holds the user's sign-ins (team/sign-ins.ts).
+preload = ["./team/before-tests.ts"]

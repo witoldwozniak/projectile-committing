@@ -278,6 +278,7 @@ change the tests' workflow file.
 | `config/canvas/` | `canvas_show`, `canvas_close`, `canvas_look` and `canvas_read`, and what the window asks. The calls are in [format/](../format/README.md). `layout.ts` splits the canvas, `files.ts` says which files may be shown, `shares.ts` knows which terminals the user shares with the agent, `store.ts` keeps each canvas in OpenCode's plugin storage |
 | `front/` | Git for the server, which starts no program that only a repository names ([its README](front/README.md)) |
 | `config/test-server.ts` | A real OpenCode server for the tests |
+| `sign-ins.ts` | Keeps the tests away from the real programs that hold your sign-ins, such as `pass-cli` and `gh`. A test that would start one fails (`before-tests.ts`, which `bunfig.toml` loads first). `standIns` makes harmless ones for a test's own `PATH` |
 | `test-port.ts` | A port that a test's server can have, and another one when somebody else is quicker |
 | `parts.ts` | The parts that GitHub runs the tests in, side by side: one after the other they take longer than a job may. Every test file is in exactly one, also a new one. A part that comes near ten minutes gets divided there |
 | `start.ts` | Starts the program that delivers to agents ([crates/delivery](../crates/delivery/README.md)), which starts the tracker, then the server and the window |

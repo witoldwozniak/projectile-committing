@@ -2,10 +2,10 @@
 // ways of `pass-cli` are those of its documentation.
 
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { markOf, OPENS } from "../config/setups/opens.ts"
+import { markOf, OPENS, trialFolder } from "../config/setups/opens.ts"
 import { AGENTS_TOKEN } from "../config/setups/setup.ts"
 import { PASSWORD, Server } from "../config/setups/stand-ins.ts"
 import { computer } from "../needs.ts"
@@ -142,6 +142,8 @@ test("where no project names a secret nothing is offered, and a look never asks 
 
 test("a click makes a sign-in for exactly the items that are named, and its token shows nowhere", async () => {
 	const { w, row, click, lines } = world({ secrets: [LAMP, "pass://work/lamp/other"] })
+	// One from before was cut off.
+	utimesSync(trialFolder(home), new Date(0), new Date(0))
 	expect(await click()).toBeUndefined()
 	const [[name, agent]] = Object.entries(w.agents) as [[string, Agent]]
 	expect(name).toMatch(/^projectile-committing-\d{8}-\d{6}$/)
@@ -152,6 +154,8 @@ test("a click makes a sign-in for exactly the items that are named, and its toke
 	expect(JSON.stringify([w.ran, lines, now]) + readFileSync(join(home, OPENS), "utf8")).not.toMatch(/pst_|secret::|lampoil/)
 	// Nothing of the trial is left.
 	expect(readdirSync(home)).toEqual([OPENS])
+	const trial = w.envs.filter((env) => env?.PROTON_PASS_SESSION_DIR)
+	expect([trial.length, new Set(trial.map((env) => env!.PROTON_PASS_KEY_PROVIDER))]).toEqual([4, new Set(["fs"])])
 	expect(w.ran.some((command) => command.includes("--vault ") || command.includes("grant") && command.includes("Agents"))).toBe(false)
 })
 

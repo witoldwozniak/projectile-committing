@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, mock, test } from "bun:test"
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { standIns } from "../../sign-ins.ts"
 import { Direnv } from "./direnv.ts"
 import * as judging from "./judge.ts"
 import { withFloor } from "./floor.ts"
@@ -23,8 +24,17 @@ mock.module("./judge.ts", () => ({
 const { default: plugin } = await import("./index.ts")
 
 let home: string
-beforeAll(() => void (home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-plugin-")))))
-afterAll(() => rmSync(home, { recursive: true, force: true }))
+const path = process.env.PATH
+beforeAll(() => {
+	home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-plugin-")))
+	// The plugin runs in this process, and asks each tool whether it is signed in.
+	standIns(join(home, "stand-ins"))
+	process.env.PATH = `${join(home, "stand-ins")}:${path}`
+})
+afterAll(() => {
+	process.env.PATH = path
+	rmSync(home, { recursive: true, force: true })
+})
 
 /** Starts the plugin, with `broken` as a part of OpenCode that fails. */
 async function started(broken?: string, waits?: Promise<void>) {

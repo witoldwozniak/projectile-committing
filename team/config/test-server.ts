@@ -3,6 +3,7 @@
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { standIns } from "../sign-ins.ts"
 import { mustRun, onFreePort } from "../test-port.ts"
 
 const PLUGINS = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.links", "projectile-committing.claude-names", "projectile-committing.usage", "projectile-committing.setups", "projectile-committing.tasks"]
@@ -23,6 +24,7 @@ export class TestServer {
 
 	static async #startOn(port: number, settings?: object): Promise<TestServer> {
 		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-test-")))
+		standIns(join(home, "bin"))
 		const server = new TestServer(home, port, TestServer.#spawn(home, port, settings), settings)
 		await server.#isThere()
 		return server
@@ -44,7 +46,7 @@ export class TestServer {
 		return Bun.spawn([join(import.meta.dir, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--port", String(port)], {
 			cwd: home,
 			env: {
-				PATH: process.env.PATH,
+				PATH: `${join(home, "bin")}:${process.env.PATH}`,
 				HOME: home,
 				OPENCODE_CONFIG_DIR: import.meta.dir,
 				OPENCODE_CONFIG_PROJECT_DISABLE: "1",

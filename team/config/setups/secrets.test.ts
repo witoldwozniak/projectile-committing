@@ -1,9 +1,10 @@
 // The agents' sign-in at Proton Pass, from the first secret to the end of its token. `pass-cli` is a stand-in.
 
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { trialFolder } from "./opens.ts"
 import { TOKEN } from "./ours.ts"
 import { type Token, Secrets } from "./secrets.ts"
 import { AGENTS_TOKEN } from "./setup.ts"
@@ -36,7 +37,7 @@ const problem = async (of: Promise<unknown>) => of.then(() => expect.unreachable
 beforeEach(() => {
 	home = mkdtempSync(join(tmpdir(), "projectile-committing-secrets-"))
 	mkdirSync(file(".local/share/projectile-committing"), { recursive: true })
-	writeFileSync(file("pass-cli"), `#!/bin/bash\necho "$*" >> "$STANDINS/log"\n${PROGRAMS["pass-cli"]}\n`)
+	writeFileSync(file("pass-cli"), `#!/bin/bash\necho "$*" >> "$STANDINS/log"\necho "$1 $PROTON_PASS_SESSION_DIR $PROTON_PASS_KEY_PROVIDER" >> "$STANDINS/folders"\n${PROGRAMS["pass-cli"]}\n`)
 	chmodSync(file("pass-cli"), 0o755)
 	shared = { all: new Set() }
 })
@@ -101,6 +102,45 @@ test("a check says that it works and until when, or what is wrong, and never sho
 	expect(await one.check()).toEqual({ state: "works", ends: day(90) })
 	// Only looked: nothing was made, changed or deleted, and no token was an argument.
 	for (const call of calls()) expect(call).toMatch(/^(info|login|logout|item view pass:\/\/\S+|agent list --output human)$/)
+})
+
+test("only the user's and the agents' own folder get a key in the kernel's keyring, however often a token is tried", async () => {
+	const one = secrets()
+	for (const token of ["pst_wrong::KEY", "pst_other::KEY", PASS_TOKEN]) {
+		saves(token)
+		await one.check().catch(() => {})
+		await one.read(LAMP).catch(() => {})
+		await one.signIn()
+	}
+	const used = readFileSync(file("folders"), "utf8").split("\n").filter(Boolean).map((line) => line.split(" "))
+	const agents = join(home, ".local/share/projectile-committing/proton-pass")
+	// Nothing is named for the user's.
+	expect(new Set(used.filter(([, , key]) => key === "").map(([, folder]) => folder))).toEqual(new Set(["", agents]))
+	// The others are those where a token is tried. Each keeps its key with it, and is gone.
+	const tried = used.filter(([, , key]) => key !== "")
+	expect(tried.map(([command, , key]) => [command, key])).toEqual([["login", "fs"], ["login", "fs"], ["login", "fs"], ["logout", "fs"]])
+	for (const [, folder] of tried) expect([folder!.startsWith(`${agents}-try-`), existsSync(folder!)]).toEqual([true, false])
+})
+
+test("what a trial left that was cut off goes at the next sign-in, and nothing else does", async () => {
+	const data = file(".local/share/projectile-committing")
+	const cutOff = trialFolder(data)
+	writeFileSync(join(cutOff, "key"), "k")
+	const goesOn = trialFolder(data)
+	const others = ["proton-pass-try-", "proton-pass-try-notes", "proton-pass-try-mine-1", "proton-pass-tryAbc123", "tracker"].map((name) => join(data, name))
+	for (const folder of others) mkdirSync(folder)
+	const elsewhere = file("elsewhere")
+	mkdirSync(elsewhere)
+	writeFileSync(join(elsewhere, "kept"), "")
+	const link = join(data, "proton-pass-try-aaaaaa")
+	symlinkSync(elsewhere, link)
+	const plain = join(data, "proton-pass-try-bbbbbb")
+	writeFileSync(plain, "")
+	const old = new Date(Date.now() - 2 * 60 * 60 * 1000)
+	for (const path of [cutOff, elsewhere, plain, ...others]) utimesSync(path, old, old)
+	expect(await secrets(PASS_TOKEN).signIn()).toMatchObject({ state: "works" })
+	expect(existsSync(cutOff)).toBe(false)
+	for (const path of [goesOn, link, plain, join(elsewhere, "kept"), ...others]) expect([path, existsSync(path)]).toEqual([path, true])
 })
 
 test("a renewed token takes the place of the one before, also while that one's sign-in still works", async () => {
