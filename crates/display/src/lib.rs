@@ -836,6 +836,8 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             {
                 state.web.allow(session, &side.open);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            let problem = share::answered(s, *ticket, answer.as_ref().map(|_| ())).unwrap_or(problem);
             problem.into_iter().for_each(|problem| s.say(problem));
         }
         Update::Display { ticket: None, session, answer } => {

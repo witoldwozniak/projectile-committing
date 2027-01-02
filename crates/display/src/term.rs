@@ -300,7 +300,9 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
         .children(share::mark(s, session, &id))
         .child(rune::text(said.unwrap_or_default()).font(text::SMALL).color(look.waits).truncate().grow(1.0).min_w(0.0))
         .children(broken)
-        .children((runs || share::is_shared(s, session, &id)).then(|| share::button(s, session, &id)))
+        .children(
+            (runs || share::stands(s, session, &id) != share::Stands::Private).then(|| share::button(s, session, &id)),
+        )
         .child(end);
     let screen = open.map(|open| screen(look, open));
     let at = |id: &str| id.to_owned();

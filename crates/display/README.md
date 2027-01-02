@@ -211,9 +211,11 @@ DISPLAY=:77 cargo test -p display -- --ignored
 A tab goes by the terminal's id (`terminals.rs`), because a program can give its terminal any name. An agent, and a tab from
 before, has only the name. The window finds the terminal for it once, when exactly one has that name, and tells the plugin.
 
-A terminal is private until the user shares it with the agent of its conversation (`share.rs`). The button says first what the agent
-gets. Only what the plugin says is shown as shared, and only the window that shared it keeps it so: how that ends by itself is in
-[format/](../../format/README.md#the-display).
+A terminal is private until the user shares it with the agent of its conversation (`share.rs`). One click on the button
+does that, and what the agent gets stands under the pointer. The line above the terminal says "Sharing…" and "Stopping…" until the
+plugin has answered, because the agent may be able to read it then, and a click on "Stop sharing" counts also before the answer.
+A click right after the button came, moved or got another meaning does nothing. Only the window that shared a terminal keeps it so:
+how that ends by itself is in [format/](../../format/README.md#the-display).
 
 A terminal can open before the first message of its conversation: the server takes it by the id that the conversation will
 have, and it stays when the conversation begins.

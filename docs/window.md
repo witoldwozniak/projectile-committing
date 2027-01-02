@@ -160,7 +160,8 @@ become in the [plan](plan.md).
   One click is enough, and nothing asks first. The agent of that conversation can then read what the terminal shows now, all that
   you can scroll back to, and what comes until you stop. That can include passwords and keys. What it reads goes to its AI
   provider and stays in the conversation. It can't type there. The line above the terminal says that it is shared until you press
-  "Stop sharing" in the same place, close its tab or the window, or its program ends. A double click counts as one click. After
+  "Stop sharing" in the same place, close its tab or the window, or its program ends. A double click counts as one click, and one
+  right after the button came or moved doesn't count. When sharing or stopping fails, the app says so. After
   a restart it is private again.
 - **Notes.** While the program that [delivers to agents](../crates/delivery/README.md) runs, small notes in the window say
   what happened elsewhere, instead of the system's notifications. One that asks something has the answers as buttons, and
