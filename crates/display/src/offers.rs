@@ -151,16 +151,11 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, is_empty: bool) -> El {
     let lists = lists.max_w(if is_empty { LIST } else { 2.0 * LIST + space::L }).child(first).child(second);
     let all = recent::all(s, session);
     let is_all = all.is_some();
-    let words = "Open something to see it here. The agent can too.";
-    let words = (is_empty && !is_all).then(|| {
-        let words = rune::text(words).font(text::SMALL).color(look.muted).wrap();
-        col().w_full().max_w(LIST).px(space::S).pt(space::XL).child(words)
-    });
     // The same elements in both places: whoever types an address goes on when an agent shows something.
     let within = col().key("within").w_full().shrink_by(0.0).items_center().px(space::M);
     let within = match all {
         Some(all) => within.child(col().key("lists").w_full().max_w(LIST).child(all)),
-        None => within.child(lists).children(words),
+        None => within.child(lists),
     };
     let sheet = col().key("display-sheet").w_full().min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false });
     if is_empty {
