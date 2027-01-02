@@ -7,6 +7,7 @@ use types::tracker::TaskState;
 use types::{Deleted, Draft, Message, Outcome, Session, State as Doing, StepState};
 
 use crate::bits::DAY;
+use crate::denied;
 use crate::waits::{self, Waiting};
 use crate::{ProjectsHost, asks, tidy};
 
@@ -137,6 +138,14 @@ pub fn sums<H: ProjectsHost>(s: &H, goings: &Goings) -> HashMap<String, Sum> {
         };
         asked.extend(task.session.as_deref());
         if let Some(home) = asks::home_of(s, record) {
+            sums.entry(home.to_owned()).or_default().waits += 1;
+        }
+    }
+    for (root, _) in denied::groups(s) {
+        // The task that stays put for it is counted.
+        if !asked.contains(root)
+            && let Some(home) = home_of(s, root)
+        {
             sums.entry(home.to_owned()).or_default().waits += 1;
         }
     }

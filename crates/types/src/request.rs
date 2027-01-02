@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::Step;
 use crate::command::{self, Fits};
+use crate::{Step, Time};
 
 /// How a [`Request`] ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +228,51 @@ impl Automation {
     }
 }
 
+/// What becomes of requests that the user doesn't answer: after a while each is denied, and the agent goes on without it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Overdue {
+    pub waits: Vec<Deadline>,
+    /// Those that were denied for that and that the user can still answer, the oldest first.
+    pub denied: Vec<Denied>,
+}
+
+/// When the request `id` is denied if nobody answers it. That counts with and without a window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deadline {
+    pub id: String,
+    pub until: Time,
+}
+
+/// A request that was denied because nobody answered it in time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Denied {
+    pub id: String,
+    /// The session that asked, and the one that hears the late answer: that which started it when it is a subagent's.
+    pub session: String,
+    pub root: String,
+    pub action: String,
+    /// Where it would have run.
+    pub folder: String,
+    /// All of what it is about.
+    pub about: String,
+    /// The harness's own words for it, if it has any.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    pub at: Time,
+    /// Whether a yes counts for it as it is. Otherwise the agent asks once more after it.
+    pub same: bool,
+}
+
+impl Denied {
+    /// What the agent wanted. All of it, with the letters named that nobody sees: somebody decides by it.
+    pub fn words(&self) -> String {
+        let Denied { action, about, why, .. } = self;
+        let wants = wants(action).map_or_else(|| format!("use {action}"), |(does, _)| does.to_owned());
+        let why = if why.is_empty() || why == about { String::new() } else { format!("\n{why}") };
+        crate::unseen::spelled(&format!("Wants to {wants}: {about}{why}"))
+    }
+}
+
 /// What the harness's `action` means to somebody who doesn't know its tools: with what it is about behind it, and alone. `None`
 /// for one of a plugin or of a server for tools, which only its name tells.
 pub fn wants(action: &str) -> Option<(&'static str, &'static str)> {
@@ -303,6 +348,22 @@ mod tests {
 
     fn request(ask: Ask) -> Request {
         Request { id: "r".into(), session: Some("s".into()), directory: None, ask }
+    }
+
+    #[test]
+    fn what_was_denied_is_read_from_the_example_and_says_all_of_it() {
+        let example: Value = serde_json::from_str(include_str!("../../../format/tasks/requests.json")).unwrap();
+        let overdue: Overdue = serde_json::from_value(example["told"].clone()).unwrap();
+        assert_eq!(overdue.waits, [Deadline { id: "per_publish".into(), until: 1_798_896_600_000 }]);
+        assert_eq!(overdue.denied[0].words(), "Wants to run: git push");
+        assert_eq!(overdue.denied[0].folder, "/work/lighthouse");
+        let odd = Denied {
+            action: "lamp".into(),
+            about: "a\u{202e}b".into(),
+            why: "It asks.".into(),
+            ..overdue.denied[0].clone()
+        };
+        assert_eq!(odd.words(), "Wants to use lamp: a⟨U+202E⟩b\nIt asks.");
     }
 
     #[test]

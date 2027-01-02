@@ -26,7 +26,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `computer.rs` | What only the computer of the window can tell. A browser has none |
 | `sessions.rs`, `runs.rs`, `requests.rs`, `flights.rs` | One truth out of events and lists that can be out of date |
 | `catalog.rs` | The agents and models of a folder |
-| `display.rs` | Calls to the display's plugin |
+| `display.rs` | Calls to the plugins of the team: the display's, the one for tools and setups, and the one for tasks |
 | `terminal.rs` | Attaches the display to a terminal. It belongs to that part |
 | `server.rs` | Finds the server and the folder on it, and keeps its password away from programs that are started |
 | `reasons.rs` | Why something failed, in words for a person |
@@ -98,6 +98,9 @@ What to know about the rest:
   of more than 200,000 bytes is cut at the end of a line, and `Approval::cut` names its file. A text of the agent's that is
   as long and goes into a file is cut too, and `Approval::input_cut` says so.
   `AskedChange` reads the whole of it while the request waits. What is to be run is never cut.
+- **Requests that nobody answers** are denied by the plugin for tasks. After `Attend` the adapter asks it every ten seconds
+  what becomes of them, and tells that on (`Overdue`). Delivery doesn't send `Attend`, because nobody sees a request
+  there. The time counts without it too. Without the plugin nothing is denied. `AnswerLate` is the user's answer after that.
 - **What an approval shows can differ from what will run:** `step` is what the agent wrote, and the person's hooks
   (`tool.execute.before`, `shell.create.before`) can change the command after that. `Approval::fits` compares both, and
   `folder` is left out unless they fit for sure. A hook that changes only the folder can't be noticed, and neither can one

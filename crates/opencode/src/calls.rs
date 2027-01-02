@@ -30,6 +30,7 @@ use crate::approvals::{self, Rest};
 use crate::authors;
 use crate::checkouts::{self, Found};
 use crate::computer::Computer;
+use crate::display;
 use crate::engine::{PAGE, now};
 use crate::files;
 use crate::going_back::{self, Lost};
@@ -103,6 +104,15 @@ pub(crate) enum What {
     },
     Details {
         session: String,
+    },
+    /// Asks the plugin for tasks after `after` what becomes of requests that nobody answers.
+    Attend {
+        after: Duration,
+    },
+    /// The user's late answer to one of them.
+    AnswerLate {
+        request: String,
+        allow: bool,
     },
     /// Every conversation that isn't archived. The client's own list ends after the newest [`SESSION_INDEX_LIMIT`].
     AllSessions {
@@ -336,9 +346,19 @@ pub(crate) enum Why {
     Restart(Box<Note>),
 }
 
+/// What the person reads who answers a request that is gone.
+const GONE: &str = "This doesn't wait any more: it was answered elsewhere, or denied because nobody answered in time.";
+
 /// What came back.
 pub(crate) enum Heard {
     Update(Update),
+    /// What becomes of the requests that nobody answers, and the same as the answer to [`What::Attend`].
+    Overdue(Value),
+    Attended(Result<Value, WireError>),
+    /// The late answer to `request` got through, or didn't.
+    AnsweredLate {
+        request: String,
+    },
     /// A message went out in `session` with an agent that the person picked.
     Picked {
         session: String,
@@ -589,6 +609,8 @@ pub(crate) fn refused(ticket: Option<Ticket>, why: Refusal) -> Heard {
     })
 }
 
+const NO_TASKS: &str = "The server runs without the part of the app that looks after requests. Start the team again.";
+
 /// The answer to a command that has no update of its own.
 fn done<T>(ticket: Option<Ticket>, result: Result<T, WireError>) -> Vec<Heard> {
     match result {
@@ -690,6 +712,22 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
                 Err(why) => vec![refused(ticket, why)],
             }
         }
+        What::Attend { after } => {
+            sleep_async(after).await;
+            vec![Heard::Attended(display::ask(display::TASKS, server, "", "requests", &json!({})).await)]
+        }
+        What::AnswerLate { request, allow } => {
+            let input = json!({"id": request, "allow": allow});
+            let answer = display::ask(display::TASKS, server, "", "answer", &input).await;
+            let told = match answer {
+                Ok(told) => vec![Heard::Overdue(told), Heard::Update(Update::Done(ticket.expect("the user asks")))],
+                Err(error) if display::is_unavailable(&error) => {
+                    vec![refused(ticket, Refusal::Failed(NO_TASKS.into()))]
+                }
+                Err(error) => vec![refused(ticket, refusal(&error))],
+            };
+            std::iter::once(Heard::AnsweredLate { request }).chain(told).collect()
+        }
         What::Holds { directory } => {
             let holds = guard::holds(server, &directory).await;
             vec![Heard::Holds { directory, holds }]
@@ -759,7 +797,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             let told = Heard::Answered { request, taken };
             let answered = match &sent {
                 Err(error) if error.status() == Some(404) && !error.is_session_not_found() => {
-                    vec![refused(ticket, Refusal::Failed("This was answered elsewhere.".into()))]
+                    vec![refused(ticket, Refusal::Failed(GONE.into()))]
                 }
                 _ => done(ticket, sent),
             };
@@ -2056,9 +2094,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_request_that_is_gone_was_answered_elsewhere() {
+    fn a_request_that_is_gone_says_why_that_can_be() {
         let gone = json!({"_tag": "PermissionNotFoundError", "message": "Permission request not found"});
-        for (status, why, known) in [(404, Some("This was answered elsewhere."), Some(false)), (500, None, None)] {
+        for (status, why, known) in [(404, Some(GONE), Some(false)), (500, None, None)] {
             let gone = gone.clone();
             let (server, asked) = played(move |_, _| Some((status, gone.clone())));
             let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
@@ -2749,6 +2787,30 @@ pub(crate) mod tests {
             let told = heard.recv_timeout(Duration::from_secs(20)).unwrap();
             assert!(matches!(told, Heard::Answered { taken: Some(taken), .. } if taken == is_new));
         }
+    }
+
+    #[test]
+    fn a_late_answer_says_why_it_was_not_taken() {
+        let (server, asked) = played(|count, _| match count {
+            1 => Some((200, json!({"output": {"waits": [], "denied": []}}))),
+            2 => Some((400, json!({"message": "This was answered already."}))),
+            _ => Some((400, json!({"message": "RPC is unavailable: projectile-committing.tasks"}))),
+        });
+        let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+        let mut answer = || {
+            let what = What::AnswerLate { request: "per_1".into(), allow: true };
+            calls(Call { ticket: Some(Ticket(1)), what });
+            let next = || heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert!(matches!(next(), Heard::AnsweredLate { .. }));
+            next()
+        };
+        assert!(matches!(answer(), Heard::Overdue(_)));
+        assert!(matches!(heard.recv_timeout(Duration::from_secs(20)).unwrap(), Heard::Update(Update::Done(Ticket(1)))));
+        for why in ["This was answered already.", NO_TASKS] {
+            let Heard::Update(Update::Refused { why: said, .. }) = answer() else { panic!("it was refused") };
+            assert_eq!(said.words(), why);
+        }
+        assert_eq!(asked.lock().unwrap()[0], "POST /api/rpc/projectile-committing.tasks/answer");
     }
 
     /// It has no model, and then one. The person stops the agent in between.

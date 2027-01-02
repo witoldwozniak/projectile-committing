@@ -9,6 +9,7 @@ mod background;
 mod bits;
 mod channels;
 mod columns;
+mod denied;
 mod doing;
 mod finder;
 mod first;
@@ -628,6 +629,11 @@ pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
 /// text box it is in [`asked_here`].
 pub fn go_on<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     asks::go_on(s, session)
+}
+
+/// What agents of `session` wanted and was denied because nobody answered, with a late answer for each. `None`: nothing.
+pub fn denied<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
+    denied::here(s, session)
 }
 
 /// What the agent of `session` left running, in a line above the text box. `None`: nothing.

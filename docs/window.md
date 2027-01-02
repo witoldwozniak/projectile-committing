@@ -9,6 +9,11 @@ become in the [plan](plan.md).
   come up to five tasks that ended since you left, and how much works right now, which a click names. A group that has nothing
   isn't there, and "Nothing needs you." stands there only when nothing waits, nothing went wrong and no report asks for
   something. After an answer in a conversation, a line above its text box leads to what needs you next.
+- **Requests that you don't answer.** A request says until when it waits, such as "Denied at 14:30 if you don't answer". After 30
+  minutes, also with the window closed, it is denied and the agent goes on with the rest. What was denied then stands under
+  "Needs you" and above the text box of its conversation, with "Allow" and "No", those of one agent together. "Allow" has the agent do exactly
+  that once. Where it says so, the agent asks once more first. Questions of an agent and
+  used-up limits wait for you without a limit. A long one has "Show all" in place of "Allow" until you have opened it.
 - **While Proton Pass is locked,** the app opens all the same. A yellow line at the top of each page then says what can't be done until you
   unlock it, and "Try again" asks once more. It goes by itself. What you can live without, such as a token that was never set
   up, can be put away ([more](../team/README.md)).

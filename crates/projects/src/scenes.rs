@@ -200,6 +200,10 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/home-quiet", "Home when nothing needs the user and nothing is new", WINDOW, quiet, draw),
         Scene::new("projects/home-busy", "Home with 13 projects and much of everything", WINDOW, busy, draw),
         Scene::new("projects/home-one", "Home with one project, after a night", WINDOW, one_night, draw),
+        Scene::new("projects/home-denied", "What was denied while the user was away", WINDOW, denied, draw),
+        Scene::new("projects/home-denied-phone", "The same on a phone", (390.0, 844.0), denied_on_a_phone, page),
+        Scene::new("projects/denied-here", "The same above a text box", (760.0, 300.0), denied_here, above),
+        Scene::new("projects/denied-here-narrow", "In a narrow column", (320.0, 320.0), denied_here, above),
         Scene::new("projects/home-narrow", "Home in a narrow window", (700.0, 900.0), start, draw),
         Scene::new("projects/home-phone", "Home on a phone", (390.0, 844.0), at_night_on_a_phone, page),
         Scene::new("projects/home-works", "Home with what works now opened", WINDOW, works_opened, draw),
@@ -592,6 +596,48 @@ pub(crate) fn one_night(look: Look) -> Window {
     with_the_night(&mut stage);
     poll(&mut stage, &mut Tx::default());
     stage
+}
+
+/// What the Worker in `session` wanted, as it stands after nobody answered.
+pub(crate) fn one_denied(id: &str, session: &str, about: &str, at: types::Time) -> types::Denied {
+    let (session, root) = (session.to_owned(), session.to_owned());
+    let (action, folder, about) = ("shell".into(), "/work/lighthouse".into(), about.to_owned());
+    types::Denied { id: id.into(), session, root, action, folder, about, why: String::new(), at, same: true }
+}
+
+/// Two agents wanted something in the night. One of them waits for three answers.
+fn denied_in(mut stage: Window) -> Window {
+    let hour = 60 * 60 * 1000;
+    let at = |ago: i64| stage.now - ago * hour / 2;
+    let long = "cat > notes.md <<'END'\nThe lamp turns once a minute.\nThe horn sounds in fog.\nThe boat comes on Mondays.\nThe key hangs by the door.\nEND";
+    let denied = vec![
+        one_denied("per_push", "ses_player_guide", "git push origin player-guide", at(9)),
+        one_denied("per_land", "ses_land", "bun run build && bun run preview --port 4000", at(8)),
+        types::Denied { same: false, ..one_denied("per_script", "ses_player_guide", "bash tools/pictures.sh", at(7)) },
+        one_denied("per_notes", "ses_player_guide", long, at(6)),
+    ];
+    stage.hear(Update::Overdue(types::Overdue { waits: Vec::new(), denied }));
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+pub(crate) fn denied(look: Look) -> Window {
+    denied_in(one_night(look))
+}
+
+fn denied_on_a_phone(look: Look) -> Window {
+    denied_in(at_night_on_a_phone(look))
+}
+
+pub(crate) fn denied_here(look: Look) -> Window {
+    let mut stage = denied_in(one_night(look));
+    stage.place = Place::Session("ses_player_guide".into());
+    stage
+}
+
+/// What stands above the text box, alone.
+fn above(s: &Window, _: &mut Cx<Window>) -> El {
+    col().fill(s.look.chat).justify_end().children(crate::denied(s, "ses_player_guide"))
 }
 
 fn at_night_on_a_phone(look: Look) -> Window {

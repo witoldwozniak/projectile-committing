@@ -31,6 +31,8 @@ pub fn scenes() -> Vec<Scene> {
     let large = |name, about, size, make| Scene::new(name, about, size, make, draw_large);
     vec![
         scene("approvals/approval", "A tool that asks before it runs", (760.0, 420.0), approval),
+        scene("approvals/approval-until", "It says when it is denied if nobody answers", (760.0, 420.0), until_then),
+        scene("approvals/approval-until-narrow", "The same in a narrow column", (320.0, 500.0), until_then),
         scene("approvals/approval-narrow", "The same in a narrow column", (320.0, 470.0), approval),
         scene("approvals/approval-long", "A script that doesn't fit says so", (760.0, 460.0), long),
         scene("approvals/approval-missing", "The whole call didn't load", (760.0, 300.0), missing),
@@ -125,6 +127,15 @@ fn approval(look: Look) -> Window {
         shell(approval, json!({"command": "ls docs"}));
         approval.always = vec!["ls *".into()];
     })
+}
+
+fn until_then(look: Look) -> Window {
+    let mut stage = approval(look);
+    let id = stage.store.requests()[0].id.clone();
+    let until = stage.now + 30 * 60 * 1000;
+    let waits = vec![types::Deadline { id, until }];
+    stage.hear(Update::Overdue(types::Overdue { waits, denied: Vec::new() }));
+    stage
 }
 
 fn missing(look: Look) -> Window {

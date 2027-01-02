@@ -125,6 +125,25 @@ export const arrived = (what: string) => `${FROM}\nThe ${what} is there now. Go 
 export const unanswered = (id: string, to: string) =>
 	`${FROM}\nNo answer came from ${to}, to which you wrote about your task ${id}, and none is to be expected now. Go on without it, or end the task with \`task_end\` and say what is missing.`
 
+/** What an agent reads in place of a step that the user was asked about and didn't answer. */
+export const unheard = (minutes: number) =>
+	`${FROM}\nThis wasn't done, and neither was anything else that you asked for in the same message. The user is away and didn't answer within ${minutes} ${minutes === 1 ? "minute" : "minutes"}. That is no final "no" of theirs: they see what you asked for when they are back, and can still allow it. Until then:
+- Go on with everything that doesn't need it.
+- Don't try to reach the same in another way.
+- Don't ask for the same again before the user is back.
+- If nothing is left to do, commit the work that you have changed in a branch of your own, say in your last message what you wait for, and end your turn. You needn't do anything else: nobody asks you why you stopped, and you are told when the user has answered.
+- If another agent started you to help it, tell it what wasn't done and why.`
+
+/** The user answered after all. `same`: their yes counts for exactly that step. */
+export const answeredLate = (about: string, allowed: boolean, same: boolean) =>
+	`${FROM}\nThe user is back and ${allowed ? "allows" : "says no to"} what was denied earlier because nobody answered:\n${quoted(about)}\n${
+		!allowed
+			? "Don't do it, and don't try to reach the same in another way. Go on without it. If nothing is left to do, end your task as always, and say what is missing."
+			: same
+				? "Do exactly that now, in the same words. The yes counts once, and for nothing else: anything that differs is asked about anew. Look first whether it still makes sense after what you did since. Then go on with your work."
+				: "Do it now, if it still makes sense after what you did since. The user is asked once more, because what you do may have changed since. Then go on with your work."
+	}`
+
 /** The user started a task again whose Worker is still there. */
 export const goesOn = ({ id, fields: { goal, check } }: Kept<Task>, other = false) =>
 	`${FROM}\nThe user has you go on with your task ${id}.${other ? " It was changed since you began, and this is what counts now." : ""} What to do:\n${quoted(goal)}\n${other && check ? `It is done when this holds:\n${quoted(check)}\n` : ""}End it with \`task_end\`, as before.`

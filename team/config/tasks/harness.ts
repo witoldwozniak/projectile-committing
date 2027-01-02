@@ -212,16 +212,17 @@ export class Harness {
 		await within("a message", this.ctx().session.synthetic({ sessionID, id, text, description: label, resume: pass !== undefined, metadata: { [BY]: { program: PROGRAM, ...(about && { about }) }, ...(wakes && { [WAKES]: true }) } } as any))
 	}
 
-	/** Sends back a step that waits for an approval, and the agent reads why. */
-	async again(sessionID: string, requestID: string, message: string) {
+	/** Sends back a step that waits for an approval, and the agent reads why. `false`: the user was faster. */
+	async again(sessionID: string, requestID: string, message: string): Promise<boolean> {
 		try {
 			const directory = (await this.session(sessionID))?.location.directory
 			const there = directory === undefined ? undefined : this.ctxIn(directory)
 			if (!there) throw new Error(`The plugin for tasks doesn't run in ${directory ?? "the folder of that conversation"}, so a step there still waits for an approval.`)
 			await within("an answer to a request", there.permission.reply({ sessionID, requestID, decision: "reject", message } as any))
+			return true
 		} catch (problem) {
-			// The user was faster.
 			if (!isGone(problem)) throw problem
+			return false
 		}
 	}
 

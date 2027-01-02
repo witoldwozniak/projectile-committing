@@ -18,7 +18,8 @@ use types::agents::{
     Agents, Command, PermissionMode, Place, Prompt, Refusal, Start, Ticket, Unanswered, Update, Waiting, Waker, When,
 };
 use types::{
-    Answer, Ask, Author, Checkout, Context, Ended, Family, Message, Part, ThreadsNote, Time, UserMessage, Waits,
+    Answer, Ask, Author, Checkout, Context, Ended, Family, Message, Overdue, Part, ThreadsNote, Time, UserMessage,
+    Waits,
 };
 
 use self::halts::Halts;
@@ -132,6 +133,8 @@ struct Told {
     /// What was said about each approval beside what OpenCode's client knows.
     rests: HashMap<String, Rest>,
     threads: HashMap<String, ThreadsNote>,
+    overdue: Overdue,
+    overdue_problem: Option<String>,
     /// The messages of the open sessions.
     talks: HashMap<String, Vec<Message>>,
     /// The sessions whose messages were said not to load.
@@ -157,6 +160,11 @@ struct Guards {
     /// Those of them where a look failed, which was said.
     failed: HashSet<String>,
 }
+
+/// How often the plugin for tasks is asked what becomes of requests that nobody answers. It also says so when that changes.
+const ATTENDS: Duration = Duration::from_secs(10);
+/// The time at which a request is denied is told anew when it moved by this much, in milliseconds.
+const MOVED: Time = 20_000;
 
 /// An answer to an approval that can end others too.
 struct Decided {
@@ -581,6 +589,11 @@ impl Opencode {
                 self.call(Some(ticket), What::Tell { session, id, text, label, wake });
             }
             Command::Answer { request, answer } => self.answer(ticket, &request, answer),
+            Command::Attend => self.call(None, What::Attend { after: Duration::ZERO }),
+            Command::AnswerLate { request, allow } => {
+                self.news.push(Update::Answering { request: request.clone(), sent: true });
+                self.call(Some(ticket), What::AnswerLate { request, allow });
+            }
             Command::Fork { session, before, agent } => self.call(Some(ticket), What::Fork { session, before, agent }),
             Command::Rewind { session, to, files, overwrite } => {
                 if let Some(talk) = self.talks.get_mut(&session) {
@@ -1363,6 +1376,51 @@ impl Opencode {
         }
     }
 
+    /// The plugin for tasks said what becomes of requests that nobody answers, or didn't. It is asked again and again.
+    fn attended(&mut self, told: Result<Value, WireError>) {
+        match told {
+            Ok(told) => self.overdue(&told),
+            // It has none, or it still starts. Then nothing is denied.
+            Err(error) if display::is_unavailable(&error) || error.status() == Some(404) => {
+                self.told_overdue(Overdue::default())
+            }
+            // That the server is away is said already.
+            Err(error) if error.status().is_none() => {}
+            Err(error) => self.overdue_failed(plain(&error)),
+        }
+    }
+
+    fn overdue(&mut self, told: &Value) {
+        match serde_json::from_value::<Overdue>(told.clone()) {
+            Ok(overdue) => self.told_overdue(overdue),
+            Err(error) => self.overdue_failed(error.to_string()),
+        }
+    }
+
+    /// Says it once, and not every time that it is asked.
+    fn overdue_failed(&mut self, why: String) {
+        if self.told.overdue_problem.as_ref() != Some(&why) {
+            self.news.push(Update::Problem(format!(
+                "It isn't known which requests were denied because nobody answered: {why}"
+            )));
+            self.told.overdue_problem = Some(why);
+        }
+    }
+
+    fn told_overdue(&mut self, mut overdue: Overdue) {
+        self.told.overdue_problem = None;
+        // Each answer works the time out anew, and a second more or less is no news.
+        for waits in &mut overdue.waits {
+            let before = self.told.overdue.waits.iter().find(|before| before.id == waits.id);
+            waits.until =
+                before.map(|before| before.until).filter(|at| (at - waits.until).abs() < MOVED).unwrap_or(waits.until);
+        }
+        if self.told.overdue != overdue {
+            self.told.overdue = overdue.clone();
+            self.news.push(Update::Overdue(overdue));
+        }
+    }
+
     /// The message `id` goes back to the person.
     fn not_sent(&mut self, session: &str, id: String, why: Refusal) {
         let message = self.talks.get_mut(session).and_then(|talk| talk.give_back(&id));
@@ -1476,6 +1534,12 @@ impl Opencode {
                 self.checkouts_failed.extend(open);
                 self.tell_those_in(&project, &told);
             }
+            Heard::Overdue(told) => self.overdue(&told),
+            Heard::Attended(told) => {
+                self.attended(told);
+                self.call(None, What::Attend { after: ATTENDS });
+            }
+            Heard::AnsweredLate { request } => self.news.push(Update::Answering { request, sent: false }),
             Heard::Holds { directory, holds } => match holds {
                 Some(true) => _ = self.open.remove(&directory),
                 Some(false) => _ = self.open.insert(directory),
@@ -1795,6 +1859,7 @@ impl Opencode {
             }
             "credential.updated" | "credential.switched" => self.news.push(Update::AccountsChanged),
             "project.updated" => self.read_list(List::Projects),
+            display::OVERDUE => self.overdue(data),
             display::CHANGED => {
                 let session = data["session"].as_str().unwrap_or_default().to_owned();
                 self.news.push(Update::Display { ticket: None, session, answer: Ok(data["canvas"].clone()) });

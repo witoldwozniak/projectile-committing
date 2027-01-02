@@ -199,7 +199,11 @@ fn foot(s: &App, session: &str) -> El {
     let foot = if approvals::holds_still(s, session) { foot.instant_changes() } else { foot };
     // Only a text box has the button that asks for voice.
     let no_voice = if writes { voice::card(s, session) } else { None };
-    let foot = foot.children(go_on).children(threads).children(notes(s, session, has_bar));
+    let foot = foot
+        .children(go_on)
+        .children(threads)
+        .children(::projects::denied(s, session))
+        .children(notes(s, session, has_bar));
     let running = ::projects::still_running(s, session);
     foot.children(request).children(no_voice).children(running).children(next).children(foot_of)
 }

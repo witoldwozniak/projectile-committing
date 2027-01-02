@@ -11,6 +11,12 @@ pub fn moment(at: Time, now: Time) -> String {
     words(LocalTime::at(at), LocalTime::at(now), LocalTime::at(now + DAY))
 }
 
+/// The time of day, such as "14:10".
+pub fn clock(at: Time) -> String {
+    let at = LocalTime::at(at);
+    format!("{:02}:{:02}", at.hour, at.minute)
+}
+
 /// Such as "Jan 3".
 pub fn day(at: Time) -> String {
     date(LocalTime::at(at))
