@@ -20,6 +20,7 @@ import { kept as setupThatCounts } from "./kept.ts"
 import { tryKey } from "./keys.ts"
 import { folderOf, type Where } from "./looking.ts"
 import { loses } from "./made.ts"
+import { references } from "./opens.ts"
 import { close, forCommands, gitHub, hold, inPlace, serverOnly, takeGitHub, values } from "./ours.ts"
 import { patience } from "./patience.ts"
 import { Pauses } from "./pauses.ts"
@@ -77,12 +78,12 @@ const RPC = {
 	methods: {
 		let_go: { input: { type: "object", properties: { id: text, runs: text, to: maybe, when: text, why: text, mark: maybe }, required: ["id", "runs", "to", "when", "why", "mark"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		delete_automation: { input: { type: "object", properties: { id: text }, required: ["id"], additionalProperties: false }, output: answer, errors: { refused: answer } },
-		take_sign_in: { input: { type: "object", properties: { token: text, agents: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
-		take_github_token: { input: { type: "object", properties: { token: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		take_sign_in: { input: { type: "object", properties: { token: text, agents: text, team: { type: "boolean" } }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		take_github_token: { input: { type: "object", properties: { token: text, team: { type: "boolean" } }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		/** Where a token is that the team looks for (tokens.ts). None is in it, and the answer says nothing. */
 		expect_token: { input: { type: "object", properties: { which: { enum: ["github", "pass"] }, stands: { enum: ["comes", "silent", "none"] } }, required: ["which", "stands"], additionalProperties: false }, output: answer },
-		/** Where Proton Pass keeps the agents' token, as the setup that counts has it. */
-		token_place: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object", properties: { place: text }, required: ["place"], additionalProperties: false }, errors: { refused: answer } },
+		/** Where Proton Pass keeps the agents' token, and where all secrets are that it has to open, as the setup that counts has both. */
+		token_place: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object", properties: { place: text, secrets: { type: "array", items: text } }, required: ["place", "secrets"], additionalProperties: false }, errors: { refused: answer } },
 		try_key: { input: { type: "object", properties: { service: text, key: text }, required: ["service", "key"], additionalProperties: false }, output: answer },
 		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		repository: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object", properties: { state: text, says: maybe }, required: ["state", "says"], additionalProperties: false } },
@@ -176,10 +177,10 @@ const plugin: Plugin.Plugin = {
 				return {}
 			},
 			take_sign_in: async (input, { error }) => {
-				const { token, agents } = input as unknown as { token: string; agents?: string }
+				const { token, agents, team } = input as unknown as { token: string; agents?: string; team?: boolean }
 				try {
 					secrets.take(token, agents)
-					tokens().set("pass", "there")
+					tokens().came("pass", team)
 				} catch (problem) {
 					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
 				}
@@ -187,8 +188,9 @@ const plugin: Plugin.Plugin = {
 			},
 			take_github_token: async (input, { error }) => {
 				try {
-					takeGitHub((input as unknown as { token: string }).token)
-					tokens().set("github", "there")
+					const { token, team } = input as unknown as { token: string; team?: boolean }
+					takeGitHub(token)
+					tokens().came("github", team)
 				} catch (problem) {
 					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
 				}
@@ -226,7 +228,8 @@ const plugin: Plugin.Plugin = {
 				try {
 					// It may be asked for before this folder has started.
 					await file.begin(ctx.storage)
-					return { place: file.setups().agents_token }
+					const setups = file.setups()
+					return { place: setups.agents_token, secrets: references(setups) }
 				} catch (problem) {
 					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
 				}
@@ -238,7 +241,7 @@ const plugin: Plugin.Plugin = {
 			check_sign_in: async (_, { error }) => {
 				try {
 					const found = await secrets.check()
-					tokens().set("pass", "there")
+					tokens().came("pass")
 					return found as any
 				} catch (problem) {
 					throw problem instanceof Problem ? error("refused", hidden(problem.message, hiding()), {}) : problem
@@ -253,7 +256,7 @@ const plugin: Plugin.Plugin = {
 					throw problem instanceof NotWithin ? error("refused", hidden(problem.message, hiding()), {}) : problem
 				}
 			},
-			version: async () => ({ version: VERSION, closed, github: gitHub() !== undefined, agents: secrets.told }) as any,
+			version: async () => ({ version: VERSION, closed, github: gitHub() !== undefined, agents: secrets.told, team: tokens().team }) as any,
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})
 				const why = answers ? undefined : await started()

@@ -94,6 +94,14 @@ export async function reread(at: At, token: string, { vault, item, field }: Plac
 	if (kept.trim() !== token) throw new Problem(`The token was saved, but ${item} in the vault ${vault} holds something else. Look at it in Proton Pass.`)
 }
 
+/** The team's server didn't do it. `why` is in its own words. They can repeat what it was asked, so nobody may say them who gave
+ * it a secret. */
+export class Refused extends Problem {
+	constructor(status: number, readonly why: string | undefined) {
+		super(`The team's server answered ${status}.`)
+	}
+}
+
 /** Asks the team's server. */
 export async function request<T>(at: At, method: string, path: string, body?: object, limit = ANSWER_MS): Promise<T> {
 	const { url, password } = at.server!
@@ -105,8 +113,10 @@ export async function request<T>(at: At, method: string, path: string, body?: ob
 		headers: { authorization: `Basic ${btoa(`opencode:${password}`)}`, ...(body && { "content-type": "application/json" }) },
 		body: body && JSON.stringify(body),
 	})
-	// What it answers can repeat what it was asked.
-	if (!response.ok) throw new Problem(`The team's server answered ${response.status}.`)
+	if (!response.ok) {
+		const { type, message } = ((await response.json().catch(() => undefined)) ?? {}) as { type?: string; message?: string }
+		throw new Refused(response.status, type === "refused" ? message : undefined)
+	}
 	return (response.status === 204 ? undefined : await response.json()) as T
 }
 

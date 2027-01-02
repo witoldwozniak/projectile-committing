@@ -100,6 +100,22 @@ test("a token that the user saved after one couldn't be handed over isn't replac
 	expect(calls.filter(({ method }) => method === "take_github_token")).toEqual([])
 })
 
+test("a token whose handover worked but was answered too late is replaced by the one that Proton Pass has by now", async () => {
+	let late = true
+	const { tokens, calls, until, line } = team((method) => {
+		if (method === "take_github_token" && late) throw new DOMException("The operation timed out.", "TimeoutError")
+		if (method === "version") return { output: { github: true, team: ["github"] } }
+	})
+	await tokens.serves(false)
+	await until(() => line()?.says.includes("timed out") === true)
+	late = false
+	calls.length = 0
+	await Bun.sleep(1100)
+	tokens.again()
+	await until(() => line() === null)
+	expect(calls.filter(({ method }) => method === "take_github_token").map(({ input }) => input)).toEqual([{ token: "ghp_test", team: true }])
+})
+
 test("a server that ends while it is given a token again doesn't end the team", async () => {
 	let works = true
 	const { tokens, until, line } = team((method) => {

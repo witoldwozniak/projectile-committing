@@ -1,7 +1,6 @@
 // What setting up needs, as data. The window draws a row for each and knows no command: it says which one to do.
 // ../../format/README.md, "Setting up", has the lines between them.
 
-import type { Setups } from "../config/setups/setup.ts"
 import type { Computer } from "../needs.ts"
 import { Problem } from "../problem.ts"
 import { claude, closed, models, protonPass, token, tools } from "./accounts.ts"
@@ -25,8 +24,6 @@ export interface At {
 	real(path: string): string
 	/** Writes a file of the app that only the user can read. */
 	write(path: string, text: string): void
-	/** What agents have to work with. */
-	setups(): Setups
 	/** The team's server, once there is one. */
 	server?: Server
 	fetch(address: string, init: RequestInit): Promise<Response>
@@ -102,8 +99,9 @@ export interface Row {
 	why: string
 	/** Changes nothing. `undefined`: there is nothing to say, and the row doesn't show. */
 	check(at: At): Promise<State | undefined>
-	/** Throws a {@link Problem} with what to say when it didn't work. No secret may go to `say`. */
-	do?(at: At, given: Record<string, string>, say: Say): Promise<void>
+	/** Throws a {@link Problem} with what to say when it didn't work. No secret may go to `say`. `shown` is {@link State.shows}, as the
+	 * user saw it: whoever asks again what to do compares it with that. */
+	do?(at: At, given: Record<string, string>, say: Say, shown?: string): Promise<void>
 }
 
 /** In the order in which they stand in the window. */
@@ -135,6 +133,8 @@ export async function lacks(at: At, rows = ROWS) {
 	return (await look(at, rows.filter(({ group }) => group === "start"))).some(({ state }) => state === "missing")
 }
 
+export const CHANGED = "Something else is missing by now than what stood here. Look at it again, then click once more."
+
 /** Does what the button of the row `id` says. `shown` is what stood beside it: nothing else is ever done than what was seen.
  * Returns why that didn't work. */
 export async function carryOut(at: At, { id, given, shown }: Do, say: Say, rows = ROWS): Promise<string | undefined> {
@@ -144,8 +144,8 @@ export async function carryOut(at: At, { id, given, shown }: Do, say: Say, rows 
 		const now = await row.check(at)
 		// It came in another way, such as by a terminal.
 		if (!now || (now.state === "there" && now.button === undefined)) return
-		if (now.shows !== shown) return "Something else is missing by now than what stood here. Look at it again, then click once more."
-		await row.do(at, given, say)
+		if (now.shows !== shown) return CHANGED
+		await row.do(at, given, say, shown)
 	} catch (problem) {
 		return problem instanceof Problem ? problem.message : `Something went wrong that this app didn't expect: ${(problem as Error).message}`
 	}

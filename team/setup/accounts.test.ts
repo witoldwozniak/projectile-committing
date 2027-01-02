@@ -5,7 +5,6 @@ import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { SetupFile } from "../config/setups/setup.ts"
 import { PASSWORD, Server } from "../config/setups/stand-ins.ts"
 import { computer } from "../needs.ts"
 import { pageOf } from "./accounts.ts"
@@ -60,7 +59,6 @@ function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = t
 		read: () => undefined,
 		real: (path) => path,
 		write: () => {},
-		setups: () => new SetupFile("/nowhere/setups.json").setups(),
 		server: { url: "http://127.0.0.1:1", password: "the-password" },
 		signedIn: async () => void w.told++,
 		async run(command, say, how) {
@@ -79,6 +77,7 @@ function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = t
 			if (pathname === "/api/project") return Response.json([{ canonical: "/" }, ...projects.map((canonical) => ({ canonical }))])
 			if (pathname === "/api/integration") return Response.json({ data: [] })
 			if (pathname.endsWith("/version")) return Response.json({ output: { version: 1, closed: w.closed, github: w.taken !== undefined, agents: { token: false, ends: null, opens: null } } })
+			if (pathname.endsWith("/token_place")) return Response.json({ output: { place: "pass://Agents/projectile-committing-agents/token", secrets: [] } })
 			if (!w.serverTakes) return Response.json({ message: `refused ${TOKEN}` }, { status: 400 })
 			w.taken = JSON.parse(init.body as string).input.token
 			return Response.json({ output: {} })
