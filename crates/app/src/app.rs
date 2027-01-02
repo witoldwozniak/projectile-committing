@@ -147,8 +147,8 @@ pub struct App {
     /// The title that the window has.
     titled: String,
     pub missing: crate::missing::Part,
-    /// Why agents can't push or merge yet.
-    pub no_github: Option<String>,
+    /// What is missing of what agents sign in with.
+    pub tokens: Option<::setup::Missing>,
     pub back: back::Back,
     pub setting_up: setting_up::Part,
     pub updating: updating::Part,
@@ -243,7 +243,7 @@ impl App {
             frame: (0.0, Instant::now()),
             tracker_there: Tracked::There,
             missing: crate::missing::Part::default(),
-            no_github: None,
+            tokens: None,
             back: back::Back::default(),
             setting_up: setting_up::Part::default(),
             updating: updating::Part::default(),
@@ -447,7 +447,7 @@ impl App {
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.frame = (now, Instant::now());
         let mut changed = self.listen(tx);
-        changed |= self.miss_tracker(tx) | self.miss_team(tx);
+        changed |= self.miss_tracker(tx) | self.miss_team(tx) | crate::tokens::poll(self);
         changed |= projects::poll(self, tx) | overview::poll(self, tx);
         self.leave_deleted(tx);
         projects::side_in_front(self, tx);

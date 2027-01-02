@@ -21,10 +21,11 @@ import type { Policy } from "./policy.ts"
 import { gitHub } from "../setups/ours.ts"
 import { configFolder } from "../setups/setup.ts"
 import { refused } from "../setups/threads.ts"
+import { NAMES, tokens, type Which, WHICH } from "../setups/tokens.ts"
 import { agreed, type Given, given, type Raise, rank, type Rights, RIGHTS, same } from "./raised.ts"
 import { type Author, Conflict, idOf, isUser, type Kept, Later, newId, type Project, Refused, type State, type Task, Tracker, Unreachable } from "./tracker.ts"
 import { look as lookAtUndo, type Look, madeIn, undo } from "./undo.ts"
-import { abroad, added, answered, answeredLate, brief, changed, crossed, goesOn, happened, inShort, held, interrupted, line, mergeEnded, noticed, nudge, prepared, question, raised, removed, report, result, settled, unanswered, undoing, unheard } from "./words.ts"
+import { abroad, added, answered, answeredLate, arrived, brief, changed, crossed, goesOn, happened, inShort, held, interrupted, line, mergeEnded, noticed, nudge, prepared, question, raised, removed, report, result, settled, unanswered, undoing, unheard } from "./words.ts"
 
 const HALTED = "The task is done, and the user stopped its Worker, which was doing something more for them. Only the user can have it go on now."
 /** When a run ended, and which messages of the user its agent hadn't read by then. */
@@ -377,6 +378,8 @@ export class Manager {
 	readonly #spoken = new Map<string, number>()
 	/** What the user wrote to each conversation and its agent hasn't read, by the ids of the messages. */
 	readonly #unread = new Map<string, Set<string>>()
+	/** The message with which the user had the Worker of a task go on, while nothing else did since (`sent`). */
+	readonly #wentOn = new Map<string, { sent: number; message: string }>()
 	/** What went wrong the last time that a task was looked after, so that it is said once. */
 	readonly #troubles = new Map<string, string>()
 	/** What sessions left running when they ended their turn. */
@@ -399,6 +402,8 @@ export class Manager {
 	#policy!: Policy
 	#timer: ReturnType<typeof setInterval> | undefined
 	#seconds: ReturnType<typeof setInterval> | undefined
+	/** Ends hearing of tokens that come. */
+	#hearsTokens: (() => void) | undefined
 	#listening: { to: Plugin.Context; end: AbortController } | undefined
 	#looking = false
 	#checked = 0
@@ -418,6 +423,8 @@ export class Manager {
 		this.harness.projects.set(ctx.location.directory, ctx.location.project.id)
 		this.harness.homes.set(ctx.location.directory, home)
 		if (this.#contexts.size === 1) this.#listen(ctx)
+		tokens().sentAway = (session, which) => this.#sentAway(session, which)
+		this.#hearsTokens ??= tokens().onChange(() => void this.#tokensCame().catch((problem) => this.#say(problem)))
 		this.#timer ??= setInterval(() => void this.look(), policy.look_every_seconds * SECOND)
 		this.#seconds ??= setInterval(() => void this.lapses.tick(), TICK_MS)
 		return () => {
@@ -430,6 +437,8 @@ export class Manager {
 			clearInterval(this.#timer)
 			clearInterval(this.#seconds)
 			this.#timer = this.#seconds = undefined
+			this.#hearsTokens?.()
+			this.#hearsTokens = undefined
 		}
 	}
 
@@ -1619,6 +1628,8 @@ export class Manager {
 			for (const to of whom) await this.#storage.set(`awaits:${session}:${to}`, "")
 			return
 		}
+		// It waits for a token, and goes on when that comes. That isn't its fault, so it isn't counted.
+		if (await this.#waitsForToken(session)) return
 		// It stopped to wait for a command, whose result wakes it.
 		const { running, ended } = this.#background.of(session)
 		const minutes = this.#policy.command_minutes
@@ -1738,6 +1749,42 @@ export class Manager {
 		return found
 	}
 
+	/** A command of `session` was refused because a token isn't there yet. A subagent isn't woken by itself, so whoever started it is. */
+	async #sentAway(session: string, which: Which) {
+		const worker = await this.#workerOf(session)
+		let top = worker?.session ?? session
+		if (!worker) for (let up = (await this.harness.session(top))?.parentID; up !== undefined; up = (await this.harness.session(up))?.parentID) top = up
+		await this.#storage.set(`token:${which}:${top}`, Date.now())
+	}
+
+	/** Whether `session` was sent away for a token that may still come by itself. */
+	async #waitsForToken(session: string): Promise<boolean> {
+		for (const which of WHICH) if (tokens().expected(which) && (await this.#storage.get(`token:${which}:${session}`))) return true
+		return false
+	}
+
+	/** Has everybody go on that was sent away for a token which is there now. */
+	async #tokensCame() {
+		for (const which of WHICH) {
+			const stands = tokens().stands(which)
+			if (stands !== "there" && stands !== "none") continue
+			for (const { key, value } of await this.#entries(`token:${which}:`)) {
+				if (!value) continue
+				await this.#one(key, async () => {
+					if (!(await this.#storage.get(key))) return
+					const session = key.slice(`token:${which}:`.length)
+					const now = await this.harness.session(session)
+					const record = now && (await this.taskOf(session))
+					// The user may have stopped it since, and then it is theirs to have it go on. Without the token there is nothing to say, and
+					// its task is looked after as always.
+					const goes = stands === "there" && now && (works(now) || now.outcome === "succeeded") && (!record || record.fields.state === "working")
+					if (goes) await this.#wake(session, message(Number(value), session, which, "token"), arrived(NAMES[which]), `The ${NAMES[which]} is there`)
+					await this.#storage.set(key, "")
+				})
+			}
+		}
+	}
+
 	/** The server ended while a Worker worked. It goes on, unless the user doesn't want that, it is long ago, or it happens again
 	 * and again. The adapter of the window does the same for all conversations (crates/opencode/README.md, "Sessions that stand
 	 * still"), and usually comes first. */
@@ -1800,7 +1847,11 @@ export class Manager {
 		const record = await this.taskOf(session)
 		if (!record) return
 		// The turn before may only end now, and doesn't tell how this one goes (`settle`). What came before isn't counted any more.
-		await this.#storage.set(`sent:${record.id}`, String(Date.now()))
+		const sent = Date.now()
+		// OpenCode says when it hands this message to the Worker, so a run that breaks after that isn't one from before
+		// (`#brokeBefore`). It may have said so already. Before `sent` is written, so that nobody reads that with an older note.
+		this.#wentOn.set(record.id, { sent, message: id })
+		await this.#storage.set(`sent:${record.id}`, String(sent))
 		await this.#storage.set(`nudged:${record.id}`, "0")
 		await this.#storage.set(`halted:${record.id}`, "")
 		// While the task is being ended, `#wrote` sees to it.
@@ -1852,7 +1903,16 @@ export class Manager {
 	async #brokeBefore({ id }: Kept<Task>, session: string, heard: number): Promise<boolean> {
 		const busy = (await this.harness.session(session))?.time.busy ?? 0
 		if (heard > 0 && busy > heard) return true
-		return this.#isSent(id, busy)
+		if (!(await this.#isSent(id, busy))) return false
+		// The clock can't tell which run had the message: the user's own starts a run before this program hears of it. But
+		// OpenCode says when it handed that message over. Then nothing is on its way any more, and the run that had it broke.
+		const went = this.#wentOn.get(id)
+		if (went?.sent !== Number((await this.#storage.get(`sent:${id}`)) ?? 0)) return true
+		// It says so a moment later.
+		for (const end = Date.now() + HANDED_MS; this.#unread.get(session)?.has(went.message); await Bun.sleep(20)) if (Date.now() > end) return true
+		// Unless it was handed to a run that began since, which goes on.
+		const now = await this.harness.session(session)
+		return now !== undefined && (works(now) || (heard > 0 && (now.time.busy ?? 0) > heard))
 	}
 
 	// What sessions do
@@ -2392,6 +2452,8 @@ export class Manager {
 			if (tried.waits && tried.waits !== wait.run) await this.#storage.set(key, { ...wait, run: tried.waits } as any)
 			return undefined
 		}
+		// Nobody was asked, because the token may still come. However long that takes, it says nothing about the merge.
+		if (!gitHub() && tokens().expected("github")) return void Object.assign(tries, { next: now + every, failed: 0, pause: every } satisfies Partial<Tries>)
 		if (tries.failed > 0) tries.silent += tries.pause
 		// As long as GitHub was asked to merge and didn't say what became of it, nobody can say "not merged": it is asked on.
 		if (tries.silent >= silent && !wait.off && !(await sent())) return { merged: false, text: `Nothing answered for ${Math.round(tries.silent / MINUTE)} minutes of trying, so it isn't known whether its checks passed. The last answer: ${tried.later}` }
@@ -2670,6 +2732,7 @@ export class Manager {
 				await this.#storage.remove(`made:${task}`)
 				await this.#storage.remove(`followed:${task}`)
 				this.#followed.delete(task)
+				this.#wentOn.delete(task)
 				this.#unwritten.delete(task)
 				;(await this.#makes()).delete(task)
 			})
@@ -2821,6 +2884,7 @@ export class Manager {
 
 	/** Compares each open task with its session, for what wasn't heard. */
 	async #check() {
+		await this.#safely("tokens", () => this.#tokensCame())
 		for (const session of [...this.#ending.keys()]) await this.#safely(session, async () => void ((await this.#endLate(session)) || this.#ending.delete(session)))
 		for (const record of await this.#tasks()) await this.#safely(record.id, () => this.#checkOne(record), record)
 	}

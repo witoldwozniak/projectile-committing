@@ -4,6 +4,7 @@
 
 import type { Plugin } from "@opencode/plugin"
 import { gitHub, serverOnly, WITHOUT_GITHUB } from "../setups/ours.ts"
+import { notYet, tokens } from "../setups/tokens.ts"
 import { GitHub, repositoryOf, Unanswered } from "./github.ts"
 import { Manager, type Tried } from "../tasks/manager.ts"
 import { isUnreachable } from "../tasks/tracker.ts"
@@ -32,8 +33,14 @@ const plugin: Plugin.Plugin = {
 		const waiting = patienceOf(ctx.options)
 		const rules = ({ repository }: GitHub) => policyFor(ctx.options, repository)
 
-		const github = async () => {
+		const github = async ({ sessionID, signal }: { sessionID: string; signal: AbortSignal }) => {
 			// Asked for each time: it can come while the team runs.
+			const stands = gitHub() ? "there" : await tokens().settled("github", signal)
+			signal.throwIfAborted()
+			if (stands === "comes" || stands === "silent") {
+				await tokens().sentAway(sessionID, "github").catch((problem) => console.error("pull-requests: an agent won't hear by itself that a token came:", words(problem)))
+				throw new Error(notYet("github"))
+			}
 			const token = gitHub()
 			if (!token) throw new Error(`${WITHOUT_GITHUB} Tell the user, and don't try again before they say that it is there. Go on with what doesn't need it.`)
 			const git = Bun.spawn(["git", "remote", "get-url", "origin"], { cwd: ctx.location.directory, env: process.env, stdout: "pipe", stderr: "pipe" })
@@ -132,7 +139,7 @@ const plugin: Plugin.Plugin = {
 					const asked = input as ReviewInput
 					await allowed("review_pull", asked.pull, context)
 					const caller = { agent: context.agent, session: context.sessionID, signal: context.signal }
-					const at = await github()
+					const at = await github(context)
 					return { content: await review(at, rules(at), ledger, asked, caller, book(home)) }
 				},
 			})
@@ -155,7 +162,7 @@ const plugin: Plugin.Plugin = {
 					const { call_off, ...asked } = input as MergeInput & { call_off?: boolean }
 					await allowed("merge_pull", asked.pull, context)
 					const caller = { agent: context.agent, session: context.sessionID, signal: context.signal }
-					const at = await github()
+					const at = await github(context)
 					if (call_off) return { content: await manager.callOff(at.repository, asked.pull) }
 					const content = await manager.merging(at.repository, asked.pull, async () => {
 						const since = Date.now()

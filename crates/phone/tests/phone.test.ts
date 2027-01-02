@@ -395,6 +395,35 @@ test("what nobody read and what was being written go on in a new conversation wh
 	await context.close()
 })
 
+test("words of a conversation that is deleted before the server's answer to them came say where they were", async () => {
+	const { page, context } = await world.paired()
+	const session = await world.say("Hello")
+	await open(page, session)
+	await says(page, "it works")
+	expect((await world.opencode("PATCH", `/api/session/${session}`, { title: "Lighthouse keeper" })).ok).toBe(true)
+	await says(page, "Message #Lighthouse keeper", 30_000)
+	await world.tell(session, "slow")
+	await says(page, "One more line")
+	// The server has the message, and its answer is still on the way when the conversation goes. On a slow computer that
+	// happens by itself.
+	const answer = Promise.withResolvers<void>()
+	await page.route("**/prompt", async (route) => {
+		const response = await route.fetch()
+		await answer.promise
+		await route.fulfill({ response })
+	})
+	await write(page, "Also oil the hinges")
+	await touch(page, "button", /^Send$/)
+	await until("the message to wait", async () => (await (await world.opencode("GET", `/api/session/${session}/inbox`)).text()).includes("Also oil the hinges"))
+	expect((await world.opencode("DELETE", `/api/session/${session}`)).status).toBe(204)
+	await until("the news of it", async () => (await drawn(page)).includes("The conversation was deleted before the agent read it."))
+	answer.resolve()
+	await Bun.sleep(500)
+	const now = await drawn(page)
+	for (const words of ["Also oil the hinges", "The conversation was deleted before the agent read it.", "These words were in #Lighthouse keeper, which was deleted."]) expect(now).toContain(words)
+	await context.close()
+})
+
 for (const first of ["reason", "deletion"])
 	test(`a first message that is refused isn't lost with its conversation, when the ${first} comes first`, async () => {
 		await world.say("Hello")

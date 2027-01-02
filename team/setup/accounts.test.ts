@@ -5,7 +5,6 @@ import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { SetupFile } from "../config/setups/setup.ts"
 import { PASSWORD, Server } from "../config/setups/stand-ins.ts"
 import { computer } from "../needs.ts"
 import { pageOf } from "./accounts.ts"
@@ -22,7 +21,7 @@ interface Item {
 
 /** A computer with `pass-cli`, whose vaults are `vaults`, GitHub, and a server that runs. */
 function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = true, gitHub = (_path: string): [number, string?] => [200], breaks = (_command: string): boolean => false, login = "", projects = ["/work/lighthouse"] } = {}) {
-	const w = { vaults, signedIn, ran: [] as string[][], inputs: [] as string[], asked: [] as { address: string; method: string; body?: string; authorization: string }[], taken: undefined as string | undefined, serverTakes: true, closed: true }
+	const w = { vaults, signedIn, ran: [] as string[][], inputs: [] as string[], asked: [] as { address: string; method: string; body?: string; authorization: string }[], taken: undefined as string | undefined, serverTakes: true, closed: true, told: 0 }
 	const ok = (out = "") => ({ code: 0, out, errors: "" })
 	const fails = (errors: string) => ({ code: 1, out: "", errors })
 	const pass = (args: string[], input: string | undefined, say?: (line: string) => void) => {
@@ -60,8 +59,8 @@ function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = t
 		read: () => undefined,
 		real: (path) => path,
 		write: () => {},
-		setups: () => new SetupFile("/nowhere/setups.json").setups(),
 		server: { url: "http://127.0.0.1:1", password: "the-password" },
+		signedIn: async () => void w.told++,
 		async run(command, say, how) {
 			w.ran.push(command)
 			if (how?.input) w.inputs.push(how.input)
@@ -78,6 +77,7 @@ function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = t
 			if (pathname === "/api/project") return Response.json([{ canonical: "/" }, ...projects.map((canonical) => ({ canonical }))])
 			if (pathname === "/api/integration") return Response.json({ data: [] })
 			if (pathname.endsWith("/version")) return Response.json({ output: { version: 1, closed: w.closed, github: w.taken !== undefined, agents: { token: false, ends: null, opens: null } } })
+			if (pathname.endsWith("/token_place")) return Response.json({ output: { place: "pass://Agents/projectile-committing-agents/token", secrets: [] } })
 			if (!w.serverTakes) return Response.json({ message: `refused ${TOKEN}` }, { status: 400 })
 			w.taken = JSON.parse(init.body as string).input.token
 			return Response.json({ output: {} })
@@ -188,9 +188,12 @@ test("signing in names only a page of Proton, and what pass-cli writes isn't rep
 	expect(problem).not.toContain("lamp")
 	expect(links).toEqual([{ label: "Open Proton's page", address: "https://account.proton.me/desktop/login?app=pass#code=lamp" }])
 	expect(lines).toEqual([])
+	expect(w.told).toBe(0)
 	w.signedIn = true
 	expect(await click("proton_pass")).toBeUndefined()
 	expect(await row("proton_pass")).toMatchObject({ state: "there" })
+	// The team asks for its tokens again by itself.
+	expect(w.told).toBe(1)
 	expect(passes(ran)).toEqual(["info", "login", "info", "login", "info"])
 })
 

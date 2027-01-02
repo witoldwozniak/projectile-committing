@@ -48,7 +48,11 @@ export const protonPass: Row = {
 	},
 	async do(at, _, say) {
 		const know = knows(at)
-		const looks = async () => (know.signedIn = (await pass(at, ["info"])).code === 0)
+		const looks = async () => {
+			know.signedIn = (await pass(at, ["info"])).code === 0
+			if (know.signedIn) await at.signedIn()
+			return know.signedIn
+		}
 		if (know.signedIn === undefined || know.extra) {
 			if (await looks()) know.extra = false
 			return

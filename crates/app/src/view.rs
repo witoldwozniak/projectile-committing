@@ -11,9 +11,9 @@ use crate::closing;
 use crate::keyboard;
 use crate::larger;
 use crate::missing;
-use crate::no_github;
 use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box, tools, voice};
 use crate::right_click;
+use crate::tokens;
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if s.settings().less_motion {
@@ -244,7 +244,7 @@ pub fn troubles(s: &App, words: Vec<String>) -> Vec<El> {
         line.child(words.wrap().shrink().min_w(0.0))
     });
     let nowhere = nowhere.into_iter();
-    let mut lines: Vec<El> = nowhere.chain(missing).chain(no_github::view(s)).chain(said(look, words)).collect();
+    let mut lines: Vec<El> = nowhere.chain(missing).chain(tokens::view(s)).chain(said(look, words)).collect();
     // It stays the same line when another one comes above it, and whoever is on its button stays there.
     let line = |at: usize, problem: &String| {
         let of = if at == 0 { String::new() } else { format!("-{at}") };

@@ -844,7 +844,15 @@ impl App {
 
     fn bring(&mut self, session: String, directory: String, tx: &mut Tx) {
         if self.text_box.draft(&session).is_none() {
-            self.text_box.insert(Draft::new(session.clone(), directory.clone()));
+            let mut draft = Draft::new(session.clone(), directory.clone());
+            // The harness had it before the user came here. So when it goes, its words say where they were, also when that
+            // is heard before the answer to the last message: until then, nothing else says that it ever began. Only a
+            // draft that is made now, as in the window on the computer: a new conversation has one already, and is on
+            // the harness while its first message is on the way, although it never began when that is refused.
+            if self.was_there(&session) {
+                draft.begin();
+            }
+            self.text_box.insert(draft);
         }
         self.offer(directory);
         self.project = self.store().home(&session).map(str::to_owned).or(self.project.take());

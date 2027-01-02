@@ -886,6 +886,64 @@ test("an old turn that ends with an error just as the task goes on doesn't fail 
 	}
 })
 
+test("a turn that breaks after the Worker was handed the user's answer fails the task at once", async () => {
+	// `early`: OpenCode says that it handed the answer over while this program still takes the answer in.
+	for (const handed of ["after", "early", "never", "to the next turn"] as const) {
+		const fake = pretend(`answer breaks ${handed}`, () => 0)
+		const { records, sessions } = fake
+		try {
+			records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+			const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+			if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+			const { task, session } = started.value
+			fake.manager.harness.tell = async () => {}
+			await fake.manager.end(session, "needs_user", "Red or blue?", undefined, [])
+			Object.assign(sessions.get(session).time, { idle: Date.now() })
+			await Bun.sleep(3)
+			// The user's answer begins a turn, and this program hears of the answer a moment after that. So by the clock alone
+			// it could be the turn from before.
+			const begins = handed === "after" || handed === "early"
+			if (begins) Object.assign(sessions.get(session).time, { busy: Date.now() })
+			await Bun.sleep(3)
+			const delivered = () => fake.says("session.inbox.delivered", { sessionID: session, inboxID: "msg_answer" })
+			let early = 0
+			fake.wrote = async (key) => {
+				if (handed !== "early" || key !== `sent:${task}` || early++) return
+				delivered()
+				await Bun.sleep(50)
+			}
+			fake.manager.heardFrom(session, true, "msg_answer")
+			await fake.manager.spoke(session, "msg_answer")
+			fake.wrote = undefined
+			expect([handed, early]).toEqual([handed, handed === "early" ? 1 : 0])
+			const state = () => records.records.get(task)!.fields.state
+			const failed = () => [...records.records.values()].filter(({ fields }: any) => fields.task === task && fields.what === "failed").length
+			expect([handed, state()]).toEqual([handed, "working"])
+			if (handed === "after") delivered()
+			Object.assign(sessions.get(session), { outcome: "failed" })
+			if (begins) Object.assign(sessions.get(session).time, { idle: Date.now() })
+			fake.says("session.execution.failed", { sessionID: session, error: { type: "unknown", message: "No such thing" } })
+			if (begins) {
+				await until(`the failure, ${handed}`, () => state() === "failed", 5000)
+				expect([handed, failed()]).toEqual([handed, 1])
+				continue
+			}
+			// The answer is still on its way, so the turn that broke is the one in which it asked. When a new turn gets the
+			// answer within the moment that OpenCode may take to say so, that one goes on.
+			if (handed === "to the next turn") {
+				await Bun.sleep(300)
+				Object.assign(sessions.get(session), { outcome: undefined })
+				Object.assign(sessions.get(session).time, { busy: Date.now() })
+				delivered()
+			}
+			await Bun.sleep(1500)
+			expect([handed, state(), failed()]).toEqual([handed, "working", 0])
+		} finally {
+			await fake.stop()
+		}
+	}
+}, 20_000)
+
 test("a Worker isn't reminded while the answer that it waits for is on its way", async () => {
 	const fake = pretend("answer on its way", () => 0)
 	const { records, sessions } = fake
