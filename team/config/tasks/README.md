@@ -70,10 +70,10 @@ things are left out of that:
   minute: after it such a turn is asked about too, so that no task stays open when the message went into the old turn or never
   came. So when a message went into a turn that then broke off, the timeline says so up to half a minute and one check later.
 
-The user's own message in the Worker's conversation is the exception, because it begins a turn before this program hears of it,
-and the clock can't tell that turn from the one before. OpenCode says when it handed a message to the Worker
-(`session.inbox.delivered`). A turn that breaks after that had the message, so its error fails the task at once, unless
-another turn runs by then.
+  The user's own message in the Worker's conversation is the exception, because it begins a turn before this program hears of
+  it, and the clock can't tell that turn from the one before. OpenCode says when it handed a message to the Worker
+  (`session.inbox.delivered`). A turn that breaks after that had the message, so its error fails the task at once, unless
+  another turn runs by then.
 - **While something that it started runs in the background**, such as a command of the shell tool, because its result wakes the
   Worker. OpenCode lists that only when a session goes idle (the hook `experimental.idle`), and says with the event
   `experimental.job.updated` what of it has ended (`background.ts`). The result may take half a minute after that.

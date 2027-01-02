@@ -1688,9 +1688,10 @@ export class Manager {
 		if (!record) return
 		// The turn before may only end now, and doesn't tell how this one goes (`settle`). What came before isn't counted any more.
 		const sent = Date.now()
+		// OpenCode says when it hands this message to the Worker, so a run that breaks after that isn't one from before
+		// (`#brokeBefore`). It may have said so already. Before `sent` is written, so that nobody reads that with an older note.
+		this.#wentOn.set(record.id, { sent, message: id })
 		await this.#storage.set(`sent:${record.id}`, String(sent))
-		// OpenCode says when it hands this message to the Worker, so a run that breaks after that isn't one from before (`#brokeBefore`).
-		if (this.#unread.get(session)?.has(id)) this.#wentOn.set(record.id, { sent, message: id })
 		await this.#storage.set(`nudged:${record.id}`, "0")
 		await this.#storage.set(`halted:${record.id}`, "")
 		// While the task is being ended, `#wrote` sees to it.
@@ -2564,6 +2565,7 @@ export class Manager {
 				await this.#storage.remove(`made:${task}`)
 				await this.#storage.remove(`followed:${task}`)
 				this.#followed.delete(task)
+				this.#wentOn.delete(task)
 				this.#unwritten.delete(task)
 				;(await this.#makes()).delete(task)
 			})
