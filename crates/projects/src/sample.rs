@@ -283,6 +283,96 @@ pub fn night() -> Vec<Record> {
     records
 }
 
+/// What [`busy`] has that is done: builders, and after them their reviewers.
+const BUILT: [&str; 9] = [
+    "fog-bell",
+    "tide-clock",
+    "boat-paint",
+    "rope-ladder",
+    "oil-store",
+    "signal-flags",
+    "sea-chart",
+    "wind-vane",
+    "log-book",
+];
+
+/// A day with several agents at once: a thread of the main channel for each, with its task. Two work, and one failed. The first
+/// `done` are done, each with a pull request that nobody merged yet.
+pub fn busy(done: usize) -> (Vec<Update>, Vec<Record>) {
+    let (mut told, mut records) = (Vec::new(), Vec::new());
+    let of = tracker::Project { name: PROJECTS[0].into(), directory: folder(PROJECTS[0]), state: ProjectState::Active };
+    let by = Author::Program("tracker".into());
+    records.push(sample("project_lighthouse", by, now() - 90 * HOUR, Content::Project(of)));
+    let mut add = |name: &str, role: &str, state: TaskState, ago: Time, pull: Option<String>| {
+        let id = format!("ses_{}", name.replace('-', "_"));
+        let outcome = if state == TaskState::Working { None } else { Some(Outcome::Succeeded) };
+        told.push(session(thread(&id, LIGHTHOUSE_COORDINATOR, name, ago, outcome)));
+        if outcome.is_none() {
+            told.push(works(&id));
+        }
+        records.extend(tasked(&id, role, state, now() - ago, pull));
+    };
+    for name in ["lamp-motor", "stone-path"] {
+        add(name, "builder", TaskState::Working, 0, None);
+    }
+    add("weather-mast", "builder", TaskState::Failed, 12 * MINUTE, None);
+    let reviews = BUILT.iter().enumerate().map(|(at, name)| (at, format!("{name}-review"), "reviewer"));
+    let built = BUILT.iter().enumerate().map(|(at, name)| (at, (*name).to_owned(), "builder"));
+    for (nth, (at, name, role)) in built.chain(reviews).take(done).enumerate() {
+        add(&name, role, TaskState::Done, (3 + 2 * nth as Time) * MINUTE, Some(pull(at)));
+    }
+    (told, records)
+}
+
+/// The address of a pull request.
+pub fn pull(number: usize) -> String {
+    format!("https://example.org/pull/{number}")
+}
+
+/// The task of the thread `id`, in the state that it got `at` that time. A reviewer says in the timeline what it thinks of `pull`,
+/// and a builder has it in its task.
+pub fn tasked(id: &str, role: &str, state: TaskState, at: Time, pull: Option<String>) -> Vec<Record> {
+    let (task, who) = (format!("task_{id}"), Author::Agent(id.to_owned()));
+    let reviews = role == "reviewer";
+    let content = Task {
+        project: "project_lighthouse".into(),
+        issue: None,
+        goal: "Keep the lighthouse in order".into(),
+        agent: Some(role.into()),
+        model: None,
+        permissions: None,
+        place: Folder::Folder(folder(PROJECTS[0])),
+        check: "The tests pass.".into(),
+        state,
+        session: Some(id.into()),
+        commits: Vec::new(),
+        pull_requests: pull.iter().filter(|_| !reviews).cloned().collect(),
+        position: 1.0,
+    };
+    let boss = Author::Agent(LIGHTHOUSE_COORDINATOR.into());
+    let mut records = vec![sample(&task, boss, at, Content::Task(Box::new(content)))];
+    if let Some(pull) = pull.filter(|_| reviews) {
+        records.push(about(&format!("event_judged_{id}"), &task, who, Happened::Decided, &pull, at));
+    }
+    records
+}
+
+/// An event of the task `task` that leads to the pull request `pull`.
+pub fn about(id: &str, task: &str, who: Author, what: Happened, pull: &str, at: Time) -> Record {
+    let event = Event {
+        project: "project_lighthouse".into(),
+        task: Some(task.into()),
+        who: who.clone(),
+        what,
+        text: "About a pull request".into(),
+        why: None,
+        asks: None,
+        leads_to: Some(LeadsTo::PullRequest(pull.into())),
+        at,
+    };
+    sample(id, who, at, Content::Event(event))
+}
+
 /// The user's word that a task stops.
 pub fn stopped(task: &str) -> Record {
     let event = Event {

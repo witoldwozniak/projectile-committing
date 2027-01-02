@@ -239,8 +239,10 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
         Waiting::Talk(record, task, session) => {
             let place = Place::Session((*session).to_owned());
             let from = whence::task(s, record, session);
-            let line = line(s, &record.id, from, task.goal.clone(), asks::question(s, record), place);
-            let line = line.child(home::more::<H>(s.look(), record, &task.goal));
+            let more = bits::quiet(s.look(), home::more::<H>(s.look(), record, &task.goal));
+            let asks = asks::question(s, record);
+            let press = move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx);
+            let line = entry(s, &record.id, from, task.goal.clone(), asks, ("Answer", Some(more)), press);
             menu::opens::<H>(line, menu::Of::Task(record.id.clone()), format!("more-{}", record.id), Side::Bottom)
         }
         Waiting::Moved(draft, was_in) => {
@@ -252,7 +254,7 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
         Waiting::Left(session, state) => {
             let words = if *state == Doing::Unsent { "Your message wasn't sent" } else { "The agent failed" };
             let place = Place::Session((*session).to_owned());
-            entry(s, session, of(session), words.to_owned(), None, "Open", move |s: &mut H, tx: &mut Tx| {
+            entry(s, session, of(session), words.to_owned(), None, ("Open", None), move |s: &mut H, tx: &mut Tx| {
                 s.go(place.clone(), tx);
             })
         }
@@ -265,7 +267,7 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
             let key = letter.map_or_else(|| record.id.clone(), |letter| format!("{}-{letter}", record.id));
             let id = record.id.clone();
             let from = whence::folder(s, asks::home_of(s, record), Some("Duel".to_owned()));
-            entry(s, &key, from, goal, Some(asks), "Answer", move |s: &mut H, tx: &mut Tx| s.open_duel(&id, tx))
+            entry(s, &key, from, goal, Some(asks), ("Answer", None), move |s: &mut H, tx: &mut Tx| s.open_duel(&id, tx))
         }
     }
 }
@@ -274,16 +276,18 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
 fn line<H: ProjectsHost>(s: &H, key: &str, from: Whence, words: String, asks: Option<String>, place: Place) -> El {
     let does =
         if matches!(&place, Place::Session(session) if doing::moved(s, session).is_some()) { "Open" } else { "Answer" };
-    entry(s, key, from, words, asks, does, move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx))
+    entry(s, key, from, words, asks, (does, None), move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx))
 }
 
+/// `does` is the word at its end, which stands below those of the other rows. `more` is a button that shows with the pointer,
+/// before the word, and for a finger always, behind it.
 fn entry<H: ProjectsHost>(
     s: &H,
     key: &str,
     from: Whence,
     words: String,
     asks: Option<String>,
-    does: &'static str,
+    (does, more): (&'static str, Option<El>),
     press: impl Fn(&mut H, &mut Tx) + 'static,
 ) -> El {
     let look = s.look();
@@ -300,7 +304,9 @@ fn entry<H: ProjectsHost>(
     let label =
         [Some(&words), asks.as_ref(), from.as_ref()].into_iter().flatten().cloned().collect::<Vec<_>>().join(" ");
     let asks = asks.map(|asks| bits::note(look, asks).color(look.text).max_lines(3).wrap_anywhere());
+    let (before, behind) = if look.row >= size::TOUCH { (None, more) } else { (more, None) };
     bits::pressable(look, format!("waits-{key}"), label)
+        .hover_group()
         .w_full()
         .gap(space::M)
         .padding(space::M)
@@ -318,6 +324,8 @@ fn entry<H: ProjectsHost>(
                     None => whence::no_names(look),
                 }),
         )
+        .children(before)
         .child(rune::text(does).font(text::SMALL).color(look.waits).nowrap())
+        .children(behind)
         .on_press(press)
 }

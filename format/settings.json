@@ -2,6 +2,7 @@
   "enter": "queued",
   "web_links": "browser",
   "file_links": "display",
+  "show_work": true,
   "project_models": {
     "/work/lighthouse": {
       "provider": "standin",

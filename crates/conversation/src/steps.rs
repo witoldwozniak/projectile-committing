@@ -8,7 +8,7 @@ use rune_theme_opencode::icons as shared;
 use types::{Attachment, Change, FileLinks, Item, Reply, Step, StepState, Store};
 
 use crate::page::Goes;
-use crate::state::{Attached, draws_picture};
+use crate::state::{Attached, draws_picture, step_fold};
 use crate::view::{Drawing, fold};
 use crate::{ConversationHost, dense, ours};
 
@@ -107,7 +107,7 @@ pub(crate) fn dots(look: &Look) -> El {
 
 pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &Reply, step: &Step, goes: Goes) -> El {
     let look = s.look();
-    let key = format!("step-{}-{}", d.session, step.id);
+    let key = step_fold(&d.session, &step.id);
     let room = s.conversation().room(&d.session);
     let failed = matches!(goes, Goes::Failed | Goes::BrokeOff);
     let (color, glyph) = match verb(&step.tool) {
@@ -192,15 +192,19 @@ fn denied(role: &str, name: &str, tool: &str, is_thread: bool) -> String {
     }
 }
 
-/// What the person answered to the questions of these steps, as their own words.
-pub(crate) fn answers<'a>(look: &Look, steps: impl Iterator<Item = &'a Step>) -> Vec<El> {
-    let said = steps.filter(|step| step.state == types::StepState::Done).filter_map(|step| step.said.as_deref());
-    let line = |said: &str| {
-        let you = rune::text("You").font(text::NAME).color(look.tint("You").name).nowrap().shrink_by(0.0);
-        let said = rune::text(look::plain(said)).font(text::PROSE).color(look.text).selectable(true).wrap_anywhere();
-        row().w_full().gap(space::S).py(space::XS).child(you).child(said.max_w(text::MEASURE).shrink().min_w(0.0))
-    };
-    said.map(line).collect()
+/// What the person answered to a question, as their own words. `asks`: the question stands above, because no step says it.
+pub(crate) fn answer(look: &Look, step: &Step, asks: bool) -> El {
+    let questions = step.input.get("questions").and_then(|all| all.as_array()).into_iter().flatten();
+    let questions: Vec<&str> = questions.filter_map(|one| one.get("question")?.as_str()).collect();
+    let asked = (asks && !questions.is_empty()).then(|| {
+        let words = rune::text(look::plain(&questions.join(" · "))).font(text::PROSE).color(look.text);
+        row().w_full().child(words.selectable(true).wrap_anywhere().max_w(text::MEASURE).shrink().min_w(0.0))
+    });
+    let you = rune::text("You").font(text::NAME).color(look.tint("You").name).nowrap().shrink_by(0.0);
+    let said = rune::text(look::plain(step.said.as_deref().unwrap_or_default())).font(text::PROSE).color(look.text);
+    let said = said.selectable(true).wrap_anywhere().max_w(text::MEASURE).shrink().min_w(0.0);
+    let said = row().w_full().gap(space::S).py(space::XS).child(you).child(said);
+    col().w_full().children(asked).child(said)
 }
 
 /// Such as "+12 −3".

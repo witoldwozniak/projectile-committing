@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use look::{corner, size, space};
+use look::{Mark, corner, size, space};
 use rune::{El, HasPopup, Side, Tx};
 use types::{Command, Model, ModelChoice, Settings, Ticket, Time, Update};
 
@@ -13,7 +13,7 @@ use crate::{ProjectsHost, bits, keep, work};
 mod page;
 
 pub use page::{More, Page, hits, leave, poll as poll_page, search, show, view};
-pub(crate) use page::{look_for, marked, plain, plainly, sought};
+pub(crate) use page::{SIZES, explain, look_for, marked, open_at, pick_size, plain, plainly, sought};
 
 fn change<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Settings)) {
     let mut settings = s.settings().clone();
@@ -183,21 +183,20 @@ fn choice_of(model: &str) -> ModelChoice {
     ModelChoice { provider: provider.into(), id: id.into(), effort: None }
 }
 
-/// What stands behind the name of each program: its version, and whether there is a newer one.
-fn programs<H: ProjectsHost>(s: &H) -> Vec<(String, String, rune::Color)> {
-    let look = s.look();
+/// What stands behind the name of each program: its version, and whether there is a newer one, which is a state.
+fn programs<H: ProjectsHost>(s: &H) -> Vec<(String, String, Mark)> {
     let programs = s.projects().kept().updates.programs.iter().map(|(name, program)| {
-        let (words, color) = match (&program.installed, &program.newest) {
-            (None, _) => ("not installed".to_owned(), look.muted),
-            (Some(installed), None) => (format!("{installed}, the newest is unknown"), look.muted),
-            (Some(installed), Some(newest)) if installed == newest => (format!("{installed}, up to date"), look.done),
+        let (words, state) = match (&program.installed, &program.newest) {
+            (None, _) => ("not installed".to_owned(), Mark::Quiet),
+            (Some(installed), None) => (format!("{installed}, the newest is unknown"), Mark::Quiet),
+            (Some(installed), Some(newest)) if installed == newest => (format!("{installed}, up to date"), Mark::Quiet),
             (Some(installed), Some(newest)) => match higher(newest, installed) {
-                Some(true) => (format!("{installed}, {newest} is out"), look.waits),
-                Some(false) => (format!("{installed}, higher than {newest}, the newest for everybody"), look.muted),
-                None => (format!("{installed}, the newest is {newest}"), look.muted),
+                Some(true) => (format!("{installed}, {newest} is out"), Mark::Waits),
+                Some(false) => (format!("{installed}, higher than {newest}, the newest for everybody"), Mark::Quiet),
+                None => (format!("{installed}, the newest is {newest}"), Mark::Quiet),
             },
         };
-        (name.to_string(), words, color)
+        (name.to_string(), words, state)
     });
     programs.collect()
 }
@@ -239,40 +238,58 @@ impl Models<'_> {
 }
 
 const AS_ALL: &str = "Same as all projects";
+/// The same in a narrow table.
+const AS_ALL_SHORT: &str = "Same as all";
 const DEFAULT: &str = "OpenCode's default";
 
-/// The button that says what new channels start with, and opens the list.
-fn model<H: ProjectsHost>(s: &H, models: &Models, home: Option<&String>) -> El {
+/// The button that says what new channels start with, and opens the list. That of a project is as wide as its place in the
+/// table, and one that has nothing of its own is quiet. `short`: with little room for its words.
+fn model<H: ProjectsHost>(s: &H, models: &Models, home: Option<&String>, short: bool) -> El {
     let look = s.look();
     let settings = s.settings();
     let (key, choice, none) = match home {
         Some(home) => (format!("model-{home}"), settings.project_models.get(home), AS_ALL),
         None => ("model".to_owned(), settings.model.as_ref(), DEFAULT),
     };
-    // What it comes to then stands beside it, so that nobody has to look for it.
+    // What it comes to then is said to whoever asks: under the pointer, and to a screen reader.
     let becomes =
         choice.is_none().then(|| home.and(settings.model.as_ref()).map_or(DEFAULT.to_owned(), |all| models.name(all)));
     let becomes = becomes.filter(|name| name != none);
     let words = choice.map_or_else(|| none.to_owned(), |choice| models.name(choice));
-    let button = bits::pressable(
-        look,
-        key.clone(),
-        format!("Model: {}", becomes.iter().fold(words.clone(), |words, all| format!("{words}, {all}"))),
-    )
-    .h(look.row)
-    .px(space::M)
-    .gap(space::XS)
-    .radius(corner::ROW)
-    .fill(look.raised)
-    .hover(look.selected)
-    .max_w_full()
-    .child(bits::body(look, words).truncate().shrink().min_w(0.0))
-    .children(becomes.map(|name| bits::note(look, format!("· {name}")).truncate().shrink().min_w(0.0)))
-    .child(bits::glyph(look, &bits::DOWN, size::ARROW));
+    let says = becomes.iter().fold(words.clone(), |words, all| format!("{words}, {all}"));
+    let says = match home {
+        Some(home) => format!("Model for new channels in {}: {says}", s.store().projects.name(home)),
+        None => format!("Model: {says}"),
+    };
+    let color = if home.is_some() && choice.is_none() { look.muted } else { look.text };
+    let words = if short && choice.is_none() { AS_ALL_SHORT.to_owned() } else { words };
+    let name = bits::body(look, words).color(color).truncate().shrink().min_w(0.0);
+    let button = bits::pressable(look, key.clone(), says)
+        .h(look.row)
+        .px(space::M)
+        .gap(space::XS)
+        .radius(corner::ROW)
+        .fill(look.raised)
+        .hover(look.selected)
+        .max_w_full();
+    let button = match home {
+        Some(_) => button.w_full().child(name.grow(1.0)),
+        None => button.child(name),
+    };
+    let button = button.child(bits::glyph(look, &bits::DOWN, size::ARROW));
+    let button = match becomes {
+        Some(all) => button.help(all),
+        None => button,
+    };
     let (of, from) = (Of::Model(home.cloned()), key);
     button.has_popup(HasPopup::Menu).on_press(move |s: &mut H, tx: &mut Tx| {
         menu::open(s, of.clone(), from.clone(), Side::Bottom, tx);
     })
+}
+
+/// What a project gets that has no model of its own, in words.
+fn for_all<H: ProjectsHost>(s: &H, models: &Models) -> String {
+    s.settings().model.as_ref().map_or(DEFAULT.to_owned(), |all| models.name(all))
 }
 
 /// What the menu of [`Of::Model`] offers: every model with each of its efforts.
