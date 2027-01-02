@@ -146,6 +146,7 @@ impl ProjectsHost for Window {
 
 pub fn scenes() -> Vec<Scene> {
     const WINDOW: (f32, f32) = (1600.0, 900.0);
+    const THREADS: (f32, f32) = (1100.0, 860.0);
     vec![
         Scene::new(
             "projects/window",
@@ -170,6 +171,30 @@ pub fn scenes() -> Vec<Scene> {
             (1300.0, 290.0),
             edges,
             draw,
+        ),
+        Scene::new("projects/threads", "Many threads are done", THREADS, |look| many_threads(look, 17, false), draw),
+        Scene::new(
+            "projects/threads-open",
+            "The same, with those in sight",
+            THREADS,
+            |look| many_threads(look, 17, true),
+            draw,
+        ),
+        Scene::new("projects/threads-none", "No thread is done", THREADS, |look| many_threads(look, 0, false), draw),
+        Scene::new("projects/threads-asks", "One needs the user while many are done", THREADS, asks_among_many, draw),
+        Scene::new(
+            "projects/threads-phone",
+            "Many threads are done, on a phone",
+            (390.0, 844.0),
+            |look| asks_among_many(look.for_touch()),
+            list,
+        ),
+        Scene::new(
+            "projects/threads-phone-open",
+            "The same, with those in sight",
+            (390.0, 844.0),
+            |look| many_threads(look.for_touch(), 17, true),
+            list,
         ),
         Scene::new("projects/home", "What waits, what went wrong, what ended, and the lists", WINDOW, start, draw),
         Scene::new("projects/home-quiet", "Home when nothing needs the user and nothing is new", WINDOW, quiet, draw),
@@ -393,6 +418,40 @@ pub(crate) fn edges(look: Look) -> Window {
     let first = Some(bits::Scrolled { top: 0.0, height: 170.0 });
     (stage.part.strip_at, stage.part.channels_at) = (first, first);
     stage
+}
+
+/// A day with several agents at once, of which `done` are done.
+pub(crate) fn many_threads(look: Look, done: usize, open: bool) -> Window {
+    let mut stage = project(look);
+    for thread in ["ses_first_room", "ses_land", "ses_night_sky", "ses_player_guide", "ses_stairs"] {
+        stage.hear(Update::Gone(thread.into()));
+    }
+    for id in stage.store.requests().iter().map(|request| request.id.clone()).collect::<Vec<_>>() {
+        stage.hear(Update::Answered(id));
+    }
+    let (told, records) = sample::busy(done);
+    told.into_iter().for_each(|update| stage.hear(update));
+    let all = tracker::Update::All(records);
+    stage.hear_tracker(all.clone());
+    hear_tracker(&mut stage, &all, &mut Tx::default());
+    if open {
+        keep(&mut stage, |kept| _ = kept.turned.insert(format!("done-{LIGHTHOUSE_COORDINATOR}")));
+    }
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+fn asks_among_many(look: Look) -> Window {
+    let mut stage = many_threads(look, 17, false);
+    let session = Some("ses_stone_path".into());
+    stage.hear(Update::Asked(types::Request { id: "per_path".into(), session, ..recordings::approval() }));
+    stage
+}
+
+/// The strip and the channels, as the phone puts them beside each other.
+fn list(s: &Window, _: &mut Cx<Window>) -> El {
+    let channels = col().grow(1.0).min_w(0.0).h_full().child(crate::channels(s).w_full());
+    row().w_full().h_full().fill(s.look.side).child(strip(s)).child(look::line_down(&s.look)).child(channels)
 }
 
 fn swapped(look: Look) -> Window {

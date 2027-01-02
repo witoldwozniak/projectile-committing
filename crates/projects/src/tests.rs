@@ -13,6 +13,7 @@ use crate::scenes::{Window, draw, project, start, usage};
 use crate::shelf::List;
 
 mod listing;
+mod tidying;
 
 const SIZE: (f32, f32) = (1600.0, 900.0);
 
@@ -35,6 +36,13 @@ fn drawn_in(stage: Window, size: (f32, f32)) -> Runtime<Window> {
     let mut drawn = spec.with_state(stage).headless_runtime(size, Env::new(true, 1.0));
     drawn.frame(0.0);
     drawn
+}
+
+/// The sample with the threads that are done in sight.
+fn with_done(look: Look) -> Window {
+    let mut stage = project(look);
+    keep(&mut stage, |kept| _ = kept.turned.insert(format!("done-{LIGHTHOUSE_COORDINATOR}")));
+    stage
 }
 
 /// The window with one of the lists behind Home open.
@@ -207,7 +215,8 @@ fn the_coordinator_stands_on_top_and_a_click_opens_a_channel() {
     let stage = project(Look::dark());
     let found = channels::channels(&stage, &folder("Lighthouse"));
     assert_eq!(found.main.as_deref(), Some(LIGHTHOUSE_COORDINATOR));
-    assert_eq!((found.workers.len(), found.others.len(), found.away.len()), (5, 0, 12));
+    assert_eq!((found.workers.len(), found.others.len(), found.away.len()), (4, 0, 12));
+    assert_eq!(found.done[LIGHTHOUSE_COORDINATOR], [GUIDE]);
     let mut drawn = drawn(stage);
     let (_, main) = drawn.find(&format!("channel-{LIGHTHOUSE_COORDINATOR}")).unwrap();
     let (_, worker) = drawn.find("channel-ses_land").unwrap();
@@ -268,7 +277,7 @@ fn the_old_main_channel_gets_a_name_that_is_free_and_an_archived_one_keeps_its_t
     // It was put away in an earlier version, which had no effect while it was the main one.
     channels::put(&mut stage, LIGHTHOUSE_COORDINATOR, true, &mut Tx::default());
     let found = channels::channels(&stage, &folder("Lighthouse"));
-    assert!(found.main.as_deref() == Some(LIGHTHOUSE_COORDINATOR) && found.workers.contains(&GUIDE.to_owned()));
+    assert!(found.main.as_deref() == Some(LIGHTHOUSE_COORDINATOR) && found.done[LIGHTHOUSE_COORDINATOR] == [GUIDE]);
 }
 
 /// The user is mostly at one of the places already that its buttons lead to.
@@ -476,11 +485,11 @@ fn all_that_one_agent_proposes_is_rejected_at_once_and_nothing_that_is_gone() {
 fn threads_stand_in_the_order_of_what_needs_the_user_most() {
     let mut stage = project(Look::dark());
     let names = |s: &Window| channels::channels(s, &folder("Lighthouse")).workers;
-    let order = ["ses_first_room", "ses_stairs", "ses_land", "ses_night_sky", "ses_player_guide"];
+    let order = ["ses_first_room", "ses_stairs", "ses_land", "ses_night_sky"];
     assert_eq!(names(&stage), order);
     stage.hear(Update::Works { session: "ses_stairs".into(), works: true });
-    let working = names(&stage)[1..4].to_vec();
-    assert!(working.contains(&"ses_stairs".to_owned()) && names(&stage)[4] == GUIDE, "{working:?}");
+    let working = names(&stage)[1..].to_vec();
+    assert!(working.len() == 3 && working.contains(&"ses_stairs".to_owned()), "{working:?}");
 }
 
 #[test]
@@ -578,7 +587,7 @@ fn a_thread_whose_task_failed_or_was_stopped_is_not_finished() {
 
 #[test]
 fn each_archiving_can_be_taken_back_on_its_own() {
-    let mut stage = project(Look::dark());
+    let mut stage = with_done(Look::dark());
     let guide = stage.store.session(GUIDE).unwrap().clone();
     let other = types::Session { id: "ses_other".into(), title: "other".into(), ..guide };
     stage.hear(Update::Session(Box::new(other)));
@@ -824,7 +833,7 @@ fn a_name_that_is_cut_is_whole_under_the_pointer() {
 fn a_finished_thread_is_archived_restored_and_returns_when_something_happens() {
     let home = folder("Lighthouse");
     let away = |s: &Window| channels::channels(s, &home).away.contains(&"ses_player_guide".to_owned());
-    let mut drawn = drawn(project(Look::dark()));
+    let mut drawn = drawn(with_done(Look::dark()));
     assert!(!away(&drawn.state));
     assert!(drawn.find("put-ses_land").is_none(), "one that is working can't be archived");
     // Undo also where the user never archived anything.
@@ -3028,7 +3037,7 @@ fn a_thread_that_waits_cannot_be_put_away() {
 #[test]
 fn the_menu_of_a_channel_shows_all_work_until_the_setting_does() {
     let opened = |set: bool| {
-        let mut stage = project(Look::dark());
+        let mut stage = with_done(Look::dark());
         stage.settings.show_work = set;
         let of = menu::Of::Channel("ses_player_guide".into());
         let from = "channel-ses_player_guide".to_owned();
@@ -7194,7 +7203,7 @@ fn a_double_click_on_a_channel_writes_its_name_in_place() {
     let field = format!("rename-{GUIDE}");
     let row = format!("channel-{GUIDE}");
     let begin = || {
-        let mut drawn = drawn(project(Look::dark()));
+        let mut drawn = drawn(with_done(Look::dark()));
         settle(&mut drawn);
         drawn.state.done.clear();
         double_click(&mut drawn, &row);
@@ -7232,7 +7241,7 @@ fn a_double_click_on_a_channel_writes_its_name_in_place() {
 #[test]
 fn nothing_that_happens_meanwhile_ends_the_renaming_but_the_end_of_its_conversation() {
     let field = format!("rename-{GUIDE}");
-    let mut drawn = drawn(project(Look::dark()));
+    let mut drawn = drawn(with_done(Look::dark()));
     settle(&mut drawn);
     // It is folded, too, and the row stays.
     double_click(&mut drawn, &format!("channel-{GUIDE}"));
@@ -7263,7 +7272,7 @@ fn nothing_that_happens_meanwhile_ends_the_renaming_but_the_end_of_its_conversat
 #[test]
 fn the_channels_stay_where_they_are_while_a_name_is_written_in_them() {
     let field = format!("rename-{GUIDE}");
-    let mut drawn = drawn(project(Look::dark()));
+    let mut drawn = drawn(with_done(Look::dark()));
     settle(&mut drawn);
     double_click(&mut drawn, &format!("channel-{GUIDE}"));
     types(&mut drawn, "La");
@@ -7293,7 +7302,7 @@ fn the_channels_stay_where_they_are_while_a_name_is_written_in_them() {
 /// Whoever hides them means it, and what was written so far is the name.
 #[test]
 fn the_channels_can_be_hidden_while_a_name_is_written_in_them() {
-    let mut drawn = drawn(project(Look::dark()));
+    let mut drawn = drawn(with_done(Look::dark()));
     settle(&mut drawn);
     double_click(&mut drawn, &format!("channel-{GUIDE}"));
     types(&mut drawn, "Harbor");
@@ -7306,7 +7315,7 @@ fn the_channels_can_be_hidden_while_a_name_is_written_in_them() {
 
 #[test]
 fn a_name_that_the_server_refuses_stays_in_its_field_and_a_newer_one_wins() {
-    let mut drawn = drawn(project(Look::dark()));
+    let mut drawn = drawn(with_done(Look::dark()));
     settle(&mut drawn);
     let rename = |drawn: &mut Runtime<Window>| {
         double_click(drawn, &format!("channel-{GUIDE}"));
@@ -7349,7 +7358,7 @@ fn the_menu_and_f2_rename_whatever_the_agent_does() {
     let row = format!("channel-{GUIDE}");
     for state in ["rests", "works", "waits"] {
         let begin = || {
-            let mut stage = project(Look::dark());
+            let mut stage = with_done(Look::dark());
             stage.hear(Update::Works { session: GUIDE.into(), works: state == "works" });
             if state == "waits" {
                 let request =
@@ -7466,7 +7475,7 @@ fn the_first_conversation_of_a_project_is_general() {
 /// The folded list closes with the first click, and what is behind it must not get the second one.
 #[test]
 fn a_double_click_in_the_folded_channels_renames_above_the_chat() {
-    let mut stage = crate::scenes::project(Look::dark());
+    let mut stage = with_done(Look::dark());
     stage.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
     let mut drawn = drawn_in(stage, (700.0, 600.0));
     settle(&mut drawn);
@@ -7564,9 +7573,9 @@ fn a_thread_stands_as_its_task_does() {
         vec![event]
     };
     let agent = tracker::Author::Agent("ses_a".into());
-    let sum = |failed, done| doing::Sum { failed, done, ..doing::Sum::default() };
+    let sum = |failed, stopped| doing::Sum { failed, stopped, ..doing::Sum::default() };
     for (state, ran, events, says, counts) in [
-        (TaskState::Done, Outcome::Succeeded, vec![], "done", sum(0, 1)),
+        (TaskState::Done, Outcome::Succeeded, vec![], "done", sum(0, 0)),
         (TaskState::Failed, Outcome::Succeeded, vec![], "failed", sum(1, 0)),
         (TaskState::Failed, Outcome::Succeeded, stopped(agent), "failed", sum(1, 0)),
         (TaskState::Failed, Outcome::Succeeded, stopped(tracker::Author::User), "stopped", sum(0, 1)),
@@ -7583,7 +7592,7 @@ fn a_thread_stands_as_its_task_does() {
         let home = doing::home_of(&stage, id).unwrap().to_owned();
         let going = doing::Goings::from([(&*home, vec![(&info, doing::state(&stage, id))])]);
         let shown = doing::sums(&stage, &going)[&home];
-        assert_eq!((shown.failed, shown.done), (counts.failed, counts.done), "{state:?} {ran:?}");
+        assert_eq!((shown.failed, shown.stopped), (counts.failed, counts.stopped), "{state:?} {ran:?}");
     }
 }
 

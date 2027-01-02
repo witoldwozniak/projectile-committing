@@ -41,6 +41,8 @@ pub struct Kept {
     pub succeeds: BTreeMap<String, String>,
     /// Up to when the user has read a thread. The harness keeps it for conversations only.
     pub read: BTreeMap<String, Time>,
+    /// When the user last wrote in a thread, by its session. Only its messages say it, and those come once it is opened.
+    pub wrote: BTreeMap<String, Time>,
     /// When this was first kept. What ended before that isn't news.
     pub since: Time,
     pub timeline: Looked,

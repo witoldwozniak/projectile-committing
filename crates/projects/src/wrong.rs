@@ -127,16 +127,18 @@ pub fn sees<H: ProjectsHost>(s: &mut H, id: &str) {
     });
 }
 
-/// Whoever has the thread of a task open sees that it failed, wherever they came from.
+/// Whoever has the thread of a task on screen sees that it failed, wherever they came from.
 pub fn poll<H: ProjectsHost>(s: &mut H) -> bool {
-    let Place::Session(open) = s.place() else { return false };
     if !s.focused() {
         return false;
     }
-    let task = s.store().records.task_of(&open).filter(|(record, task)| stands(s, record, task));
-    let Some(id) = task.map(|(record, _)| record.id.clone()) else { return false };
-    sees(s, &id);
-    true
+    let tasks = s.on_screen().into_iter().filter_map(|open| {
+        let task = s.store().records.task_of(&open).filter(|(record, task)| stands(s, record, task));
+        task.map(|(record, _)| record.id.clone())
+    });
+    let tasks: Vec<String> = tasks.collect();
+    tasks.iter().for_each(|id| sees(s, id));
+    !tasks.is_empty()
 }
 
 /// `None`: nothing went wrong that the user hasn't seen.
