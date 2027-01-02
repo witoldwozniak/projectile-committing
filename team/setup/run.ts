@@ -6,7 +6,7 @@ import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, r
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
-import { SetupFile } from "../config/setups/setup.ts"
+import { send } from "../control.ts"
 import { HOME } from "../home.ts"
 import { computer } from "../needs.ts"
 import { carryOut, look, type At, type Do, type Link, type Shown, type Server } from "./rows.ts"
@@ -32,8 +32,9 @@ export const here: At = {
 	read: (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined),
 	real: (path) => realpathSync(path),
 	write: (path, text) => writeFileSync(path, text, { mode: 0o600 }),
-	setups: () => new SetupFile().setups(),
 	fetch: (address, init) => fetch(address, init),
+	// Without a team there is nobody to tell, and it asks when it starts.
+	signedIn: async () => void (await send(join(HOME, "control.sock"), { kind: "tokens" })),
 	async run(command, say, { input, limit, env, whole } = {}) {
 		if (whole) {
 			if (input !== undefined || limit !== undefined) throw new Error("What nothing may cut off has no limit, and what it reads would be lost.")

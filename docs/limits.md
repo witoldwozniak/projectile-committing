@@ -97,6 +97,9 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 
 ## The server
 
+- While Proton Pass hasn't given the team's tokens, the app finds out from the text of a command whether it signs in at GitHub: `git push`,
+  `git fetch` and the like, and `gh`. A script that does so inside doesn't wait, and fails as without a token.
+- An MCP server whose settings name `{env:GH_TOKEN}` starts without the token and again with it, so its first tools may come late.
 - The search finds messages only in the channels that you opened since the window started. OpenCode has an index of the words in all
   messages, but it is built only with OpenCode's flag `sqlite_fts`, and only a tool for agents asks it. A window can ask OpenCode only
   for conversations by their titles.

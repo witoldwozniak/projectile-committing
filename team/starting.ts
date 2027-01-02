@@ -1,7 +1,7 @@
 // What a start from the app menu says while it takes long: nobody sees anything else of it. The window is
 // `crates/app/src/starting.rs`.
 
-/** So long after the click the window comes when the start waits for something outside, such as Proton Pass or the network. The
+/** So long after the click the window comes when the start waits for something outside, such as the network. The
  * window itself takes a moment, and then something is on the screen within two seconds. */
 const WAITS_MS = 1200
 /** Such a wait has to last this long, or the window would only flash up. */
@@ -15,9 +15,7 @@ const OVER = 14
 
 export class Starting {
 	#says = "Projectile Committing starts."
-	#label: string | undefined
-	#without = new AbortController()
-	#window: Bun.Subprocess<"pipe", "pipe", "ignore"> | undefined
+	#window: Bun.Subprocess<"pipe", "ignore", "ignore"> | undefined
 	#over = false
 	readonly #since = Date.now()
 	#later: Timer
@@ -32,17 +30,15 @@ export class Starting {
 		this.#later = setTimeout(() => void this.#show(), SLOW_MS)
 	}
 
-	/** Says what is waited for now. `outside`: it isn't the app's own work. With `label`, a button of that name goes on without it,
-	 * which the signal tells. */
-	step(says: string, outside: boolean, label?: string): AbortSignal {
+	/** Says what is waited for now. `outside`: it isn't the app's own work. */
+	step(says: string, outside: boolean) {
 		if (!this.#over && !this.#shows) {
 			clearTimeout(this.#later)
 			const passed = Date.now() - this.#since
 			this.#later = setTimeout(() => void this.#show(), outside ? Math.max(WAITS_MS - passed, LASTS_MS) : Math.max(SLOW_MS - passed, 0))
 		}
-		;[this.#says, this.#label, this.#without] = [says, label, new AbortController()]
+		this.#says = says
 		this.#say()
-		return this.#without.signal
 	}
 
 	/** The user clicked on the icon again. */
@@ -59,7 +55,7 @@ export class Starting {
 	}
 
 	#say() {
-		this.#write(JSON.stringify({ step: { says: this.#says, without: this.#label } }))
+		this.#write(JSON.stringify({ step: { says: this.#says } }))
 	}
 
 	#write(line: string) {
@@ -75,10 +71,9 @@ export class Starting {
 	async #show() {
 		this.#shows = true
 		try {
-			this.#window = Bun.spawn(this.command, { stdio: ["pipe", "pipe", "ignore"] })
+			this.#window = Bun.spawn(this.command, { stdio: ["pipe", "ignore", "ignore"] })
 			this.#say()
 			const window = this.#window
-			for await (const part of window.stdout.pipeThrough(new TextDecoderStream())) if (part.includes("without")) this.#without.abort()
 			const code = await window.exited
 			this.#window = undefined
 			if (this.#over || code === OVER) return

@@ -13,6 +13,7 @@ import { standIns, without } from "./sign-ins.ts"
 import { layOut } from "./stand-in-app.ts"
 import { shown, waits } from "./terminals.ts"
 import { testPort } from "./test-port.ts"
+import type { Line } from "./tokens.ts"
 import { exchange, places } from "./versions.ts"
 
 setDefaultTimeout(30_000)
@@ -69,8 +70,12 @@ const tracker = Bun.serve({
 writeFileSync(HOME + "/.local/share/projectile-committing/tracker.json", JSON.stringify({ url: "http://127.0.0.1:" + tracker.port, tokens: { agents: "agents-token" } }))
 `
 
-/** A window hears there that it is to close, and does. When a test wants that, it asks the user first, and stays. */
-const HEARS = `while read -r said; do echo "$said $$" >> "$HOME/heard"; [ -e "$HOME/asks-first" ] || : > "$HOME/closes-$$"; done <&3 &`
+/** A window hears there that it is to close, and does. When a test wants that, it asks the user first, and stays. What is missing of the
+ * agents' sign-ins it writes down. */
+const HEARS = `while read -r said; do case "$said" in
+	tokens*) printf '%s\\n' "\${said#tokens }" >> "$HOME/tokens";;
+	*) echo "$said $$" >> "$HOME/heard"; [ -e "$HOME/asks-first" ] || : > "$HOME/closes-$$";;
+	esac; done <&3 &`
 
 let home: string
 let port: number
@@ -130,10 +135,9 @@ afterEach(async () => {
 
 function program(name: string, script: string) {
 	const path = join(home, "bin", name)
-	// The window that says what a slow start waits for writes down what it hears. It has a button when a test wants that.
+	// The window that says what a slow start waits for writes down what it hears.
 	const starting = `if [ "$1" = --starting ]; then
 		if [ -e "$HOME/closes" ]; then exit; fi
-		[ ! -e "$HOME/skips" ] || { rm "$HOME/skips"; sleep 0.5; echo without; }
 		cat >> "$HOME/starting"; exit 14
 	fi\n`
 	// Those that the team tells the password hear it as they start.
@@ -187,6 +191,8 @@ function standIn(does: string) {
 	chmodSync(opencode, 0o755)
 }
 
+/** What the windows were told of the tokens, one after the other. */
+const lines = () => written("tokens").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as Line | null)
 const written = (name: string) => (existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "")
 /** The processes of the windows. */
 const pids = () => written("pids").split("\n").filter(Boolean).map(Number)
@@ -364,12 +370,14 @@ test.each([
 ])("without GitHub's token the team starts, says so, and takes one later: %s", async (_, pass, why) => {
 	if (pass) program("pass-cli", pass)
 	else rmSync(join(home, "bin/pass-cli"))
-	program("projectile-committing", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"; echo "$PROJECTILE_COMMITTING_NO_GITHUB" > "$HOME/said"; echo x >> "$HOME/windows"; exec sleep 60`)
 	start("--desktop", pass ? {} : { PATH: `${join(home, "bin")}:${without(["pass-cli"], OTHERS)}` })
 	await until("the window", () => windows().length === 1)
-	expect(written("said")).toStartWith("Agents can't push or merge yet: ")
-	expect(written("said")).toContain(why)
-	expect(written("said")).not.toContain("hunter2")
+	await until("the line", () => lines().length > 0)
+	const line = lines().at(-1)!
+	expect(line.says).toMatch(/^Agents can't push or merge yet: /)
+	expect(line).toMatchObject({ set_up: true, hides: true, again: pass !== undefined })
+	expect(line.says).toContain(why)
+	expect(written("tokens")).not.toContain("hunter2")
 	const session = await ask("session", { agent: "builder", location: { directory: project() } })
 	const hears = async (text: string) => {
 		told.length = 0
@@ -397,10 +405,7 @@ test.each([
 	expect(refused).toContain("That isn't a token of GitHub")
 	expect(refused).not.toContain("hunter2")
 	expect(await take("ghp_cameLater")).toStartWith("200")
-	// A window that opens now has nothing to say about it.
-	start("--desktop")
-	await until("another window", () => windows().length === 2)
-	expect(written("said")).toBe("\n")
+	await until("the line to go", () => lines().at(-1) === null)
 	await until("the agents are quiet", async () => Object.keys(await ask("session/active")).length === 0)
 	const now = (await hears("Again")).split("What you have to work with in this project")
 	expect(now.length).toBe(3)
@@ -440,7 +445,8 @@ test("agents' temporary files are where nobody else can look, and other programs
 
 test("an MCP server gets nothing that opens something, unless its settings name it", async () => {
 	program("pass-cli", `case "$*" in *command-center-github*) echo ghp_test;; pst*) exit 1;; *) echo pst_agents::KEY;; esac`)
-	program("looks", `env > "$HOME/$1.new"; mv "$HOME/$1.new" "$HOME/$1"; exec sleep 60`)
+	// Without its token the one that wants it ends, and OpenCode starts it again with that.
+	program("looks", `env > "$HOME/$1.new"; mv "$HOME/$1.new" "$HOME/$1"; [ "$1" = plain ] || [ "$LAMP_GITHUB" = ghp_test ] || exit 1; exec sleep 60`)
 	const servers = {
 		plain: { type: "local", command: ["looks", "plain"] },
 		named: { type: "local", command: ["looks", "named"], environment: { LAMP_GITHUB: "{env:GH_TOKEN}" } },
@@ -449,7 +455,8 @@ test("an MCP server gets nothing that opens something, unless its settings name 
 	start({ ...serverWith({ mcp: { servers } }), ...mine }, "--desktop")
 	await until("the window", () => windows().length === 1)
 	await ask("session", { agent: "builder", location: { directory: project() } })
-	await until("the MCP servers", () => written("plain") !== "" && written("named") !== "")
+	// It starts without one, and again once the token is there.
+	await until("the MCP servers", () => written("plain") !== "" && written("named").includes("LAMP_GITHUB=ghp_test\n"))
 	const names = (text: string) => text.split("\n").map((line) => line.split("=")[0]!)
 	const password = written("password").trim()
 	expect(password.length).toBeGreaterThan(20)
@@ -557,26 +564,27 @@ test("a team without a sign-in for Proton Pass starts as before", async () => {
 	expect(written("problems")).toBe("")
 })
 
-test("a project with secrets that can't be read is said in the first window, and only there", async () => {
+test("a project with secrets that can't be read is said in each window", async () => {
 	mkdirSync(join(home, ".config/projectile-committing"), { recursive: true })
 	const setups = (secrets: object) => writeFileSync(join(home, ".config/projectile-committing/setups.json"), JSON.stringify({ general: { secrets }, projects: {} }))
 	program("pass-cli", `case "$*" in *command-center-github*) echo ghp_test;; *) echo "no such item" >&2; exit 1;; esac`)
-	program("projectile-committing", `echo "$PROJECTILE_COMMITTING_TEAM $PROJECTILE_COMMITTING_CONTROL $PROJECTILE_COMMITTING_SAYS" | tr '\\n' ' ' >> "$HOME/windows"; echo >> "$HOME/windows"; read -r close <&3`)
+	program("projectile-committing", `echo "$PROJECTILE_COMMITTING_TEAM $PROJECTILE_COMMITTING_CONTROL $PROJECTILE_COMMITTING_SAYS" | tr '\\n' ' ' >> "$HOME/windows"; echo >> "$HOME/windows"; ${HEARS} while [ ! -e "$HOME/closes-$$" ]; do sleep 0.05; done`)
 	setups({ LAMP: "pass://work/lamp/token" })
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
 	await start("--desktop").exited
 	await until("the second window", () => windows().length === 2)
 	const itself = `${team.pid} ${join(home, ".local/share/projectile-committing/control.sock")}`
-	expect(windows()[0]).toStartWith(`${itself} Projects can't use secrets: their token for Proton Pass can't be read.`)
-	expect(windows()[1]!.trim()).toBe(itself)
+	expect(windows().map((window) => window.trim())).toEqual([itself, itself])
+	await until("the line in both", () => lines().length >= 2)
+	expect(lines().every((line) => line?.says.startsWith("Projects can't use secrets: their token for Proton Pass can't be read."))).toBe(true)
 	await start("stop").exited
 	await team.exited
 	// Without a project that has secrets, nothing is missing.
 	setups({})
 	start("--desktop")
 	await until("the third window", () => windows().length === 3)
-	expect(windows()[2]).not.toContain("secrets")
+	await until("the word that nothing is missing", () => lines().at(-1) === null)
 })
 
 test("a window opens in front with the desktop's token", async () => {
@@ -720,34 +728,136 @@ test("however often somebody clicks during the start, one window opens", async (
 /** What the window heard that says what the start waits for. */
 const steps = () => written("starting").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)).map((line) => line.step ?? line)
 
-test("a start that waits for Proton Pass says so soon, and goes on without it when the user wants that", async () => {
-	program("pass-cli", `echo "$*" >> "$HOME/asked"; exec sleep 60`)
-	writeFileSync(join(home, "skips"), "")
+/** Proton Pass that says nothing until the file `unlocked` is there and somebody asks again. */
+const LOCKED = `echo "$*" >> "$HOME/asked"; [ -e "$HOME/unlocked" ] || exec sleep 60; case "$*" in *command-center-github*) echo ghp_test;; "agent list"*) exit 1;; *) echo pst_agents::KEY;; esac`
+/** What the team asked for, and not what the plugin finds out about the program. */
+const asked = () => written("asked").split("\n").filter((line) => line.startsWith("item view"))
+/** What agents are told of the tokens at the next message. */
+async function brief(text: string) {
+	told.length = 0
+	const session = await ask("session", { agent: "builder", location: { directory: project() } })
+	await ask(`session/${session.id}/prompt`, { text })
+	const found = () => told.find((all) => all.includes(text) && !all.includes("You name conversations"))
+	await until("the model to be asked", () => found() !== undefined)
+	return found()!
+}
+
+test("no start waits for Proton Pass that is locked: a line says so, and the button gets the tokens once it is open", async () => {
+	program("pass-cli", LOCKED)
 	const began = Date.now()
-	start("--desktop")
-	await until("the word", () => steps().length > 0)
-	expect(Date.now() - began).toBeLessThan(3000)
-	expect(steps()[0]).toEqual({ says: expect.stringContaining("Proton Pass"), without: "Go on without it" })
+	const team = start("--desktop", { PROJECTILE_COMMITTING_PASS_SLOW_MS: "1500" })
 	await until("the window", () => windows().length === 1)
-	// The second item isn't asked for any more.
-	expect(written("asked").trim().split("\n").length).toBe(1)
-	expect(steps().at(-1)).toEqual({ says: "The agents get ready." })
+	// Much less than what Proton Pass gets, also on a computer that is busy.
+	expect(Date.now() - began).toBeLessThan(20_000)
+	expect(written("starting")).not.toContain("Proton Pass")
+	expect(await brief("Is it there?")).toContain("token for GitHub is still on its way")
+	await until("the line", () => lines().at(-1)?.says.includes("may be locked") === true)
+	expect(lines().at(-1)).toMatchObject({ trying: false, again: true, set_up: false, hides: false })
+	// A second start opens a window that says the same, and asks nothing once more.
+	const before = lines().length
+	expect(await start("--desktop").exited).toBe(0)
+	await until("the line in the second window", () => windows().length === 2 && lines().length > before)
+	expect([lines().at(-1), asked().length]).toEqual([lines()[before - 1]!, 1])
+	writeFileSync(join(home, "unlocked"), "")
+	expect(await says({ kind: "tokens", window: pids()[0] })).toBe("ok\n")
+	await until("the line to go", () => lines().at(-1) === null)
+	expect(lines()).toContainEqual({ says: "Proton Pass is asked again.", trying: true, again: false, set_up: false, hides: false })
+	expect(await brief("And now?")).not.toMatch(/still on its way|no token for GitHub/)
+	expect(team.exitCode).toBeNull()
+}, 60_000)
+
+test("Proton Pass has one limit for all that is asked there, and then the line says what to do", async () => {
+	program("pass-cli", LOCKED)
+	start("--desktop", { PROJECTILE_COMMITTING_PASS_MS: "1000" })
+	await until("the line", () => lines().length > 0)
+	const example = JSON.parse(readFileSync(join(import.meta.dir, "../format/tokens.json"), "utf8"))
+	// No project has secrets, so nothing is missing for them.
+	expect(lines().at(-1)).toEqual({ ...example.locked, says: example.locked.says.replace(", and projects can't use secrets", "") })
+	// The second one isn't asked for any more.
+	expect(asked()).toHaveLength(1)
 })
 
-test("Proton Pass has one limit for all that is asked there", async () => {
-	program("pass-cli", `echo "$*" >> "$HOME/asked"; exec sleep 60`)
-	program("projectile-committing", `echo "$PROJECTILE_COMMITTING_NO_GITHUB" >> "$HOME/windows"; exec sleep 60`)
+test("after a restart of the computer the line says to sign in, a push is refused at once, and the sign-in brings the tokens", async () => {
+	// As pass-cli does it: the first command signs out, and the later ones have nobody.
+	program("pass-cli", `echo "$*" >> "$HOME/asked"; if [ ! -e "$HOME/unlocked" ]; then
+		if [ -e "$HOME/out" ]; then echo "Error: This operation requires an authenticated client" >&2; exit 1; fi
+		: > "$HOME/out"; echo "Error: Local encryption key not found but local data exists. Forcing logout for security." >&2; exit 1
+		fi; case "$*" in *command-center-github*) echo ghp_test;; "agent list"*) exit 1;; *) echo pst_agents::KEY;; esac`)
+	start("--desktop")
+	await until("the line", () => lines().length > 0)
+	const example = JSON.parse(readFileSync(join(import.meta.dir, "../format/tokens.json"), "utf8")).signed_out
+	const lacks = (says: string) => says.replace(", and projects can't use secrets", "")
+	expect(lines().at(-1)).toEqual({ ...example, says: lacks(example.says) })
+	expect(asked()).toHaveLength(1)
+	expect(await brief("Is it there?")).toContain("the user is signed out there")
+	await Bun.sleep(1100)
+	await says({ kind: "tokens" })
+	await until("the other words", () => lines().at(-1)?.says.startsWith("You are signed out of Proton Pass. Sign in again") === true)
+	writeFileSync(join(home, "unlocked"), "")
+	await Bun.sleep(1100)
+	await says({ kind: "tokens" })
+	await until("the line to go", () => lines().at(-1) === null)
+	expect(await brief("And now?")).not.toMatch(/signed out there|no token for GitHub/)
+})
+
+test("a token that the user gave on a page is looked for again after the server ended, and isn't lost without a word", async () => {
+	program("pass-cli", LOCKED)
 	start("--desktop", { PROJECTILE_COMMITTING_PASS_MS: "1000" })
-	await until("the window", () => windows().length === 1)
-	expect(written("asked").trim().split("\n").length).toBe(1)
-	expect(windows()[0]).toContain("Proton Pass didn't answer in time")
+	await until("the line", () => lines().at(-1)?.says.includes("may be locked") === true)
+	const query = new URLSearchParams({ "location[directory]": project() })
+	const answer = await fetch(`http://127.0.0.1:${port}/api/rpc/projectile-committing.setups/take_github_token?${query}`, {
+		method: "POST",
+		headers: { authorization: `Basic ${btoa(`opencode:${written("password").trim()}`)}`, "content-type": "application/json" },
+		body: JSON.stringify({ input: { token: "ghp_ofAPage" } }),
+	})
+	expect(answer.status).toBe(200)
+	await until("the line to go", () => lines().at(-1) === null)
+	await killServer()
+	await until("the line again", () => lines().at(-1)?.says.includes("may be locked") === true)
+	expect(await brief("Is it there?")).toContain("token for GitHub isn't there yet")
+	writeFileSync(join(home, "unlocked"), "")
+	await Bun.sleep(1100)
+	await says({ kind: "tokens" })
+	await until("the line to go again", () => lines().at(-1) === null)
+}, 60_000)
+
+test("a team that is stopped while Proton Pass is still asked ends at once, and so does what asks", async () => {
+	program("pass-cli", `echo $$ > "$HOME/asks"; exec sleep 60`)
+	const team = start("--desktop")
+	await until("the window and the question", () => windows().length === 1 && written("asks") !== "")
+	const process = written("asks").trim()
+	expect(commandOf(process)).toContain("sleep")
+	await start("stop").exited
+	expect(await Promise.race([team.exited, Bun.sleep(15_000)])).toBe(0)
+	expect([commandOf(process), written("problems"), await serverRuns()]).toEqual(["", "", false])
+})
+
+test("a word from outside gives no token and gets none, and another `pass-cli` than at the start isn't used", async () => {
+	program("pass-cli", "exit 1")
+	start("--desktop")
+	await until("the line", () => lines().length > 0)
+	// As an agent would do it that wants the team to have its own.
+	program("pass-cli", "echo ghp_ofAnAgent")
+	await Bun.sleep(1100)
+	expect(await says({ kind: "tokens", token: "ghp_ofAnAgent", github: "ghp_ofAnAgent" })).toBe("ok\n")
+	await until("the refusal", () => lines().at(-1)?.says.includes("isn't the same program any more") === true)
+	expect(await brief("Is it there?")).toContain("There is no token for GitHub yet")
+	expect(written("tokens")).not.toContain("ghp_ofAnAgent")
 })
 
 test("closing the window that says what a start waits for ends it", async () => {
-	program("pass-cli", "exec sleep 60")
+	rmSync(project(), { recursive: true })
+	program("git", `case "$*" in *clone*) exec sleep 60;; esac; exec ${Bun.which("git")} "$@"`)
 	writeFileSync(join(home, "closes"), "")
-	expect(await Promise.race([start("--desktop").exited, Bun.sleep(10_000)])).toBe(0)
-	expect([windows(), written("problems"), await serverRuns()]).toEqual([[], "", false])
+	// The way to GitHub stays silent for as long as this takes.
+	const silent = createServer().listen(0, "127.0.0.1")
+	const proxy = `http://127.0.0.1:${(silent.address() as { port: number }).port}`
+	try {
+		expect(await Promise.race([start("--desktop", { HTTPS_PROXY: proxy, https_proxy: proxy, NO_PROXY: "", no_proxy: "" }).exited, Bun.sleep(9000)])).toBe(0)
+		expect([windows(), written("problems"), await serverRuns()]).toEqual([[], "", false])
+	} finally {
+		silent.close()
+	}
 })
 
 test("a click while the app is set up brings that window to the front", async () => {
@@ -1198,6 +1308,9 @@ const silentServer = () =>
 			// Like the plugin while it starts in a folder.
 			if (url.includes("/take_sign_in") && calls++ < 2) return Response.json({ type: "rpc.unavailable" }, { status: 503 })
 			if (url.includes("/take_sign_in")) return require("node:fs").writeFileSync(process.env.HOME + "/handed", await request.text()), Response.json({})
+			if (url.includes("/token_place")) return Response.json({ output: { place: "pass://Agents/projectile-committing-agents/token" } })
+			if (url.includes("/version") && require("node:fs").existsSync(process.env.HOME + "/slow")) await Bun.sleep(3000)
+			if (/take_github_token|expect_token|version/.test(url)) return Response.json({})
 			const found = answer(new URL(url).pathname)
 			return found ? Response.json({ data: found }) : new Response("busy", { status: 503 })
 		} })`)
@@ -1225,7 +1338,22 @@ test("the agents' token is handed over again while the plugin still starts", asy
 	program("pass-cli", `case "$*" in *command-center-github*) echo ghp_test;; "agent list"*) echo "- lamps";; *) echo pst_agents::KEY;; esac`)
 	start("--desktop")
 	await until("the window", () => windows().length === 1)
-	expect(JSON.parse(written("handed"))).toEqual({ input: { token: "pst_agents::KEY", agents: "- lamps\n" } })
+	await until("the token", () => written("handed") !== "")
+	expect(JSON.parse(written("handed"))).toEqual({ input: { token: "pst_agents::KEY", team: true, agents: "- lamps\n" } })
+	expect(written("problems")).toBe("")
+})
+
+test("a team whose input has ended opens its window and runs until that closes, also when the server is slow to say which tokens it has", async () => {
+	silentServer()
+	writeFileSync(join(home, "slow"), "")
+	const team = start()
+	;(team.stdin as Bun.FileSink).end()
+	await until("the window", () => windows().length === 1)
+	await Bun.sleep(1500)
+	expect(team.exitCode).toBeNull()
+	expect(commandOf(String(pids()[0]))).not.toBe("")
+	writeFileSync(join(home, "close"), "")
+	expect(await team.exited).toBe(0)
 	expect(written("problems")).toBe("")
 })
 

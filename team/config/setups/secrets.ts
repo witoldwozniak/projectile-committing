@@ -14,6 +14,7 @@ import { clearTrials, KEY_IN_FOLDER, OPENS, readOpens, trialFolder } from "./ope
 import { shared, TOKEN } from "./ours.ts"
 import { type Env, hidden, run } from "./run.ts"
 import { AGENTS_TOKEN, dataFolder, Problem } from "./setup.ts"
+import { tokens } from "./tokens.ts"
 
 /** What Proton Pass writes into the log of the agent's reads. */
 const REASON = "Projectile Committing starts a thread that needs it"
@@ -233,6 +234,7 @@ export class Secrets {
 		if (token !== undefined && refused === undefined) return this.#learn()
 		// The user has just checked another one.
 		if (token !== this.#current()) return this.#signIn()
+		if (refused === undefined && tokens().expected("pass")) throw new NoSignIn("missing", "Proton Pass hasn't given the agents' sign-in yet. It may be locked, or you are signed out there: unlock it or sign in, then press \"Try again\" in the line on top of the window.")
 		if (refused === undefined) throw new NoSignIn("missing", `Agents aren't signed in to Proton Pass. The app found no sign-in for them at ${this.kept()} when it started, or when you last pressed "Check".`)
 		const ends = this.#ends()
 		if (ends !== undefined && ends < today()) throw new NoSignIn("ended", `The agents' sign-in at Proton Pass ended on ${ends}.`)

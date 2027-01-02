@@ -6,10 +6,10 @@
 
 import { rmSync } from "node:fs"
 import { join } from "node:path"
-import { clearTrials, itemOf, KEY_IN_FOLDER, markOf, type Opens, OPENS, opensIn, references, trialFolder } from "../config/setups/opens.ts"
+import { clearTrials, itemOf, KEY_IN_FOLDER, markOf, type Opens, OPENS, opensIn, trialFolder } from "../config/setups/opens.ts"
 import { Problem } from "../problem.ts"
-import { knows, names, PASS, pass, passed, reread, RPC, save, server, type Place } from "./proton.ts"
-import type { At, Row } from "./rows.ts"
+import { knows, names, PASS, pass, passed, Refused, reread, RPC, save, server, type Place } from "./proton.ts"
+import { type At, CHANGED, type Row } from "./rows.ts"
 
 /** The name of the one that the user made by hand, and how those begin that are made here. */
 const NAME = "projectile-committing"
@@ -32,6 +32,33 @@ const placeOf = (reference: string): Place => {
 }
 const shown = (items: string[]) => items.map((item) => `${placeOf(item).item} (in ${placeOf(item).vault})`).join(", ")
 
+/** What the sign-in is for, as the server keeps it. */
+interface Wanted {
+	/** Where its token is saved. */
+	place: string
+	/** Where each secret is that a project names. */
+	secrets: string[]
+}
+
+/** Only the server knows what counts, so without its answer nothing is made. Both come in one, so that they belong together. */
+async function wants(at: At) {
+	try {
+		return (await server<{ output: Wanted }>(at, `${RPC}/token_place`, {})).output
+	} catch (problem) {
+		throw new Problem(`The team's server can't be asked which secrets your projects name, so a sign-in for agents can't be made now. ${(problem instanceof Refused && problem.why) || (problem as Error).message}`)
+	}
+}
+
+const itemsOf = ({ secrets }: Wanted) => [...new Set(secrets.map(itemOf))]
+const DELETES = `the agents "${NAME}" and "${NAME}-…" that were there before are deleted at Proton Pass`
+
+/** All that a click does. It stands beside the button before, and nothing else is ever done. */
+function does(wanted: Wanted) {
+	const items = itemsOf(wanted)
+	if (items.length === 0) return `With your sign-in at Proton Pass, ${DELETES}.`
+	return `With your sign-in at Proton Pass this makes a sign-in for agents that opens these items and nothing else: ${shown(items)}. It counts for ${MONTHS} months. It is tried, saved as ${wanted.place}, and the team uses it at once. Then ${DELETES}.`
+}
+
 /** What the server knows about the sign-in that counts now. */
 interface Agents {
 	token: boolean
@@ -47,18 +74,18 @@ export const agents: Row = {
 	why: "Agents have a sign-in of their own at Proton Pass. It opens the items that your projects name as secrets, and never yours.",
 	async check(at) {
 		if (!at.server) return { state: "unknown", says: "This shows once the team runs." }
+		const wanted = await wants(at)
 		const { output } = await server<{ output: { agents: Agents } }>(at, `${RPC}/version`, {})
 		const { token, ends, opens } = output.agents
-		const items = [...new Set(references(at.setups()).map(itemOf))]
+		const items = itemsOf(wanted)
 		const { unsaved, old } = noted(at) ?? {}
 		const left = unsaved ? [`An agent "${unsaved}" was made at Proton Pass, and its token may not have been saved.`] : []
 		if (old) left.push("A sign-in from before couldn't be deleted, and may open more.")
 		if (items.length === 0 && !token && left.length === 0) return { state: "there", says: "No project names a secret, so agents need no sign-in." }
-		const deletes = `the agents "${NAME}" and "${NAME}-…" that were there before are deleted at Proton Pass`
 		if (items.length === 0) {
 			// Nothing is left that it is for.
 			if (opens?.length === 0 && left.length === 0) return { state: "there", says: "No project names a secret, and agents can open none." }
-			return { state: "missing", says: [...left, "No project names a secret any more, and agents may still open some."].join(" "), button: "Close it", shows: `With your sign-in at Proton Pass, ${deletes}.` }
+			return { state: "missing", says: [...left, "No project names a secret any more, and agents may still open some."].join(" "), button: "Close it", shows: does(wanted) }
 		}
 		const days = ends === null ? Infinity : (Date.parse(ends) - Date.now()) / DAY_MS
 		const [adds, closes] = [items.filter((item) => !opens?.includes(item)), (opens ?? []).filter((item) => !items.includes(item))]
@@ -77,14 +104,16 @@ export const agents: Row = {
 			state: token && opens === null ? "unknown" : "missing",
 			says: says.join(" "),
 			button: token ? "Replace it" : "Make it",
-			shows: `With your sign-in at Proton Pass this makes a sign-in for agents that opens these items and nothing else: ${shown(items)}. It counts for ${MONTHS} months. It is tried, saved as ${at.setups().agents_token}, and the team uses it at once. Then ${deletes}.`,
+			shows: does(wanted),
 		}
 	},
-	async do(at, _, say) {
+	async do(at, _, say, saw) {
 		if (!at.server) throw new Problem("The team doesn't run. Start it, then try again.")
 		if (!at.computer.which(PASS)) throw new Problem("Install pass-cli first: the secrets are in Proton Pass.")
-		const setups = at.setups()
-		const [wanted, own] = [references(setups), setups.agents_token]
+		const now = await wants(at)
+		// Another window may have changed it since the look right before this.
+		if (does(now) !== saw) throw new Problem(CHANGED)
+		const { secrets: wanted, place: own } = now
 		const never = wanted.find((reference) => [...NEVER, itemOf(own)].includes(itemOf(reference)))
 		if (never) throw new Problem(`A project names ${never} as a secret. That is a sign-in of the team, which agents may not open. Take it out on the page "Environment".`)
 		if (wanted.length === 0) {
@@ -95,7 +124,7 @@ export const agents: Row = {
 		const before = noted(at) ?? { mark: "", items: [] }
 		// Written down first, so that nothing is forgotten when this is cut off.
 		note(at, { ...before, unsaved: name })
-		const items = [...new Set(wanted.map(itemOf))]
+		const items = itemsOf(now)
 		let token: string
 		try {
 			token = await made(at, name)

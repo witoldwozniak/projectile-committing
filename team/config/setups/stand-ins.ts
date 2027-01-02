@@ -232,7 +232,7 @@ export class Server {
 	}
 
 	/** Sets it as the window does. */
-	async setups(setups: { general?: object; projects?: Record<string, object> }) {
+	async setups(setups: { agents_token?: string; general?: object; projects?: Record<string, object> }) {
 		const before = existsSync(this.setupFile) ? JSON.parse(readFileSync(this.setupFile, "utf8")) : {}
 		return this.rpc("take_setups", { before, setups })
 	}
