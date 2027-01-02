@@ -536,7 +536,7 @@ test("nothing that the user set for another OpenCode reaches the team", async ()
 	expect(await agents()).toBe(wanted)
 	for (const program of ["window", "delivery"]) expect([program, written(`${program}-has`)]).toEqual([program, "OPENCODE_SERVER_URL "])
 	expect(["usual", "by_file", "by_content", "by_folder", "other.db"].filter((name) => existsSync(join(home, name)))).toEqual([])
-	// A program that the server starts has what the server has, but for its password, and for the rule that denies everything: that one
+	// A program that the server starts has what the server has, but for its password, and for the rule from outside its folder: that one
 	// comes as OPENCODE_CONFIG_CONTENT and is for no other OpenCode. The server itself may let nobody look.
 	await until("the program that looks", () => written("server-has") !== "")
 	expect(written("server-has").trim().split(" ")).toEqual(["OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_PROJECT_DISABLE", "OPENCODE_DISABLE_FREE_MODELS", "OPENCODE_DISABLE_MODELS_FETCH"])

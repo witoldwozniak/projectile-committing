@@ -18,7 +18,7 @@ beforeAll(async () => {
 })
 afterAll(() => server.stop())
 
-test("the settings that a test gives are kept, and the rule comes behind them", () => {
+test("the settings that are given are kept, and the rule comes behind them", () => {
 	const ask = { action: "shell", resource: "gh pr create *", effect: "ask" }
 	const { model, permissions } = JSON.parse(withFloor(JSON.stringify({ model: "a/b", permissions: [ask] })))
 	expect([model, permissions[0], permissions.length, isFloor(permissions[1])]).toEqual(["a/b", ask, 2, true])
