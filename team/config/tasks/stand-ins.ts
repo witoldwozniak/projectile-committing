@@ -168,7 +168,13 @@ export class Tracker {
 /** GitHub as far as the tools use it, for the repository `own/lamps`. */
 export class GitHubStandIn {
 	pulls = new Map<number, any>()
-	/** The run of the checks, or nothing when none has begun. */
+	/** The workflows on `main`. */
+	workflows = ["check.yml"]
+	/** What every pull request changes, as far as GitHub names it. */
+	files: string[] = ["lamp.txt"]
+	/** The runs of other workflows than the first, by their names. */
+	others: Record<string, { status: string; conclusion: string | null }> = {}
+	/** The run of the first workflow, or nothing when none has begun. */
 	check: { status: string; conclusion: string | null } | undefined = { status: "completed", conclusion: "success" }
 	/** The checks of that run, each with its own end. */
 	jobs: { name: string; status: string; conclusion: string | null; html_url: string }[] = []
@@ -196,8 +202,15 @@ export class GitHubStandIn {
 				const [, number, rest] = /\/repos\/own\/lamps\/pulls\/(\d+)(\/\w+)?$/.exec(new URL(request.url).pathname) ?? []
 				this.asked++
 				if (this.down) return new Response("Bad Gateway", { status: 502 })
-				if (request.url.includes("/actions/workflows/check.yml/runs")) return Response.json({ workflow_runs: this.check ? [{ id: 1, ...this.check, html_url: "https://github.test/run" }] : [] })
+				if (request.url.includes("/contents/.github/workflows?")) return Response.json(this.workflows.map((name) => ({ name, type: "file" })))
+				if (request.url.includes("/actions/runs?")) {
+					const [usual = "check.yml"] = this.workflows
+					const runs = { ...(this.check && { [usual]: this.check }), ...this.others }
+					return Response.json({ workflow_runs: Object.entries(runs).map(([name, run], at) => ({ id: at + 1, path: `.github/workflows/${name}`, ...run, html_url: `https://github.test/run${at === 0 ? "" : at + 1}` })) })
+				}
 				if (request.url.includes("/actions/runs/1/jobs")) return Response.json({ jobs: this.jobs })
+				if (/\/actions\/runs\/\d+\/jobs/.test(request.url)) return Response.json({ jobs: [] })
+				if (/\/pulls\/\d+\/files\?/.test(request.url)) return Response.json(this.files.map((filename) => ({ filename })))
 				const pull = this.pulls.get(Number(number))
 				if (!pull) return new Response("Not Found", { status: 404 })
 				const { commits, ...info } = pull

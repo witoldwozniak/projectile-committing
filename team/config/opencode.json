@@ -12,7 +12,10 @@
 			"options": {
 				"base": "main",
 				"check": "check.yml",
-				"rounds": 3
+				"rounds": 3,
+				"repositories": {
+					"witoldwozniak/projectile-committing": { "base": "main", "check": "check.yml", "workflow_changes": "reviewed" }
+				}
 			}
 		},
 		{ "package": "./links" },

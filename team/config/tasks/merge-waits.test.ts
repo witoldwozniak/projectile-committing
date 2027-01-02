@@ -8,7 +8,7 @@ import { until, World } from "./stand-ins.ts"
 
 const LIMIT = 60_000
 /** The last of them is the new commit of another one. */
-const PULLS = 24
+const PULLS = 28
 let world: World
 let there: Lamps
 beforeAll(async () => {
@@ -18,7 +18,7 @@ beforeAll(async () => {
 }, 120_000)
 afterAll(() => world?.stop())
 beforeEach(() => {
-	Object.assign(world.github, { check: { status: "in_progress", conclusion: null }, jobs: [], down: false, silent: false, broken: false, deaf: false, unheard: 0 })
+	Object.assign(world.github, { workflows: ["check.yml"], files: ["lamp.txt"], others: {}, check: { status: "in_progress", conclusion: null }, jobs: [], down: false, silent: false, broken: false, deaf: false, unheard: 0 })
 })
 
 const passes = () => void (world.github.check = { status: "completed", conclusion: "success" })
@@ -173,6 +173,46 @@ test("a pull request whose checks never begin goes to the user", async () => {
 		world.github.check = runs
 	}
 	await notMerged(pull, `> check.yml didn't run on ${head}.`)
+}, LIMIT)
+
+test("in a project whose tests have other names, a waiting merge needs all that ran, and names them", async () => {
+	const running = { status: "in_progress", conclusion: null }
+	const passed = { status: "completed", conclusion: "success" }
+	const begin = async () => {
+		Object.assign(world.github, { workflows: ["ci.yml", "lint.yml", "deploy.yml"], files: ["lamp.txt"], check: running, others: { "lint.yml": running } })
+		const { pull, head } = await there.next()
+		const said = await world.use(there.coordinator, "merge_pull", { pull })
+		expect(said).toContain(`Not merged yet: the reviewer approved ${head.slice(0, 7)}, and ci.yml (https://github.test/run) and lint.yml (https://github.test/run2) still run on it.`)
+		return { pull, head }
+	}
+	const good = await begin()
+	passes()
+	await Bun.sleep(2000)
+	// The other one still runs.
+	expect(mergesOf(good.pull)).toEqual([])
+	world.github.others = { "lint.yml": passed }
+	await mergedOnce(good.pull)
+	expect((await told(world, there.coordinator, good.pull))[0]).toContain(`The reviewer approved ${good.head.slice(0, 7)}, and ci.yml and lint.yml passed on it.`)
+
+	const skipped = await begin()
+	passes()
+	world.github.others = { "lint.yml": { status: "completed", conclusion: "skipped" } }
+	await notMerged(skipped.pull, `> lint.yml ended with "skipped" on ${skipped.head}. That doesn't count as passed`)
+
+	// What the pull request changes is looked at again too.
+	const changes = await begin()
+	world.github.files = [".github/workflows/ci.yml"]
+	passes()
+	world.github.others = {}
+	await notMerged(changes.pull, `> Pull request ${changes.pull} changes the workflows that test it (.github/workflows/ci.yml)`)
+}, 90_000)
+
+test("without any tests the merge is refused at once, and nothing waits", async () => {
+	const { pull } = await there.next()
+	world.github.workflows = []
+	expect(await world.use(there.coordinator, "merge_pull", { pull })).toMatch(/^Error.*No tests can be found for this project.*the user can merge it on GitHub/)
+	expect(await list()).not.toContain("Merges that wait")
+	expect(mergesOf(pull)).toEqual([])
 }, LIMIT)
 
 /** GitHub merged it once, and the Coordinator was told so once, and never anything else. */

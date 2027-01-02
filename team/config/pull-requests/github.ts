@@ -6,6 +6,8 @@ export interface Pull {
 	state: string
 	draft: boolean
 	commits: number
+	/** How many files it changes. */
+	changed_files?: number
 	/** GitHub works it out after a push. Until then it is null. */
 	mergeable: boolean | null
 	merged: boolean
@@ -13,7 +15,7 @@ export interface Pull {
 	merge_commit_sha: string | null
 	html_url: string
 	head: { sha: string }
-	base: { ref: string }
+	base: { ref: string; repo?: { default_branch?: string } }
 }
 
 export interface Commit {
@@ -23,6 +25,8 @@ export interface Commit {
 
 export interface Run {
 	id: number
+	/** The file of its workflow, such as `.github/workflows/check.yml`, sometimes with `@` and a branch behind it. */
+	path: string
 	status: string
 	conclusion: string | null
 	html_url: string
@@ -43,10 +47,29 @@ export interface LineComment {
 }
 
 /** GitHub said no, so nothing was changed. */
-export class GitHubRefused extends Error {}
+export class GitHubRefused extends Error {
+	constructor(
+		message: string,
+		readonly status: number,
+	) {
+		super(message)
+	}
+}
 
 /** GitHub gave no answer, or one that says nothing: it is down, can't be reached, or was asked too often. Later it may answer. */
 export class Unanswered extends Error {}
+
+/** What a call is for, so that a refusal can say it, and the permission of the token that it needs. */
+interface Aim {
+	/** Behind "may not" or "to", such as "merge pull request 7". */
+	to: string
+	needs: "Contents: Read and write" | "Pull requests: Read and write" | "Actions: Read-only"
+}
+
+/** GitHub gives at most this many rows of a list at once. */
+const PAGE = 100
+/** And at most this many pages of the files of a pull request. It gives fewer of the runs for a commit. */
+const MOST_PAGES = 30
 
 export class GitHub {
 	readonly repository: string
@@ -60,28 +83,53 @@ export class GitHub {
 	}
 
 	pull(number: number, signal: AbortSignal) {
-		return this.#call<Pull>("GET", `pulls/${number}`, signal)
+		return this.#call<Pull>("GET", `pulls/${number}`, { to: `read pull request ${number}`, needs: "Pull requests: Read and write" }, signal)
 	}
 
 	commits(number: number, signal: AbortSignal) {
-		return this.#call<Commit[]>("GET", `pulls/${number}/commits?per_page=100`, signal)
+		return this.#call<Commit[]>("GET", `pulls/${number}/commits?per_page=100`, { to: `read the commits of pull request ${number}`, needs: "Pull requests: Read and write" }, signal)
 	}
 
-	/** The newest run of a workflow for the pull requests of this commit. */
-	async run(workflow: string, sha: string, signal: AbortSignal) {
-		const query = `event=pull_request&head_sha=${sha}&per_page=1`
-		const page = await this.#call<{ workflow_runs: Run[] }>("GET", `actions/workflows/${workflow}/runs?${query}`, signal)
-		return page.workflow_runs[0]
+	/** The paths of the files that a pull request changes, also those from which a file was moved away. */
+	async files(number: number, signal: AbortSignal) {
+		const aim: Aim = { to: `read which files pull request ${number} changes`, needs: "Pull requests: Read and write" }
+		const files = await this.#pages(`pulls/${number}/files?`, aim, signal, (page: { filename: string; previous_filename?: string }[]) => page)
+		return { count: files.length, paths: files.flatMap(({ filename, previous_filename }) => (previous_filename ? [filename, previous_filename] : [filename])) }
+	}
+
+	/** The names of the workflow files on a branch. None when it has no folder for them. */
+	async workflows(branch: string, signal: AbortSignal) {
+		const aim: Aim = { to: `read the workflows on ${branch}`, needs: "Contents: Read and write" }
+		const found = await this.#call<unknown>("GET", `contents/.github/workflows?ref=${encodeURIComponent(branch)}`, aim, signal).catch((problem) => {
+			// Whoever calls this has read a pull request into the branch, so the token sees the repository, and the branch is there.
+			// A token that may not read files gets another answer (403).
+			if (problem instanceof GitHubRefused && problem.status === 404) return []
+			throw problem
+		})
+		if (!Array.isArray(found)) return []
+		return (found as { name: string; type: string }[]).filter(({ name, type }) => type === "file" && /\.ya?ml$/.test(name)).map(({ name }) => name)
+	}
+
+	/** The newest run of each workflow that ran for the pull requests of this commit, by the name of the workflow's file. */
+	async runs(sha: string, signal: AbortSignal) {
+		const aim: Aim = { to: `see which tests ran on ${sha.slice(0, 7)}`, needs: "Actions: Read-only" }
+		const runs = await this.#pages(`actions/runs?event=pull_request&head_sha=${sha}&`, aim, signal, (page: { workflow_runs: Run[] }) => page.workflow_runs)
+		const newest = new Map<string, Run>()
+		for (const run of runs) {
+			const name = run.path.split("@")[0]!.replace(/^\.github\/workflows\//, "")
+			if (!(newest.get(name)?.id! >= run.id)) newest.set(name, run)
+		}
+		return newest
 	}
 
 	/** The checks of a run, each with its own end. One can have failed while others still run. */
 	async jobs(run: number, signal: AbortSignal) {
-		return (await this.#call<{ jobs: Job[] }>("GET", `actions/runs/${run}/jobs?filter=latest&per_page=100`, signal)).jobs
+		return (await this.#call<{ jobs: Job[] }>("GET", `actions/runs/${run}/jobs?filter=latest&per_page=100`, { to: `read the checks of run ${run}`, needs: "Actions: Read-only" }, signal)).jobs
 	}
 
 	/** A review that is only a comment: GitHub lets nobody approve a pull request of their own account. */
 	review(number: number, sha: string, body: string, comments: LineComment[], signal: AbortSignal) {
-		return this.#call<{ html_url: string }>("POST", `pulls/${number}/reviews`, signal, {
+		return this.#call<{ html_url: string }>("POST", `pulls/${number}/reviews`, { to: `put a review on pull request ${number}`, needs: "Pull requests: Read and write" }, signal, {
 			commit_id: sha,
 			event: "COMMENT",
 			body,
@@ -91,7 +139,7 @@ export class GitHub {
 
 	/** GitHub refuses when the newest commit is no longer `sha`. */
 	merge(number: number, sha: string, title: string, message: string, signal: AbortSignal) {
-		return this.#call<{ sha: string }>("PUT", `pulls/${number}/merge`, signal, {
+		return this.#call<{ sha: string }>("PUT", `pulls/${number}/merge`, { to: `merge pull request ${number}`, needs: "Contents: Read and write" }, signal, {
 			sha,
 			merge_method: "squash",
 			commit_title: title,
@@ -99,7 +147,18 @@ export class GitHub {
 		})
 	}
 
-	async #call<T>(method: string, path: string, signal: AbortSignal, body?: unknown): Promise<T> {
+	/** All rows of a list. `path` ends with what comes before another word of the query. */
+	async #pages<Page, Row>(path: string, aim: Aim, signal: AbortSignal, rows: (page: Page) => Row[]) {
+		const all: Row[] = []
+		for (let page = 1; page <= MOST_PAGES; page++) {
+			const found = rows(await this.#call<Page>("GET", `${path}per_page=${PAGE}&page=${page}`, aim, signal))
+			all.push(...found)
+			if (found.length < PAGE) break
+		}
+		return all
+	}
+
+	async #call<T>(method: string, path: string, aim: Aim, signal: AbortSignal, body?: unknown): Promise<T> {
 		const response = await fetch(`${this.#api}/repos/${this.repository}/${path}`, {
 			method,
 			signal,
@@ -121,14 +180,40 @@ export class GitHub {
 				throw new Unanswered(`GitHub's answer to ${method} ${path} broke off: ${problem instanceof Error ? problem.message : problem}`)
 			})
 		if (!response.ok) {
-			const why = `GitHub answered ${response.status} to ${method} ${path}: ${await all(response.text())}`
+			const text = await all(response.text())
 			// Its limits: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
 			const tooOften = response.status === 429 || (response.status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after")))
 			// What went wrong on its side may be done all the same.
-			throw response.status < 500 && !tooOften ? new GitHubRefused(why) : new Unanswered(why)
+			if (response.status >= 500 || tooOften) throw new Unanswered(`GitHub answered ${response.status} to ${method} ${path}: ${text}`)
+			throw new GitHubRefused(this.#refusal(response.status, text, aim), response.status)
 		}
 		return all(response.json() as Promise<T>)
 	}
+
+	/** What is missing when GitHub says no, and what to do, as far as it lets one know. */
+	#refusal(status: number, text: string, { to, needs }: Aim) {
+		const said = reason(text)
+		if (status === 401) return `GitHub doesn't take the team's token any more (401), so nobody can ${to}. The user has to save a new one on the page "Set up".`
+		if (status === 403 && /not accessible by/i.test(said))
+			return `GitHub's token may not ${to}: it lacks the permission "${needs}" for ${this.repository} (403). The user can add it at https://github.com/settings/personal-access-tokens.`
+		// It says the same for both, so that nobody learns of a repository that they may not see.
+		if (status === 404)
+			return `GitHub found nothing when it was asked to ${to} in ${this.repository} (404): either it isn't there, or the token doesn't include this repository, which GitHub doesn't tell apart. Check the number first. If it is right, the user has to add the repository to the token at https://github.com/settings/personal-access-tokens.`
+		return `GitHub refused to ${to} (${status}): ${said || "it gave no reason."}`
+	}
+}
+
+/** What GitHub says in an answer that refuses, in one line. */
+function reason(text: string) {
+	let said = text
+	try {
+		const { message, errors } = JSON.parse(text) as { message?: unknown; errors?: unknown }
+		const more = Array.isArray(errors) ? errors.map((one) => (typeof one === "string" ? one : one?.message)).filter((one) => typeof one === "string") : []
+		if (typeof message === "string") said = [message, ...more].join(" ")
+	} catch {
+		// It isn't JSON, so it stands as it is.
+	}
+	return said.replace(/\s+/g, " ").trim().slice(0, 500)
 }
 
 /** `owner/name` from the address of a GitHub remote. */
